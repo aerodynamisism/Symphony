@@ -130,7 +130,13 @@ not be reported as done — until all of this is true in the same change:
    the same picture the JSON renders.
 6. **Name the next step in one line**, identically in the BOOTLOG entry and in the dashboard's
    `next_measurement`, so the next pass starts from a measured instruction instead of a guess.
-7. **Make the pass commit.** Run `scripts/pass_commit.sh <id> "<summary>"` after the docs above
+7. **Record the sweep and the comparison.** Every pass runs `python3 tools/ref_search.py` across
+   all checkouts and records the pattern, the hits and the `NOT COVERED` rows in a new section of
+   `docs/BLOCKER-REFERENCES.md`. Every pass also states what the reference-emulator comparison did
+   — `scripts/reference_probe.sh`, then `python3 tools/frame_compare.py` against `out/frames` — or
+   why the harness cannot run here and what was compared instead. `ctest` case `pass_commit` fails
+   when either record is missing, so neither step can be skipped quietly.
+8. **Make the pass commit.** Run `scripts/pass_commit.sh <id> "<summary>"` after the docs above
    are written; it refuses when the newest `docs/BOOTLOG.md` entry is not `<id>`, commits the
    whole tree, and writes the message `pass <id>: <summary>`. `ctest` case `pass_commit` then
    fails if that commit is missing.
@@ -142,7 +148,9 @@ whose numbers were never written down does not count as verified.
 ### Reference sweep (every pass)
 
 Every checkout in `third_party/refs/` is consulted on every pass — all of them, not only the one the
-prompt names. Before a blocker is worked:
+prompt names. The checkouts are git-ignored, so a fresh clone has none: `python3 scripts/fetch_refs.py`
+clones the missing ones shallow, and `tools/ref_search.py` calls it automatically before a sweep.
+Before a blocker is worked:
 
 1. Run `python3 tools/ref_search.py '<pattern>'` for it (try a second wording before concluding a gap:
    `mp3` misses shadPS4's `ajm_mp3.cpp`, `SaveDataDialog` misses Kyty's `Dialog.cpp`).

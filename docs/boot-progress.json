@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-08 (mc)",
+ "updated": "2026-12-08 (md)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -90,7 +90,7 @@
  "verified": [
   "(ld) reference: 154/160 frames coloured, 1353 median colours, 100% lit",
   "(ld) DIFF: median_colours +1352, colour_ratio 0.001, median_lit +100 pp",
-  "(mc) dashboard: 3200x1800 Pillow render, JSON consistent at 85.7%"
+  "(md) sweep of 20 refs + frame diff: port 0% lit, reference 100% lit"
  ],
  "phases": [
   {

@@ -9,10 +9,31 @@ measured) and a source checkout of shadPS4 in `third_party/refs/shadPS4/`.
 | Did this change regress the run? | `scripts/headless_probe.sh` |
 | What does the run actually report? | `tools/emu_debug.py` |
 | What does the original do in an emulator? | `scripts/reference_probe.sh` |
+| Which references exist, so the sweep can run? | `scripts/fetch_refs.py` (also called by `tools/ref_search.py`) |
 
 Everything here obeys the project rules: `tools/` only reads, `scripts/` writes
 under `out/`, game data stays in the user's dump, and no tool downloads or
 decrypts game content.
+
+## `scripts/fetch_refs.py` — provision the reference checkouts
+
+`third_party/refs/` is git-ignored, so a fresh clone of this repository has none
+of the twenty reference trees, and the mandatory sweep cannot run. This script
+clones exactly the checkouts `docs/REFERENCES.md` lists, shallow, into
+`third_party/refs/<name>`, and never touches one that is already there.
+
+```bash
+python3 scripts/fetch_refs.py            # clone what is missing
+python3 scripts/fetch_refs.py --check    # what is missing, clone nothing
+python3 scripts/fetch_refs.py --only shadPS4 Kyty
+```
+
+`tools/ref_search.py` runs it automatically when the directory is missing or
+empty, so a sweep on a fresh clone provisions its references first; `--no-fetch`
+keeps the search strictly read-only. A failed clone stops the sweep with the
+git error instead of reporting an empty sweep as "not covered by anything".
+Both records — the sweep and the reference-emulator comparison — are checked by
+`ctest` case `pass_commit` (see [AGENTS.md](../AGENTS.md), "Every pass").
 
 ## `scripts/headless_probe.sh` — regression gate
 

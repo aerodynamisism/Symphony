@@ -15,11 +15,17 @@ The patterns are Python regular expressions, case-insensitive by default
 (--case for a case-sensitive sweep). For every repository under
 third_party/refs/ the tool prints the hits (path:line: text) or "not covered",
 so the output can be pasted into docs/BLOCKER-REFERENCES.md verbatim.
+
+The checkouts are git-ignored, so a fresh clone has none. When the directory is
+missing or empty this tool provisions it once with scripts/fetch_refs.py and
+then sweeps; a failed clone stops the sweep with the reason. `--no-fetch` keeps
+the tool strictly read-only.
 """
 
 import argparse
 import os
 import re
+import subprocess
 import sys
 
 REF_DIR = os.path.join("third_party", "refs")
@@ -32,13 +38,31 @@ SKIP_DIRS = {".git", "build", "out", "node_modules", "target", "__pycache__"}
 MAX_BYTES = 4 * 1024 * 1024
 
 
-def repos(ref_dir):
-    if not os.path.isdir(ref_dir):
-        sys.exit(f"no reference checkouts at {ref_dir}/ (clone them there first)")
-    return sorted(
-        d for d in os.listdir(ref_dir)
-        if os.path.isdir(os.path.join(ref_dir, d)) and not d.startswith(".")
-    )
+def repos(ref_dir, fetch=True):
+    def found():
+        if not os.path.isdir(ref_dir):
+            return []
+        return sorted(
+            d for d in os.listdir(ref_dir)
+            if os.path.isdir(os.path.join(ref_dir, d)) and not d.startswith(".")
+        )
+
+    names = found()
+    if names or not fetch:
+        if not names:
+            sys.exit(f"no reference checkouts at {ref_dir}/ (clone them there first)")
+        return names
+
+    print(f"ref_search: no reference checkouts at {ref_dir}/ - provisioning them with "
+          "scripts/fetch_refs.py", file=sys.stderr)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    done = subprocess.run([sys.executable, os.path.join("scripts", "fetch_refs.py")],
+                          cwd=root)
+    names = found()
+    if done.returncode != 0 or not names:
+        sys.exit("ref_search: the reference checkouts are missing and could not be "
+                 "fetched (see scripts/fetch_refs.py)")
+    return names
 
 
 def scan(repo_path, regex, limit):
@@ -70,9 +94,11 @@ def main():
     ap.add_argument("--max", type=int, default=2, help="hits per repository per pattern (default 2)")
     ap.add_argument("--repo", action="append", help="limit to these repositories (repeatable)")
     ap.add_argument("--case", action="store_true", help="case-sensitive match")
+    ap.add_argument("--no-fetch", action="store_true",
+                    help="do not provision third_party/refs/ when it is missing")
     args = ap.parse_args()
 
-    names = repos(REF_DIR)
+    names = repos(REF_DIR, fetch=not args.no_fetch)
     if args.repo:
         unknown = [r for r in args.repo if r not in names]
         if unknown:

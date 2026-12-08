@@ -884,3 +884,22 @@ was copied in this pass, so nothing is added to `gpu/VENDOR.txt`.
   vendored in (lq).
 - No reference implements the screen-registration lifecycle, so the behaviour stays guest-side C++ read from the
   image and the live trace.
+
+### 2026-12-08 (md) — the sweep is mandatory and self-provisioning; B2 and the DLC path re-swept
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `ScreenRouter\|ScreenManager` | fpPS4 `tools/ps4libdoc/known_names.txt:10019` (WebCore's `FullscreenManager`, unrelated) | the other 19 checkouts |
+| `AddcontMount\|addcont` | fpPS4 `tools/ps4libdoc/known_names.txt:28706` (`sceAppContentAddcontDelete`); resogun-recomp `run.py:11`; shadPS4 `src/core/emulator_settings.cpp:214` | EmuFive, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+| `gate\+0x80\|ready-flag` | — | all 20 |
+
+What it says: no checkout ships the PS4 front-end router (PopCapFramework holds the engine's message plumbing,
+not the console screen wrapper), and the ready-flag at `+0x88` with its `[gate+0x80]` hold is guest-internal
+with no upstream counterpart, so B2 stays guest-side. The add-on mount appears upstream only as an API name
+(`sceAppContentAddcontMount` in resogun-recomp's import list and shadPS4's user path), which agrees with this
+title never importing it: the inventory is the contract ((mb)), not the mount.
+
+The sweep now provisions itself. `python3 scripts/fetch_refs.py` clones the twenty checkouts shallow when
+`third_party/refs/` is empty, never touching one that exists, and `tools/ref_search.py` calls it before it
+searches, so a fresh clone cannot report "NOT COVERED" because nothing was cloned. `ctest` case
+`pass_commit` fails when a pass has no recorded sweep section here.

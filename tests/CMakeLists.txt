@@ -84,9 +84,12 @@ target_link_libraries(test_libc_exports PRIVATE p2core)
 p2_warnings(test_libc_exports)
 add_test(NAME libc_exports COMMAND test_libc_exports)
 
-# AGENTS.md "Per-pass git commit": every pass ends with one commit whose message
-# is "pass <id>: <summary>". This case fails while the newest docs/BOOTLOG.md
-# entry has no such commit, so the commit is part of the pass checklist.
+# AGENTS.md "Every pass" items 7 and 8: every pass ends with one commit whose
+# message is "pass <id>: <summary>", and its docs/BOOTLOG.md entry records both
+# the reference sweep (with a docs/BLOCKER-REFERENCES.md section) and what the
+# reference-emulator comparison did. This case fails while any of that is
+# missing, so the commit, the sweep and the comparison are part of the
+# checklist instead of an afterthought.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME pass_commit
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/check_pass_commit.py)

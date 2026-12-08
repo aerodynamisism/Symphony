@@ -3989,3 +3989,46 @@ copied from it.
 
 **Next measurement.** Watch writes to `[gate+0x80]` in the gate-reading run to name its setter and
 whether it is ever cleared; that field is the root.
+
+## 2026-12-08 (md) — the reference sweep provisions itself, and the sweep and the frame comparison are part of the pass checklist
+
+**What changed.** `third_party/refs/` is git-ignored, so a fresh clone has no reference trees and the
+mandatory sweep could only answer "no checkouts". Three changes close that:
+
+- `scripts/fetch_refs.py` clones the twenty checkouts named in `docs/REFERENCES.md`, shallow and
+  read-only, into `third_party/refs/<name>`. It never touches an existing tree, lists what is missing
+  with `--check`, and stops with the git error when a clone fails instead of leaving a half-written
+  directory that a later run would take for present.
+- `tools/ref_search.py` calls it when the directory is missing or empty and then sweeps, so
+  `python3 tools/ref_search.py '<pattern>'` works on a fresh clone; `--no-fetch` keeps the search
+  strictly read-only.
+- `scripts/check_pass_commit.py` (ctest `pass_commit`) now fails unless the newest BOOTLOG entry has a
+  substantive `**Reference sweep.**` paragraph that names the tool, a matching sweep section in
+  `docs/BLOCKER-REFERENCES.md`, and a `**Reference comparison.**` paragraph that names
+  `scripts/reference_probe.sh` or `tools/frame_compare.py`. `AGENTS.md` records it as item 7 of
+  "Every pass".
+
+**Reference sweep.** `python3 tools/ref_search.py` over all 20 checkouts for `ScreenRouter|ScreenManager`,
+`AddcontMount|addcont` and `gate\+0x80|ready-flag`; the hits and the `NOT COVERED` rows are recorded in
+`docs/BLOCKER-REFERENCES.md` (md). No checkout models this engine's front-end router or the ready-flag
+hold, and the add-on mount exists upstream only as an API name, which matches this title not importing
+it. Nothing was vendored this pass.
+
+**Reference comparison.** The emulator side cannot start on this machine now: there is no Xvfb binary
+and no software Vulkan ICD (`/usr/share/vulkan/icd.d` holds only `radeon_icd.json`), so
+`scripts/reference_probe.sh` has no display for shadPS4. The comparison therefore ran on the captures
+already on disk. `scripts/headless_probe.sh --seconds 20 --frames 4` wrote four port frames, and
+`python3 tools/frame_compare.py out/frames --against out/ref-peggle2/frames` measured **A = 4 frames, 0
+coloured, median_colours 1, median_lit 0.0 %** against **B = 160 frames, 155 coloured, median_colours
+1351, median_lit 100.0 %** (diff median_colours +1350, colour_ratio 0.001). The verdict is unchanged:
+the port presents cleared frames, the original presents the title screen, and the gap is the front end,
+not the frame measure.
+
+**Measured.** Headless probe: exit 0, 20 s, **55.8 flips/s**, 1,081 buffers, 287,285 packets, 25,592
+draws, 0 unresolvable, 314 exports, 4 frames written. `ctest`: 14/14. `cmake --build build`: 0 warnings.
+
+**Stop.** Unchanged from (lz): `[gate+0x80]` keeps `+0x88` cleared, the front end stays in controller
+state 0, and the presented picture is the game's own black loading frame.
+
+**Next measurement.** Watch writes to `[gate+0x80]` in the gate-reading run to name its setter and
+whether it is ever cleared; that field is the root.
