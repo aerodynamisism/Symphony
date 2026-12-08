@@ -42,16 +42,15 @@ an overall figure that disagrees with the rows.
 playability figure. **Gates met: 1 of 3** — the entry runs the game's own code; the present
 path is healthy at the required rate; playing a level at 1:1 is not met.
 
-**Where it stops.** (mi) The front end's screen records, at `router+0x10` with a 0x90-byte stride, are
-populated: record 0 carries its show and hide functions (`e8=0x40300240`, `e28=0x4080b880`). The per-frame
-sync `0x408072d0` runs, and the write watch shows the screen id stored at `0x40807325` inside it. But the
-sync's own show call at `0x408072e4` and screen 1's state function `0x403002a0` were entered 0 times in 16
-to 17 s runs. The record end at `+0x18` reads the same value as the layer vector's end, not the record base
-plus its size. The title controller's phase stays 0 and the app switch stays in state 1.
+**Where it stops.** (mj) The front end is further along than the base report says: its screen router's
+records are populated, its per-frame sync runs, and with a 50 s budget the sync shows screen 1 (its show call
+`0x408072e4` runs with entry 1, and screen 1's state function `0x403002a0` runs with the front end). Control
+then reaches the title controller, which holds inner state 2 for the whole run: its phase `+0x1c` stays 0 and
+the completion flag `[ctl+0x38]` it tests stays 0, because the type-0xe message that would set it is never
+delivered.
 
-**Next measurement.** Catch the sync at `0x40807333` in the run where the id changes and read `rax` and
-`rcx`: if that base is not `router+0x10`, the front end reads a different record array than the one its
-setup filled.
+**Next measurement.** Find which of the sixteen type-0xe producer sites runs, and whether the message it
+builds reaches the controller's messenger.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

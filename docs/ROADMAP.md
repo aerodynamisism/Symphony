@@ -18,12 +18,12 @@ State legend: **done**, **in progress**, **queued**.
   `ctest` 14/14.
 - The presented frame is the game's own black loading frame. The title controller
   never reaches phase 1, so the title screen is never built.
-- Current stop (mi): the front-end router's screen records at `router+0x10` are populated
-  (record 0: `e8=0x40300240`, `e28=0x4080b880`), and its per-frame sync `0x408072d0` runs
-  (the id store at `0x40807325` is measured). Its show call `0x408072e4` and screen 1's
-  function `0x403002a0` are never entered; the record end at `+0x18` equals the layer
-  vector's end, not the record base plus its size.
-- Next measurement: read `rax`/`rcx` at `0x40807333` in the run where the id changes (mi).
+- Current stop (mj): the front end shows screen 1 in a 50 s run (sync gate `0x40807333`
+  sees id 1, show call `0x408072e4` and screen 1's `0x403002a0` both run). Control reaches
+  the title controller, which holds inner state 2, phase 0 and completion flag
+  `[ctl+0x38] = 0` for 55 s; the type-0xe message that sets the flag is never delivered.
+- Next measurement: which of the sixteen type-0xe producer sites runs, and where its
+  message goes (mj).
 - GPU composition executes (jc), but no Vulkan draw exists and `gpu/` is not
   linked into `p2boot`, so every frame comes from the runtime's software stages.
 

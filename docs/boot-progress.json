@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-08 (mi)",
+ "updated": "2026-12-08 (mj)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(mi) The router's screen records at +0x10 are populated (rec[0] e8=0x40300240, e28=0x4080b880); (mh)'s empty slots were the layer vector at +0x30. The sync 0x408072d0 runs and its id store 0x40807325 is real, but its show call 0x408072e4 and screen 1's 0x403002a0 were entered 0 times in 16-17 s runs. The record end at +0x18 equals the layer vector's end.",
+ "stop": "(mj) With a 50 s budget the front end shows screen 1: the sync gate at 0x40807333 sees id 1, its show call 0x408072e4 runs with rdi = entry1, and screen 1's state function 0x403002a0 runs with the front end. The stop moved back to the title controller: inner state 2 for 55 s, phase 0, and the completion flag [ctl+0x38] = 0, which a type-0xe message must set.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,10 +104,10 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Catch the sync at 0x40807333 when the id changes and read rax/rcx: a base other than router+0x10 means the front end reads a different record array.",
+ "next_measurement": "Find which of the sixteen type-0xe producer sites runs and whether its message reaches the controller's messenger; a producer that never runs is the next thing to fix.",
  "verified": [
   "(mg) sceKernelVirtualQuery -> type 0, is_direct, is_committed; 315 exports, 23 answered 0",
-  "(mi) records populated (rec0 e8=0x40300240); sync runs, show 0x408072e4 never entered; 57.7 flips/s"
+  "(mj) 50 s run: show 0x408072e4 and 0x403002a0 entered with id 1; ctl inner 2, phase 0, flag 0 for 55 s"
  ],
  "phases": [
   {

@@ -4365,3 +4365,68 @@ median_lit +100.0 pp`.
 record base the sync actually uses) and `rcx` (the id times 0x90): if that base differs from `router+0x10`,
 the front end is reading a different record array than the one its setup filled, and the writer of `+0x18`
 (`0x1c0`) is then the blocker to fix.
+
+## 2026-12-09 (mj) — with a 50 s budget the front end does show screen 1; the stop is the controller's completion flag
+
+**Measurement only; no runtime fix landed and the title screen is still not drawn.** This entry supersedes the
+"show call never entered" half of (mi) and the "empty slots" half of (mh): both were window artifacts.
+
+**Measured with a 50 s budget (the earlier 16-17 s runs stopped before the front end moves).**
+`P2_CODE_COUNT` on the sync's own call sites and on screen 1's state function, all on this build:
+
+| guest | what it is | result |
+| --- | --- | --- |
+| `0x40807333` | the sync's gate for the new id | 1 hit, `rbx = 1` (new id), `rcx = 0x90`, `rax = router+0x10`'s array |
+| `0x408072e4` | the sync's show call (`call *0x28(entry)`) | 1 hit, `rdi = entry1` (`rax + 0x90`), `rcx = 0x90` |
+| `0x403002a0` | screen 1's state function (record 1's `+0x8`) | 1 hit, `rdi = the front end`, returning to `0x408072e8` |
+
+So the chain the last two entries called broken is alive: the router's record base is the array the sync uses
+(`rax` equals `router+0x10`), the id advances to 1, the record's show trampoline runs, and screen 1's state
+function runs with the front end as its argument. `0x403002a0` then hands control to the title controller:
+`mov 0x88(%rbx),%rdi; mov (%rdi),%rax; jmp *0x18(%rax)`.
+
+**Where it now stops (55 s run, `P2_APP_STATE=1`, samples from 20 s, five samples).** Every sample reads the
+same values:
+
+```
+switch mode(0x220)=1 module(0x80)=0x…4df0 ctl(0x88)=0x…f160 phase(0x1c)=0 inner(0x20)=2
+       ctl60=0x…6d50 ctl60+0x88=1 ctl38=0x…6cb0 ctl38[0]=0
+app    mode(0x668)=0 step(0x634)=3 loaded(0x6ee)=1 loadedB(0x6ef)=1 b8e=1
+```
+
+The controller reaches state 2 and holds: `[ctl+0x38]` (the completion flag its state-2 body tests at
+`0x403630e0`) reads 0 for the whole run, so `phase(+0x1c)` never becomes 1, and the app switch's case 1
+(which needs `phase == 1`) never runs.
+
+**The next blocking cause, narrowed.** Setting that flag needs a **type-0xe** message at the controller: its
+messenger (`ctl+0x48`, vtable[5] = `0x402e4770`) accepts only `msg[+8] == 0xe` and tail-forwards to the task
+(`0x402e4960` calls `task->vtable[5]` and `task->vtable[6]`, which run the callback vector at `task+0x110` that
+holds the flag setter `0x403630d0`, capture = flag). Producers of type 0xe exist in the image: a full scan for
+`movl $0xe` into a message type field finds `0x402e7f47`, `0x402e7fc7`, `0x402e8047`, `0x402e80c7`,
+`0x402e8147`, `0x402e81b7`, `0x402e8227`, `0x402e8297`, `0x40302418`, `0x403024b8`, `0x40302558`,
+`0x403025f8`, `0x4030267a`, `0x4030270a`, `0x4030279a`, `0x4030282a` (and `0x402e49db`/`0x402e4a20`, which are
+the messenger's own copies). Which of them is on a live path is the next measurement.
+
+**Composition, unchanged.** The presented buffers still hold the guest's clears only; `tools/frame_compare.py`
+reports port `coloured=0, median_colours=1` against the reference's `coloured=159, median_colours=191`.
+
+**What differs from the previous entry.** (mi) said the sync never reaches its show call and named that as the
+stop. That is withdrawn: with a long enough window the show call and screen 1's state function both run. The
+stop moves back to the controller's completion flag, which is what (kd)-(kg) measured, and the new fact here
+is that the flag's message type (0xe) has sixteen producer sites to test.
+
+**Regressions.** `cmake --build build`: warning-clean. `ctest --test-dir build -E pass_commit`: **14/14**.
+`scripts/headless_probe.sh --seconds 20`: **57.8 flips/s**, 0 unresolvable, 315 exports.
+
+**Reference sweep.** `python3 tools/ref_search.py 'type 0xe'`, `'message type 0xe'` and `'Mailbox'`: the
+engine's message-type enum is not in any checkout; the NOT COVERED rows are recorded in
+`docs/BLOCKER-REFERENCES.md` (mj). Nothing was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh --seconds 80 --name peggle2` (rc=0) and
+`python3 tools/frame_compare.py out/frames --against out/ref-peggle2/frames`: reference `frames=160
+coloured=159 best_colours=742 median_lit=100.0%`; port `frames=8 coloured=0 median_colours=1
+median_lit=0.0%`, DIFF `median_colours +190 colour_ratio 0.005 median_lit +100.0 pp`.
+
+**Next measurement.** Find which of the sixteen type-0xe producer sites runs, and whether the message it
+builds is dispatched to the controller: a producer that never runs, or one whose dispatch target is not the
+controller, is the next thing to fix.

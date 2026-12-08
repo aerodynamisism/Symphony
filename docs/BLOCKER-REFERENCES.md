@@ -975,3 +975,15 @@ consumer gate `0x40807308`-`0x40807341`). The measurement itself — 8 empty slo
 What it says: the router's record table, its per-frame sync and the record show/hide trampolines are this
 title's own front-end code, so nothing was copied. The measurement that the records are populated and that
 the sync stops before its show call is in `docs/BOOTLOG.md` (mi).
+
+### 2026-12-09 (mj) — the engine's type-0xe message and the controller's completion flag
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `type 0xe` | none | all 21 checkouts |
+| `message type 0xe` | none | all 21 checkouts |
+| `Mailbox` | shadPS4 `src/core/emulator_settings.h:429` and `src/imgui/big_picture/settings_dialog_imgui.h:116` (a Vulkan present mode), resogun-recomp `gpu/shim/resogun_settings.h:131` and `gpu/shadps4/video_core/amdgpu/pm4_cmds.h:1183` (PM4 present mode) | OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm-stack, peggle2recomp, uplift, vulkan-ps4 |
+
+What it says: the engine's message-type numbering is this title's own; no checkout models it, so the
+type-0xe producers were read from the image (`0x402e7f47` to `0x4030282a`, listed in `docs/BOOTLOG.md` (mj)).
+The `Mailbox` hits are unrelated present-mode enums. Nothing was copied.
