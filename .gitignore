@@ -7,6 +7,15 @@ bin/
 *.so
 *.dll
 *.exe
+*.dSYM/
+
+# CMake and Ninja state outside build/
+CMakeCache.txt
+CMakeFiles/
+cmake-build-*/
+compile_commands.json
+.ninja_deps
+.ninja_log
 
 # Reference checkouts (read-only upstreams, fetched for comparison; never committed)
 third_party/refs/
@@ -28,12 +37,23 @@ addcont/
 *.bin
 *.elf
 *.sfo
+# Packaged or image forms of a dump, in case the user keeps one here
+*.pkg
+*.pfs
+*.gp4
+*.exfat
 !patches/*.xml
 
 # Python
 __pycache__/
 *.pyc
 .venv/
+venv/
+.pytest_cache/
+
+# Local secrets and machine settings
+.env
+.env.*
 
 # Editors / OS
 .idea/
