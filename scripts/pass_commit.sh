@@ -44,6 +44,15 @@ if [ "$NEWEST" != "$PASS_ID" ]; then
     exit 1
 fi
 
+# The dashboard is rendered from the JSON, so a stale picture is a lying record:
+# refuse the commit until scripts/progress_image.py has written the newer PNG.
+if [ -f docs/boot-progress.json ] && [ -f docs/boot-progress.png ] &&
+   [ docs/boot-progress.json -nt docs/boot-progress.png ]; then
+    echo "refusing: docs/boot-progress.png is older than the JSON it renders." >&2
+    echo "         run python3 scripts/progress_image.py first (it must succeed)." >&2
+    exit 1
+fi
+
 if git log --grep="^pass ${PASS_ID}:" --format="%h %s" -1 | grep -q .; then
     echo "pass ${PASS_ID} already has a commit:" >&2
     git log --grep="^pass ${PASS_ID}:" --format="  %h %s" -1 >&2

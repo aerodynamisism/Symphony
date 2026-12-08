@@ -78,7 +78,7 @@
  "verified": [
   "(ld) reference: 154/160 frames coloured, 1353 median colours, 100% lit",
   "(ld) DIFF: median_colours +1352, colour_ratio 0.001, median_lit +100 pp",
-  "(mb) DLC: 5 add-ons reported from DLC/CUSA00743 under a renamed dump folder"
+  "(mb) DLC: 5 add-ons found with the dump in a renamed folder"
  ],
  "phases": [
   {
