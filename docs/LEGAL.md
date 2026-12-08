@@ -25,18 +25,20 @@ endorsed by or sponsored by any of them.
 
 ## Licence position
 
-The design borrows heavily from two GPL-2.0 projects
-([PS4Recomp](https://github.com/wie-project/PS4Recomp),
-[bbport](https://github.com/deadinside28/bloodborne_pc)) and `gpu/` is planned as a
-derivative of GPL-2.0 shadPS4 code. A published build therefore has to be
-licensed **GPL-2.0**, and the copyright of upstream authors has to be preserved
-in every derived file.
+Symphony is licensed under **GPL-2.0**. The full text is in
+[LICENSE](../LICENSE).
 
-No licence file is committed yet. That is deliberate, not an oversight: the
-choice has to be made once, before code from upstream lands, and recorded here —
-not retrofitted after the first derivative file is merged. Until that record
-exists, treat the tree as "GPL-2.0 when published" and do not add code under an
-incompatible licence.
+The choice follows from what the code derives from. The design borrows heavily
+from two GPL-2.0 projects
+([PS4Recomp](https://github.com/wie-project/PS4Recomp),
+[bbport](https://github.com/deadinside28/bloodborne_pc)) and `gpu/` is planned as
+a derivative of GPL-2.0 shadPS4 code. The copyright of every upstream author is
+preserved in each derived file, and a new file may not be added under a licence
+that cannot be combined with GPL-2.0.
+
+The one exception is the vendored ATRAC9 decoder in `third_party/libatrac9`: it
+stays under its own MIT licence, with its `LICENSE` file intact, because MIT is
+compatible with GPL-2.0.
 
 ## Interoperability
 
@@ -59,8 +61,8 @@ them is compiled into `p2core` or linked into the runtime. They are read for mea
 API semantics, and the derived C in `src/` says which file it came from.
 
 Ryty is GPL-2.0, so the file that ports its AJM/ATRAC9 job model
-(`src/runtime/modules/libajm.c`) is a GPL-2.0 derivative and the tree as a whole therefore follows
-the policy above: "GPL-2.0 when published". The decoder it drives is LibAtrac9, MIT, vendored in
+(`src/runtime/modules/libajm.c`) is a GPL-2.0 derivative, and the root `LICENSE` covers it. The
+decoder it drives is LibAtrac9, MIT, vendored in
 `third_party/libatrac9` with its upstream licence intact and its provenance in
 `third_party/libatrac9/PROVENANCE-symphony.md`.
 

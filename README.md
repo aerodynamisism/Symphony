@@ -155,9 +155,10 @@ of Sony Interactive Entertainment Inc.; Peggle is a trademark of PopCap Games / 
 Arts. This is an independent interoperability project and is not affiliated with,
 endorsed by or sponsored by any of them.
 
-Parts of the design, and the GPU core once vendored, derive from GPL-2.0 projects, so a
-published build has to be GPL-2.0. [docs/LEGAL.md](docs/LEGAL.md) records the licence
-position, the vendored trees and the reporting procedure.
+Symphony is licensed under the **GNU General Public License v2.0**; the full text is in
+[LICENSE](LICENSE). The licence follows from the GPL-2.0 projects the design derives from.
+[docs/LEGAL.md](docs/LEGAL.md) records the position, the vendored trees and the reporting
+procedure.
 
 ## Credits
 
