@@ -3879,3 +3879,37 @@ path, so nothing was derived from a reference.
 
 **Next measurement.** Watch writes to `[gate+0x80]` in the run that reads the gate (`P2_GATE_WATCH` on
 `gate+0x80`, 8 bytes) to name the setter and whether it is ever cleared; that field, not `+0x88`, is the root.
+
+## 2026-12-08 (ma) — the working tree is a git repository with one commit per pass, enforced by ctest
+
+**What changed.** The sibling port's pass 745 made the repository the safety net: one commit per
+pass, made by `scripts/pass_commit.sh <id> "<summary>"`, with the pass record written before the
+commit. This port now does the same. No behaviour in `src/`, `gpu/` or `tests/` changed.
+
+- History starts with one baseline commit of the tree as it stood, then this pass commit.
+  `CUSA00743/`, `DLC/`, `third_party/refs/`, `build/`, `out/`, `user/` and `.freebuff/` are
+  ignored and are not in either commit.
+- `scripts/pass_commit.sh` refuses a pass id that is not the newest entry at the end of this file,
+  refuses a second commit for a pass that already has one, commits the whole tree, and writes the
+  message `pass <id>: <summary>`.
+- `scripts/check_pass_commit.py` is the ctest case `pass_commit` (so ctest now has 14 cases): it
+  fails while the newest BOOTLOG id has no such commit.
+- `AGENTS.md` gains the rule as item 7 of "Every pass" and a "Per-pass git commit" section.
+
+**Run.** `./build/src/p2boot CUSA00743 --timeout 4`: exit status 0 (budget reached; no signal, no
+fault). 314 exports implemented, 7,549,880 calls served, 6 answered 0, 14 threads alive, 0 flips
+presented inside the 4 s harness budget (the probe refuses budgets under 10 s because the guest
+presents nothing before then). `scripts/headless_probe.sh --seconds 20`: OK — 57.8 flips/s, 1,140
+buffers, 315,606 packets, 29,265 draws, 0 unresolvable, 314 exports, inside the recorded
+57.9–59.4 band. `cmake --build build`: 0 warnings. `ctest`: 14/14.
+
+**Stop.** Unchanged from (lz): the front end stays in controller state 0, so `[gate+0x80]` keeps
+`+0x88` cleared; this pass adds no guest address and no NID, and applies no fix.
+
+**Milestone: not reached.** Tooling and documentation only, so no layer value moved.
+
+**Reference sweep.** No blocker was worked this pass, so no reference checkout was consulted; the
+(lz) sweep and its NOT COVERED rows still stand.
+
+**Next measurement.** Watch writes to `[gate+0x80]` in the run that reads the gate (`P2_GATE_WATCH` on
+`gate+0x80`, 8 bytes) to name the setter and whether it is ever cleared; that field, not `+0x88`, is the root.

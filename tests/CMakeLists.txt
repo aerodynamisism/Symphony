@@ -83,3 +83,10 @@ add_executable(test_libc_exports test_libc_exports.c)
 target_link_libraries(test_libc_exports PRIVATE p2core)
 p2_warnings(test_libc_exports)
 add_test(NAME libc_exports COMMAND test_libc_exports)
+
+# AGENTS.md "Per-pass git commit": every pass ends with one commit whose message
+# is "pass <id>: <summary>". This case fails while the newest docs/BOOTLOG.md
+# entry has no such commit, so the commit is part of the pass checklist.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME pass_commit
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/check_pass_commit.py)

@@ -82,7 +82,8 @@ Run what the change touches; do not run the whole world every time.
 
 ```bash
 cmake --build build                     # must stay warning-clean (-Wall -Wextra)
-ctest --test-dir build --output-on-failure
+ctest --test-dir build --output-on-failure   # includes pass_commit (needs the pass commit)
+scripts/pass_commit.sh <id> "<summary>"  # one commit per pass; refuses without the BOOTLOG entry
 python3 tools/gameinfo.py CUSA00743      # must still parse a real dump
 python3 scripts/prepare.py CUSA00743     # image step, writes out/
 ./build/src/p2boot CUSA00743 --timeout 4 # boot harness; record the run in docs/BOOTLOG.md
@@ -126,6 +127,10 @@ not be reported as done — until all of this is true in the same change:
    the same picture the JSON renders.
 6. **Name the next step in one line**, identically in the BOOTLOG entry and in the dashboard's
    `next_measurement`, so the next pass starts from a measured instruction instead of a guess.
+7. **Make the pass commit.** Run `scripts/pass_commit.sh <id> "<summary>"` after the docs above
+   are written; it refuses when the newest `docs/BOOTLOG.md` entry is not `<id>`, commits the
+   whole tree, and writes the message `pass <id>: <summary>`. `ctest` case `pass_commit` then
+   fails if that commit is missing.
 
 Docs that disagree are a bug. The JSON, the PNG, `BOOTLOG.md`, `ROADMAP.md` and the README status
 must tell the same story, and no figure may rise without a run behind it in `BOOTLOG.md`. A run
@@ -145,6 +150,24 @@ prompt names. Before a blocker is worked:
    behaviour; copied code keeps its notice and is recorded in `gpu/VENDOR.txt` or beside the file).
 
 A pass that works a blocker without a recorded sweep is not finished.
+
+## Per-pass git commit (owner's instruction, (ma))
+
+- The repository is the safety net. **Every pass ends with exactly one commit**, made by
+  `scripts/pass_commit.sh <id> "<summary>"`. The script refuses to run unless the pass entry is
+  already the newest one at the end of `docs/BOOTLOG.md`, commits the whole working tree, and
+  enforces the `pass <id>: <summary>` message format.
+- `scripts/check_pass_commit.py` (ctest case `pass_commit`) fails when the newest BOOTLOG id has
+  no commit, so the commit is part of the checklist, not an afterthought: update the docs, commit,
+  then run the final `ctest`.
+- Never rewrite or force-push history, and never edit or drop an old pass commit. To undo a bad
+  pass, `git revert` it or start the next pass from its parent; the bad pass's entry stays in
+  `BOOTLOG.md`.
+- To localise a regression, `git bisect` over the pass commits with
+  `scripts/headless_probe.sh` as the test command; the pass that introduced it is found without
+  re-measuring by hand.
+- The user's dump (`CUSA00743/`, `DLC/`), the reference checkouts (`third_party/refs/`), the
+  build trees and `out/` are ignored by `.gitignore` and are never committed.
 
 ## Repository hygiene
 
