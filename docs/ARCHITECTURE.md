@@ -21,8 +21,6 @@ submission — delivers that ident; `sceVideoOutSubmitFlip` and `sceGnmSubmitAnd
 present the buffer the guest named and deliver the flip event. No counter, timer, retry or stall
 produces an event, so a wait that returns, returns because the guest did something.
 
-**Next step.** Map the GPU address space and decode the draw command buffers sceGnmSubmitAndFlipCommandBuffers submits, so the 1920x1080 buffer the guest presents carries rasterised pixels instead of staying black.
-
 ## The decision: run the code, replace the system
 
 Peggle 2 on PS4 is an x86-64 executable. On an x86-64 PC the only things missing

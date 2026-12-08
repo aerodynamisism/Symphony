@@ -9,9 +9,9 @@
 #             checkout (out/shadps4-build/shadps4, third_party/refs/shadPS4/
 #             build*/shadps4) | shadps4 on PATH. With --build the checkout is
 #             patched (tools/shadps4-softvk.patch), configured and compiled.
-#   display   --display :N | a private Xvfb (on PATH, or the one provisioned in
-#             the Climax Scramble reference cache) started on a free :N. A window
-#             on the user's own :0 is never used.
+#   display   --display :N | a private Xvfb (on PATH, or one a previous reference
+#             run provisioned under build-native/refemu) started on a free :N. A
+#             window on the user's own :0 is never used.
 #   Vulkan    --icd file | $VK_ICD_FILENAMES | Mesa's lavapipe if a provisioned
 #             copy exists (a virtual X server has no DRI3, so the hardware driver
 #             cannot present into it) | the system default.
@@ -157,8 +157,8 @@ else
     if command -v Xvfb >/dev/null 2>&1; then
         XVFB_BIN="$(command -v Xvfb)"
     else
-        # The Climax Scramble reference runs already provisioned an Xvfb; reusing a
-        # binary that is on disk is not downloading anything.
+        # A previous reference run may have provisioned an Xvfb under
+        # build-native/refemu; reusing a binary that is on disk downloads nothing.
         for candidate in "$HOME"/Documents/*/build-native/refemu/xvfb/usr/bin/Xvfb; do
             [ -x "$candidate" ] && XVFB_BIN="$candidate" && break
         done

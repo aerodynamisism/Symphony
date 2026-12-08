@@ -46,3 +46,6 @@ Thumbs.db
 # Local tool state
 .freebuff/
 *.bak
+
+# CMake test-time output
+/Testing/

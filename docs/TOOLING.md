@@ -1,10 +1,8 @@
 # Tooling
 
-Three tools, one per question a debugging session starts with. They are the
-counterparts of the headless/reference/GDB probes used on the Climax Scramble
-port, built against what this project actually has: a headless gdb-free runtime
-(`p2boot` prints everything it measured) and a source checkout of shadPS4 in
-`third_party/refs/shadPS4/`.
+Three tools, one per question a debugging session starts with. They are built
+against what this project has: a headless runtime (`p2boot` prints everything it
+measured) and a source checkout of shadPS4 in `third_party/refs/shadPS4/`.
 
 | Question | Tool |
 | --- | --- |
@@ -103,7 +101,7 @@ a existing directory`.
 
 | Requirement | What is used | Evidence |
 | --- | --- | --- |
-| Vulkan | Mesa lavapipe (`lvp_icd_abs.json`) from the Climax Scramble reference cache | `GPU memory budget is 6076 MiB`, `apiVersion 1.4.363` |
+| Vulkan | Mesa lavapipe (`lvp_icd_abs.json`) from a local reference cache | `GPU memory budget is 6076 MiB`, `apiVersion 1.4.363` |
 | Display | Xvfb from the same cache, started on a free `:99`-`:130` | `private Xvfb on :100` |
 | Windowing | `SDL_VIDEODRIVER=x11` | shadPS4 creates a real SDL window; without this SDL picks Wayland and dies with `the video driver did not add any displays` |
 | Config | a private `XDG_DATA_HOME` under `out/ref-<name>/xdg`, seeded from `~/.local/share/shadPS4` | a brand-new config writes its log asynchronously, so a 30 s run looks hung with one printed line |
