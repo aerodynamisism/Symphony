@@ -54,6 +54,8 @@ The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
   at 1080p60. The GTX 1080 Ti and the Steam Deck are the reference machines.
 - CMake 3.20 or newer, Ninja, a C11 and C++20 compiler, and Python 3.10 or newer.
 - Vulkan headers. They are optional for the scaffold build and required for `gpu/`.
+- Pillow, for the dashboard script only (`scripts/progress_image.py`). The build, the tests
+  and every other script need the Python standard library alone.
 - Your own decrypted copy of *Peggle 2* for PS4 (`CUSA00743`). The tools read it; the
   repository never contains it.
 
@@ -102,6 +104,15 @@ diagnostic variables.
 | GPU | The composition is measured, but `gpu/` is not linked into the boot path and no Vulkan draw runs. |
 | Audio | ATRAC9 decodes and reaches an ALSA device; MP3 is not decoded. |
 | Input, save, profile | Dialogs and the user service are modelled; the game never opens a pad. |
+
+## Progress
+
+![Boot progress dashboard: overall layer coverage, the gates, the measured stop and the next measurement](docs/boot-progress.png)
+
+The dashboard is rendered from [docs/boot-progress.json](docs/boot-progress.json) by
+`scripts/progress_image.py`. The JSON is the data: one value, one line of evidence and one gap
+per layer. The script recomputes the overall figure from the rows and refuses to draw when they
+disagree, so the picture cannot drift from the numbers.
 
 ## Layout
 

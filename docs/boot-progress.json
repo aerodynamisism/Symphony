@@ -1,7 +1,7 @@
 {
- "title": "Symphony (Peggle 2 Ps4 Recomp)",
+ "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-08 (mb)",
+ "updated": "2026-12-08 (mc)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -13,8 +13,20 @@
   "of": 3,
   "list": [
    "entry runs the game's own code (met)",
-   "present path healthy at the required rate (60 s window: flips=58.8/s, unresolvable=0). The guest writes the scene target 0x01f9bf80 itself, with a 4-vertex quad and a 6-vertex fill at colour 0xff000000 and T# 0, then post-processes 0x01f9bf80 -> 0x01f88900 -> present surface; no geometry draw and no material texture exists anywhere in the stream",
+   "present path healthy at the required rate (60 s window: 58.8 flips/s, 0 unresolvable); the stream is clears and copies only",
    "plays a level at 1:1 (not met)"
+  ]
+ },
+ "project": {
+  "title": "Peggle 2, PlayStation 4 build CUSA00743, running on a PC",
+  "summary": "Symphony runs the game's own x86-64 code unchanged and supplies the two layers a PC does not have: the PS4 operating system as a small C runtime, and the PS4 GPU as a GNM-to-Vulkan translation layer. Nothing from the game, from Sony or from the firmware is in the repository; you bring your own decrypted dump.",
+  "facts": [
+   ["Model", "Run the game's own code; replace the OS and the GPU. No CPU emulation, no recompiler."],
+   ["Runtime", "314 exports served: libc, libkernel, Fios, VideoOut, GnmDriver, AudioOut, Ajm, dialogs, AppContent."],
+   ["Targets", "60 fps at 1080p on the floor hardware, and every shader compiled before the loading screen ends."],
+   ["Floor hardware", "A Vulkan 1.2 GPU with 6 GB of VRAM and 5 GB of system RAM, at 1080p60."],
+   ["Licence", "GPL-2.0, because the design derives from GPL-2.0 projects; the vendored ATRAC9 decoder stays MIT."],
+   ["Repository", "github.com/aerodynamisism/Symphony . docs/README.md indexes the design notes and the run record."]
   ]
  },
  "stop": "(lz) +0x88 is a ready-flag whose first guard 0x402ad53f clears it while [gate+0x80] is non-null; that pending hold is the root field. Tick still reads 0.",
@@ -78,7 +90,7 @@
  "verified": [
   "(ld) reference: 154/160 frames coloured, 1353 median colours, 100% lit",
   "(ld) DIFF: median_colours +1352, colour_ratio 0.001, median_lit +100 pp",
-  "(mb) DLC: 5 add-ons found with the dump in a renamed folder"
+  "(mc) dashboard: 3200x1800 Pillow render, JSON consistent at 85.7%"
  ],
  "phases": [
   {

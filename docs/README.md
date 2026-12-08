@@ -15,9 +15,10 @@ The root field is `[gate+0x80]`: its pending hold keeps the controller at state 
 (`docs/BOOTLOG.md` (lz)).
 
 The measured picture is [boot-progress.png](boot-progress.png), rendered from
-[boot-progress.json](boot-progress.json) by `scripts/progress_image.py`. The JSON is the
-data: one value, one line of evidence and one gap per layer. The renderer refuses an overall
-figure that disagrees with the rows, and the PNG is never edited by hand.
+[boot-progress.json](boot-progress.json) by `scripts/progress_image.py` with Pillow and a
+system TrueType face. The JSON is the data: one value, one line of evidence and one gap per
+layer, plus the project card and the phase states. The renderer refuses an overall figure that
+disagrees with the rows, and the PNG is never edited by hand.
 
 ## Index
 

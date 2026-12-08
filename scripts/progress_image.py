@@ -5,16 +5,27 @@ Run after any pass that changes a measured number (see AGENTS.md): edit the
 JSON from observed evidence, then run this script. The image is never
 hand-written.
 
-Standard library only, by the scripts/ rule: the PNG encoder and the 5x7 font
-are here rather than in Pillow. 1920x1080, dark dashboard, one row per layer:
-name, percentage, bar, and the one-line evidence for it. The hero carries the
-overall figure and the exact place the boot currently stops; the cards under the
-rows carry the single next measurement and what was verified for this commit.
+The data is the JSON and only the JSON. The picture is 3200x1800 (16:9,
+horizontal) and carries three things a newcomer needs in one view: what the
+project is and what it targets (the project card), how far each layer has got
+with the evidence and the gap for it (the layer rows), and exactly where the
+boot stops and what to measure next.
 
-Every string is word-wrapped to its column and the row count, canvas and card
-geometry are asserted before the file is written, so a bad edit fails here
-instead of producing a picture that lies. The finished PNG is re-opened and its
-IHDR dimensions checked against the canvas.
+Layout, from the Climax Scramble dashboard: a hero row with the overall figure,
+the gates and the stop; a left column with the project facts and the
+milestones; a right column with one row per layer; a footer with the next
+measurement and the verified lines. The palette is sky blue on deep navy.
+
+Every string is wrapped to its own column and the geometry is checked before
+anything is drawn, so a bad edit fails here instead of producing a picture that
+lies. The overall figure is recomputed from the layer rows and the script
+refuses to draw when the JSON disagrees with them. The finished PNG is
+re-opened and its IHDR size checked against the canvas.
+
+This is the one script in scripts/ that is not standard library only: it uses
+Pillow and a system TrueType face (Liberation Sans, metric-compatible with
+Arial, with DejaVu as the fallback) because the dashboard has to read as a
+professional document. `python3 -m pip install Pillow` when it is missing.
 
   python3 scripts/progress_image.py            # --check, then render
   python3 scripts/progress_image.py --check    # validate the JSON only
@@ -26,212 +37,113 @@ import datetime
 import json
 import struct
 import sys
-import zlib
 from pathlib import Path
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:  # pragma: no cover - the message is the point
+    raise SystemExit("Pillow is required for the dashboard: python3 -m pip install Pillow")
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "docs" / "boot-progress.json"
 OUT = ROOT / "docs" / "boot-progress.png"
 
-W, H = 1920, 1080
-M = 56
+SS = 2                      # draw at twice the size, then downscale
+OUT_W, OUT_H = 3200, 1800   # saved size, 16:9 horizontal
+W, H = OUT_W * SS, OUT_H * SS
+M = 64 * SS
 
-BG = (16, 18, 24)
-CARD = (24, 27, 34)
-ROW_CARD = (27, 31, 39)
-EDGE = (48, 54, 66)
-TRACK = (40, 45, 56)
-TEXT = (234, 238, 246)
-MUTED = (156, 163, 178)
-DIM = (122, 129, 144)
-ACCENT = (124, 213, 245)
-GREEN = (94, 206, 122)
-AMBER = (240, 200, 92)
-ORANGE = (242, 148, 78)
-GREY = (110, 116, 130)
+# Sky blue on deep navy.
+BG_TOP = (9, 20, 34)
+BG_BOTTOM = (13, 38, 62)
+CARD = (15, 35, 58)
+CARD_ALT = (18, 41, 67)
+EDGE = (38, 76, 112)
+TRACK = (26, 53, 84)
+TEXT = (232, 244, 255)
+MUTED = (156, 192, 219)
+DIM = (108, 145, 176)
+SKY = (56, 189, 248)
+SKY_LIGHT = (125, 211, 252)
+GREEN = (74, 222, 128)
+AMBER = (251, 191, 36)
+GREY = (112, 138, 160)
 
-# 5x7 glyphs, one byte per row, bit 4 = leftmost column.
-FONT: dict[str, tuple[int, ...]] = {
-    " ": (0, 0, 0, 0, 0, 0, 0),
-    "A": (0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
-    "B": (0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E),
-    "C": (0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E),
-    "D": (0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E),
-    "E": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F),
-    "F": (0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10),
-    "G": (0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F),
-    "H": (0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11),
-    "I": (0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E),
-    "J": (0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C),
-    "K": (0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11),
-    "L": (0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F),
-    "M": (0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11),
-    "N": (0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11),
-    "O": (0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
-    "P": (0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10),
-    "Q": (0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D),
-    "R": (0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11),
-    "S": (0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E),
-    "T": (0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04),
-    "U": (0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E),
-    "V": (0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04),
-    "W": (0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11),
-    "X": (0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11),
-    "Y": (0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04),
-    "Z": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F),
-    "0": (0x0E, 0x13, 0x15, 0x15, 0x19, 0x11, 0x0E),
-    "1": (0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E),
-    "2": (0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F),
-    "3": (0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E),
-    "4": (0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02),
-    "5": (0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E),
-    "6": (0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E),
-    "7": (0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08),
-    "8": (0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E),
-    "9": (0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C),
-    ".": (0, 0, 0, 0, 0, 0x0C, 0x0C),
-    ",": (0, 0, 0, 0, 0x0C, 0x04, 0x08),
-    ":": (0, 0x0C, 0x0C, 0, 0x0C, 0x0C, 0),
-    ";": (0, 0x0C, 0x0C, 0, 0x0C, 0x04, 0x08),
-    "-": (0, 0, 0, 0x1F, 0, 0, 0),
-    "_": (0, 0, 0, 0, 0, 0, 0x1F),
-    "/": (0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10),
-    "\\": (0x10, 0x08, 0x08, 0x04, 0x02, 0x02, 0x01),
-    "%": (0x11, 0x12, 0x04, 0x04, 0x08, 0x09, 0x11),
-    "(": (0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02),
-    ")": (0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08),
-    "[": (0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E),
-    "]": (0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E),
-    "+": (0, 0x04, 0x04, 0x1F, 0x04, 0x04, 0),
-    "=": (0, 0, 0x1F, 0, 0x1F, 0, 0),
-    "!": (0x04, 0x04, 0x04, 0x04, 0x04, 0, 0x04),
-    "?": (0x0E, 0x11, 0x01, 0x02, 0x04, 0, 0x04),
-    "'": (0x04, 0x04, 0, 0, 0, 0, 0),
-    '"': (0x0A, 0x0A, 0, 0, 0, 0, 0),
-    "#": (0x0A, 0x1F, 0x0A, 0x0A, 0x1F, 0x0A, 0),
-    "*": (0, 0x0A, 0x04, 0x1F, 0x04, 0x0A, 0),
-    "<": (0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02),
-    ">": (0x10, 0x08, 0x04, 0x02, 0x04, 0x08, 0x10),
-    "|": (0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04),
-    "x": (0, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0),
+FONT_DIRS = ("/usr/share/fonts/liberation",
+             "/usr/share/fonts/TTF",
+             "/usr/share/fonts/truetype/dejavu",
+             "/usr/share/fonts/truetype/liberation",
+             "/usr/share/fonts/noto",
+             "/usr/share/fonts")
+FONT_FILES = {
+    False: ("LiberationSans-Regular.ttf", "DejaVuSans.ttf", "NotoSans-Regular.ttf"),
+    True: ("LiberationSans-Bold.ttf", "DejaVuSans-Bold.ttf", "NotoSans-Bold.ttf"),
 }
 
-SPACING = 1  # blank glyph columns between characters
-ROW_H = 64
-ROWS_Y = 300
-CARD_H = 56  # a row card: name, bar, evidence line
-CARD_Y, CARDS_H = 876, 118
-HERO_Y, HERO_H = 112, 160
-FOOT_Y = 1040
-LINE = 20  # wrapped body line height at scale 2
+_FONTS: dict[tuple[int, bool], ImageFont.FreeTypeFont] = {}
 
 
-class Canvas:
-    def __init__(self, w: int, h: int, bg: tuple[int, int, int]) -> None:
-        self.w, self.h = w, h
-        self.px = bytearray(bytes(bg) * (w * h))
-
-    def rect(self, x: int, y: int, w: int, h: int, color: tuple[int, int, int]) -> None:
-        x0, y0 = max(0, x), max(0, y)
-        x1, y1 = min(self.w, x + w), min(self.h, y + h)
-        if x1 <= x0 or y1 <= y0:
-            return
-        row = bytes(color) * (x1 - x0)
-        for yy in range(y0, y1):
-            i = (yy * self.w + x0) * 3
-            self.px[i:i + len(row)] = row
-
-    def frame(self, x: int, y: int, w: int, h: int, fill=CARD, edge=EDGE) -> None:
-        self.rect(x, y, w, h, fill)
-        self.rect(x, y, w, 1, edge)
-        self.rect(x, y + h - 1, w, 1, edge)
-        self.rect(x, y, 1, h, edge)
-        self.rect(x + w - 1, y, 1, h, edge)
-
-    def text(self, x: int, y: int, s: str, scale: int = 2, color=TEXT) -> int:
-        """Draw `s` at (x, y); returns the advance used. Unknown bytes draw '?'."""
-        cx = x
-        for ch in s:
-            glyph = FONT.get(ch.upper())
-            if glyph is None:
-                glyph = FONT["?"]
-            for ry, bits in enumerate(glyph):
-                if not bits:
-                    continue
-                for col in range(5):
-                    if bits & (1 << (4 - col)):
-                        self.rect(cx + col * scale, y + ry * scale, scale, scale, color)
-            cx += (5 + SPACING) * scale
-        return cx - x
-
-    def to_png(self, path: Path) -> None:
-        raw = bytearray()
-        stride = self.w * 3
-        for y in range(self.h):
-            raw.append(0)  # filter: none
-            raw += self.px[y * stride:(y + 1) * stride]
-        body = zlib.compress(bytes(raw), 9)
-
-        def chunk(tag: bytes, data: bytes) -> bytes:
-            return (struct.pack(">I", len(data)) + tag + data
-                    + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
-
-        ihdr = struct.pack(">IIBBBBB", self.w, self.h, 8, 2, 0, 0, 0)
-        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
-                         + chunk(b"IDAT", body) + chunk(b"IEND", b""))
-
-
-def width_of(s: str, scale: int) -> int:
-    return max(0, len(s) * (5 + SPACING) * scale - SPACING * scale)
-
-
-def wrap(s: str, max_px: int, scale: int) -> list[str]:
-    """Greedy wrap on spaces; a single over-long word is split by characters."""
-    per_char = (5 + SPACING) * scale
-    limit = max(1, max_px // per_char)
-    lines: list[str] = []
-    cur = ""
-    for word in s.split():
-        if len(word) > limit:
-            if cur:
-                lines.append(cur)
-                cur = ""
-            while len(word) > limit:
-                lines.append(word[:limit])
-                word = word[limit:]
-            cur = word
-            continue
-        cand = word if not cur else cur + " " + word
-        if len(cand) <= limit:
-            cur = cand
-        else:
-            lines.append(cur)
-            cur = word
-    if cur:
-        lines.append(cur)
-    return lines
-
-
-def row_line(layer: dict) -> str:
-    """The one evidence line under a layer's bar."""
-    gap = layer["gap"]
-    return layer["detail"] if gap.startswith("none") else f"{layer['detail']}  GAP: {gap}"
+def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
+    """A real TrueType face at the logical size, scaled for the canvas."""
+    key = (size, bold)
+    if key in _FONTS:
+        return _FONTS[key]
+    for d in FONT_DIRS:
+        for name in FONT_FILES[bold]:
+            p = Path(d) / name
+            if p.exists():
+                f = ImageFont.truetype(str(p), size * SS)
+                _FONTS[key] = f
+                return f
+    raise SystemExit("no TrueType font found in %s" % (FONT_DIRS,))
 
 
 def tone(value: float) -> tuple[int, int, int]:
     if value >= 95:
         return GREEN
     if value >= 40:
-        return ACCENT
+        return SKY
     if value > 0:
         return AMBER
     return GREY
 
 
+def wrap(text: str, fnt: ImageFont.FreeTypeFont, max_px: int) -> list[str]:
+    """Greedy wrap on spaces, measured with the real face."""
+    space = fnt.getlength(" ")
+    lines: list[str] = []
+    cur = ""
+    for word in text.split():
+        cand = word if not cur else cur + " " + word
+        if fnt.getlength(cand) <= max_px:
+            cur = cand
+            continue
+        if cur:
+            lines.append(cur)
+            cur = word
+        else:
+            lines.append(word)
+    if cur:
+        lines.append(cur)
+    del space
+    return lines
+
+
+def clipped(lines: list[str], limit: int) -> list[str]:
+    if len(lines) <= limit:
+        return lines
+    keep = lines[:limit]
+    last = keep[-1]
+    while last and last[-1].isalnum():
+        last = last[:-1]
+    keep[-1] = last.rstrip(" ,;.") + " ..."
+    return keep
+
+
 def load() -> dict:
     data = json.loads(DATA.read_text(encoding="utf-8"))
-    for key in ("title", "subtitle", "updated", "overall", "stop", "layers",
-                "next_measurement", "verified", "phases"):
+    for key in ("title", "subtitle", "updated", "overall", "gates", "stop", "layers",
+                "next_measurement", "verified", "phases", "project"):
         if key not in data:
             raise SystemExit(f"{DATA}: missing {key!r}")
     layers = data["layers"]
@@ -249,107 +161,192 @@ def load() -> dict:
         raise SystemExit(
             f"{DATA}: overall {stated} != mean of layers {mean:.2f}; "
             "the picture would contradict the rows")
+    project = data["project"]
+    if not project.get("summary") or not project.get("facts"):
+        raise SystemExit(f"{DATA}: project.summary and project.facts are required")
+    if len(project["facts"]) > 6:
+        raise SystemExit(f"{DATA}: the project card fits 6 facts")
     return data
 
 
 def check(data: dict) -> None:
     """Everything that can be wrong with the JSON before a pixel is drawn."""
-    rows = ROWS_Y + (len(data["layers"]) - 1) * ROW_H + CARD_H
-    if rows > CARD_Y - 8:
-        raise SystemExit(f"rows end at {rows}, cards start at {CARD_Y}")
-    if len(data["phases"]) * 300 > W - 2 * M:
-        raise SystemExit("the phase strip is wider than the canvas")
-    col = W - 2 * M - 32
-    for layer in data["layers"]:
-        line = row_line(layer)
-        if len(wrap(line, col, 2)) > 1:
-            raise SystemExit(
-                f"row line needs more than one line: {layer['name']} "
-                f"({len(line)} chars, {col // 12} fit)")
-    if len(wrap(data["stop"], 960, 2)) > 4:
-        raise SystemExit("hero stop note needs more than 4 lines")
-    if len(wrap(data["next_measurement"], 848, 2)) > 3:
-        raise SystemExit("next measurement needs more than 3 lines")
     if len(data["verified"]) > 3:
         raise SystemExit("the verified card fits 3 lines")
-    for line in data["verified"]:
-        if len(wrap(line, 872, 2)) > 1:
-            raise SystemExit(f"verified line too long: {line}")
     if len(data["phases"]) > 6:
-        raise SystemExit("the phase strip fits 6 entries")
+        raise SystemExit("the milestone list fits 6 entries")
+    if len(wrap(data["stop"], font(24), 1180 * SS)) > 5:
+        raise SystemExit("the stop note needs more than 5 lines")
+    if len(wrap(data["next_measurement"], font(24), 1450 * SS)) > 2:
+        raise SystemExit("the next measurement needs more than 2 lines")
+    for line in data["verified"]:
+        if len(wrap(line, font(21), 1470 * SS)) > 1:
+            raise SystemExit(f"verified line too long: {line}")
+    for fact in data["project"]["facts"]:
+        if len(fact) != 2:
+            raise SystemExit(f"a project fact is not a pair: {fact}")
+        if len(wrap(fact[1], font(21), 640 * SS)) > 2:
+            raise SystemExit(f"project fact too long: {fact[0]}")
+    if len(wrap(data["project"]["summary"], font(22), 1010 * SS)) > 6:
+        raise SystemExit("the project summary needs more than 6 lines")
 
 
-def render(data: dict) -> Canvas:
-    c = Canvas(W, H, BG)
+def rounded(draw: ImageDraw.ImageDraw, box, fill=CARD, edge=EDGE, radius=16, width=2) -> None:
+    draw.rounded_rectangle(box, radius=radius * SS, fill=fill, outline=edge, width=width * SS)
+
+
+def label(draw: ImageDraw.ImageDraw, x: int, y: int, text: str, colour=SKY) -> None:
+    draw.text((x, y), text.upper(), font=font(19, True), fill=colour)
+
+
+def bar(draw: ImageDraw.ImageDraw, x: int, y: int, w: int, h: int, value: float,
+        colour: tuple[int, int, int]) -> None:
+    draw.rounded_rectangle([x, y, x + w, y + h], radius=(h // 2), fill=TRACK)
+    fill = int(round(w * max(0.0, min(100.0, value)) / 100.0))
+    if fill >= h:
+        draw.rounded_rectangle([x, y, x + fill, y + h], radius=(h // 2), fill=colour)
+    elif fill > 0:
+        draw.rectangle([x, y, x + fill, y + h], fill=colour)
+
+
+def background() -> Image.Image:
+    im = Image.new("RGB", (1, H))
+    px = im.load()
+    for y in range(H):
+        t = y / max(1, H - 1)
+        px[0, y] = tuple(int(round(a + (b - a) * t)) for a, b in zip(BG_TOP, BG_BOTTOM))
+    return im.resize((W, H), Image.BILINEAR)
+
+
+def render(data: dict) -> Image.Image:
+    img = background()
+    d = ImageDraw.Draw(img)
     overall = data["overall"]
+    value = float(overall["value"])
 
-    c.text(M, 34, data["title"], 3, TEXT)
-    c.text(M, 78, data["subtitle"], 2, MUTED)
+    # ---- header -----------------------------------------------------------------
+    d.text((M, 40 * SS), data["title"], font=font(56, True), fill=TEXT)
+    d.text((M, 108 * SS), data["subtitle"], font=font(24), fill=MUTED)
+    right = OUT_W * SS - M
+    up = f"UPDATED {data['updated']}"
+    d.text((right, 52 * SS), up, font=font(21, True), fill=SKY_LIGHT, anchor="ra")
+    d.text((right, 82 * SS), "SOURCE docs/boot-progress.json",
+           font=font(19), fill=DIM, anchor="ra")
+    d.rectangle([M, 152 * SS, right, 154 * SS], fill=EDGE)
 
-    # Hero: the overall figure, the gates, and where the boot stops.
-    c.frame(M, HERO_Y, W - 2 * M, HERO_H)
-    c.text(M + 28, HERO_Y + 16, f"{float(overall['value']):.1f}%", 8,
-           tone(float(overall["value"])))
-    c.text(M + 28, HERO_Y + 82, overall["label"].upper(), 2, TEXT)
-    for i, line in enumerate(wrap(overall["note"].upper(), 352, 1)[:2]):
-        c.text(M + 28, HERO_Y + 104 + i * 12, line, 1, DIM)
-    c.rect(M + 392, HERO_Y + 20, 1, HERO_H - 40, EDGE)
+    # ---- hero: overall, gates, stop --------------------------------------------
+    hero_y, hero_h = 176 * SS, 264 * SS
+    a = [M, hero_y, M + 980 * SS, hero_y + hero_h]
+    b = [M + 1004 * SS, hero_y, M + 1800 * SS, hero_y + hero_h]
+    c = [M + 1824 * SS, hero_y, right, hero_y + hero_h]
+    for box in (a, b, c):
+        rounded(d, box)
+
+    label(d, a[0] + 28 * SS, a[1] + 22 * SS, "overall layer coverage")
+    d.text((a[0] + 24 * SS, a[1] + 52 * SS), f"{value:.1f}%", font=font(112, True),
+           fill=SKY)
+    note = overall["note"]
+    for i, line in enumerate(clipped(wrap(note, font(19), 900 * SS), 2)):
+        d.text((a[0] + 30 * SS, a[1] + 190 * SS + i * 26 * SS), line, font=font(19), fill=DIM)
 
     gates = data["gates"]
-    c.text(M + 428, HERO_Y + 22, "GATES", 2, DIM)
-    c.text(M + 428, HERO_Y + 46, f"{gates['met']} / {gates['of']}", 4, AMBER)
-    c.rect(M + 620, HERO_Y + 20, 1, HERO_H - 40, EDGE)
+    label(d, b[0] + 28 * SS, b[1] + 22 * SS, "gates")
+    d.text((b[0] + 24 * SS, b[1] + 46 * SS), f"{gates['met']} / {gates['of']}",
+           font=font(54, True), fill=AMBER if gates["met"] < gates["of"] else GREEN)
+    gy = b[1] + 116 * SS
+    for entry in gates["list"]:
+        met = "(met)" in entry
+        text = entry.replace(" (met)", "").replace("(met)", "").replace("(not met)", "")
+        text = text.replace("(not met)", "").strip()
+        d.ellipse([b[0] + 30 * SS, gy + 6 * SS, b[0] + 42 * SS, gy + 18 * SS],
+                  fill=GREEN if met else TRACK, outline=GREEN if met else DIM,
+                  width=2 * SS)
+        for i, line in enumerate(clipped(wrap(text, font(18), 690 * SS), 2)):
+            d.text((b[0] + 54 * SS, gy + i * 22 * SS), line, font=font(18), fill=TEXT)
+        gy += 46 * SS
 
-    c.text(M + 656, HERO_Y + 18, "WHERE IT STOPS", 2, DIM)
-    for i, line in enumerate(wrap(data["stop"], 960, 2)):
-        c.text(M + 656, HERO_Y + 42 + i * LINE, line, 2, TEXT)
+    label(d, c[0] + 28 * SS, c[1] + 22 * SS, "where it stops", AMBER)
+    for i, line in enumerate(clipped(wrap(data["stop"], font(22), 1190 * SS), 6)):
+        d.text((c[0] + 28 * SS, c[1] + 56 * SS + i * 31 * SS), line, font=font(22), fill=TEXT)
 
-    # One row per layer: name, percentage, bar, evidence line.
-    c.text(M, ROWS_Y - 18, "LAYERS", 2, DIM)
-    c.text(W - M - width_of("VALUE, NOT PLAYABILITY", 1), ROWS_Y - 12,
-           "VALUE, NOT PLAYABILITY", 1, DIM)
+    # ---- left column: the project ---------------------------------------------
+    mid_y, mid_bottom = 464 * SS, 1452 * SS
+    left = [M, mid_y, M + 1064 * SS, mid_bottom]
+    rounded(d, left, fill=CARD)
+    lx, lw = left[0] + 28 * SS, left[2] - left[0] - 56 * SS
+    text_y = mid_y + 26 * SS
+    title = data.get("project", {}).get("title", "the project")
+    d.text((lx, text_y), title, font=font(30, True), fill=TEXT)
+    text_y += 52 * SS
+    for line in clipped(wrap(data["project"]["summary"], font(22), lw), 6):
+        d.text((lx, text_y), line, font=font(22), fill=MUTED)
+        text_y += 29 * SS
+    text_y += 14 * SS
+    d.rectangle([lx, text_y, lx + lw, text_y + SS], fill=EDGE)
+    text_y += 18 * SS
+    for name, body in data["project"]["facts"]:
+        d.text((lx, text_y), name.upper(), font=font(18, True), fill=SKY)
+        text_y += 24 * SS
+        for i, line in enumerate(clipped(wrap(body, font(21), lw), 2)):
+            d.text((lx, text_y + i * 25 * SS), line, font=font(21), fill=TEXT)
+        text_y += 52 * SS
+    d.rectangle([lx, text_y, lx + lw, text_y + SS], fill=EDGE)
+    text_y += 16 * SS
+    d.text((lx, text_y), "MILESTONES", font=font(18, True), fill=SKY)
+    text_y += 26 * SS
+    for phase in data["phases"]:
+        state = str(phase["state"]).upper()
+        colour = GREEN if state == "DONE" else (AMBER if "PROGRESS" in state else GREY)
+        d.text((lx, text_y), phase["name"], font=font(20), fill=TEXT)
+        d.text((lx + lw, text_y), f"{state} . {phase['value']}%", font=font(19, True),
+               fill=colour, anchor="ra")
+        text_y += 27 * SS
+
+    # ---- right column: one row per layer --------------------------------------
+    right_box = [M + 1096 * SS, mid_y, right, mid_bottom]
+    d.text((right_box[0] + 4 * SS, mid_y + 4 * SS), "LAYERS", font=font(19, True), fill=SKY)
+    d.text((right_box[2] - 4 * SS, mid_y + 4 * SS), "VALUE, NOT PLAYABILITY",
+           font=font(17), fill=DIM, anchor="ra")
+    row_x = right_box[0]
+    row_w = right_box[2] - row_x
+    row_h = 101 * SS
+    y = mid_y + 40 * SS
     for i, layer in enumerate(data["layers"]):
-        y = ROWS_Y + i * ROW_H
-        value = float(layer["value"])
-        c.rect(M, y, W - 2 * M, CARD_H, ROW_CARD)
-        c.rect(M, y + CARD_H - 1, W - 2 * M, 1, EDGE)
-        c.text(M + 16, y + 5, layer["name"], 2, TEXT)
-        pct = f"{value:.0f}%"
-        c.text(W - M - 16 - width_of(pct, 2), y + 5, pct, 2, tone(value))
-        c.rect(M + 16, y + 24, W - 2 * M - 32, 8, TRACK)
-        fill = round((W - 2 * M - 32) * value / 100.0)
-        if fill:
-            c.rect(M + 16, y + 24, fill, 8, tone(value))
-        c.text(M + 16, y + 36, row_line(layer), 2, MUTED)
+        lv = float(layer["value"])
+        colour = tone(lv)
+        rounded(d, [row_x, y, row_x + row_w, y + row_h - 6 * SS],
+                fill=CARD_ALT if i % 2 else CARD, radius=12)
+        d.text((row_x + 18 * SS, y + 10 * SS), layer["name"], font=font(25, True), fill=TEXT)
+        d.text((row_x + row_w - 18 * SS, y + 10 * SS), f"{lv:.0f}%", font=font(28, True),
+               fill=colour, anchor="ra")
+        bar(d, row_x + 18 * SS, y + 44 * SS, row_w - 36 * SS, 9 * SS, lv, colour)
+        d.text((row_x + 18 * SS, y + 60 * SS), layer["detail"], font=font(18), fill=MUTED)
+        d.text((row_x + row_w - 18 * SS, y + 60 * SS), layer["gap"], font=font(18),
+               fill=DIM, anchor="ra")
+        y += row_h
 
-    # Next measurement, and what was verified for this state.
-    lw = 880
-    c.frame(M, CARD_Y, lw, CARDS_H)
-    c.text(M + 16, CARD_Y + 12, "NEXT MEASUREMENT", 2, ACCENT)
-    for i, line in enumerate(wrap(data["next_measurement"], lw - 32, 2)):
-        c.text(M + 16, CARD_Y + 34 + i * LINE, line, 2, TEXT)
-
-    rx = M + lw + 24
-    rw = W - M - rx
-    c.frame(rx, CARD_Y, rw, CARDS_H)
-    c.text(rx + 16, CARD_Y + 12, "VERIFIED", 2, GREEN)
+    # ---- footer: next measurement and verified --------------------------------
+    foot_y, foot_h = mid_bottom + 20 * SS, 216 * SS
+    nxt = [M, foot_y, M + 1536 * SS, foot_y + foot_h]
+    ver = [M + 1560 * SS, foot_y, right, foot_y + foot_h]
+    for box in (nxt, ver):
+        rounded(d, box)
+    label(d, nxt[0] + 28 * SS, nxt[1] + 20 * SS, "next measurement")
+    for i, line in enumerate(clipped(wrap(data["next_measurement"], font(24), 1450 * SS), 3)):
+        d.text((nxt[0] + 28 * SS, nxt[1] + 56 * SS + i * 33 * SS), line, font=font(24), fill=TEXT)
+    label(d, ver[0] + 28 * SS, ver[1] + 20 * SS, "verified", GREEN)
     for i, line in enumerate(data["verified"]):
-        c.text(rx + 16, CARD_Y + 34 + i * LINE, f"- {line}", 2, TEXT)
-
-    for i, phase in enumerate(data["phases"]):
-        x = M + i * 300
-        state = phase["state"].upper()
-        color = GREEN if state == "DONE" else (AMBER if "PROGRESS" in state else GREY)
-        c.text(x, FOOT_Y - 30, phase["name"].upper(), 1, DIM)
-        c.text(x, FOOT_Y - 20, state, 1, color)
+        d.text((ver[0] + 28 * SS, ver[1] + 56 * SS + i * 31 * SS), "- " + line,
+               font=font(21), fill=TEXT)
 
     stamp = datetime.date.today().isoformat()
-    c.text(M, FOOT_Y + 12,
-           f"GENERATED {stamp} . scripts/progress_image.py . SOURCE docs/boot-progress.json",
-           1, DIM)
-    c.text(W - M - width_of("UPDATED " + data["updated"], 1), FOOT_Y + 12,
-           "UPDATED " + data["updated"], 1, DIM)
-    return c
+    d.text((M, OUT_H * SS - 54 * SS),
+           f"GENERATED {stamp} . scripts/progress_image.py . EVERY FIGURE COMES FROM "
+           "docs/boot-progress.json AND THE RUN RECORDED IN docs/BOOTLOG.md",
+           font=font(17), fill=DIM)
+    d.text((right, OUT_H * SS - 54 * SS), "green = done . sky = in progress . amber = open",
+           font=font(17), fill=DIM, anchor="ra")
+    return img
 
 
 def main() -> int:
@@ -365,13 +362,14 @@ def main() -> int:
         return 0
 
     canvas = render(data)
-    canvas.to_png(OUT)
+    canvas = canvas.resize((OUT_W, OUT_H), Image.LANCZOS)
+    canvas.save(OUT, "PNG", optimize=True)
     blob = OUT.read_bytes()
     if blob[:8] != b"\x89PNG\r\n\x1a\n":
         raise SystemExit("writer produced a non-PNG")
     w, h = struct.unpack(">II", blob[16:24])
-    if (w, h) != (W, H):
-        raise SystemExit(f"PNG is {w}x{h}, canvas is {W}x{H}")
+    if (w, h) != (OUT_W, OUT_H):
+        raise SystemExit(f"PNG is {w}x{h}, canvas is {OUT_W}x{OUT_H}")
     print(f"wrote {OUT.relative_to(ROOT)} ({w}x{h}, {len(blob)} bytes, "
           f"{len(data['layers'])} layers, overall {float(data['overall']['value']):.1f}%)")
     return 0

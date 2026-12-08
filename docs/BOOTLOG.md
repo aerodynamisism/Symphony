@@ -3951,3 +3951,41 @@ not build yet.
 
 **Next measurement.** Watch writes to `[gate+0x80]` in the gate-reading run to name its setter and
 whether it is ever cleared; that field is the root.
+
+## 2026-12-08 (mc) — the dashboard is a 3200x1800 document with a real face, a project card and a sky palette
+
+**What changed.** `scripts/progress_image.py` is rewritten to render the dashboard with Pillow and a
+system TrueType face — Liberation Sans, which is metric-compatible with Arial, with DejaVu as the
+fallback — instead of hand-plotting a 5x7 bitmap font. The picture is now 3200x1800 (16:9, horizontal,
+drawn at 2x and downscaled with LANCZOS) in a sky-blue-on-navy palette, and it carries more of the
+project than the figures:
+
+- a hero row with the overall coverage, the gate count and each gate, and the measured stop;
+- a project card: what Symphony is, the model, the runtime, the targets, the floor hardware, the
+  licence and the repository, then the milestone list with each phase's state and value;
+- the nine layer rows with their evidence and gap, and the layer values in the palette's own scale;
+- the next measurement and the verified lines in the footer, with the generated date and the legend.
+
+`docs/boot-progress.json` gains a `project` block (summary and up to six facts) so the card is data,
+not text baked into the renderer. The renderer still recomputes `overall` from the layer rows and
+refuses a picture that contradicts them, and it still re-checks the PNG's size after writing.
+`README.md` now shows the dashboard in a "Progress" section, and `AGENTS.md` records the one exception
+to the standard-library rule: this script uses Pillow and a system font, and fails with the install
+line when Pillow is missing.
+
+`./build/src/p2boot` was not re-run: this pass changes no runtime code, no test and no measured figure.
+The evidence is the render itself and the JSON check.
+
+**Measured.** `python3 scripts/progress_image.py --check`: `9 layers, overall 85.7%, consistent`.
+`python3 scripts/progress_image.py`: `wrote docs/boot-progress.png (3200x1800, 945,237 bytes, 9 layers,
+overall 85.7%)`. `cmake --build build`: 0 warnings. `ctest`: 14/14.
+
+**Stop.** Unchanged from (lz): `[gate+0x80]` keeps `+0x88` cleared, the front end stays in controller
+state 0, and the presented picture is the game's own black loading frame.
+
+**Reference sweep.** No blocker was worked; the (lz) sweep and its NOT COVERED rows still stand. The
+layout takes its structure from the sibling Climax Scramble dashboard, as the owner asked; no code is
+copied from it.
+
+**Next measurement.** Watch writes to `[gate+0x80]` in the gate-reading run to name its setter and
+whether it is ever cleared; that field is the root.

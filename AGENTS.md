@@ -53,9 +53,12 @@ Symphony (Peggle 2 Ps4 Recomp) — Peggle 2 for PS4, `CUSA00743`. Read [README.m
 - `gpu/` — C++20 + Vulkan, mirrors shadPS4's layout (command processor, GCN decode, shader
   frontend/backend, renderer, platform).
 - `scripts/`, `tools/` — Python 3.10+, standard library only. `tools/` is read-only inspection;
-  `scripts/` writes build products into `out/`. One deliberate exception: `scripts/progress_image.py`
-  writes `docs/boot-progress.png`, because that image is documentation rendered from
-  `docs/boot-progress.json`.
+`scripts/` writes build products into `out/`. One deliberate exception: `scripts/progress_image.py`
+writes `docs/boot-progress.png`, because that image is documentation rendered from
+`docs/boot-progress.json`. That script, and only that script, uses Pillow and a system TrueType
+face (Liberation Sans, metric-compatible with Arial, with DejaVu as the fallback): the dashboard
+is the first thing a reader sees and has to read as a professional document, which a hand-written
+bitmap font cannot do. A missing Pillow fails the script with the install line, never silently.
 - Names: PS4 API implementations live in `src/runtime/modules/<Name>.c` and are named after the
   real export (`sceKernelMapDirectMemory`), so a stack trace and the library documentation agree.
 
