@@ -1329,12 +1329,48 @@ static void app_state_probe(const char *tag)
                 unsigned rn = 0;
                 if (rend > rbase && p2_hle_guest_pointer(rbase, 0x20))
                     rn = (unsigned)((rend - rbase) / 0x20u);
+                /* The raw header qwords, because the meaning of `+0x8/+0x10/+0x18`
+                 * (screen record array) versus `+0x28..+0x40` (layer table) is read from the
+                 * guest code and a shifted offset makes an empty table look like a full one. */
+                uint64_t h08 = 0, h10 = 0, h20 = 0, h28 = 0;
+                memcpy(&h08, rb + 0x08, 8);
+                memcpy(&h10, rb + 0x10, 8);
+                memcpy(&h20, rb + 0x20, 8);
+                memcpy(&h28, rb + 0x28, 8);
                 fprintf(stderr,
                         "[route] %s sw.router 0x%llx vt=0x%llx id(0x78)=%u table(0x30)=0x%llx "
-                        "n=%u cap(0x40)=0x%llx expects_vt=%d\n",
+                        "n=%u cap(0x40)=0x%llx expects_vt=%d q08=0x%llx q10=0x%llx "
+                        "q18=0x%llx q20=0x%llx q28=0x%llx\n",
                         tag, (unsigned long long)router, (unsigned long long)rvt, rid,
                         (unsigned long long)rbase, rn, (unsigned long long)rcap,
-                        rvt == 0x40c2eb20ull);
+                        rvt == 0x40c2eb20ull, (unsigned long long)h08,
+                        (unsigned long long)h10, (unsigned long long)rend,
+                        (unsigned long long)h20, (unsigned long long)h28);
+                /* The screen records: `0x408072d0` reads `base = router+0x10`, indexes it with
+                 * the id and an 0x90-byte stride, and shows an entry only when its `+0x18 ||
+                 * +0x8` is non-zero (`0x40807333`-`0x40807341`), hiding the old one when its
+                 * `+0x48 || +0x38` is non-zero. Printing the first three records' gates says
+                 * whether the sync has a screen to show at all. */
+                if (p2_hle_guest_pointer(h10, 0x1b0)) {
+                    for (unsigned i = 0; i < 3; i++) {
+                        const uint64_t e = h10 + (uint64_t)i * 0x90u;
+                        uint64_t g8 = 0, g18 = 0, g28 = 0, g38 = 0, g48 = 0, g58 = 0;
+                        memcpy(&g8, (const void *)(uintptr_t)(e + 0x08), 8);
+                        memcpy(&g18, (const void *)(uintptr_t)(e + 0x18), 8);
+                        memcpy(&g28, (const void *)(uintptr_t)(e + 0x28), 8);
+                        memcpy(&g38, (const void *)(uintptr_t)(e + 0x38), 8);
+                        memcpy(&g48, (const void *)(uintptr_t)(e + 0x48), 8);
+                        memcpy(&g58, (const void *)(uintptr_t)(e + 0x58), 8);
+                        fprintf(stderr,
+                                "[route] %s rec[%u] 0x%llx e8=0x%llx e18=0x%llx e28=0x%llx "
+                                "e38=0x%llx e48=0x%llx e58=0x%llx show=%d hide=%d\n",
+                                tag, i, (unsigned long long)e, (unsigned long long)g8,
+                                (unsigned long long)g18, (unsigned long long)g28,
+                                (unsigned long long)g38, (unsigned long long)g48,
+                                (unsigned long long)g58, (g18 != 0 || g8 != 0),
+                                (g48 != 0 || g38 != 0));
+                    }
+                }
                 for (unsigned i = 0; i < rn && i < 8; i++) {
                     const uint64_t e = rbase + (uint64_t)i * 0x20u;
                     if (!p2_hle_guest_pointer(e, 0x20))

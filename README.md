@@ -19,8 +19,8 @@ the game makes, reads the game's assets and presents a flip buffer at about 58 f
 close to the 60 fps floor. The
 front end then stops in its own code before it builds the title screen, so the presented
 picture is the game's own black loading frame. The stall is measured, not guessed: the
-front-end router never has a filled screen slot, so the title controller never reaches its
-first phase.
+front end's screen router holds its eight records, its per-frame sync runs and advances the
+screen id, but the sync never reaches its show call, so no screen is ever shown.
 
 The dashboard below is the measured state. `docs/boot-progress.json` holds the data, and
 `scripts/progress_image.py` renders `docs/boot-progress.png` from it; the renderer refuses
@@ -42,15 +42,16 @@ an overall figure that disagrees with the rows.
 playability figure. **Gates met: 1 of 3** — the entry runs the game's own code; the present
 path is healthy at the required rate; playing a level at 1:1 is not met.
 
-**Where it stops.** (mh) The front-end router is now read where it lives, at `switch+0x1a8`
-(vtable `0x40c2eb20`). Its 0x20-byte slot table at `+0x30` holds 8 slots, and all 8 read zero in every
-sample of three runs, while its index at `+0x78` moves 0 -> 1 after about 13 s. `0x40806f90` indexes that
-table as `[0x30] + id*0x20`, and `0x40807350` (called only from `0x40806ccc`) is its only inserter, so no
-screen slot is ever filled. The title controller's phase stays 0 and the app switch stays in state 1.
+**Where it stops.** (mi) The front end's screen records, at `router+0x10` with a 0x90-byte stride, are
+populated: record 0 carries its show and hide functions (`e8=0x40300240`, `e28=0x4080b880`). The per-frame
+sync `0x408072d0` runs, and the write watch shows the screen id stored at `0x40807325` inside it. But the
+sync's own show call at `0x408072e4` and screen 1's state function `0x403002a0` were entered 0 times in 16
+to 17 s runs. The record end at `+0x18` reads the same value as the layer vector's end, not the record base
+plus its size. The title controller's phase stays 0 and the app switch stays in state 1.
 
-**Next measurement.** Name the writer of the router's 0x20-byte slots: the insertion path has no measured
-entry while `router+0x78` advances 0 -> 1, so measure which loader path should fill slot 0 and why it is
-skipped.
+**Next measurement.** Catch the sync at `0x40807333` in the run where the id changes and read `rax` and
+`rcx`: if that base is not `router+0x10`, the front end reads a different record array than the one its
+setup filled.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

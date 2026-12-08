@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-08 (mh)",
+ "updated": "2026-12-08 (mi)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(mh) The front-end router is now read where it lives (`switch+0x1a8`, vtable 0x40c2eb20): its 0x20-byte slot table at +0x30 holds 8 slots and all 8 read zero in every sample of three runs, while its index at +0x78 moves 0 -> 1 after ~13 s. `0x40806f90` indexes that table as [0x30]+id*0x20 and `0x40807350` (called only from `0x40806ccc`) is the only inserter, so no screen slot is ever filled. The controller's phase stays 0 and the app switch stays in state 1.",
+ "stop": "(mi) The router's screen records at +0x10 are populated (rec[0] e8=0x40300240, e28=0x4080b880); (mh)'s empty slots were the layer vector at +0x30. The sync 0x408072d0 runs and its id store 0x40807325 is real, but its show call 0x408072e4 and screen 1's 0x403002a0 were entered 0 times in 16-17 s runs. The record end at +0x18 equals the layer vector's end.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,10 +104,10 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Name the writer of the router's 0x20-byte slots: `0x40807350` (the only inserter, called from `0x40806ccc`) has no measured entry while `router+0x78` advances 0 -> 1, so measure which loader path should fill slot 0 and why it is skipped.",
+ "next_measurement": "Catch the sync at 0x40807333 when the id changes and read rax/rcx: a base other than router+0x10 means the front end reads a different record array.",
  "verified": [
-  "(mg) sceKernelVirtualQuery -> type 0, is_direct, is_committed; 315 exports, 23 answered 0, 58.8 flips/s",
-  "(mh) router at switch+0x1a8 vt=0x40c2eb20: 8 slots at +0x30 all zero, id 0 -> 1; 57.6 flips/s, 0 unresolvable"
+  "(mg) sceKernelVirtualQuery -> type 0, is_direct, is_committed; 315 exports, 23 answered 0",
+  "(mi) records populated (rec0 e8=0x40300240); sync runs, show 0x408072e4 never entered; 57.7 flips/s"
  ],
  "phases": [
   {

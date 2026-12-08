@@ -18,10 +18,12 @@ State legend: **done**, **in progress**, **queued**.
   `ctest` 14/14.
 - The presented frame is the game's own black loading frame. The title controller
   never reaches phase 1, so the title screen is never built.
-- Current stop (mh): the front-end router (`switch+0x1a8`, vtable `0x40c2eb20`) has 8
-  empty 0x20-byte slots at `+0x30` in every sample while its index `+0x78` moves 0 -> 1;
-  the insertion path `0x40806ccc` -> `0x40807350` is never entered.
-- Next measurement: name the writer of those slots and why slot 0 is never filled (mh).
+- Current stop (mi): the front-end router's screen records at `router+0x10` are populated
+  (record 0: `e8=0x40300240`, `e28=0x4080b880`), and its per-frame sync `0x408072d0` runs
+  (the id store at `0x40807325` is measured). Its show call `0x408072e4` and screen 1's
+  function `0x403002a0` are never entered; the record end at `+0x18` equals the layer
+  vector's end, not the record base plus its size.
+- Next measurement: read `rax`/`rcx` at `0x40807333` in the run where the id changes (mi).
 - GPU composition executes (jc), but no Vulkan draw exists and `gpu/` is not
   linked into `p2boot`, so every frame comes from the runtime's software stages.
 

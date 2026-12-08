@@ -963,3 +963,15 @@ GLX dispatch table and have nothing to do with a PS4 screen stack, so nothing wa
 from the image (`0x40806af0` builder, `0x40806f90` index read, `0x40806ccc`/`0x40807350` insertion, and the
 consumer gate `0x40807308`-`0x40807341`). The measurement itself — 8 empty slots at `router+0x30`, index
 `+0x78` 0 -> 1 — is in `docs/BOOTLOG.md` (mh).
+
+### 2026-12-09 (mi) — the front-end screen router's record table and its sync
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `ScreenRouter` | none | all 21 checkouts |
+| `ScreenLayer` | fpPS4 `tools/ps4libdoc/known_names.txt:8462` and `ps4_names.txt:13280` (a WebKit `setRootFullScreenLayer`, not a PS4 screen stack) | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4 |
+| `deferred screen` | none | all 21 checkouts |
+
+What it says: the router's record table, its per-frame sync and the record show/hide trampolines are this
+title's own front-end code, so nothing was copied. The measurement that the records are populated and that
+the sync stops before its show call is in `docs/BOOTLOG.md` (mi).

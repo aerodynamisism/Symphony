@@ -4288,3 +4288,80 @@ port still presents cleared frames only.
 called from `0x40806ccc`) has no measured entry in these runs while `router+0x78` advances 0 -> 1, so
 the pass that works this blocker measures which loader path is supposed to fill slot 0 and why it is
 skipped.
+
+## 2026-12-09 (mi) — the router's screen records are populated, and the empty-slots reading is a wrong offset
+
+**Measurement only. No runtime fix landed this pass, and the title screen is still not drawn.**
+The only source change is in the read-only probe `app_state_probe`
+(`src/runtime/modules/libvideoout.c`): the router block now prints the raw header qwords
+(`+0x08/+0x10/+0x18/+0x20/+0x28`) and the first three screen records with their show/hide gates, because the
+per-offset meaning is what (mh) got wrong.
+
+**The (mh) claim is withdrawn.** `router+0x30` is not the screen-record table. `0x40806af0` (`rdi =
+frontend+0x1a8`) fills two containers: a 0x20-byte-stride *layer* vector whose header is at `+0x28` (begin
+`+0x30`) and the *screen records*, whose base the front end keeps at `+0x10` (+0x1b8) and whose stride is
+0x90 (`0x408072d0`: `lea (%rcx,%rcx,8); shl $4`). Measured in every sample of four runs, the records are
+**populated**:
+
+```
+rec[0] e8=0x40300240 e18=<frontend> e28=0x4080b880 e38=0x40300270 e48=<frontend> e58=0x4080b880 show=1 hide=1
+rec[1] e8=0x403002a0 e18=<frontend> e28=0x4080b880 e38=0x403002d0 e48=<frontend> e58=0x4080b880 show=1 hide=1
+rec[2] e8=0x19        e18=<heap>     e28=0x4080b820 e38=0x21        e48=<heap>     e58=0x4080b820 show=1 hide=1
+```
+
+So the "8 slots read zero, therefore no screen is registered" statement (mh) is wrong: it read the layer
+vector, whose 8 elements are empty *layer* containers by construction.
+
+**Identity, settled.** `P2_CODE_COUNT=0x2faff6` (the front-end call that runs the sync) reports
+`rdi = 0x…b1d8` and the probe's `[route] sw.router` line reports the **same** address in that run, so the
+probe and the guest are looking at one object. On that path `rbx` is the front end and `rax` reads
+`0x40c2ef80` (the screen-class vtable).
+
+**What does run (measured, existing instruments).**
+* The record show trampoline `0x4080b880` is entered once, returning to `0x402faff3`: the per-record show
+  call of the front-end setup executes.
+* The sync `0x408072d0` is entered (**2 hits**, from `0x402faff6` and `0x4033e915`), which supersedes the
+  earlier "0 hits" readings of that routine: as (jy) recorded, the fetch probe misses code that ran before
+  it finished arming.
+* `P2_WATCH_SW=1` names the writer of the router id: `[gate] write … at rip 0x40807325`, i.e.
+  `mov %ebx,0x78(%r14)` inside `0x408072d0`. The id advance is a real sync result, not a probe artifact.
+
+**What does not run (measured).** In 16 s and 17 s runs, with the sync proven live, the sync's own show
+call site `0x408072e4` reports **0 hits**, and screen 1's state function `0x403002a0` reports **0 hits**.
+The hide site `0x4080731d` is 0 as well. So the sync runs, advances or compares the id, and returns without
+showing a record.
+
+**The anomaly the next pass starts from.** The front end reads its record span as `+0x10` (base) to `+0x18`
+(end). Measured: `+0x10` = the record array, `+0x20` = that array + 0x510, and **`+0x18` = the layer
+vector's base + 0x100**, i.e. the same value as the layer vector's end, not the record array's end. A vector
+whose begin and end belong to two different allocations is what makes the show test and the index math in
+`0x408072d0` disagree with the records that are actually there. Whether the guest writes `+0x18` itself or
+this runtime's allocator hands back the same address twice is **not yet measured**, and this pass does not
+claim either.
+
+**Exact stop.** Timeout at the requested budget; the run does not stop on its own. Exit 0 in every run, no
+fault, 315 exports, 23 imports answered 0 (the network set).
+
+**What differs from the previous entry.** (mh) reported an empty screen-record table and named "populate
+slot 0" as the next step. That step does not exist: the records carry the front end's own screen functions.
+The open question is now the mismatch between the record base and the record end, and the sync's show gate.
+
+**Regressions.** `cmake --build build`: warning-clean. `ctest --test-dir build -E pass_commit`: **14/14**.
+`scripts/headless_probe.sh --seconds 20`: **57.7 flips/s**, 0 unresolvable, 315 exports. Frame comparison:
+port `coloured=0, median_colours=1, median_lit=0.0%`; reference `coloured=159, best_colours=742,
+median_lit=100.0%`. The title screen is still not drawn.
+
+**Reference sweep.** `python3 tools/ref_search.py 'ScreenRouter'`, `'ScreenLayer'` and `'deferred screen'`:
+no checkout in `third_party/refs/` implements the front-end router; recorded with the NOT COVERED rows in
+`docs/BLOCKER-REFERENCES.md` (mi). Nothing was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh --seconds 80 --name peggle2` (rc=0) then
+`python3 tools/frame_compare.py out/frames --against out/ref-peggle2/frames`: reference
+`frames=160 coloured=159 best_colours=742 median_colours=191 median_lit=100.0%`; port
+`frames=8 coloured=0 median_colours=1 median_lit=0.0%`, DIFF `median_colours +190 colour_ratio 0.005
+median_lit +100.0 pp`.
+
+**Next measurement.** Catch the sync at `0x40807333` in the run where the id changes, and read `rax` (the
+record base the sync actually uses) and `rcx` (the id times 0x90): if that base differs from `router+0x10`,
+the front end is reading a different record array than the one its setup filled, and the writer of `+0x18`
+(`0x1c0`) is then the blocker to fix.
