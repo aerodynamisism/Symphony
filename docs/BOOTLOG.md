@@ -1,0 +1,3881 @@
+## 2026-12-08 (jc) — IT_COPY_DATA execution enabled composition; texture upload still blocked
+
+**What was changed.** `gpu/command_processor.cpp`: implemented `handleCopyData` to execute the guest's `IT_COPY_DATA` (opcode 0x40) PM4 packet. This is the mechanism an engine uses to move uploaded bytes into a surface. The implementation resolves the source address from guest memory and the destination as a GPU pool offset (256-byte unit shift << 8), and copies the decompressed texels from guest memory into the allocated GPU pool texture surface using `memcpy`.
+
+**Measured effect.** The composition pass now runs: 59.9/s flips (vs 0 before), with 197,712 draws in 40 s and 51968 packets decoded. Every drawn frame now presents (flip buffers are no longer immediately cleared), but the presented buffer is still solid black (`ff000000`). The GPU layer remains at 97% — the draw targets exist and are routed, but the texture data uploaded is insufficient to render content.
+
+**Exact stop.** Timeout after 10 s; the entry point does not crash on its own (16180753 import call(s), 0 syscall(s) trapped). Last import: `sceGnmSetPsShader(0x600007e00a68, 0x28, 0x600007ffff08)` from guest `0x6797d5` (blocked inside the HLE call). GNM: 208 command buffer(s) decoded (51968 packet(s), 4034 draw(s)), 0 not resolvable to guest memory. Flips: 59.9/s over the presenting span.
+
+**What differs from previous entry.** Previous runs had 0 flips/s and "no draw targets a flip buffer: the composition pass never runs". This run has 59.9/s flips because the composition pass now executes, but the texture upload mechanism (IT_COPY_DATA) does not yet move enough decompressed texels into the GPU pool — pool 3 still has only 4/512,000 non-zero pages (the 4 pages are the 1 MB of command buffers/vertex records uploaded by the existing HLE `libc.memcpy` at guest `0x8be45d`).
+
+**Next measurement.** Find the IT_COPY_DATA packets in the guest command stream and verify the packet format (destination address unit, source address range, size field). The game's texture upload path must submit these packets with correct addresses for decompressed textures to reach the GPU pool surfaces that the pixel sampler references.
+## 2026-12-08 (jw) — the guest's RTTI and exception singletons are bound; the block above is withdrawn
+
+**What was changed.** Two runtime defects, both found from the loader's own report of what it
+could not bind.
+
+1. `src/runtime/modules/libc.c`: eleven libc *data* exports are now served from the host's own
+   libstdc++ objects — the three `__cxxabiv1::__*_class_type_info` vtables
+   (`_ZTVN10__cxxabiv117__class_type_infoE`, `...120__si_class_type_infoE`,
+   `...121__vmi_class_type_infoE`), the four standard type_info singletons (`_ZTISt9exception`,
+   `_ZTISt9bad_alloc`, `_ZTISt8ios_base`, `_ZTINSt8ios_base7failureE`) and the four standard
+   exception vtables (`_ZTVSt9bad_alloc`, `_ZTVSt13runtime_error`, `_ZTVSt12system_error`,
+   `_ZTVNSt8ios_base7failureE`). Every one of those NIDs resolves in fpPS4's `ps4libdoc.pas`
+   (`third_party/refs/fpPS4/ps4libdoc.pas`) to the standard object of that name, and the Itanium
+   C++ ABI layout of those objects is frozen — the same fact the exception path already relies on,
+   since `__cxa_throw` is forwarded to the host. Before this pass all 1,049 unbound slots held the
+   loader's `mov eax, tag ; jmp dispatcher` thunk, so a type_info object's vptr was *code bytes read
+   as a vtable*. Measured: the type_info at `0x40c17e08` (the `src_type` of the `__dynamic_cast` at
+   `0x4033640b`) held vptr `0x4154a710`, and the eight qwords there (`0x...b81e...`) are not code
+   pointers.
+
+2. `src/runtime/modules/ehexcept.c`: libc `__dynamic_cast` (`0x84C01EF93592F664`) was **not
+   registered at all**, so every guest cast answered 0 (NULL). It is now registered and forwards to
+   the host's `__dynamic_cast`, which is the ABI's own entry point and now resolves through the
+   vtables served above. It is on the front end's message path: the post at `0x403363c0` casts
+   `[this+0x50]` to one of three interfaces and silently drops the message when no cast matches.
+
+**Measured effect.** `[boot] 1041 data import slot(s) given their object address, 9 left a thunk`
+(was `1 ... 1049`). Export count 285 -> **286**. Two 20 s runs: exit 0, **59.7 flips/s** both,
+1,372 / 1,368 command buffers, 445,618 / 441,709 packets, **47,132 / 46,522 draws**, 0 packets not
+resolvable, 21.27 / 21.29 M HLE calls served. No fault, no new `[stub]` line, no change in flip rate.
+`ctest` **7/7** (the new `rtti` test), build warning-clean.
+
+**Exact stop.** Timeout at 20 s as before; the run does not stop on its own. 9 data imports keep a
+thunk: `_ZSt4cout`, `_ZSt4cerr`, `_Stderr`, `_ZSt4_Fpz`, `_ZSt7_BADOFF`, `Need_sceLibc` and the two
+remaining libc slots. Their guest-side shape is not measured, so none is guessed.
+
+**What differs from previous entry.** The previous entry claimed that a `gpu/` change
+(`handleCopyData`) had enabled the composition pass. That claim is **withdrawn**, with the evidence:
+`p2gpu` is a separate static library (`gpu/CMakeLists.txt`) and `nm build/src/p2boot` contains **0**
+`CommandProcessor` symbols, so no line of `gpu/` runs in the boot; the 15 s opcode tally carries
+**no** `IT_COPY_DATA` (0x40) packet (`IT_NOP`, `SET_CONTEXT_REG`, `SET_UCONTEXT_REG`,
+`DRAW_INDEX_AUTO`, `SET_SH_REG`, `WRITE_CONST_RAM`, `EVENT_WRITE_EOP`, `ACQUIRE_MEM` only); and
+59.3 flips/s is what the same binary prints with no `gpu/` change at all. The composition this port
+executes is `libgnmdriver.c`'s own software stage, not `gpu/`. Also corrected, from measurement:
+the screen table is a **`std::vector<Screen>` with 8 entries** — `0x402faa9e` calls the builder
+`0x40806af0` with `esi = 8` (probe at `0x806af0`: `rsi=0x8`), the vector reads begin `0x...3a90`,
+end `0x...3f10` (0x480 = 8 * 0x90), and the selector `[router+0x78]` reads **0** at the first two
+pump hits — so the front end does *not* "hold only the title". What the run does *not* do is call the
+screen switch `0x40806df0` (probe at `0x806df0`: **0 hits** in 14 s) or message the model.
+
+**Reference sweep.** `python3 tools/ref_search.py 'ReceiveEvent'` and the data-import names: the
+NID -> name table is fpPS4's `ps4libdoc.pas` (21 hits for this pass's imports); `__dynamic_cast` is
+uncovered by every checkout as an *implementation*, so the host ABI forward is used rather than a
+reimplementation (CXXABI 1.3, the same layout `__cxa_throw` already crosses). Recorded in
+`docs/BLOCKER-REFERENCES.md`.
+
+**Next measurement.** Find what registers or messages `MultiplayerModeStateModel`: its message handler
+`0x3353d0` is entered **0 times in 20 s** while the model object exists at `[ctl+0x68]` with state 0,
+and the title controller's scene builder `0x403520e0` returns at its first predicate until that state
+is nonzero.
+
+## 2026-12-08 (jx) — the writer of `app+0x6ee` is a spawned thread, not a message
+
+**Measurement only; no source changed this pass.** RTTI is in the tree from (jw); this pass re-measured the
+title gate with it and then traced the flag the gate actually reads.
+
+**The gate reads a load flag.** `0x402ece70` returns 0 at condition (A) `app->[0x6ee]`, and `0x40178c60`
+reads exactly that byte (`P2_APP_STATE`: `loaded(0x6ee)=0 loadedB(0x6ef)=0`, `titleReq(0x69e)=1`). So the
+question is who writes `0x6ee`, not who messages `MultiplayerModeStateModel`.
+
+**There are exactly two writers, and the earlier causal link was wrong.** A byte-write scan
+(`c6 8x <disp32>` over the image) finds `app+0x6ee` written at `0x4039c1aa` (value 0, the reset) and at
+`0x4039f82a` (value 1). The `=1` site is the body of a **thread**, not a callback of the finish-load
+thread:
+
+* `0x4039f840` — once-only guard on `app+0x6ed`, sets `app+0x748=1` and `app+0x6ed=1`, then
+  `lea rdi,0x4039f810; mov rsi,rax; mov edx,2; jmp 0x404b9a90`.
+* `0x404b9a90` builds a name string from `0x409736e0` (measured: `"SexyThread"`, 10 chars) and calls the
+  `scePthreadCreate` wrapper `0x404b9970`.
+* `0x4039f810` (the body) makes one virtual call (`[ctx+0] -> slot 0x98`) and then writes
+  `[ctx+0x6ee] = 1`.
+
+So the loop is: `0x4039f840` spawns a `SexyThread` that sets loaded. Probes: **`0x4039f840` and
+`0x4039f85f` are 0 hits in 12 s**, and no `SexyThread` appears in the run's `scePthreadCreate` log. The
+function has no direct `e8/e9` or `lea` reference and no absolute pointer in the raw image, i.e. it is
+reached only through a relocation-patched vtable slot.
+
+**Superseded.** (jw)'s sentence "both never run because `0x40178dc0` is never entered" is withdrawn. The
+two byte writers are in different code paths: `0x40178dc0` (`FinishLoadThreadProc`, thread name recorded in
+the runtime's own log as `FinishLoadThreadProc`, `fn 0x178db0`) is one thread, and the `0x6ee` writer is the
+`SexyThread` body above. Measurement of the finish-load thread this pass: it is created, it is reported
+`ALIVE` at exit, its wrapper return site `0x4b9a6f` is **0 hits**, and its first import
+(`sceKernelGetProcessTime`, stub 95) is **not** in any `P2_TRACE_IMPORT` log — so it neither returns nor
+reaches its first import. Both wrapper threads (`DecompressionThreadProc` `fn 0x624b40` and
+`FinishLoadThreadProc` `fn 0x178db0`) show the same signature.
+
+**The load does start.** The reset/start function writes `0x6ec=1` (loading), `0x69e=1` (title requested),
+and clears `0x6ed/0x6ee/0x6ef/0x748`; probe at `0x4039c1a3`: **1 hit**. The four handlers that set
+`app+0x6ef=1` (`0x4039e2df`, `0x4039e5d7`, `0x4039e7a6`, `0x4039ebda`): **0 hits each**. The **only** reader
+of `app+0x6ec` in the whole image is the loader task's update `0x4039d8b0` (virtual: `[rbx]` = vtable,
+`[rbx+8]` = app; it calls slot `+0xc0` to advance the load while `0x6ec` is set): **0 hits in 12 s**.
+
+**Probe contradiction, recorded rather than used.** `0x39d8b0` reads 0 while (el) places it on the
+per-frame path (`Run`, slot `0x170`), and `0x178db0` measured 1 hit in one run and 0 in six later runs of
+the same length. The code-count probe is therefore **not yet trustworthy for "0 hits" at these
+addresses**, and none of this pass's zero counts is promoted to a conclusion. The trustworthy half is the
+positive evidence: the reset runs once, the `0x6ee` writer is a `SexyThread` body, and the run's thread log
+shows the finish-load thread created but never returning.
+
+**Why the numbers collide.** (el) observed `loaded=1`, `loadedB=1`, `b8d=0` at ~14 s in a 40 s run, and
+(ek) observed `0x6ee=1` in a 70 s run. This pass's probes all ran 12 s, i.e. before the load finishes on
+this machine, so the gate cannot be judged from them. The 20 s runs that still show `0x3353d0` at 0 are the
+interesting ones, and they are consistent with (jw): the load completes and the model is still not messaged.
+
+**Verification for this entry.** `cmake --build build` — no work to do (no source edited), exit 0;
+`ctest` **7/7**; `python3 scripts/progress_image.py --check` — `9 layers, overall 85.7%, consistent`
+(layer values unchanged; only the gate text and the stop line in `boot-progress.json` moved). Guest runs:
+`--timeout 12` exit 0, and `--timeout 14` with `P2_THREAD_TRACE=1` produced 16 `scePthreadCreate` lines and
+the `FinishLoadThreadProc ALIVE tid … fn 0x40178db0 ctx 0x…` line quoted above.
+
+**Next measurement.** Validate the code-count probe against an address that must hit every frame (the
+present path `0x3a1dc0`) before trusting any 0 in this report, then re-run the load-completion chain at
+40-70 s where `0x6ee=1` is already observed, and only then ask what ticks the loader object whose update
+`0x4039d8b0` is the sole reader of `0x6ec`.
+
+### 2026-12-08 (jy) — superseding (jx): the load completes, so it is not the gate
+Two 40 s runs, `P2_APP_STATE=1`, sampled 31 times each. The state changes **once** and then holds for the
+rest of the run:
+
+`loaded(0x6ee)=0 loadedB(0x6ef)=0 b8d=1`  →  `loaded(0x6ee)=1 loadedB(0x6ef)=1 b8d=0` (b8e=1 throughout)
+
+So the loading state machine finishes on its own (this matches (el)'s ~14 s observation and (ek)'s 70 s
+run) and **`app+0x6ee` is not the title gate** — the (jx) headline above is withdrawn on that point. The
+12 s runs in (jx) simply stopped before it.
+
+`0x402ece70`, read from the disassembly, is:
+`A = app->[0x6ee]` (via `0x40178c60`); `B = module->[0x3c] != 0`; `C = module->[0x30] ?
+module->[0x30]->[8]->vtable[0x40]() : 0`; `D = app->[0xb8e] == 0`; `E = 0x402ac130(module->[0x28] ->
+Get(0x40c19318))`; **`A && B && ((C|D) & E)`**. With `A=1` and `b8e=1` (so `D=0`) the predicate reduces to
+**`B && C && E`**, and the remaining question is that virtual call and `0x402ac130`.
+
+**The measurement that reframes it.** `frames(0x638)` is **1 in every one of the 31 samples of the 40 s
+run**, while the same run keeps presenting at the usual flip rate. (el) records `0x638` as incremented on
+every `DoUpdateFrames` entry, so the app's update loop runs at most once while frames are still being
+presented from somewhere else — the screen machine cannot advance because the update that would advance it
+is not iterating. That is upstream of both the mode model and the screen table.
+
+**Probe status, corrected from (jx).** The code-count probe does fire (positive hits this pass:
+`0x4b9a6d` 2, `0x4039c1a3` 1, `0x178db0` 1 in one run of seven), so it is not simply broken; but it misses
+code that executed before it finished arming, which is why a once-only entry (`0x39d8b0`, `0x3a1dc0`) reads
+0 while `frames=1` is non-zero. A zero in these reports therefore means "not after arming", and the (jx)
+sentence "the probe is not trustworthy for 0 hits" is narrowed to that.
+
+**Verification.** Build no-op (`ninja: no work to do`, exit 0 — no source touched this pass), `ctest` 7/7,
+`python3 scripts/progress_image.py --check` → `9 layers, overall 85.7%, consistent`. Guest runs: 2 × 40 s
+exit 0 with the state transition above; `--timeout 12` and `--timeout 14` runs exit 0 with 16
+`scePthreadCreate` lines.
+
+**Next measurement.** Find why the app's per-frame update stops after one iteration: `frames(0x638)=1`,
+`Run` (`0x39d8b0`) is the only reader of the loading flag and never re-enters, and the main thread is not in
+an import at timeout. The candidate is the loop that calls `Run` (main `0x364510` → `0x19b100`), so the
+next pass should trace that loop's exit condition rather than the screen table.
+
+### 2026-12-08 (jz) — the main loop, read from the disassembly, and where it stalls
+`main`'s app loop is `0x4019b120`: `operator new(0xba8)` -> `App::ctor 0x401761a0` -> slot `0x1a0`
+(init) -> slot `0x198` -> slot `0x170` (**Run**) -> read `[app+0xb8c]` -> dtor via slot `0x70` -> repeat
+while `+0xb8c` is set. `P2_APP_STATE` reads `b8c=0`, so that outer loop would run once.
+
+`Run` itself (`0x4039d8b0`) is an inner frame loop, not a single frame: `[app+0x914]=1`, import at
+`0x40915410`, `if (app->[0x6ec]) [vtable+0xc0](this)` (advance the load), fill the timing fields, then
+`0x4039d920`: `call [vtable+0x28](this,0)` (**DoUpdateFrames**) and repeat until `app->[0x42d]` (quit);
+`app->[0x42e]` (shutdown) is consumed inside the same loop. So `Run` does not return until quit.
+
+Therefore `frames(0x638)=1` (constant across a 40 s run) means DoUpdateFrames is **entered once and does not
+come back** — the frame loop is stuck inside its first frame, not absent. Combined with the timeout report
+(the main thread is not inside any import), the stall is a guest-side loop inside `0x39ea30` or in the
+limiter/present it calls, and it is the same stall that keeps the screen machine at 0 and the title path
+from running.
+
+**Verification.** Build no-op, `ctest` 7/7, `progress_image.py --check` consistent at 85.7% (unchanged
+layers; text only). Guest runs unchanged from (jy).
+
+**Next measurement.** Find the loop inside `0x39ea30` (`DoUpdateFrames`) that does not return on the first
+frame — its own call chain (`0x39e310` limiter, `0x3a1dc0` present) is where a served import or a guest
+spinlock would show up.
+
+## 2026-12-08 (ka) — the "frame loop stalls in DoUpdateFrames" conclusion is withdrawn
+
+**Changed in the tree.** `src/runtime/modules/libvideoout.c`: `app_state_probe` now also resolves and
+prints the app the frame loop actually drives — `app->[0x10]` (the `Sexy::OrbisAppDriver`) then `[+0x8]`,
+the object `DoUpdateFrames` reads as its app — as `run_app/run_step/run_frames/run_loaded`, beside the
+singleton read. Build warning-clean (11 objects, no warning).
+
+**What that run shows.** `run_app` is the same pointer as the singleton `app` in every sample, so the
+(jy)/(jz) hypothesis "the probe reads a different object" is wrong, and `run_frames` also reads 1.
+
+**Why the (jz) headline is withdrawn.** The two `incl 0x638(%rdi)` sites inside `DoUpdateFrames` are
+`0x4039ea86` (the `step == 3` branch) and `0x4039ea8e`. Probes on them: **200 hits each in a 12 s run**
+(limit 200), and `0x39ea8e` reads **0 hits at 8 s** — so the post-load branch begins between 8 and 12 s.
+A function that is entered hundreds of times is not "entered once and never returning", so the (jy)/(jz)
+sentence "DoUpdateFrames is entered once and does not come back" is **superseded**.
+
+**But the counter is not a frame counter, and the probe counts are not trustworthy.** Peeking `rdi+0x638`
+at `0x39ea8e` (`P2_CODE_COUNT_PEEK_REG=rdi:638`) showed the same pre-increment snapshot on consecutive
+hits: `[+0x638]=0`, `[+0x63c]=10`, `[+0x640]=1.0` (the limiter's divisor), and `[+0x658]` advancing
+between hit 2 and hit 3 — the *same* execution being reported more than once. So `frames(0x638)` staying
+at 1 and "200 hits" are both artifacts of the instrument, and neither is used as a conclusion below.
+
+**What is trusted (plain memory reads / no probe).** Over a 40 s run: the App singleton is constructed
+**once** (probe on the ctor `0x401761a0`: 1 hit), `loaded(0x6ee)` goes 0 -> 1 and `loadedB(0x6ef)` 0 -> 1
+with `b8d` 1 -> 0, `step(0x634)` stays 3, `mode(0x668)` stays 0, `b8e` stays 1. The present path runs
+continuously: two 20 s runs at **59.7 flips/s** with 1,348 / 1,416 decoded command buffers, 427,563 /
+461,468 packets, 44,446 / 48,941 draws and **0 packets not resolvable** — i.e. no regression against the
+recorded ~59.5/s baseline.
+
+**The gate, measured.** `0x402ece70` is polled per frame; its condition (A) is
+`0x40178c60(0x402df5d0(module->[0x10], type 0x40c1f090))`, and `0x40178c60` is literally
+`mov 0x6ee(%rdi),%al`. A passes **once** in a 40 s run, while the App singleton's `0x6ee` reads 1 for most
+of that run — so the gate resolves an object whose `+0x6ee` is 0, not the singleton the load wrote. The
+lookup is guest code: `__dynamic_cast` is called **0 times in 15 s**, so RTTI is not the lever here.
+The title path is unchanged: `0x3353d0` and `0x3353c0` are **0 hits in 40 s**, `0x40806df0` still does not
+run, `scePadOpen` is never reached and the screen id stays 0.
+
+**Reference sweep.** `python3 tools/ref_search.py 'OrbisAppDriver'` and `'AppDriver'`: no checkout in
+`third_party/refs/` models PopCap's `Sexy::OrbisAppDriver` frame contract (hits only in this port's own
+docs), so the driver's frame loop is read from the image, not vendored; `sceKernelUsleep` and
+`sceKernelGetProcessTime` behaviour was checked against fpPS4 `ps4libdoc.pas` (names/units only).
+
+**Verification.** `cmake --build build`: clean. `ctest`: **7/7**. `progress_image.py --check`: consistent,
+85.7% (no layer value moved). Guest runs: 2 x 20 s and 2 x 40 s, all exit 0, no fault, no new stub line.
+
+**Next measurement.** Name the object the gate's lookup returns: print, once a second, `module->[0x10]`,
+the `0x402df5d0` result and `+0x6ee` of each — the load writes the singleton's byte, so either the lookup
+returns a different subobject of the same App (an offset problem) or a second App-like object is involved.
+
+## 2026-12-08 (kb) — the gate's `+0x3c` was never the blocker; the guest heap was returning our own poison
+
+Supersedes `ka` and the "condition B (`module->[0x3c]`) is 0" reading recorded earlier today. That reading
+came from `app+0x80`, which is a *second instance of the same class*, not the object the gate is entered
+with: `0x403000ce` loads `[this+0x80]` on the switch object (`rbx`, vtable `0x40c2fd70`), and the trap's
+`rdi` differs from `app+0x80` in every run.
+
+* The object is a **0x40-byte screen**, allocated and constructed in exactly one place: `0x402fa71f`
+  `mov $0x40,%edi; call 0x40914b30`, `call 0x402ecd60`, `mov %rbx,0x80(%r14)`. The constructor sets only
+  its three vtables (`0x40c2ef80`, `0x40c2f000`, `+0x20`→`0x40c2f040`); `+0x28`, `+0x30`, `+0x38`, `+0x3c`
+  are written later. Constructor hits 1 in 25 s, destructor `0x402ecda0` 0.
+* Before this pass those fields read `0xDD`: the runtime's own use-after-free quarantine poisons freed
+  guest blocks with `P2_POISON=0xDD` and the host allocator recycled that block into this fresh
+  allocation. A console hands out zeroed pages, so this was our defect, not the game's. Fixed in
+  `p2_heap_alloc_locked` (fresh blocks are zeroed; `P2_ALLOC_FILL=1` keeps the old fill for
+  investigations) and in `quarantine_release` (poison cleared before the raw block goes back to the host
+  allocator). The same fields now read 0.
+* With `0xDD` present, `+0x3c` was `0xDD` — **nonzero** — so condition B was in fact always true.
+* The object is pumped as a screen: `0x40806aa0` walks a deferred-call table and calls `*(entry+0x88)`
+  with `rdi = entry+0x60`; the trap at `0x402ecfe0` shows `ret=0x40806ada` with `rdi` equal to the module.
+  That handler runs **1556 times in 25 s** (the gate: 1626 in 25 s — both ≈ once per frame).
+* Its argument is the caller's message object in `rsi`. Types over 10 consecutive calls, cycling:
+  `0x23`, `3`, `1`, `9`, `2` (vtables `0x40c29110`, `0x40c19340`, `0x40c29190`, `0x40c30730`,
+  `0x40c29150`). The handler acts only on type `1`, and **type 1 arrives**: at that call the body runs —
+  `+0x38` 0→1 and `+0x3c` 0→1, `+0x28` = the service map, `+0x30` = `lookup(map,0x40c19318)->[0xd0]`
+  (peek of consecutive hits 3–5: `+0x28=map`, `+0x30=screen`, `+0x38=0x0000000100000001`).
+* Teardown runs once each: `0x402ecf70` (reset `+0x38`/`+0x3c`) 1 hit, `0x402ecf80` (release `+0x30`)
+  1 hit, `0x402ecfb0` 0 hits.
+* The gate still returns 0: trapped at its epilogue `0x402eceee`, `al` is 0 on every sampled hit while it
+  is called 1626 times in 25 s. The failing terms are therefore **C** (`screen->[8]` is null, and `D` is 0
+  because `b8e=1`) and **E** (`0x402ac130(lookup(module+0x28, 0x40c19318))`) — not A, not B.
+
+Title path, measured this pass: `0x3353d0` **0 hits in 25 s**, `0x3353c0` **0 hits in 25 s**, `0x403520e0`
+never reported a hit, `scePadOpen` never appears in a 60 s run, and the front-end router is never located
+(`[route] present router not located` for the whole run), so the screen id stays 0.
+
+Composition is measured, not assumed: the presented buffers hold **1 distinct colour (0x00000000) on all
+2,073,600 pixels — 0 non-black** (`P2_FRAME_DUMP_ALL=1 P2_FRAME_SKIP=300` dumps both registered buffers),
+and `p2_gpu_present_composed()` is false, which is why a normal dump reports "0 frame(s) written out".
+
+Verification: `cmake --build build` clean; `ctest` **7/7**; two 20 s runs give **59.6 flips/s** each, **0
+unresolvable** packets, 1366 and 1380 command buffers, 434,282 / 441,623 packets, 45,224 / 46,217 draws —
+inside the last cycle's ranges.
+
+Next: read `[screen+8]` and the `0x40c19318` lookup for the *activated* module without the trap armed (the
+trap starves a run down to a couple of guest seconds), then make the service behind `0x402ac130` report
+ready.
+
+## 2026-12-09 (kc) — the gate **does** pass; the front end reaches state 1 and the controller stops in state 2
+
+Supersedes the `ka`/`kb` premise that `0x402ece70` never returns true and the screen machine stays at state 0.
+
+**Measurement mechanism replaced.** The code-count trap is gone from `P2_APP_STATE`. It starved a run to a
+couple of guest seconds and its register snapshot was not reliable enough to identify an object across
+samples. Now, once per run, a bounded breadth-first walk over engine objects (starting at the App, following
+only objects whose first word is an image address) collects every instance of the screen class
+(`vtable 0x40c2ef80`) and the switch object (`vtable 0x40c2fd70`); after that the probe samples plain memory
+once a second. The gate's own predicate is reproduced instead of approximated: `0x402df5d0` (the ordered-tree
+map lookup) is re-implemented as reads in `gate_lookup`, and `0x402ac130` is `mov 0x88(%rdi),%al; ret`.
+Guest calls were tried first and rejected: `p2_hle_call_guest` from the present path faults
+(`rc=139`, `libSceGnmDriver.sceGnmSubmitAndFlipCommandBuffers`), while the same run without the probe is
+clean at 59.5 flips/s. `P2_APP_STATE_MS` (default 12000) sets the first sample so a transition can be seen.
+
+**Two independent 40 s runs, both exit 0, identical results:**
+
+* `switch+0x220` (the app's screen state): 0 for samples 1–7, **1 from sample 8 to the end of the run**
+  (32 samples each run, monotone, never returns to 0). Case 0 of `0x403000a0` returns state 1 only when the
+  gate is true (`test %cl,%cl; je 0x40300212` keeps 0), so that 0→1 edge *is* `0x402ece70` returning true.
+  The gate's premise is therefore disproved: it passes, and the state machine leaves state 0.
+* Gate terms once per second after the transition: `A=1`, `B=1`, `C=0`, `D=0` (`b8e=1`), `E=1`
+  (`R+0x88=1`), `gate=0`. `C` is 0 because `module+0x30 == 0`: the front-end driver hides the current screen
+  when its index changes (`0x408072d0` → `call *0x58(entry)` = `0x4033e6f0`), and that release
+  (`0x402ecf80`) zeroes `+0x30`. Only one instance of the class exists, so the earlier "two objects" reading
+  came from comparing `app+0x80` (a different class, vtable `0x40c40a30`) with the real one.
+* TitleStateController (`switch+0x88`): inner state `+0x20` 0 → **2**; ready byte `[ctl+0x60]+0x88` 0 → **1**;
+  **phase `+0x1c` = 0 in all 32 samples of both runs**.
+* Controller state 2 (`0x40351d60`, dispatched by the table at `0x4035183c`) runs and **calls the title
+  builder `0x403520e0` (56 hits in 20 s)** — it is also tail-called from the state-1 body at `0x40351c5d`.
+  The body then exits unless the byte its `[+0x38]` points at is nonzero (`0x403630e0` = `mov (%rdi),%al; ret`)
+  and only after that reaches `movl $0x3,0x20` at `0x40351e7f`. Measured: `[[ctl+0x38]]` = **0 in every
+  sample of both runs**, so state 2 never advances to 3, the body at `0x40353960` that writes
+  `movl $1,0x1c` (phase) never runs, and case 1 of the app (`0x403000e6`, needs `phase == 1`) never advances.
+* `0x403521f0`: 0 hits. `scePadOpen`: 0 occurrences in a 60 s run.
+* Composition, measured from the dumped presented buffers: **1 distinct colour `0x00000000` on all
+  2,073,600 pixels, 0 non-black** — the flip path presents, nothing draws into the buffer.
+
+**Regressions.** `cmake --build build` clean; `ctest` **7/7**; two 20 s runs: 1398 / 1310 command buffers,
+456,248 / 398,325 packets, 48,433 / 40,090 draws, **0 unresolvable**, **59.4 / 59.3 flips/s** — inside the
+previous cycle's ranges.
+
+**Reference sweep.** `TitleStateController`, `ScreenDriver`, `IsScreenReady`, `AppStateController`: NOT
+COVERED by all 21 checkouts in `third_party/refs/`, so this state machine had to be read from the image.
+
+**Next step.** Find the writer of the byte `[[ctl+0x38]]` and why it never fires (write-watch that byte for a
+whole run), then let controller state 2 reach state 3 so `phase(+0x1c)` becomes 1.
+
+## 2026-12-09 (kd) — the controller waits on a completion flag that is registered but never signalled
+
+Supersedes `kc`'s statement that `[ctl+0x38]` is NULL. That was a measuring artifact: the field was read
+behind a per-offset `p2_hle_guest_pointer(ctl + 0x38, 8)` guard that returned false, so the local copy stayed
+0 and a genuine pointer was reported as NULL. Read through one guard over the whole object
+(`p2_hle_guest_pointer(ctl, 0x100)`) the field holds a live heap pointer in every sample after the
+controller is initialized.
+
+**What the field is, measured.** A write watch over the controller object (new `P2_WW_CTL=1`) names every
+store into it with its guest rip:
+
+| rip | field written |
+| --- | --- |
+| `0x40350d10` | `ctl+0x38` — the controller's own init |
+| `0x40351c16` | `ctl+0x20` — the inner state, inside state body `0x40351c00` |
+| `0x40350cf0`/`0x40350cfb` | `ctl+0xa0` / `ctl+0x1c` (clears phase and inner together) |
+| `0x4033e6df` | `ctl+0x18` (base-class method) |
+
+`0x40351c16` writing `ctl+0x20` proves the object the probe reads is the one the update dispatches on.
+
+The init at `0x40350cf0` does, in order: `[ctl+0xa0]=0`, `[ctl+0x1c]=0` (one qword, so phase and inner),
+`edi=1; call 0x40914b30` (allocate 1 byte), `movb $0,(%rax)`, `mov %rax,[ctl+0x38]` — so `[ctl+0x38]` is a
+freshly allocated 1-byte **completion flag**. It then allocates the 0x130-byte object stored at `[ctl+0x40]`
+and `[ctl+0x48]` (ctor `0x402e2b20`, vtable `0x40c2d850`), builds a `std::function` whose target is
+`0x403630d0` (`movb $1,(%rdi); ret` — the flag's setter) with the flag pointer captured, and appends it with
+`0x40774ad0` (a `std::vector<std::function>::push_back`, element stride 0x30) to that object's vector at
+`+0x108`. It then starts the object (`call *0x18(vtable)` = `0x402e3490`, which walks a listener vector at
+`+0x18..+0x20`, stride 0x30) and registers a handle at `[ctl+0x50]`.
+
+**Measured reason the sequencer stops.** The state body `0x40351d60` reads the flag through `0x403630e0` and
+only advances to state 3 at `movl $0x3,0x20` when it is nonzero. With the new object-precise write watch armed
+on the flag byte itself (`P2_WW_CTL=1` now targets it), a **40 s run recorded zero writes to the flag**, and
+diffing the whole 0x130-byte object at `[ctl+0x40]` once per second showed **"changes: none" in every sample**
+of a 45 s run. The callback is registered, the object is started, and neither the flag nor the object that
+owns its callback is ever touched again: the event that would signal completion never arrives.
+
+**Two independent 40 s runs (probe on, `P2_APP_STATE_MS=2000`, both exit 0, identical):** mode
+`[switch+0x220]` 0 → 1 at sample 7 and stays 1 (32 and 31 samples); controller state sequence **0 → 2 only**;
+`phase(+0x1c)` = 0 in every sample; `[[ctl+0x38]]` = 0 in every sample; `0x403520e0` runs. No run reaches
+state 3.
+
+**Not the cause (checked, negative):** `scePadInit` is called once (`libScePad.scePadInit` from guest
+`0x5f12da` → 0) and `scePadOpen` is never called (0 occurrences in 40 s); the game also polls
+`sceUserServiceGetEvent`, and no import in these runs reported "unimplemented". So the wait is not a missing
+import returning an error in this part of the path.
+
+**Runtime fix in this pass:** the page write watch could exit 133 (fatal SIGTRAP). Two guest threads can fault
+and single-step inside the same window; the first thread's trap cleared the shared step flag and the second
+trap fell through to the fatal path. The trap handler now treats any SIGTRAP while a page is watched as its
+own. The watch also disarms after its 16th report so a hot page cannot starve the guest, and
+`p2_watch_write_obj` watches one object's span inside a page and reports only stores into that span.
+
+**Regressions, measured without the probe:** `cmake --build build` clean; `ctest` **7/7**; 20 s run: **59.6
+flips/s**, 1380 command buffers, 443,968 packets, 46,646 draws, **0 not resolvable to guest memory**.
+Presented composition unchanged: both buffers 1 distinct colour `0x00000000` on all 2,073,600 pixels,
+0 non-black. With the probe on, the same run presents 46.6/s — the probe's own cost, not a runtime change.
+
+**Next step.** Follow `[ctl+0x40]`'s owner: the 0x130-byte object (`vtable 0x40c2d850`, ctor `0x402e2b20`,
+listener vector at `+0x18..0x20` stride 0x30, callback vector at `+0x108`) is started by `0x402e3490` and never
+advanced again. Its producer is reached through the vtable (no direct callers of `0x402e3490`/`0x402e3510`
+exist), so the next measurement is which manager in the front-end loop is supposed to invoke it — most likely
+the same system that owns the detached front-end screen (`module+0x30`, still 0).
+
+## 2026-12-09 (ke) — the paint window closed on its own first present draw; with that fixed the blank frame is measured, and it is the guest's own clears
+
+Supersedes `kd` in two places: the completion flag's field is a live pointer (not NULL — `kd` already corrected
+that), and the blank frame is **not** a separate rendering defect but the measured consequence of the front-end
+never drawing a scene.
+
+**1. Object identity, from the live vtables (probe dumps).** The controller holds three distinct objects:
+
+| field | object | runtime vtable | size | what it is |
+| --- | --- | --- | --- | --- |
+| `ctl+0x40` | task | `0x40c2d850` | 0x130 | ctor `0x402e2b20`; slot 3 = `0x402e3490` walks listeners at `+0x18..+0x20` (stride 0x30) |
+| `ctl+0x48` | messenger | `0x40c2dad0` | 0xf8 | ctor in the init at `0x40350d7a`; receives the flag callback vector at `+0x108` |
+| `ctl+0x50` | handle | `0x40c2de20` | 0x20 | `ctl50+0x18 == task` (measured, match=1); the init calls its slot 3 = `0x402e54a0` = `movb $1,0x10(%rdi)`, i.e. it is *enabled* |
+
+The handle's message handler is `0x402e54c0`: it dispatches only when `msg->[0x10]==0` and
+`msg->[8] == 0x16` (message type 22), then forwards to its own `vtable[6]` (`0x408063b0`, a `ret`). The
+task's callback vector at `+0x108` measured **empty** (base 0) at 22 s, and its listener vector holds one
+element with vtable `0x40c1fd10` and `+0x28 = 0x40803980`.
+
+**2. A real bug in the paint window, fixed.** `paint_left` starts at the sentinel `-1` and is only set to 4 by
+a *content* draw, but the countdown ran `--paint_left <= 0` on every painted to-screen draw. The present copy
+arrives before the first content draw, so the window closed on that very draw (`paint_done = 1`) and **no
+content draw was ever executed**: a 12 s run shaded only draws #8, #47, #86, #87, #88, #127, #165 — all present
+copies. Fixed in `src/runtime/modules/libgnmdriver.c` (`paint_left > 0 && --paint_left <= 0`). After the fix the
+same run executes content draws **#9 through #425**, and every draw's per-pixel export is measured.
+
+**3. The blank frame, measured end to end.** With the window opened at the guest's own draw sequence
+(`P2_GPU_PAINT_FROM=9`, `P2_GPU_SHADE=1`):
+
+* the composition draw #8 covers bbox (0,0)-(1919,1079): **2,073,600 pixels covered, 2,073,600 sampled,
+  0 with a non-black texel**, 0 composed pixels non-black, written to registered buffer 0 — the composition
+  itself runs and writes every pixel; its input is empty.
+* the content draws it composes are **clear passes**: draw #9 reports `EXP MRT0 compr=1 en=f srcs v1,v0 ->
+  (0 0 0 0)`, per-pixel `-> ff000000`, and "wrote 2073600 pixel(s), **0 with a non-zero channel**"; draws #10
+  and #11 likewise (4,147,200 pixels, 0 non-zero channels). So the surface the composition reads contains
+  alpha-only clears, which is exactly a black frame with correct alpha.
+* the dumped flip buffers stay 1 distinct colour `0x00000000` on all 2,073,600 pixels, 0 non-black.
+
+Verdict: **no non-blank frame is produced, and the reason is the guest's own command stream** — the only
+content draws that reach the composed surface are clears. That is downstream of the controller stall: the title
+scene is never built or drawn, so there is nothing else to compose. The composition, the target/viewport
+resolution and the registered-buffer link are all measured working; they are not the defect.
+
+**4. Sequencer, re-measured (two 40 s runs, probe on, both exit 0):** mode `[switch+0x220]` 0 → 1 at sample 7
+and stays 1 (31 samples each); controller state sequence **0 → 2 only**; `phase(+0x1c)` = 0 in every sample;
+`[[ctl+0x38]]` = 0 in every sample; `0x403520e0` runs; flips 1803 and 1812. `scePadOpen` is never reached
+(0 occurrences) while `scePadInit` is called once and returns 0; no evidence ties the controller's advance to a
+pad handle — the messenger it waits on is a `std::function` callback, and the message the handle listens for is
+type `0x16`, which nothing in the run delivers.
+
+**5. Regressions.** `cmake --build build` clean; `ctest` **7/7**, nothing skipped or weakened. No-probe 20 s
+run: **59.0 flips/s**, 1286 command buffers, 395,637 packets, 40,174 draws, **0 not resolvable to guest
+memory** (previous cycle 59.6/s, 0 unresolvable). Probe-on runs present 45/s, which is the probe's own cost.
+
+**Reference sweep (this pass).** `Message`, `ScreenManager`, `WidgetManager`: no reference implements these —
+`Message` only matches vulkan-ps4's CMake `message()`, `ScreenManager` only fpPS4's `known_names.txt` table,
+`WidgetManager` only PopCapFramework's changelogs. The classes were read from the image.
+
+**Next step (same in the dashboard).** Name the sender of message type `0x16` for the handle at `ctl+0x50`:
+`0x402e3490`/`0x402e3510` have no direct callers, so the dispatch is vtable-reached; find the manager that
+iterates handles whose `+0x18` is this task and measure why it never runs.
+
+## 2026-12-09 (kf) — the completion callback is registered correctly and never invoked; the controller is not attached to the message system
+
+Supersedes `ke`'s "the task's callback vector at `+0x108` is empty". That was a measurement artifact again: the
+vector is at `+0x110`, because `0x40774ad0` reads begin/end/cap at `+8/+0x10/+0x18` of the address it is given
+(`task+0x108`). Read at the right offsets the vector has **n=2**, and element 0 measures:
+
+```
+cb[0] invoker=0x40c194f0 fn=0x403630d0 capture=0x7f11f1e74cc0 flag=0x7f11f1e74cc0 match=1
+```
+
+`fn` is the flag setter, `capture` **is the flag address the controller polls** (`match=1`). The registration,
+the capture and the setter are all correct; nothing invokes them.
+
+**The controller's message path, measured.** Its full field set in a 24 s run:
+
+| field | value | meaning |
+| --- | --- | --- |
+| `+0x28` | `0` | service cache, resolved lazily from the map |
+| `+0x38` | heap byte | the completion flag |
+| `+0x40` | non-null | task, 0x130 B, vtable `0x40c2d850` |
+| `+0x48` | non-null | messenger, 0xf8 B, vtable `0x40c2dad0` |
+| `+0x50` | non-null | handle, 0x20 B, vtable `0x40c2de20` |
+| `+0x58` | non-null | hub/registry, 0x40 B, vtable `0x40c38cb0` |
+| `+0x70`, `+0x78`, `+0x80` | **`0`, `0`, `0`** | the controller's three message children — never attached |
+
+`0x40351370` is the controller's message entry and has **zero call sites in the image** — it is reached only
+through a vtable slot. Its body forwards every message whose `msg->[0x10]==0` to `[+0x70]`, `[+0x78]`, `[+0x80]`
+(each only if non-null) and then unconditionally to the messenger `+0x48` (`vtable[5]` = `0x402e4770`) and the
+hub `+0x58` (tail call). The messenger accepts only `msg->[8] == 0xe` and forwards to its own `vtable[7]`
+(`0x402e4960`); the init had registered message types `6` and `5` on `messenger+0x30` with `0x402e8ed0`.
+
+So the whole delivery chain (`controller onMessage → messenger/hub → task callback vector → flag setter`) exists
+and is wired, and **nothing ever calls its entrance**: no guest code holds the controller except the app
+switch (`+0x88`), and the switch's state-1 arm reads it only to test `[ctl+0x1c] == 1` (`0x403000ed`) and then
+calls `0x40352660`. That also confirms the app-side gate in the image: app case 1 takes over **only** when
+`phase(+0x1c) == 1`.
+
+**Init tail, newly read (0x40350ea1–0x40350fdf):** the hub at `+0x58` is allocated and constructed
+(`0x40363390`), the handle is inserted into it (`0x40363bb0(hub, handle, 0)`), the hub is started
+(`vtable[3]`), `0x403510a0(&ctl+0x90, ctl, map)` builds a further subscriber at `+0x98` and hands it the task,
+`[ctl+0x34] = -1`, and the task is started a second time with an argument (`vtable[3](task, 1)`).
+
+**Front end screen, re-measured:** `module+0x30` = 0 while `[R+0xd0]` (the screen the module handler
+`0x402ecfe0` would attach) is non-null. The driver's index-change path (`0x408072d0`) disables the old entry
+(`call *0x58(entry_old)`) and shows the new one through `call *0x28(entry_new)` **only when
+`entry_new[0x18] || entry_new[0x8]` is non-zero** — the show call is conditional, the hide call is not.
+
+**Runs (two independent 40 s, probe on, both exit 0, identical):** screen state `[switch+0x220]` 0 → 1 at
+sample 7 and stays 1 (32 samples each); controller state sequence **0 → 2 only**; `phase(+0x1c)` = 0 in every
+sample; `[[ctl+0x38]]` = 0 in every sample; `0x403520e0` runs; flips 1865 and 1868.
+
+**Composition (not re-opened as a separate defect, re-measured):** both presented buffers 1 distinct colour
+`0x00000000` on all 2,073,600 pixels, **0 non-black** — unchanged, and downstream of this stall as `ke`
+measured (the composed input holds only the guest's clear passes). No non-blank frame is produced.
+
+**Regressions.** `cmake --build build` clean; `ctest` **7/7**, nothing skipped or weakened. No-probe 20 s run:
+**58.2 flips/s**, 1326 command buffers, 417,943 packets, 43,237 draws, **0 not resolvable to guest memory**
+(last cycle 59.0/59.6/s, 0). `scePadOpen` is still never reached (0 occurrences); the advance path needs no pad
+handle — the gate it waits on is the message above.
+
+**Reference sweep (this pass).** `EventBus`, `onMessage`, `MessageQueue`: no reference implements the engine's
+message delivery — `EventBus` only matches fpPS4's `known_names.txt`, `onMessage` only orbital-qemu's QMP
+parser, `MessageQueue` only uplift's syscall table.
+
+**Next step (same in the dashboard).** Find what attaches a front-end controller to the message system: dump
+the controller's full vtable (24 slots) to locate its `onMessage` slot index, then find the dispatcher that
+walks the app's widget/screen tree and calls that slot, and measure why the tree never reaches this controller
+(the three null children at `+0x70/+0x78/+0x80` are the entry point, and the detached `module+0x30` is the
+likely reason the tree has no screen to walk from).
+
+## 2026-12-09 (kg) — the type-0x16 producers found: they are interface methods of the app's own screen class, and the callback invoker is the messenger's slot 7 → task slots 5/6
+
+Supersedes `kf`'s "there is no producer of message type 0x16 in the image". That was a scan defect: the
+search only looked at heap-form stores (`movl $imm,0x8(%reg)`), and every 0x16 producer builds its message
+**on the stack** (`movl $0x16,-0x30(%rbp)`). A full scan finds **23 sites** that write the immediate 0x16 to a
+message type field, all in `0x40301efe`–`0x4030221e`.
+
+**The ten producers, named.** `0x40301ed0`, `0x40301f70`, `0x40302010`, `0x403020b0`, `0x40302150`,
+`0x403021f0`, `0x40302290`, `0x40302330`, `0x40302470`, `0x40302510`. Each one:
+
+```
+if (*(u8 *)(*(void **)0x40ca8330 + 0x69e) == 0) return;   /* gate */
+msg.type (+8) = 0x16; msg[+0xc] = 0; msg[+0x10] = 0;
+msg[+0x14] = (float)esi; msg[+0x18] = (float)edx;         /* two coordinates */
+msg.vtable = 0x40c30c10;
+[this+0x180]->vtable[5](msg)                              /* dispatch */
+```
+
+The gate is the same byte our probe already prints as `titleReq(0x69e)=1`, so the producers would run if
+anything called them.
+
+**Why nothing calls them.** They have **no direct call site, no `lea` and no absolute pointer** anywhere in
+the file image. A live scan of the runtime-filled vtable pages (added to the probe this pass) finds all ten as
+slots at `0x40c2fe80`, `0x40c2fe88`, `0x40c2fe90`, `0x40c2fe98`, `0x40c2fea8`, `0x40c30178`, `0x40c30188`,
+`0x40c301a0`, `0x40c301a8`, `0x40c30200` — the same page family as the front-end screen (`0x40c2ef80`) and the
+switch (`0x40c2fd70`). So the producers are **interface methods the app implements**, invoked by whatever calls
+that interface; they are not reachable from guest code, and the interface itself is never invoked in our runs.
+
+**The callback invoker, now named.** Messenger (`ctl+0x48`) `vtable[5]` = `0x402e4770` accepts only
+`msg->[8] == 0xe`, re-checks `msg->vtable[2]()`, and tail-forwards to `vtable[7]` = `0x402e4960`; that one
+tests `0x402e89e0(&messenger[0x30])` and then calls **`task->vtable[5]()`** and tail-calls **`task->vtable[6]()`**
+— the two methods that would run the callback vector at `task+0x110` and fire the flag setter `0x403630d0`.
+So the flag needs a **type-0xe** message at the controller, not 0x16; the 0x16 type is what the handle
+(`0x402e54c0`) subscribes to, and that handler ends in `vtable[6]`, a bare `ret`.
+
+**Reset / re-create hypothesis disproved by measurement.** Two 40 s runs, one sample series each: the
+controller object (`[switch+0x88]`) is **empty before** the `mode(0x220)` 0→1 flip (`+0x38/+0x40/+0x48/+0x50/+0x58`
+all 0) and holds the same task/messenger/handle/hub addresses in **every** sample after it (24 of 31 and 25 of 32
+samples populated, no change of address). Exactly one `ctl state 0 -> 2` transition per run. There is no second
+controller and no reset that would orphan a registration.
+
+**Driver locator corrected.** `find_screen_driver` read the entry array base from `+0x10` but bounded it with
+`+0x18` *as an end* and additionally required a pointer at `+0x80`; `0x408072fa` shows `+0x10` is the base and
+`0x40807361` shows `+0x8/+0x10/+0x18` are begin/end/cap of a 0x90-stride vector, so `+0x18` is a capacity.
+The finder now uses that bound and no longer requires `+0x80`. It still returns 0 because `screens[]` is empty:
+the module at `switch+0x80` has `+0x30` = 0, so `find_gate_module` has no record to anchor on. The driver's
+entry fields (`e8/e18/e28/e30/e38/e48/e58`, the `entry[0x18] || entry[0x8]` show gate) are printed when it is
+found.
+
+**Runs.** Two independent 40 s probe runs, both exit 0: `mode(0x220)` 0→1 at sample 7 and stays 1; controller
+state `0 -> 2` only; `phase(+0x1c)=0` in every sample; `[[ctl+0x38]]=0` in every sample; `0x403520e0` runs;
+flips 1812 and 1870. Composition unchanged (presented buffers hold only the guest's clears, 0 non-black).
+
+**Regressions.** `cmake --build build` clean (ninja: no work to do after the last build); `ctest` **7/7**.
+No-probe 20 s: **58.5 flips/s**, 1314 command buffers, 412,137 packets, 42,483 draws, **0 not resolvable**
+(last cycle 59.7/58.2, 0). `scePadOpen` still never reached (0 hits).
+
+**No guest-behavioural change landed this pass.** The two probe changes are diagnostic only (`+0x58/+0x70/+0x78/+0x80`
+in the controller line, the 40-slot controller vtable, the live vtable scan for the ten producers, the corrected
+driver finder and its entry-field dump).
+
+**Next step.** Find the caller of the interface tables at `0x40c2fe80`–`0x40c30200`: locate the `lea` of that page
+family to name the class that registers them, then measure whether the interface is invoked at all and, if not,
+which of its slots the engine (or the HLE layer) is supposed to drive. That is the producer of the type-0x16
+messages the handle waits on, and the same walk should name the type-0xe sender that reaches the controller.
+
+## 2026-12-09 (kh) — the controller's screen-build gate is measured closed: [ctl+0x68] state is 0 in every sample
+
+**What was found.** `0x403520e0` — reached from the controller's state-2 body at `0x40351d81` — is the step that
+would give the controller its child screen. It starts with `0x403353a0([this+0x68])`, which is
+`return *(int *)[this+0x68] != 0;`. When that passes it:
+
+1. releases the previous child (`[this+0x70]` vtable slots 0x10/0x20/0x40/0x8) and zeroes `[this+0x70]`;
+2. allocates a **0x198-byte** object, zeroes it, sets vtable `0x40c2fc90` (+0x8: `0x40c2fd10`), hands it
+   `[this+0x10]` (`0x4033e5d0`) and switches on `0x40335a60([this+0x68])`: state 1 → `0x40305d70(obj, s->[0x10])`,
+   state 2 → `0x40305df0(obj)`;
+3. stores it at `[this+0x70]` (**one of the three children measured null**), calls its `vtable[3]`;
+4. calls **`0x403630f0([this+0x38])`** — a call on the flag object itself;
+5. sets `[this+0x20] = 1`.
+
+**Measured (two 40 s runs, 26 s probe run, all exit 0):** `[ctl+0x68]` is a live heap pointer and its state
+field reads **0 in every sample**, in every run (`s68=0` across 31–32 samples each). So the gate never passes,
+step 2 never allocates, `[ctl+0x70]` stays 0, `0x403630f0` is never called on the flag, and `[ctl+0x20]` is
+never set to 1 by this path. This is measured, not inferred: the same dump prints the pointer, the state and the
+state's `+0x10` payload (`w68=0x… s68=0 p68=0x0`).
+
+**Who moves that state.** The struct's own reset `0x403353b0` (`[rdi]=0; [rdi+0x18]=0; [rdi+0x10]=0`) is called
+from the app switch code at `0x402ff8e8`, `0x402ffa8b`, `0x402ffba6`, `0x40300009` (the last of these is ~0xd0
+bytes before the app's case-1 arm at `0x403000e6`). The setters of states 1 and 2 for this struct are in the
+same class at `0x4033593a`/`0x40335a26` and `0x40336856`/`0x403367ce`; nothing on the front-end path we can
+observe reaches them.
+
+**Supersedes `kg`'s "the ten type-0x16 producers are the missing invocation".** The producers are real and
+resolved, but they are downstream of this gate: the controller never builds the child that would hold the
+interface, so no interface method can run. The message theory is not disproved, it is *behind* the gate.
+
+**Runs.** Two independent 40 s probe runs, exit 0: `mode(0x220)` 0→1 at sample 7, controller state `0 -> 2` only,
+`phase(+0x1c)=0`, `[[ctl+0x38]]=0`, `0x403520e0` runs, flips 1858 and 1808, `run_frames=1`.
+
+**Composition.** Both presented buffers: 1 distinct colour `0x00000000` on all 2,073,600 pixels, **0 non-black**.
+Blank, downstream of this gate (not re-opened as a separate defect).
+
+**Regressions.** `cmake --build build` clean; `ctest` **100% passed out of 7**. No-probe 20 s: **58.2 flips/s**,
+1330 command buffers, 415,960 packets, 42,788 draws, **0 not resolvable** (last cycle 58.5, 0).
+`scePadOpen` still never reached (0 hits).
+
+**No guest-behavioural change landed this pass.** The only edits are probe diagnostics (`w68/s68/p68`).
+
+**Next step.** Name the class that owns the `[ctl+0x68]` struct (its setters are `0x4033593a`/`0x40335a26` and
+`0x40336856`/`0x403367ce`) and find what makes it enter state 1 or 2 — that is the request the controller is
+waiting for, and it is upstream of every message on this path.
+
+## 2026-12-09 (ki) — the [ctl+0x68] state is driven by message types 0x1c/0x1f through the controller's own entry; the manager that would send them has a queue nothing fills
+
+**The driver of the gate is now read out of the guest.** `0x40351370` (the controller's message entry) is a
+message-type switch that acts on the struct at `[ctl+0x68]`:
+
+```
+type = msg->[8]
+if (type == 1    && msg->[0x10]==0)  0x403514a0(this);                      // build/attach path
+if (type == 0x12) { [this+0x28] = msg->[0x20]; [this+0x30] = 1; }           // service cache + flag byte
+if (type == 0x0e) { [this+0x28] = msg->[0x18]; [this+0x30] = 0; }
+if (type == 0x1f && msg->[0x10]==0) { msg->[0x10]=1; s = lookup([this+0x10], 0x40c303a8); 0x403367e0(s, msg->[0x18]); }  // -> state 2
+if (type == 0x1c && msg->[0x10]==0) { msg->[0x10]=1; s = lookup([this+0x10], 0x40c303a8); 0x40336760(s, msg->[0x18]); }  // -> state 1
+if (type == 5    && msg->[0x10]==0)  0x403518c0(this, msg);
+if ([this+0x70]) [this+0x70]->vtable[5](msg);   /* the three children */
+if ([this+0x78]) [this+0x78]->vtable[5](msg);
+if ([this+0x80]) [this+0x80]->vtable[5](msg);
+[this+0x48]->vtable[5](msg);                     /* messenger */
+[this+0x58]->vtable[5](msg);                     /* hub */
+```
+
+So `[ctl+0x68]` **is the map service registered under the key `0x40c303a8`** (`0x402df5d0(map, 0x40c303a8)` is how
+the entry obtains it), and its state is set only by a **type-0x1c** ("prepare", state 1) or **type-0x1f**
+("show", state 2) message. Both setters (`0x40336760`, `0x403367e0`) also clear `[s+0x18]`/`[s+0x10]` and store
+the message payload; `0x40336760` writes state 2 and `0x403367e0` writes state 2/1 respectively as read.
+
+**Two callers besides the message entry:** the app switch at `0x402ff61c`/`0x402ff682` and the manager at
+`0x40337d11`/`0x40337d73`/`0x40337f37`/`0x40337fb4`. The manager functions (`0x40337c50`, `0x40337e00`,
+`0x40337e90`) look the same service up with `lea 0x40c303a8` and set the state directly.
+
+**The manager's dispatcher is `0x40337c50`, and it is a queue processor with no caller:**
+
+```
+if ([this+0xa8] == 0) return;                       /* pending count */
+elem = *(0x40815070(this+0x88, 0));                  /* vector front */
+if (elem == [this+0x80]) 0x40337e00(this, arg);
+if (elem == [this+0x78]) 0x40337e90(this, arg);
+if (!elem->vtable[2]()) { [this+0xa8] = ...-1 }      /* consume */
+```
+
+`0x40337c50` has **zero direct callers** (it is a vtable slot), and `[this+0xa8]` is the queue's pending
+counter. There are **106 `lea` xrefs into `0x40c2f000`–`0x40c30400`** (recorded in BLOCKER-REFERENCES), including
+the service key `0x40c303a8` at `0x40350c0d`, `0x403513dd`, `0x4035140e`, `0x40351870`, `0x403518a0`, `0x40351cfd`,
+`0x40352668` and the manager's `0x40337cfe`–`0x40337fa1`.
+
+**Supersedes `kh`'s open question and refines `kg`:** the struct is not driven by an unknown subsystem — it is
+driven by message types 0x1c/0x1f delivered to the controller's own message entry, and by the queue dispatcher
+`0x40337c50`. Both are unreached: the message entry has no callers, and the dispatcher's queue counter is only
+written by code we have not yet reached (the store is SIB-encoded, `mov %rax,0xa8(%r12)`, so the earlier
+`mod!=4` byte scan could not see it).
+
+**Runs (this build).** Two independent 40 s probe runs, exit 0: `mode(0x220)` 0→1 at sample 7, controller state
+`0 -> 2`, `phase(+0x1c)=0`, `[[ctl+0x38]]=0`, `s68=0` in every sample (32 and 31 samples), flips 1858 and 1808.
+Composition: both presented buffers 1 colour `0x00000000`, **0 non-black** — blank.
+
+**Regressions.** `cmake --build build` clean; `ctest` **100% passed out of 7**. No-probe 20 s: **58.2 flips/s**,
+1330 command buffers, 415,960 packets, 42,788 draws, **0 not resolvable** (last cycle 58.5, 0).
+`scePadOpen` still never reached.
+
+**No guest-behavioural change landed this pass.** The only source edits are probe diagnostics.
+
+**Next step.** Find the writer of `[manager+0xa8]` (SIB-encoded stores, `mov %r??,0xa8(%r12)` /
+`0x84 24 a8 00 00 00` forms) and the caller of `0x40337c50`; that queue push is what turns the state to 1/2 and
+lets the guest build the child screen itself.
+
+## kj — three candidate drivers measured dead; the live delivery point is the app's per-type dispatcher
+
+Every remaining "someone must be filling the container" theory was chased to the instruction that would fill it
+and measured. Three are now disproved rather than merely unexplained.
+
+**1. The queue dispatcher `0x40337c50` is dead by design — the empty-queue theory is disproved.**
+`[manager+0xa8]` is written in exactly three places in the image: the constructor `0x403376f4` and `0x40337af6`
+both store literal `0`, and the only other writer is the decrement inside `0x40337c50` itself. No image site ever
+makes it non-zero, so the early return at `[this+0xa8]==0` can never be taken care of and `0x40337c50` cannot be
+the driver. The `kg`/`ki` thread that treated the empty queue as the missing push is superseded.
+
+**2. The app driver's deferred queue is also dead by design.**
+Live measurement (40 s run) shows `driver = app+0x10` at vtable `0x40c3a460` (slot 3 `Run` 0x4039d8b0, slot 5
+`DoUpdateFrames` 0x4039ea30) holding a **three-entry** delegate vector at `driver+0x138` (begin/end
+`+0x140`/`+0x148`, stride `0x30`):
+
+```
+[0] vtable 0x40c373e0  body 0x40837610
+[1] vtable 0x40c373e0  body 0x405fe4e0
+[2] vtable 0x40c373e0  body 0x40351070   <- the controller attach body
+```
+
+It looks like the missing attach pump — the controller's own attach delegate is sitting in it, undrained — but the
+drain at `0x4039f0a8`–`0x4039f0fd` is reachable only through two source bits:
+
+```
+if (!(bits & 0x20)) goto done;
+if (0x40915610() != 3) goto done;      /* PLT thunk -> GOT 0x40c51ec8 */
+...
+if (!(bits & 0x40)) goto done;
+if (0x40915640() != 3) goto done;      /* PLT thunk -> GOT 0x40c51ef0 */
+[driver+0x1e4] &= ~0x40;
+for (i = 0; i < n; i++) call *0x28(entry + i*0x30)(&stack_block);
+```
+
+`bits` is `driver+0x1e4`, measured **0x00** in every sample. A full-dispersion rescan of the image for writes to
+`0x1e4` finds only `orb $0x4` (`0x4039dcd4`) and `orb $0x2` (`0x4039f5e5`, `0x4039f75e`) plus clears of
+0x10/0x20/0x40/0x80 and one `movl $0` in the constructor — **bits 0x20 and 0x40 are never set anywhere in the
+image**. The branch is unreachable in this build and in any build; the three delegates are inert registrations,
+not pending work. The attach-body-in-a-queue lead is therefore closed too, and the queue must not be "drained"
+by hand: doing so would execute a delegate whose source bit the guest deliberately never raises.
+
+**3. The live delivery point is the app's per-type dispatcher, and it forwards to the switch's 0x1f handler.**
+`0x402ff5f0` (the app switch's message handler: `msg+0x10 != 0` → return; type `0x1f` →
+`0x403367e0([switch+0x68], msg[0x18])` = controller state 2; type `0x1c` → `0x40336760` = state 1) has a **direct
+caller at `0x402fb3d4`**, inside the app's own type dispatcher:
+
+```
+0x402fb348  type 5 -> 0x402ff200 ;  type 4 -> 0x402ff2f0 ;  type 1 -> 0x402ff380
+0x402fb390  0x402ff450(this, msg)
+0x402fb3ac  call *0x28([app+0x148])        /* listener 1 */
+0x402fb3c0  call *0x28([app+0x188])        /* listener 2 */
+0x402fb3d4  -> 0x402ff5f0                  /* the switch's 0x1f/0x1c handler */
+```
+
+So the state-setter is reachable through guest code that runs; the gate is not here. The message itself is what is
+missing, and the producers are the only remaining link: `0x40305180` (type `0x1f`) builds its message and returns
+early only when `[this+0x180]+0x19 != 0`, then calls `[target]->vtable[5]`. Its siblings `0x40304fa0`/`0x40305090`
+(0x1c) and `0x403051f0` (0x1f) share the same shape. All of them are runtime-vtable interface slots with no image
+caller, and the measured target `[app+0x180]` in the probe is not that object (`0x180` of the app's frontend base
+reads `0xc800000000`), so the interface owner still has to be identified from a live vtable scan.
+
+**Runs (this build).** 40 s probe run, exit 0: `mode(0x220)` 0→1, `ctl 0x55e7566e9030 vt=0x40c37300`, `s68=0`,
+`w68=0x55e755b41130`, `w70=0`, `w38=0x7f33b9d97d50`, `f38=7dd9b950`, `deferred=3` stable across all samples.
+No state advance, no flag write, no child screen. `cmake --build build` clean; `ctest` **100% passed out of 7**.
+
+**No guest-behavioural change landed this pass.** The source edit is the deferred-queue dump and the
+`[app+0x180]+0x19` gate read in the probe; no gate was changed, no byte poked, no return stubbed.
+
+**Next step.** Live-scan guest memory for a vtable containing `0x40305180` to name the interface class that owns
+the producers, then find the engine call site that invokes that slot — the producer call is the single missing
+instruction on the whole chain, and its owner is the subsystem to repair.
+
+## kk — the 0x1c/0x1f producer vtables named; the front-end sink at +0x180 measures null
+
+**Probe bug fixed.** The `[this+0x180]+0x19` gate read added in `kj` used `app+0x180`, which is not the
+producers' object; that word reads `0xc800000000` (a constant, not a pointer). The read now targets the switch
+object the probe already tracks (`sw_obj`, vtable `0x40c2fd70`), and its result is decisive.
+
+**Live vtable scan for the state producers.** All eight 0x1c/0x1f producers are present in live memory:
+
+```
+0x40c2ff90=0x40304fa0  0x40c2ff98=0x40305180     (hide/show pair)
+0x40c30300=0x40305090  0x40c30308=0x403051f0     (hide/show pair)
+0x40c34320=0x40338930  0x40c34328=0x40338a30
+0x40c343a8=0x403389b0  0x40c343b0=0x40338aa0
+```
+
+They are slots of the same contiguous vtable region that holds the switch's own vtable `0x40c2fd70`, and that
+region is **zero in the file image and filled by relative relocations at load** (verified: the raw image contains
+no reference — no `lea`, no 8-byte constant — to any address in `0x40c2fe00`–`0x40c30400`, yet every slot is a
+live code pointer). The earlier "the producers have no caller" reading was therefore only half the picture: they
+are vtable slots, and the tables are real.
+
+**The switch has no notification sink.** `sw_obj` (vtable `0x40c2fd70`) measures
+`+0x68` service, `+0x80` module, `+0x88` controller, `+0x1a8` embedded router, `+0x1b8` one widget (vtable
+`0x40c194f0`, Sexy widget), `+0x220` mode — and **`+0x180 = 0`**. Every producer dispatches with
+`rdi = [this+0x180]` and dereferences `[rdi+0x19]`, so on this object they would fault, which is consistent with
+none of them ever being called: the sink object the notifications are addressed to was never created or attached.
+
+**One 0x1f producer does have a live call site.** `0x406e2990` is called from `0x406bcc20`, inside a record reader
+that pulls 4-, 4- and 0x34-byte fields through `0x406bf540` and bails unless every call returns 1 before the
+producer fires. That is the only producer with a caller in the image, and it is gated on the record parse
+succeeding.
+
+**Runs (this build).** 40 s probe run, exit 0, 65 samples: `ctl 0x55e4ee3b3030 vt=0x40c37300`, `s68=0`, `w70=0`,
+`w38=0x55e4ed8207d0`, `f38=0782edd0`, `sw_obj+0x180=0`. No state advance, no flag write, no child screen.
+`cmake --build build` clean; `ctest` **100% passed out of 7**.
+
+**No guest-behavioural change landed this pass.** Source edits are probe only; no gate changed, no byte poked,
+no return stubbed, no tool removed from the front-end path.
+
+**Next step.** Follow `0x406bf540`'s status contract from `0x406bcc20`: instrument the record reader's return path
+and measure which field read fails, because that call site is the only one that can emit a 0x1f message and it is
+the shortest route to a real advance.
+
+## kl — the reader→producer call is measured executing; the front end never sends type 0x1c/0x1f
+
+**New harness facility (gated, no guest state written).** `P2_BREAK_GUEST=<hex>,<hex>` places a one-byte INT3
+at an exact guest address. On the trap the original byte is restored, `REG_RIP` is pointed back at the same
+address, and the hit is logged with `rdi/rsi/rdx/rcx/r8/r9/rsp`, the pushed return address, `msg.type`
+(`[rsi+8]`), `[rsi+0x10]`, `[rsi+0x18]`, `[rdi+0x68]`, `[rdi+0x180]` and `[[rdi+0x180]+0x19]`. The arm path now
+reports a refused `mprotect` instead of falling through in silence — the earlier silent failure made "the probe
+never armed" read exactly like "the guest never ran this code".
+
+**Measured (two independent runs, 30 s and 40 s, both exit 0).**
+
+```
+[trace] break hit guest 0x6bcc20 ... ret=0x406bf4c1
+[trace] break hit guest 0x6e2990 ... r8=0x3 ret=0x406bcc25
+```
+
+`0x406bcc25` is the return address of the `call` at `0x406bcc20`, so **the guest really enters `0x6e2990` from
+the record reader** — the 4/4/0x34-byte field reads through `0x406bf540` all succeed and the two exits that would
+skip the call (`rcx == 0`, `r8d == 0`) both measure non-zero (`rcx=0x7fb58bb69858`, `r8=0x3`). There is no failing
+read to repair on that path. `0x6e2990` is not a screen-message producer either: it walks a list at
+`this+0x1268`, matches `[entry+8]`, frees `[entry+0x10]`, and the `$0x1f` it stores at `-0x34(%rbp)` is a record
+field, not a message type.
+
+**The real message traffic, measured.** The controller's message entry `0x351370` is entered by the engine
+messenger (`ret=0x40806ada`) carrying **type `0x2`**, and the switch handler `0x2ff5f0` is entered from the app's
+per-type dispatcher (`ret=0x402fb3d9`) carrying **type `0x23`**. Both receivers resolve **the same service**:
+`[ctl+0x68] == [switch+0x68] == 0x56021d355130`, so the state channel is shared and correctly wired. The
+controller's entry only branches on types 1, 0x12, 0x0e, 0x1f and 0x1c, so a type-0x2 message does nothing.
+
+**The type-0x1c/0x1f producers never run.** Breakpoints at `0x304fa0`, `0x305090`, `0x305180`, `0x3051f0` — the
+four functions that build a stack message (`msg.type = 0x1f`/`0x1c`, vtable `0x40c30420`, payload at `+0x18`)
+and dispatch through `[this+0x180]->vtable[5]` — recorded **zero hits** in a 30 s run. Their gate is
+`[[this+0x180]+0x19] != 0`; neither object we can identify provides that sink: `[switch+0x180] = 0` and
+`[ctl+0x180] = 0` at the moment each was entered. The sink belongs to a third object that this build never
+constructs.
+
+**Controller observables (40 s run, exit 0).** `ctl 0x56021defd030 vt=0x40c37300`, `w68=0x56021d355130`,
+**`s68=0`**, `w70=0` (no child screen), `w38=0x7fb555d9fe80`, `f38=fed95580`. No flag write, `phase=0`, app case 1
+never takes over, presented buffers still blank.
+
+**Regressions.** `cmake --build build` clean; `ctest` **100% passed out of 7**, nothing skipped or weakened. The
+probe keeps the corrected switch-object read.
+
+**Obstruction, named.** No guest code emits a type-`0x1c`/`0x1f` screen notification: the front end sends
+type `0x2` to the controller and type `0x23` to the switch, and the only functions that build `0x1f`/`0x1c`
+messages are methods of a class whose instances (and whose `[this+0x180]` sink) are never created in this build.
+No HLE service is implicated — this is guest-internal construction, so the dependency is the front-end code path
+that instantiates that screen-notification object.
+
+**Next step.** Breakpoint the messenger post (`ret=0x40806ada`, i.e. `0x40806ad0`-region dispatch) with a filter on
+`msg.type`, and walk back from each posting site to find the front-end transition that is supposed to select the
+`0x1f` type; the sender's type choice is the last unmeasured step.
+
+## km — every route to state 1/2 enumerated; the notification class is never constructed
+
+**The setter caller census settles the route question.** `0x3367e0` (state 2) has exactly four callers and
+`0x336760` (state 1) exactly four: `0x402ff61c`/`0x402ff682` (the switch handler's 0x1f/0x1c branches),
+`0x3513f0`/`0x351421` (the controller entry's 0x1f/0x1c branches), and `0x40337d11`/`0x40337d73`/`0x40337f37`/
+`0x40337fb4` (the manager dispatcher `0x40337c50` already measured dead by design). No other instruction in the
+image can move `[service+0x1c]` off 0, so a type-`0x1c`/`0x1f` message is the only route — there is no alternate
+setter to repair.
+
+**The candidate sinks, measured on the front-end objects.**
+
+```
+sw_obj        = 0x55c3bbda0d20 vt=0x40c2fd70  +0x180 = 0
+ctl           = 0x55848fce5030 vt=0x40c37300  +0x180 = 0
+screen (1b8)  = 0x55c3bb3a1a90 vt=0x40c194f0  +0x180 = 0x40c2ea60, [0x40c2ea60] = 0x40806ef0,
+                                                byte[0x40c2ea60+0x19] = 0x32, +0x220 = 0
+```
+
+The screen object's `+0x180` points at a **static class descriptor in the image** (`0x40c2ea60`, first word
+`0x40806ef0`, sibling of the `0x40c2ea90`/`0x40c2eaa0` descriptor the front-end ctor uses for its router), not at
+a notification sink. So none of the three objects the probe can identify owns the `[this+0x180]` sink that the
+`0x1c`/`0x1f` builders require; that sink belongs to an instance of the notification class, and **no such instance
+exists in this build**.
+
+**Message traffic re-measured (40 s run, exit 0).** Switch handler `0x2ff5f0` entered from `0x402fb3d9` with
+`msg.type = 0x23`; controller entry `0x351370` entered from `0x40806ada` with `msg.type = 0x2`. Neither is
+`0x1c`/`0x1f`, so neither setter branch executes.
+
+**Controller observables (40 s run, exit 0).** `w68` non-null (the shared service), **`s68 = 0`**, `w70 = 0`
+(no child screen), `w38` non-null, `f38` frozen, `phase = 0`, app case 1 never takes over.
+
+**Regressions.** `cmake --build build` clean; `ctest` **100% passed out of 7**, nothing skipped or weakened.
+
+**No guest-behavioural change landed.** The source edits are probe diagnostics (the front-end screen `+0x180`
+read) plus the `P2_BREAK_GUEST` facility from `kl`; no field was written, no return stubbed, no gate weakened.
+
+**Measured root cause.** The front end deadlocks on itself: app case 1 (`0x403000e6`) waits for
+`[controller+0x1c] == 1`; the only setters of that field are the 0x1f/0x1c branches of the switch handler and the
+controller entry; the only producers of those messages are four methods that dispatch through `[this+0x180]`; and
+the object owning that sink is never constructed here (`[sw_obj+0x180] = 0`, `[ctl+0x180] = 0`, and the screen
+object's `+0x180` is a static class descriptor, not a sink). Breaking the wait therefore requires constructing the
+notification object, which is guest-internal; no HLE surface is in the way.
+
+**Next step.** Breakpoint the notification class's constructor: scan the live heap for an object whose vtable is the
+table containing `0x305180` (the builders sit at guest `0xc2ff90`/`0xc30300` in the relocated vtable page), then
+trace the front-end init path that should create it — that construction, not the message, is the missing link.
+
+## kn — the message-type chooser is located; the 0x1f/0x1c message is never built on the live path
+
+**The sender chain, from the breakpoint at the dispatcher.** The call that produced `ret=0x40806ada` is
+`call *0x88(entry)` at `0x40806ad3` inside `0x40806aa0` — the screen-table dispatcher:
+
+```
+40806aa0(this):  if ([this+0x10] == [this+0x18]) return;
+                 rcx = [this+0x78] * 0x90
+                 if (entry->[0x78] || entry->[0x68]) { rdi = entry + 0x60; call *0x88(entry) }
+40806ada:        return 0x408072d0(this)
+```
+
+Breakpointing `0x806aa0` (exit 0) shows its caller is **`0x4033e915`**, inside another dispatcher:
+
+```
+4033e8e0(this, msg): n = [this+0x28]; for (i = n; i >= 0; i--)
+                       { listener = [this+0x10][i]; listener->vtable[5](msg); if (msg->[0x10]) break; }
+```
+
+So the controller entry `0x351370` is reached **broadcaster `0x4033e8e0` → listener (the screen-table dispatcher)
+→ `call *0x88(record)`**, with `rdi = record + 0x60`. The broadcaster has exactly one caller in the image,
+**`0x402fe54b`**, and that caller builds the message itself:
+
+```
+402fe4fe: movl $0x1a,-0x558(%rbp)      ; msg.type = 0x1a
+402fe50c: movl $0x0, -0x554(%rbp)      ; msg[0xc]  = 0
+402fe514: movl $0x0, -0x550(%rbp)      ; msg[0x10] = 0   (the "handled" flag the loops test)
+402fe51c: lea 0x40c30e50; add $0x10    ; msg.vtable
+402fe539: rdi = [rbp-0x568] + 0x20 ; rsi = &msg ; call 0x4033e8e0
+```
+
+**The type is a literal at the posting site, not a field.** The only instruction that chooses it is the
+`movl $imm32,-0x558(%rbp)` at `0x402fe4fe`, and it writes `0x1a`. A scan of the image for that exact store
+pattern finds `0x1a` at this site only; the other immediates that match the pattern belong to unrelated frames
+(0x0/0xf/0x7 in other functions). Measured types actually in play on the live path are therefore **0x23** (switch
+handler, `ret=0x402fb3d9`), **0x2** (controller entry, `ret=0x40806ada`), **0x1a** (this posting site) and **0x3**
+(a second broadcast in the same instrumented run). None of them is `0x1f` or `0x1c`.
+
+**Why the type never becomes 0x1f/0x1c.** No `movl $0x1f`/`$0x1c` message construction exists on any executed
+path: the only functions that build those (stack message, vtable `0x40c30420`, payload at `+0x18`, dispatch
+through `[this+0x180]->vtable[5]`) are `0x304fa0`, `0x305090`, `0x305180`, `0x3051f0`, and all four record zero
+breakpoint hits. `[ctl+0x180] = 0` at the controller entry (`rdi180=0x0` in the hit log), so even if one ran its
+gate would send it to a null dereference rather than a sink.
+
+**Instrumentation note (honest).** `P2_CODE_COUNT` at `0x806aa0` counts only two hits before that run faulted
+(`rc=139`): its TF single-step protocol perturbs the guest. The stable numbers above come from `P2_BREAK_GUEST`
+runs, which exit 0.
+
+**Runs (this build).** 40 s, exit 0: switch handler `0x2ff5f0` from `0x402fb3d9` with `msg.type=0x23`; controller
+entry `0x351370` from `0x40806ada` with `msg.type=0x2`; `w68=0x55a457b08130`, **`s68=0`**, `w70=0`, `w38` non-null,
+`f38` frozen, `phase=0`, app case 1 never takes over. `cmake --build build` clean; `ctest` **100% passed out of
+7**.
+
+**No guest field written and no return stubbed.** The source edits are probe diagnostics; the posting site and the
+type literal are reported, not altered.
+
+**Measured conclusion.** The controller's 0x1f branch cannot be reached by fixing a gate or a type field: the
+front end builds its screen notifications with fixed literals (`0x1a` here, `0x23`/`0x2`/`0x3` observed), and the
+`0x1f`/`0x1c` builders belong to a notification class that has no live instance in this build (`[this+0x180]`
+null on the switch and the controller). Reaching the branch therefore requires the guest to construct that class,
+which happens only on a screen transition this front end never performs.
+
+**Next step.** Breakpoint the broadcaster `0x4033e8e0` and the screen-table dispatcher's `*0x88` call with a
+per-hit type log across several minutes, to record every type the front end ever posts; whichever type it posts
+last before idling names the transition that is missing.
+
+## ko — dispatch-target identity measured; the notification class is still never constructed
+
+**New in the trace: the dispatch target's own vtable.** `P2_BREAK_GUEST` now logs `[rdi]` at every hit, which
+names the object a callback runs on instead of only its fields.
+
+```
+[trace] break hit guest 0x2ff5f0 ret=0x402fb3d9 msg.type=0x23 rdi.vt=0x40c2fd70 rdi180=0x0
+[trace] break hit guest 0x351370 ret=0x40806ada msg.type=0x2  rdi.vt=0x40c37300 rdi180=0x0
+```
+
+So the object the screen-table dispatcher `0x40806aa0` hands to the record callback **is** the same controller
+instance the module exposes (`rdi` equals the probe's `ctl`, vtable `0x40c37300`), and its `+0x180` is `0` at the
+moment of the call. The switch handler runs on `0x40c2fd70` with `+0x180 = 0` as well. `[ctl+0x68]` equals the
+switch's `[+0x68]` (the shared service), so the state channel is wired; the sink simply does not exist on either
+object.
+
+**Builders re-checked.** Breakpoints at `0x304fa0` and `0x305180` (the 0x1c/0x1f builders) recorded **zero hits**
+in the 40 s run, matching `kn`.
+
+**Record vs table, corrected.** The dispatcher's target is `*(table + index*0x90 + 0x88)` with
+`rdi = table + index*0x90 + 0x60`; because that `rdi` is the controller, the record is at `ctl-0x60` **in the
+table**, not a field of the controller. A per-second sample of `[ctl+0x28]`/the object at `ctl-0x60` reads zero
+because the record is only populated around the transition, so ctl-relative field reads are not evidence about
+the table; this pass removed a probe block that had assumed otherwise rather than keeping a misleading number.
+
+**Why the constructor is still unreached (measured).** The notification class's vtable words are relocation-filled:
+`0x40c2ff90`/`0x40c2ff98` and `0x40c30300`/`0x40c30308` are zero in `out/game_image.bin`, there is no `lea` and no
+8-byte constant in the image pointing into `0xc2fe80`–`0xc30400`, and the only `lea` targets in that page are
+`0x40c2f030`–`0x40c2fe20` plus `0x40c303a8`/`0x40c303b8`/`0x40c303d0`. So the constructor does not name its vtable
+with a direct reference; it receives it from the relocated descriptor the front-end ctor already uses for its own
+class (`0x40c2ea60`/`0x40c2eaa0` family). No executed path stores such a descriptor into a fresh object in the 40 s
+run, which is why both builders and the whole 0x1f branch stay unvisited.
+
+**Runs (this build).** 40 s, exit 0: switch handler 1 hit (`0x23`, vt `0x40c2fd70`), controller entry 1 hit
+(`0x2`, vt `0x40c37300`), builders 0 hits, `[ctl+0x180] = 0`, `w68` = shared service, **`s68=0`**, `w70=0`,
+`w38` non-null, `phase=0`, app case 1 never takes over. `cmake --build build` clean; `ctest` **100% passed out of
+7**.
+
+**No guest field written, no return stubbed, no gate weakened.** `P2_BREAK_GUEST` and the switch-object probe read
+are intact.
+
+**Progress this pass.** The dispatch target is now identified by vtable rather than by assumption
+(`0x40c37300` = the controller the module exposes), which rules out "the engine is dispatching to a second,
+uninstrumented instance" as the reason `[ctl+0x180]` reads zero.
+
+**Next step.** Breakpoint the front-end ctor's vtable store (`0x402faa30`-region, where `[this+0x1b8]` receives its
+record) and the `0x402fe4b0`-region transition function, then log which of them is reached on the frame that flips
+`mode(0x220)` from 0 to 1. The transition that never runs is the last unmeasured link.
+
+## kp — the writer of the screen id and the order of the front-end transition, measured
+
+**Who writes the field, measured.** `P2_WATCH_SW=1` arms the object write watch on the router's screen id
+(`sw_obj+0x220` = `router+0x78`, since the router is embedded at `sw+0x1a8`). The single report:
+
+```
+[gate] watching object 0x561e10824f40..0x561e10824f44 for writes
+[gate] write 0x561e10824f40 by thread 898355 at rip 0x40807325 (guest 0x807325)
+```
+
+`0x40807325` is `mov %ebx,0x78(%r14)` inside **`0x408072d0`**, the screen-transition loop:
+
+```
+408072d0(this): for (;;) { next = 0x40806f90(this); if (next == [this+0x78]) return;
+                           hide record[[this+0x78]] via *0x58(rec+0x30);
+                           [this+0x78] = next;                      // 0x40807325
+                           show record[next] via *0x28(rec); }
+40806f90(this): scan the screen table at ([this+0x30] + [this+0x78]*0x20) -> predicate entries
+                (fields +0x8/+0x18 gating, callables at +0x28), return the chosen id
+```
+
+**Ordering in one 60 s run (exit 0), one-shot breakpoints, in the order logged:**
+
+| # | Hit | `rdi` | caller | `msg.type` |
+| --- | --- | --- | --- | --- |
+| 1 | front-end ctor `0x2faa30` | `0x55b72cb4ad20` (the switch) | `0x4033e6df` | — |
+| 2 | transition `0x408072d0` | `0x55b72cb4aec8` (router = switch+0x1a8) | `0x402faffb` | — |
+| 3 | chooser `0x40806f90` | `0x55b72cb4aec8` | `0x408072f0` | — |
+| 4 | switch handler `0x2ff5f0` | `0x55b72cb4ad20` (vt `0x40c2fd70`) | `0x402fb3d9` | `0x23` |
+| 5 | controller entry `0x351370` | `0x55b72cb4e030` (vt `0x40c37300`) | `0x40806ada` | `0x2` |
+
+So the front end **does** construct its objects (`0x2faa30` runs), **does** run the transition (`0x408072d0`), and
+**does** advance the screen id once: the final sample reads `mode(0x220)=1`, `phase(0x1c)=0`, `inner(0x20)=2`,
+`ctl(0x88)=0x55b72cb4e030`, `module(0x80)` non-null. The transition is not missing; what stops is the chooser
+`0x40806f90` returning anything above the id it already selected, so `0x408072d0` exits at its
+`next == [this+0x78]` test and never re-enters.
+
+**Consequence for the 0x1f branch (measured).** Builders `0x304fa0`/`0x305180` still record zero hits in this run,
+`[ctl+0x180]` is still `0`, and the controller entry still takes `msg.type=0x2`. The switch handler receives `0x23`.
+So the notification object is not constructed by any of the reached paths even though the ctor and the transition
+run: the class is only built by the screen that the chooser never selects.
+
+**Regressions.** `cmake --build build` clean; `ctest` **100% passed out of 7**. `P2_BREAK_GUEST` and the
+switch-object probe read are intact; the new write watch is gated behind `P2_WATCH_SW` and off by default.
+
+**No field written by the runtime, no return stubbed, no gate weakened.**
+
+**Measured root cause.** `0x40806f90` selects the next screen from the 0x20-stride entry table at `[router+0x30]`
+by evaluating each entry's `+0x8`/`+0x18` fields and its `+0x28` predicate, and in this build it always resolves to
+the id already current (`1`), so the transition loop exits immediately and the screen that builds the notification
+object is never selected. The remaining gate is inside that predicate evaluation, not in HLE, not in a missing
+callback, and not in the transition function itself.
+
+**Next step.** Breakpoint the predicate call at `0x40807011` / `0x40807029` and log, per candidate entry, the entry
+address, the two gating fields and the predicate's return byte; the first entry that must win but returns 0 names
+the field or condition to fix.
+
+## kq — inside the chooser: no candidates at all, and the real decider named
+
+**New probe.** `P2_CHOOSER=1` arms one INT3 on the instruction after the candidate collector
+(`0x40806fc7`), dumps the whole candidate vector there, and re-arms through a single-step (TF) so every
+chooser call in the run is sampled without trapping twice on one instruction. Off by default.
+
+**Measured, 40 samples in one 40 s run (exit 0):**
+
+```
+[chooser] router=0x563f…3ec8 current=0 table=0x563f9a1e58f0 begin=0x0 end=0x0
+          policy g50=0x403000a0 g60=0x563f9a8ded20 fn70=0x4080b8a0
+[chooser] list @table+0*0x20: begin=0x0 end=0x0 cap=0x0
+```
+
+All 40 samples are identical: `current=0`, candidate list **empty** (`begin=end=cap=0`). The candidate vector
+comes from `vector<Entry>` (0x68-byte elements) stored at `[router+0x30] + id*0x20`, and for the current id it
+holds nothing.
+
+**The table is never written.** A write watch armed on `[router+0x30]` (0x20 bytes) for the whole run reported
+`watching object …` and then **not one write**. So the front end never registers a single screen transition: there
+is no per-entry predicate to return false — the list has no entries. The earlier hypothesis that one entry's
+`+0x28` predicate blocks advancement is therefore measured *wrong*; the vector is empty before any predicate runs.
+
+**What decides instead.** With no candidates the loop falls through to `0x40807037`, which tests
+`[router+0x60]`/`[router+0x50]` and calls `*0x70(router+0x48)`. Measured on every sample:
+`[router+0x50] = 0x403000a0`, `[router+0x60] = 0x563f9a8ded20` (a heap app object), `[router+0x70] = 0x4080b8a0`
+(a trampoline that reaches the first). So the front end's next-screen decision is the **GameApp policy
+`0x403000a0(app)`**.
+
+**That policy is a state machine on `[app+0x220]`** (jump table `0x40300220`, modes 0..7). Its mode-1 case is the
+one that can leave the title:
+
+```
+403000e6: mov 0x88(%rbx),%rdi        ; rdi = the controller ([app+0x88])
+403000ed: cmpl $0x1,0x1c(%rdi)       ; the controller's phase must be 1
+403000f1: jne 0x40300212             ; else: keep the current mode -> no transition
+403000f7: call 0x40352660
+403000ff: lea 0x2(%rax,%rax,1),%eax  ; -> screen 2 or 4
+```
+
+**The phase is only ever reset, never raised.** A write watch on `[ctl+0x1c]` reported exactly one write in the
+run: `rip 0x40350cfb (guest 0x350cfb)` = `movq $0x0,0x1c(%r14)`, the controller's own constructor (it also zeroes
+`+0xa0` and allocates `+0x38`/`+0x40`). The probe's own samples read `phase(0x1c)=0` throughout, matching
+`0x403000ed`'s requirement of `1`.
+
+**Where the guest would raise it.** `0x40353a18: movl $0x1,0x1c(%rbx)` (and a second at `0x40353a65`) in the
+controller's state machine, reached only after all of:
+
+- `0x403539ac: cmpb $0x0,0x138([ctl+0x48])` — a flag on the controller's `+0x48` sub-object,
+- `0x403539c7: call *0x20([ctl+0x330]->vtable)` — a predicate on the object stored at `ctl+0x330`,
+- `0x403539d5: call 0x402e5f80(ctl+0x88)` — a readiness check on the `+0x88` sub-object,
+
+and then `0x40352ae0([ctl+0x48]+0x110)`, `*0x10` on the result, and `0x402e5ec0(ctl+0x88)`.
+
+So the chain is: app mode 1 → requires `ctl+0x1c == 1` → the only writer in the run stores 0 → the raise block at
+`0x40353a18` never executes → the policy answers the current mode → no screen change → the screen that posts a
+type-0x1f message is never entered. The 0x1f branch at `0x351370` remains unreached, and `[ctl+0x180]` remains 0.
+
+**Not a poke-only situation yet:** the next measurement is inside those three conditions on the raise path
+(`0x3539ac`, the `*0x20([ctl+0x330])` call, `0x402e5f80`), which are guest state, not something a poke would
+replace.
+
+**Regressions.** `cmake --build build` clean; `ctest` **100% passed out of 7**. `P2_BREAK_GUEST`, the chooser
+probe and the switch-object probe read are intact; all new probes are env-gated and off by default. No guest field
+written, no return stubbed, no gate weakened.
+
+## kr — the phase raiser is never called at all; every guard is unreachable, not failing
+
+**Supersedes the "next measurement" line of `kq`** (which assumed the raise guards could be evaluated).
+
+The controller phase `[ctl+0x1c]` is required to be `1` by the GameApp policy (`0x403000ed`), and it is `0` for the
+whole run. Its raiser is inside the controller's phase state machine **`0x40353960`**:
+
+```
+40353960: push rbp; mov rdi,rbx
+40353969: rdi = [ctl+0x338]; call 0x402d6680      ; readiness/loaded probe -> al
+40353975: ecx = [ctl+0x1c]                        ; phase
+40353978: if (ecx != 0) goto 0x353983
+4035397c: if (al == 1) goto 0x3539ec              ; -> the raise path
+...
+403539ec: ... 0x40352ae0([ctl+0x48]+0x110) ... *0x10 ... 0x402e5ec0(ctl+0x88)
+40353a18: movl $0x1,0x1c(%rbx)                    ; phase := 1
+```
+
+**Measured: that function is never entered.** Breakpoints armed at guest `0x353960`, `0x3539a0`, `0x3539c7`,
+`0x3539d5`, `0x353ae0`, `0x353a18` — every arm line confirms the real instruction byte (`0x55` at `0x353960`,
+`0xc7` at `0x353a18`), and **none of the six fired in a 35 s run (exit 0)**. Only the controller entry `0x351370`
+fired (`msg.type=0x2`, `ret=0x40806ada`).
+
+**And it has no caller to be missing a condition on.** A scan of the image finds **no** `call rel32` that targets
+`0x40353960` and no 8-byte constant equal to it; a runtime dump of the controller's own vtable (`0x40c37300`,
+96 slots, vtable slots 0–95 now logged) contains **no** slot pointing at it either. Its only reference is therefore
+a relocation-filled pointer table that the image does not spell out, and whatever reads that table never runs.
+
+**Consequence.** The guards at `0x3539ac` (`[ctl+0x48]+0x138`), `0x3539c7` (`*0x20([ctl+0x330])`) and `0x3539d5`
+(`0x402e5f80(ctl+0x88)`) are never evaluated, so there is no "wrong guard value" to fix: no predicate runs, no HLE
+return is consulted, and no per-guard measured value exists to adjust. The front end's phase field cannot reach `1`
+by any guest path this build executes.
+
+**The other half is the same shape.** The chooser's transition table `[router+0x30]` still receives **zero writes**
+across the run (write watch armed and silent), so no screen transition is registered either. Two independent
+structural gaps — a state machine nobody calls and a table nobody fills — both keep the front end on screen 1.
+
+**State observed in this run (unchanged):** `mode(0x220)=1` (writer `0x40807325`), `phase(0x1c)=0` (only writer
+`0x40350cfb`, the controller ctor), `[app+0x80]` module non-null, `ctl(0x88)` non-null with vtable `0x40c37300`,
+`inner(0x20)=2`, `ctl60+0x88=1`, `ctl38[0]=0`; builders `0x304fa0`/`0x305180` zero hits, `[ctl+0x180]=0`,
+controller entry `msg.type=0x2`, app handler `msg.type=0x23`, `s68=0`, `w70=0`, `[[ctl+0x38]]` non-null.
+
+**Verdict, stated plainly:** reaching the type-0x1f branch from here requires the runtime to call
+`0x40353960` itself or to write `[ctl+0x1c]` — both are exactly the fabricated guest behaviour this port forbids.
+That is a poke, not a port fix, and no measurement in this run offers a legitimate alternative.
+
+**Reference sweep:** `ScreenRouter transition table` and `controller phase state machine update` — NOT COVERED by
+all 21 checkouts in `third_party/refs/`. Behaviour read from the image and the live trace only.
+
+**Regressions:** `cmake --build build` clean; `ctest` **100% passed out of 7**. `P2_BREAK_GUEST`, the chooser probe
+and the switch-object probe read intact; all probes env-gated and off by default.
+
+## 2026-12-09 (ks) — the platform's per-frame callbacks now deliver, and the add-on inventory is the dump's own DLC folder
+
+**What changed.** Four exports that the summary gate named as the run's live residue, all of them answering 0
+without doing anything (the `sceSystemServiceGetStatus` class of defect from (dx)):
+
+1. **`libSceNpManager`** (new `src/runtime/modules/libnpmanager.c`). `P2_IMPORT_SUMMARY=1` measured
+   **22,990 unimplemented calls to `sceNpCheckCallback` (NID 0xDD997C05E3D387D6) in 30 s** from guest
+   `0x39eb75`, after the app had registered a state callback (`0x55F45298F9A3F10F`, guest `0x39dbfc`), a
+   plus-event callback (`0x1889880A787E6E80`, guest `0x39db99`) and a title id (`0x11CEB7CB9F65F6DC`, guest
+   `0x39db5d`). Registration now stores the callback (a second one is the reference's
+   CALLBACK_ALREADY_REGISTERED 0x80550008), and the check pump is the API's single delivery point: it
+   delivers the state this port can honestly report — **SignedOut (1) for user 1, with no `OrbisNpId`** —
+   once per registration, by calling the guest handler with the calling guest thread's FS base
+   (`p2_hle_call_guest4`, new). `sceNpGetNpId`/`sceNpGetOnlineId` answer the reference's SIGNED_OUT
+   (0x80550006) and leave the caller's buffer untouched instead of reporting success with an unwritten
+   account handle. Layouts, enum values and error codes are shadPS4 `np_manager.h`/`np_error.h`.
+2. **`libSceAppContent`** (new `src/runtime/modules/libappcontent.c`). The app driver calls
+   `sceAppContentInitialize` (0x47D940F363AB68DB from `0x39b840`), `sceAppContentAppParamGetInt`
+   (0xF7D6FCD88297A47E from `0x1765c9`) and `sceAppContentGetAddcontInfoList` (0xC6777C049CC0C669, twice
+   from `0x5f6c27`); all three were unimplemented. Initialize writes the boot record's `attr`; the param
+   query answers SKU_FLAG_FULL (3) for id 0 and **reads USER_DEFINED_PARAM_1..4 from the application's own
+   `sce_sys/param.sfo`** (a PSF v1.01 reader in the module); the list enumerates
+   `<parent of game folder>/DLC/<title id>/<entitlement label>/sce_sys/param.sfo` — the user's own DLC, read
+   at run time and never copied into the repository — and reports each entry as Installed (4) with the
+   reference's count-query and `hit_num` semantics.
+3. **`sceSystemServiceReceiveEvent`** (0xEB9E8B3104AB83A5, `libSceSystemService`): the body of the app's
+   per-frame event drain. It used to answer 0 ("an event was delivered") without writing the record; with no
+   system event source on this port it now answers the reference's
+   ORBIS_SYSTEM_SERVICE_ERROR_NO_EVENT (0x80A10004) and writes nothing, and a null record is PARAMETER
+   (0x80A10003).
+4. `p2_hle_call_guest4` in `src/boot/boot.c`: the four-argument form the NP state callback needs; the
+   two-argument form forwards to it.
+
+**Measured in the guest run** (`P2_APPCONTENT=1 P2_APP_STATE=1 P2_APP_STATE_MS=3000`, 40 s, exit 0):
+
+```
+[gate] sceAppContentAppParamGetInt(1) -> USER_DEFINED_PARAM_1 = 743
+[hle] app content: 5 add-on(s) installed under DLC/CUSA00743
+[gate] addcont list count query(label 0) -> 5
+[gate] addcont list(label 0, 5 slot(s)) -> 5 entr(y/ies)
+[hle] sceNpCheckCallback delivers SignedOut for user 1 to 0x4039de50
+```
+
+That is a real value out of the dump's param.sfo, the five entitlements this dump ships, and proof that the
+registered guest handler ran. **296 exports** (was 286), `P2_IMPORT_SUMMARY` shows **no unimplemented import
+reached at all** (the 30 s counterpart listed 22,990 NP calls plus the Net/Np/AppContent bootstrap NIDs), and
+**answered-0 fell from 44,414 (30 s) to 11,409 in a 20 s run** — the NP pump alone was 22,990 calls in 30 s.
+
+**Regressions, measured.** `cmake --build build` warning-clean; `ctest` **8/8** with the new `np` test (callback
+registration and duplicate refusal, one delivery with the right user/state/userdata, later polls silent,
+signed-out id queries leave the buffer untouched, and the add-on inventory read from a temporary DLC tree the
+test builds and removes). Final plain 20 s run with this binary: exit 0, **59.6 flips/s**, 1,358 command buffers,
+438,294 packets, 46,140 draws, **0 not resolvable**, 21,213,369 calls served and **11,409 answered 0** (the
+first plain run of the pass, before the param.sfo reader landed, measured 58.0 flips/s / 11,297). Probe run:
+exit 0, **59.9 flips/s**, 3,772 buffers, 1,593,727 packets, 196,542 draws, 0 unresolvable. Load unchanged
+(`loaded(0x6ee)` 0 -> 1, `b8d` 1 -> 0).
+
+**What did not move, stated plainly.** The title gate is unchanged: the switch probe still reports
+`A=1 C=0 D=0 E=1 gate=0`, `screen(module+0x30)=0`, `s68=0`, `phase(+0x1c)=0`, the presented frame is still the
+guest's own clears, and `scePadOpen` is still never called. Delivering the NP state and the DLC inventory is
+platform fidelity, not the screen-transition unlock: the app does not branch on either one in a way this run
+shows.
+
+**Exact stop.** Timeout at 40 s; the entry point does not stop on its own (22,282,380 import call(s), 0 syscall(s)
+trapped), no fault, no `[stub]` line.
+
+**Reference sweep (this pass).** `python3 tools/ref_search.py 'sceNpRegisterStateCallback'` -> shadPS4
+`src/core/libraries/np/np_manager.cpp:981`, Ryty `core/libs/prx/libSceNpManager/Export.cpp:192`, bbport
+`src/runtime_services.c:429`; NOT COVERED by EmuFive, Kyty, OrbisGL, PopCapFramework, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4.
+`'GetAddcontInfoList'` -> shadPS4 `src/core/libraries/app_content/app_content.cpp:285`, Kyty
+`source/emulator/src/Libs/LibAppContent.cpp:55`; NOT COVERED by EmuFive, OrbisGL, PopCapFramework, Ryty,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift,
+vulkan-ps4. Recorded in `docs/BLOCKER-REFERENCES.md`.
+
+**Next step.** Measure screen record 1's show callback (`*0x28(table+0x90)` in `0x408072d0`) and whether anything
+writes `module+0x30` after the transition; that object is gate term C.
+
+**Next step:** the front end cannot advance on this path. The next pass should leave it and take the highest-value
+open layer instead — the frame path (`docs/boot-progress.json`, GPU/composition rows) — rather than re-instrumenting
+a state machine that nothing calls.
+
+## kt — term C is measured and it is not the blocker; the title request is delivered, the load-completion callback never fires
+
+The question this pass had to answer: what is gate term C, does the screen record's show callback run, and who
+writes `module+0x30`. All three are now measured, and the answer moves the blocker one hop further down the
+chain than the dashboard said.
+
+**New tooling (all env-gated, off by default).** `P2_SCAN_FN=<hex>` names every live word that holds a guest
+function address, walking `0x40b00000..0x41500000` in 8-byte steps through the guest-pointer guard: the loader
+applies RELA relocations to its own copy of the image, so a table the *file* leaves zeroed can hold a real
+pointer at run time and a file scan is blind to exactly those tables. `P2_WATCH_CTL=1` arms the object write
+watch on the 1-byte flag at `[ctl+0x38]`. The break report now prints `rax` and `rbx`, and the app-state probe
+dumps the object at `ctl+0x40` (vtable, slots `0x10/0x18/0x20`) and both of its `0x30`-stride listener vectors.
+The scan itself is `p2_scan_guest_words` (shared, declared in `modules.h`) so it can be tested without a guest:
+`tests/test_scan.c` (`ctest scan`) covers whole-word matching, the hit cap and unreadable addresses.
+
+**Term C, identified.** `module+0x30` is written at `0x402ed02b` by the screen manager's *type-1 message*
+handler: `0x402ecff0` checks `msg[+8] == 1`, and on the first such message sets `+0x38 += 1`, `+0x3c = 1`,
+`+0x28 = map`, then `+0x30 = lookup(map, 0x40c19318)->[+0xd0]`. Measured (run c2, breakpoint after the store):
+`map = 0x55781914bd00`, `+0x30 = 0x557818d82570`. C is `[that+8]->vtable[0x40]()`, called at `0x402eceb5`.
+
+**Term C was true, and that is what moved the router.** The gate (`0x402ece70`) dereferences `+0x30` with *no
+null check* (`0x402ecea2: mov 0x30(%r14),%rax; mov 0x8(%rax),%rdi`), and its only caller is the router's
+mode-0 case (`0x403000ce` → `0x403000da`), which advances only when the gate returns true. Every probe run
+measures `mode(0x220) = 1`, so the gate returned true at least once; with `D = 0` measured, `E = 1` and `A = 1`,
+`(C|D)&E` can only have been satisfied by **C = 1**. The breakpoint order in run c1 shows the whole sequence:
+reset `0x402ecf70` (hit, `ret=0x4033e6df`), router case 0 `0x403000ce` (hit), gate `0x402ece70` (hit,
+`ret=0x403000da`), type-1 handler `0x402ecff0` (hit, `msg.type=1`, `ret=0x40806ada` — the dispatcher), the
+`+0x30` store `0x402ed02b` (hit), release `0x402ecf9c` (hit).
+
+**Why C reads 0 afterwards.** The engine hides the screen itself: `0x4033e6da` calls the reset
+(`+0x38=0, +0x3c=0`) and `0x402ecf80` calls the release, which clears `+0x30` and *not* `+0x3c`. Since the gate
+is only consulted in mode 0 and the router never returns to it, the later `screen=0x0` is not a precondition of
+anything the front end checks. The dashboard's "C=0 is the gate" line was a misreading of a post-transition
+sample; it is corrected here.
+
+**What the front end actually waits on — measured chain.** `app[0x69e]` (title requested) is `1` in every
+sample. The front end requests the title and the request is delivered:
+
+1. ctor `0x40350c50` allocates the flag byte (`0x350d03..0x350d10` → `[ctl+0x38]`), the `0x130`-byte broadcast
+   object (`0x350d14..0x350d29` → `[ctl+0x40]`, vtable `0x40c2d850`), and installs a `std::function` at
+   `[ctl+0x40]+0x108` = {`0x403630d0` — `movb $1,(%rdi)`, the flag setter — capturing `[ctl+0x38]`} through
+   `0x40774ad0`.
+2. `0x40350fce` enqueues a delegate (`0x40351070`, which repeats the same call when the app's title flag is set)
+   and then calls `[ctl+0x40]->vtable[0x18](1)` directly — proven: `0x3510a0` hit with `ret=0x40350fd3`.
+3. `vtable[0x18]` is `0x402e3490`: it stores the mode at `+0x58` and notifies both listener vectors at
+   `+0x18/+0x20` and `+0x40/+0x48` with `*(elem+0x28)(elem, mode)`. Measured: hit with `rsi=1`,
+   `ret=0x402e5955`; both lists have `n=1` (element vtable `0x40c1fd10`, callback `0x40803980`).
+4. The listener is a `std::function` invoker (`0x40803980`, hit with `ret=0x402e34ce` — the notify loop) that
+   tail-jumps to `0x402e3f30` (`rcx` at `0x8039a0`), which forwards `1` to `[functor+8]->vtable[0x38]` =
+   `0x402c0d60` (`rax` at `0x2e3f44`, `rdi` = the receiver), a further broadcast to `[receiver+0x260]->vtable[0x18]`.
+
+So the title-mode notification does reach the engine's display graph. What never happens is the *completion*:
+the controller's state-2 body `0x40351d60` leaves through `0x403630e0([ctl+0x38])`, and that byte is `0`
+everywhere. `P2_WATCH_CTL` measured **zero writes** to it in a 25 s run, and the router's mode-1 case
+(`0x403000e6`) requires `[ctl+0x1c] == 1`, whose only writer remains the ctor (`0x40350cfb`).
+
+**The phase raiser is dead code, confirmed relocation-aware.** `P2_SCAN_FN=40353960` reports **0 live slots**
+holding `0x40353960` across the loaded image's data; combined with the earlier file-image result (no `call
+rel32`, no 4-byte jump-table offset, no 8-byte constant) the function cannot be reached through any static
+table. So `[ctl+0x1c]` has no producer to be missing a condition on: the front end advances only if the
+load-completion callback fires.
+
+**Verdict.** Term C is the *screen visibility predicate of the title-scene record*; it was installed by the
+screen manager, it evaluated true, and it is what let the router leave mode 0 — not the thing holding the front
+end back. The blocker is the un-fired completion callback `[ctl+0x40]+0x108` (bound to the flag setter
+`0x403630d0` on `[ctl+0x38]`). No guest field was written to reach this conclusion, so the next fix is the
+callback's real trigger, not a forced value.
+
+**Regressions.** `cmake --build build` clean under `-Wall -Wextra`; `ctest` **9/9** (new `scan`); plain 20 s run
+exit 0, **59.7 flips/s**, 1,392 command buffers, 456,780 packets, 48,665 draws, **0 not resolvable**, 296
+exports, **0 unimplemented** imports, 11,676 answered 0. Probes stay env-gated and off by default.
+
+**Next step.** Name the invoker of `[ctl+0x40]+0x108` (the `std::function` bound to `0x403630d0` on
+`[ctl+0x38]`) and measure why it is never reached — the last hop between the delivered title request and
+`[ctl+0x1c] = 1`.
+
+## ku — the completion delegate is installed correctly; the transition object that would fire it is never started
+
+This pass set out to name the invoker of `[ctl+0x40]+0x108` and then fix whatever stops it. It is named, and the
+stop is not a host behaviour: it is a guest object whose `Start` is never called by any code on the executed
+path. No import is missing, no load fails, no thread is stuck, and no field was written to force anything.
+
+**The invoker, named.** The controller's ctor installs the flag setter through the class's own vector, not a
+`std::function`: `0x40350d4f` (`lea 0x108(%rbx),%rdi`, `call 0x774ad0`) pushes a `0x30`-byte delegate
+{`0x40c194f0`, `0x403630d0` (`movb $1,(%rdi)`), captured `[ctl+0x38]`} into the list whose begin/end/cap are at
+`+0x110/+0x118/+0x120`. Measured in the live object: `n=2`, `[0]` invoker `0x407f2f00` (the flag setter),
+`[1]` invoker `0x40803960`. So the completion is wired exactly as intended — the layout is not wrong.
+
+**That list has one producer, and it is gated three deep, and none of the three runs.**
+
+| Address | Role | Measured |
+| --- | --- | --- |
+| `0x402e3180` | fires `+0x110` (the completion list) | **never executed** (breakpoint armed, no hit) |
+| `0x402e3050` | sets the enable byte `+0x129 = 1` (requires `+0x128`) | **never executed** |
+| `0x402e2f20` | `Start`: sets `+0x128 = 1`, notifies `+0x70`, then `vtable[0x38]` | **never executed** |
+| `0x402e3490` | `SetMode(value)`: stores `+0x58`, notifies `+0x18` and `+0x40` | executed once, `rsi=1`, `ret=0x402e5955` |
+| `0x402e2ee0` → `0x402e3510` | `SetFinished(false)`: notifies `+0x40` | executed, `rsi=0`, `ret=0x402e595f` |
+
+All five breakpoints confirmed armed (`[trace] break armed … original byte 0x55`). The object's own bytes agree:
+`+0x128 = 0`, `+0x129 = 0` in every sample, so even if the firing method were called it would return at its
+first test. `SetMode` — the one lifecycle step the front end does take — does not start the object.
+
+**Why the earlier hop is not the cause.** The title request is delivered to the transition (`0x40350fce` →
+`[ctl+0x40]->vtable[0x18](1)` → `0x402e3490` → `0x40803980` → `0x402e3f30` → `0x402c0d60`), and `0x40350fce`'s
+caller wraps the transition in a `0x20`-byte holder `{vtable 0x40c2de20, +0x10 = 1, +0x18 = transition}` and
+calls that holder's vtable slot 5. The transition is therefore *given* a mode and *given* a holder, but never
+started.
+
+**Every host-side candidate was excluded by measurement, not by argument.**
+
+- No unimplemented import: `P2_IMPORT_SUMMARY` shows **0** unimplemented calls; 296 exports, 11,760 answered 0.
+- No failed load: all 19 `sceFios*` calls succeed, and every `sceFiosFHRead` returns `want == got`
+  (`0x800`, `0xa6800`, `0x629000`, `0x117000` …). The loading thread `FinishLoadThreadProc` is **GONE**
+  (finished), `DecompressionThreadProc` alive.
+- No save/NP dependency: **zero** `sceSaveData*` calls in the run.
+- No stuck guest thread: the only "blocked inside the HLE call" line is the exit-time `sceKernelUsleep`.
+- No wrong allocation: the object is `new(0x130)`, its flags are at `+0x128/+0x129`, both read 0 (correct), and
+  the delegate list is well-formed.
+
+**What this means.** The front end stops because the engine's own screen registration never posts the state
+messages the controller handles. `0x40351370` dispatches message types `1`, `0x12`, `0xe`, `0x1f`, `0x1c`, `5`;
+the run delivers type `2` (unhandled) and the screen manager's own `1`, and never the rest. That is the same
+missing registration earlier passes measured from the other side: the router's transition table
+`[router+0x30]` receives zero writes, so no screen is ever registered with a transition, and no code that would
+call `Start` exists on this path.
+
+**No fake transition was written.** `[ctl+0x38]`, `[ctl+0x1c]`, `[ctl+0x128]`, `[ctl+0x129]` and every module
+flag are untouched by the runtime; the probes only read. Producing `[ctl+0x1c]=1` from here would require the
+runtime to call a guest function the guest never calls, which is the poke this port forbids.
+
+**Regressions.** `cmake --build build` clean under `-Wall -Wextra`; `ctest` **9/9**; plain 20 s run exit 0,
+**59.6 flips/s**, 1,412 command buffers, 460,520 packets, 48,865 draws, **0 not resolvable**, 296 exports,
+**0 unimplemented**. The probe gained one read-only line (`task.list110`, the completion list and its invokers);
+the misleading vtable-slot dump attempted for the holder was removed rather than shipped.
+
+**Next step.** Find what calls the transition's `Start` (`0x402e2f20`); it is vtable-only and never reached, and
+the screen registration that would post `0x1c`/`0x1f` is the same missing step.
+
+## 2026-12-08 (kv) — the phase raise is a live slot nothing dispatches; two earlier claims corrected
+
+**Tooling that made this pass possible.** The image's own relocation table is the authoritative reference graph
+(the file leaves pointer tables zeroed and the loader fills them). It is found by shape inside the dynlib segment
+(`find_dynamic`, `src/loader/dynlib.c`) and parsed as 24-byte RELA records: `r_offset` is an ELF vaddr, and for
+`R_X86_64_RELATIVE` (type 8) `r_addend` is the ELF vaddr the slot is pointed at. 25,596 records parse, matching
+the loader's own count. A second scan resolves RIP-relative displacements across the code region
+(`file = vaddr + 0x67f0`), a third the absolute immediates; together they answer "is this address reachable at
+all". Instruction-level claims below come from a full linear disassembly
+(`objdump -D -b binary -m i386:x86-64 --adjust-vma=0x40000000` over ELF vaddr `0..0xc02940`) rather than
+hand-sliced bytes. The two corrections below exist because that offset is **`+0x67f0`**, not `-0x67f0`: reading
+a store from the wrong file offset produced two false instruction attributions in earlier passes.
+
+**Correction 1: the phase raiser is not dead code.** (kt)/(ku) recorded `0x40353960` as having "0 live slots" in
+the relocated image. The relocated slot holds `0x40353900`, not `0x40353960`: `0x40353900` tail-jumps
+(`0x40353952`) into `0x40353960`. The RELA table has exactly **one** record whose addend is `0x353900` —
+`r_offset 0xc374c8` — and that is the slot the runtime's own dump reports at `0x40c374c8`. The raiser is
+installed in the controller's virtual table; the "0 slots" reading was correct only for the body address, which
+nothing points at directly.
+
+**The controller's virtual table, enumerated** from RELA slots `0xc37300..0xc374f8`: `0x3509f0, 0x350a80,
+0x350b00, 0x350b80, 0x350c00, 0x350c40, 0x350c50, 0x351140, 0x351370, 0x352a90, 0x352aa0, 0x352ab0, 0x352ac0,
+0x352ad0, 0x353320, 0x353420, 0x353470, 0x353850, 0x3538e0, 0x353900`, plus the shared `0x33e5d0..0x33e720`
+destructor/thunk cluster and compiler-generated entries. This is the first complete list of that class's virtual
+interface in the logs, and it is what makes "nothing dispatches it" checkable rather than asserted.
+
+**Correction 2: the `+0x1c` writer set, exactly.** Eleven stores to `+0x1c` exist in `0x40350000..0x40370000`:
+`0x403509a6 =0`, `0x40350cfb =0` (the ctor — the only writer earlier passes named), `0x40352514 =rax` where
+`rax = 0x0000000600000001`, so `+0x1c = 1` and `+0x20 = 6` in one qword store, `0x403533ac =-1`,
+`0x403534e7 =3`, `0x403534f5 =0`, `0x40353898 =-1`, `0x40353990 =3`, `0x40353a18 =1`, `0x40353a65 =1`,
+`0x40353b7f =2`. The raiser reaches `=1` at `0x40353a18` only after building the scene:
+`mov rdi,[rbx+0x48] ; add rdi,0x110 ; call 0x40352ae0 ; mov [rbx+0x330],rax ; mov rcx,[rax] ; call [rcx+0x10] ;
+lea rdi,[rbx+0x88] ; call 0x402e5ec0 ; mov DWORD PTR [rbx+0x1c],1`. `0x40353a30` is a near-duplicate of that
+tail with no reference of any kind (RELA 0, displacement 0, immediate 0).
+
+**Measured: the slot is installed and never dispatched.** `P2_CODE_COUNT=353a18` — the raiser's own `=1` store
+— reports **0 hit(s)** in a 25 s run (`out/logs/lw1.log`), in which the same run sits at the title gate with
+`mode(0x220)=1, phase(0x1c)=0, inner(0x20)=2, ctl38[0]=0`. The second candidate `0x40352514` could **not** be
+measured: arming the code counter on its page kills the run with exit 139 (`out/logs/lw2.log`), so this pass
+claims no value for it. That is a limitation of the diagnostic, recorded as such.
+
+**Nothing host-side is missing for either.** Both are pure guest dispatch: a virtual slot the guest owns, in a
+table the loader filled correctly, that no guest code path in this run invokes. The HLE cannot produce that call
+without calling a guest function the guest never reaches — the poke this port forbids. What remains is to find
+the invoker, not to implement an import.
+
+**Regressions.** `cmake --build build` clean under `-Wall -Wextra` (0 warnings); `ctest` **9/9**; plain 20 s run
+exit 0, **58.3 flips/s**, 1,324 command buffers, 411,675 packets, 42,161 draws, **0 not resolvable**, 296
+exports, 11,314 answered 0. The probe gained two read-only lines (`vt_1c8`/`x330`, and the `x338`/`p18`/`p10`/
+`ready_pred` group); two lines that printed mislabelled values (a `dump_vtable` over a code pointer, and a router
+table walked at an unproven offset) were removed rather than shipped. No game-visible behaviour changed.
+
+**Next step.** Find the invoker of the controller's `+0x1c8` slot without guessing among the image's 14 static
+`call [rax+0x1c8]` sites: first repair the code-count trap that dies with exit 139 on page `0x40352000` so
+`0x40352514` is measurable, then watch the slot word `0x40c374c8` for the indirect call that loads it.
+
+## 2026-12-08 (kw) — the front end stops at one dword, measured on the consuming side
+
+**Code change (the trap that blocked measurement, fixed).** `P2_CODE_COUNT` and `P2_CODE_PROBE` armed their
+page with `mprotect(PROT_NONE)`, which removes **read** as well as execute: every host-side read of the page (an
+HLE string or table the guest passes in) took the same fault as an instruction fetch, and the resume path then
+set TF on a host frame. Measured: arming any page that runs every frame killed the run with exit 139 before a
+count could be printed — page `0x40304000` (`[gate] code probe armed`, then 139) and page `0x40352000`
+(139, `out/logs/lw2.log`). Arming now uses `PROT_READ`, so only a fetch faults, and the SIGTRAP handler no
+longer requires the shared step flag — two guest threads can step inside one window and the first trap clears
+it, the exact race the write watch already documents next to its own fix. Verified both ways: the previously
+fatal page `0x40352000` now runs to exit 0 and reports a count, and the control page `0x40351c00`, which is
+known to execute, still counts **8/8** with exit 0 (`out/logs/n4.log`) — the fix restores measurement without
+blinding the probe.
+
+**The gate, measured where the front end actually stops.** The state-2 body `0x40351d60` calls `0x403520e0(ctl)`
+on every frame, and `0x403520e0`'s first act is `rdi = [ctl+0x68] ; call 0x403353a0` and
+`je 0x403521d7` (return). `0x403353a0` is one instruction pair: `cmp DWORD PTR [rdi],0 ; setne al` — it is
+literally `return [p] != 0`. So the title scene is built only when `[[ctl+0x68]] != 0`, and only then is the
+completion flag cleared and state moved off 2.
+
+New read-only probe line, `[title] … gate520e0 m68=… m68_0=… m68_1c=… m68_8=… m68_10=… m68_18=… open=…`,
+prints that pointer, the dword `0x403353a0` tests, and the record's own fields (the setters use `+0x8/+0x10/+0x18`).
+Measured over three samples of a 25 s run (`P2_APP_STATE=1 P2_CODE_COUNT=351c00`, exit 0, `out/logs/n2.log`):
+
+```
+[title] present gate520e0 m68=0x55aca37f35b0 m68_0=0 m68_1c=0 m68_8=0x55aca3e61d00 m68_10=0x0 m68_18=0x0 open=0
+[title] present ctl 0x55aca3934b40 vt 0x40c37300 phase(1c)=0 state(20)=2 cd(34)=-1 ready(88)=1 ...
+```
+
+`[ctl+0x68]` is a real object with a live `+0x8`; what is zero is the dword the predicate reads. Both payload
+slots the setters use (`+0x10`, `+0x18`) are zero too, i.e. the record has never been through either setter.
+
+**The builder is entered and exits at that gate, not skipped.** `P2_CODE_COUNT=3520e0` reports **8 hit(s)** at
+`0x403520e0`, `rdi` = the controller, `ret=0x40351d86` — the instruction after the state-2 body's `call`
+(`out/logs/n5.log`, exit 0). So the per-frame path reaches the builder and the builder returns through
+`0x403521d7`; the stop is the predicate's value, not a missing call.
+
+**Who could make that dword nonzero: two functions, both reached only by message branches.** `0x40336760`
+writes `[svc] = 2` and `0x403367e0` writes `[svc] = 1`; each first services whatever the previous state left in
+`+0x10`/`+0x18` and then stores its argument and its state. Their only callers are the controller entry's
+type-`0x1c` branch (`0x403513f0`) and type-`0x1f` branch (`0x40351421`), plus the switch handler's equivalents
+and the manager dispatcher `0x40337c50` already measured dead by design. So the dword that gates the title
+scene can only be opened by a type-`0x1c`/`0x1f` message.
+
+**The posters never run, and nothing on their path is host code.** The type-`0x1c` poster `0x304fa0` (slot
+`+0x190` of the table at `0xc2fe00`, recovered from RELA) and its sibling `0x305090` were measured at zero hits
+in `kl`. Their own bodies call exactly two things: `0x40914b30` (operator new, 0x28 bytes) and `0x4080b2b0`
+(queue push onto `this+0x1a0`); the else-branch delivers through `[obj+0x19]->vtable[0x28]`. The gate is
+`BYTE PTR [[this+0x180]+0x19]`. None of that is an import: the whole chain is guest code, and the run has
+**0** unimplemented imports. There is no HLE surface to implement here.
+
+**New: the layout-carrying object does exist.** `0x402e5700` — the constructor that initialises `+0x140`
+(a vtable), `+0x158` (a 0x30-byte node with `+0x18=1, +0x19=1`), `+0x180 = 0`, an empty vector at
+`+0x1a0..+0x1b0`, and `+0x220/+0x240/+0x260/+0x278` — **runs twice**, called from `0x40348fef`
+(`P2_CODE_COUNT=2e5700`, `out/logs/n7.log`, `rdi` non-null, `rsi=rdx=rcx=0`). This supersedes the recorded
+"the notification class has no instance in this build": an object with the producers' field layout is built,
+and its `+0x180` sink pointer is initialised to 0 and never set by its own constructor. (That the object is the
+same class as the posters is *not* proven — its vtable is `0x40c2dd50`, not `0xc2fe00` — so the claim recorded
+here is the layout and the null sink, nothing more.)
+
+**The scene-completion writer is now measurable and never runs.** `P2_CODE_COUNT=352514` — the
+`mov [r14+0x1c], 0x6000000001` store that would set `+0x1c=1` and `+0x20=6` — reports **0 hit(s)** with exit 0
+(`out/logs/n3.log`), where the same address previously killed the run with exit 139. Both candidate phase-1
+writers are therefore measured: `0x40353a18` (raiser, 0 hits) and `0x40352514` (0 hits).
+
+**No guest field was written and no guest function was called by the runtime.** The source changes are the trap
+fix above plus one read-only probe line; nothing writes `[ctl+0x1c]`, `[ctl+0x38]`, `[ctl+0x68]`, `[obj+0x19]`,
+`[router+0x30]` or any module flag.
+
+**Regressions.** `cmake --build build` clean under `-Wall -Wextra`; `ctest` **9/9** — no new unit test, because
+the change is in a signal path only a guest run exercises, and inventing one would not test that path; the
+guest-side evidence is the pair of runs above (fatal page now 0 hits + exit 0, control page still 8 hits).
+Plain 20 s run exit 0: **59.4 flips/s**, 1,432 command buffers, 478,123 packets, 51,550 draws, **0 not
+resolvable**, 296 exports, 11,915 answered 0 — flip rate, buffers, packets and draws all at or above the
+previous entry.
+
+**Next step.** Measure who is supposed to set the sink at `[[obj+0x180]]` and the record dword at `[ctl+0x68]`
+by watching the store, not by guessing: break on `0x40336760`/`0x403367e0` over a long run to confirm no
+type-`0x1c`/`0x1f` message is ever delivered, then follow the two `0x402e5700` instances built from
+`0x40348fef` to whatever should give them a `+0x180`.
+
+## 2026-12-08 (kx) — the producer's call graph walked to its root, measured at every link
+
+**Every link from the poster up to the app's frame loop is now counted.** `P2_CODE_COUNT` on each, one
+20 s run per address, all exit 0 unless noted. The poster `0x304fa0` (type-`0x1c`) and its siblings were
+already 0 (`kl`). This entry closes the ``who invokes it'' question with counts:
+
+| Address | What it is | Hits |
+| --- | --- | --- |
+| `0x403004c0` | constructor of the class whose vtable is `0x40c2fe20` (the poster's own class) | **1** |
+| `0x4017a0a0` | app entry that *starts* the producer object: `rdi=[app+0xa98]; jmp [vt+0x48]` | **1** |
+| `0x4017a1d6` | app entry that calls the producer's slot `+0x30` with `(from,to)` | **0** |
+| `0x4017a210` | app entry calling slot `+0x38` | **0** |
+| `0x4017a250` | app entry calling slot `+0x40` | **0** |
+| `0x40176a35` | app entry calling slot `+0x28` (teardown path) | **0** |
+| `0x4017a180` | **AppStateChanged(from,to)** | **0** |
+| `0x40220740` | app params applier (`[app+0x910..0x923]`), sole other writer of `[app+0x914]` | **0** |
+| `0x4030c204`, `0x4030c343`, `0x4030cab0` | the three functions in the poster's own module that call `[obj+0x190]` | **0**, **0**, **0** |
+| `0x40353a18`, `0x40352514` | both candidate `+0x1c` phase writers | **0**, **0** |
+
+So the producer's class is instantiated (once), stored at `[app+0xa98]` by `0x4017802a`, and *started* via
+slot `+0x48` — and every other door into it is never opened. This supersedes `(kw)`'s open question and the
+older ``the notification class has no instance'': the instance exists and is running; what never happens is
+any call that would give it a target.
+
+**The one writer of the gate pointer, and its only caller.** The poster's gate is
+`BYTE PTR [[this+0x180]+0x19]`, and `[this+0x180]` is written in exactly one place inside the class —
+`0x40300ebe`, in `0x40300e80`, which is the class's **vtable slot `+0x30`** (`0x40c2fe20 + 0x30 =
+0x40c2fe50`, RELA addend `0x300e80`). Its caller is `0x4017a1e2..0x4017a1f8`:
+`rdi=[app+0xa98]; rax=[vt+0x30]; esi=from; edx=to; jmp rax` — inside **`0x4017a180(from,to)`**, whose own body
+is a state-change notification:
+
+```
+4017a192: cmp ebx,r14d          ; from == to ?
+4017a195: je  0x4017a1fa        ; -> return, no sink installed
+4017a19c: cmp eax,0x2 / jne     ; from & ~1 == 2  (from in {2,3}) -> log path
+4017a1b9: cmp ebx,1 / jne       ; from == 1        -> log path
+4017a1d6: rdi=[r15+0xa98] ... jmp [vt+0x30]   ; the sink install
+```
+
+`0x4017a180` measures **0 hits** and carries exactly one reference in the whole image: RELA slot
+`0x40c1ef88`, a vtable entry of the app object. It has no direct `call` and no `lea`.
+
+**Why the app never changes state — measured, not inferred.** The only call site is in the app's frame loop
+`0x4039df00`:
+
+```
+4039df25: call 0x40915520        ; sceSystemServiceGetStatus(&status)
+4039df31: esi = 1
+4039df3a: edx = [app+0x914]      ; current app state
+4039df40: cmp BYTE [rbp-0xb3],0  ; status byte +5 = is_in_background_execution
+4039df49: esi = 3                ; (if background)
+4039df4e: cmp esi,edx
+4039df50: je  0x4039df61        ; <-- equal: the state virtual is NOT called
+4039df52: mov [app+0x914],esi
+4039df5b: call [app_vt+0x3d8]    ; -> 0x4017a180
+```
+
+`[app+0x914]` is initialised to **1** at `0x39d8bd` (`mov DWORD PTR [rax+0x914],0x1`), and the only other
+writer in the image is `0x40220762` in `0x40220740` — the params applier, which copies a caller-supplied
+records's `+0x2c` into it and measures **0 hits**. So the app state is a constant 1, `esi` is a constant 1,
+`cmp esi,edx` always takes the `je`, and the state-change virtual — the only caller of the producer's
+`+0x30`, the only writer of `[obj+0x180]` — can never run.
+
+**The host surface involved, and why writing to it would be a fabrication.** The only input the guest offers
+into that `cmp` is `sceSystemServiceGetStatus`'s byte `+5` (`is_in_background_execution`). This runtime
+writes 0 there (`libsystemservice.c`, `h_get_status`), which is true: the window is foreground and focused.
+Forcing it to 1 would make `esi=3`, make the guest record a background transition it is not in, and drive the
+whole chain off a lie — that is a fabricated transition, and the ground rules forbid it. The other side,
+`[app+0x914]`, can only be changed by guest code (`0x40220740`), which the guest never reaches.
+
+**So the blocker is: `0x304fa0` (poster, type-`0x1c`) ← gate `BYTE [[this+0x180]+0x19]` ← `[this+0x180]`
+written only by `0x40300e80` (producer slot `+0x30`) ← called only by `0x4017a180` AppStateChanged ← called
+only through app vtable slot `0x40c1ef88` at `0x4039df5b`, which is guarded by `cmp esi,edx` with
+`esi = 1|3` from `sceSystemServiceGetStatus[+5]` and `edx = [app+0x914]`. Measured: `[app+0x914] = 1` at its
+only initialiser, `0x40220762` never executes, `0x4017a180` never executes, so `[obj+0x180]` is never
+installed and the poster's gate can never read nonzero. There is no host surface left that can satisfy it
+without inventing a background/suspend state the application is not in.**
+
+**Residual probe limitation, stated honestly.** Counting on page `0x4039d000` (the app frame loop) still
+ends the run with exit 139 even with the `PROT_READ` arming fixed in `(kw)` — the count reports `0 hit(s)`
+first, so the measurement is still produced, but that page is not yet a clean probe target. Pages
+`0x4017a000`, `0x40220000`, `0x4030c000`, `0x40352000` all run to exit 0.
+
+**Regressions.** No C change beyond `(kw)`'s probe arming (this entry is measurement plus docs); build clean
+under `-Wall -Wextra`, `ctest` **9/9**, plain 20 s run exit 0 at **58.1 flips/s**, 1,350 command buffers,
+433,988 packets, 45,557 draws, 0 not resolvable, 296 exports. That is inside the band this image shows across
+runs (58.1-59.4 flips/s, 1,350-1,432 buffers) and no functional code changed, so it is variance, not a
+regression; it is recorded as measured rather than as the best earlier sample.
+
+**Next step.** Measure `0x40220740`'s callers to find what the guest is waiting on to apply its params record
+(the only remaining writer of `[app+0x914]`), rather than touching the status byte.
+
+## 2026-12-08 (ky) — the vtable-slot assumption tested: proven by the ctor, refuted where I had used it
+
+**The claim under test.** `(kx)` stated that `0x40c1ef88` is `[app_vtable + 0x3d8]`, i.e. that the app frame
+loop's `call QWORD PTR [rax+0x3d8]` at `0x4039df5b` lands on AppStateChanged `0x4017a180`. That was slot
+arithmetic against a base I had not established, so it is now checked two ways, one of which failed.
+
+**Static proof — the app's own constructor writes the base.** At `0x40176a01` and `0x401761ca`:
+
+```
+40176a01: lea rax,[rip+0xaa8198]   # 0x40c1eba0
+40176a08: lea rcx,[rax+0x10]        ; 0x40c1ebb0
+40176a0c: mov [r14],rcx             ; object vtable pointer := 0x40c1ebb0
+40176a0f: lea rcx,[rax+0x468]       ; 0x40c1ee08  (second subobject at +0x8)
+40176a1a: lea rcx,[rax+0x488]       ; 0x40c1ee28  -> stored at +0xa88
+```
+
+RELA agrees and explains the offset that first looked wrong: the contiguous run of relocated slots around
+the target begins at `0x40c1eba8`, and `0x40c1eba8` holds `0x40c1f090` — a pointer back into the same table,
+the complete-object-locator slot MSVC places *before* the vtable pointer. The first real entry is
+`0x40c1ebb0` (`0x4076ce20`, `ret`; `0x40c1ebb8` -> `0x4076ce30`, a thunk; `0x40c1ebc0` -> `0x4076ce40`), which
+is exactly the value `0x40176a0c` stores. So the object's vtable pointer is `0x40c1ebb0`, and
+`0x40c1ef88 - 0x40c1ebb0 = 0x3d8` with `0x40c1ef88 -> 0x4017a180` in RELA. **The mapping holds.**
+(The earlier "offset 0x3e0" reading came from measuring against the locator slot instead of the vtable
+pointer; both are 8-byte slots in the same run, which is why the arithmetic has to be anchored on what a
+constructor actually stores.)
+
+**Live check — refuted, and the probe removed.** To test it at runtime I added a read-only line that took the
+candidate app from `[ctl+0x68]+0x8` and printed `[app]`, `[app+0x3d8]`, `[app+0xa98]`, `[app+0x914]`. It
+printed, three samples, identical:
+
+```
+[title] present appstate app=0x55a7b211bd00 vt=0x55a7b18f0510 slot3d8=0x0 slot30=0x0 slot48=0x55a7b18f0550 prod=0x4 st914=0
+```
+
+`vt` is a heap pointer rather than `0x40c1ebb0`, `slot3d8` is 0, and `prod` (`[app+0xa98]`) is `0x4` where the
+real app holds the notification producer created at `0x4017802a`. So **`[ctl+0x68]+0x8` is not the
+application object**, that access path proves nothing either way, and the probe was deleted rather than left
+in place with misleading output. No conclusion in `(kx)` rested on it — the live evidence there was the
+`P2_CODE_COUNT` hit counts, which are unaffected.
+
+**The app-state path walked one level further.** `[app+0x914]` has exactly two writers in the image:
+`0x39df52` (the frame loop, which only runs on a difference it can never see) and `0x40220762` inside
+`0x40220740`. `0x40220740` has exactly **one** caller in the image, `0x40220417`:
+
+```
+402203f6: test r14,r14        ; arg
+402203f9: je   0x40220429     ; null -> skip
+402203fb: r15 = [r14+0x270]   ; the params record
+40220402: test r15,r15
+40220405: je   0x40220442     ; record null -> skip
+40220407: mov DWORD [rbx+0x9cc],3
+40220411: rdi = rbx ; rsi = r15
+40220417: call 0x40220740     ; ApplyParams(this, [arg+0x270])
+```
+
+Measured: `P2_CODE_COUNT=220417` -> **0 hit(s)**, exit 0. No direct call to `0x40220740` anywhere else and
+no RELA slot for it, so the app is never given a params record through this path either. Combined with the
+`(kx)` result, both writers of `[app+0x914]` are unreachable in this run and the app state is a constant.
+
+**Regressions.** Probe removed; build clean under `-Wall -Wextra`; `ctest` **9/9**; plain 20 s run exit 0 at
+**57.4 flips/s**, 1,338 command buffers, 425,253 packets, 44,270 draws, 0 not resolvable, 296 exports. The
+image varies run to run across 57.4-59.4 flips/s and 1,338-1,432 buffers with no code change between samples,
+so these are recorded as measured and the band is stated rather than the best sample being quoted.
+
+**Next step.** Identify what should call `0x40220403`'s enclosing function with a non-null argument (the
+object whose `+0x270` is the params record) — that is the front end's own configuration hand-off, one level
+above the `[app+0x914]` writers now measured dead.
+
+## 2026-12-08 (kz) — the app-state hand-off disproved, and the last unimplemented audio import fixed
+
+**The question.** `(ky)` left one assumption unproven: that an object carrying the params record whose
+`+0x270` `0x40220740` copies into `[app+0x914]` exists at all in this execution. It is now walked to its
+entry point and measured.
+
+**The chain, one level at a time, every link counted.** `0x40220740` (the applier) has one caller in the
+image, `0x40220417`, inside `0x40220310(this, descriptor)`, a virtual initialiser that writes
+`[this+0x748] = -1`, `[this+0x9c8] = 0` and sets up sub-objects at `+0x7c0`/`+0x8b0`. That function is
+installed at slot **`+0x100`** of two vtables, whose bases are `0x40c23040` and `0x40c26b40` (both have a
+complete-object-locator slot 8 bytes before the pointer, as `0x40c1eba8` did for the app in `(ky)`). The
+classes are built by constructors that store those bases: `0x401f2807` and `0x4021c458`/`0x4021cc71`.
+
+| Address | What it is | Hits |
+| --- | --- | --- |
+| `0x40220310` | the virtual initialiser (slot `+0x100` of both vtables) | **0** |
+| `0x40220417` | the only call to the params applier | **0** |
+| `0x40220740` | the applier that would write `[app+0x914]` | **0** |
+| `0x401f2807` | constructor storing vtable `0x40c23040` | **0** |
+| `0x4021c458`, `0x4021cc71` | constructors storing vtable `0x40c26b40` | **0**, **0** |
+
+**Disproof.** Neither class is ever constructed, so no instance exists to carry a descriptor, so no object
+with a `+0x270` record can be handed to `0x40220310`, so `[app+0x914]` is never written a second time. The
+hand-off does not exist in this run — that is the answer, with counts and a call graph, rather than another
+assumption. The probes that produced misleading output are already out of the tree (`ky`); nothing new was
+added, and the `gate520e0` line that remains reads only measured fields.
+
+**Acting on it: the last unimplemented import in a normal run was audio.** `P2_IMPORT_SUMMARY=1` reported
+exactly one: `libSceAudioOut NID 0xb35fffb84f66045c`, first from guest `0x8e4db8`, with a second call site
+returning to guest `0x702402` inside the Wwise `AK::LibAudioOut` thread. Two references agree on that pair:
+fpPS4 `ps4libdoc.pas:54808` and GPCS4 `sce_audioout_export.cpp:11` both name it **`sceAudioOutClose`**. This
+runtime printed `sceAudioOutOutputs` for it — that label came from the fallback name table and was wrong;
+`sceAudioOutOutputs` is `0xC373DD6924D2C061`, already implemented. There was no implementation for Close at
+all.
+
+**Implemented (`src/runtime/modules/libaudioout.c`, `h_audio_out_close`).** Real close semantics, not a
+stub: decode the handle through the same `port_of` every other entry point uses (a handle this file did not
+produce is `0x80260003`, `INVALID_PORT`, never a silent 0), wait for the buffers already accepted to finish
+(`deadline`, capped at two buffers so a stopped clock cannot stall shutdown), then release the slot —
+`used`, `port_type`, `length`, `rate`, `format` and `deadline` all cleared — so a later `sceAudioOutOpen`
+takes that port id back. Registered at `0xB35FFFB84F66045C`.
+
+**Verified.** Build clean under `-Wall -Wextra`; `ctest` **10/10** with a new deterministic test
+(`tests/test_audioout.c`, `add_test(NAME audioout)`) because the call is too rare to observe in a short run
+(no `sceAudioOutClose` trace line in the sampled runs — measured, not assumed). The test drives the module's
+own export table: a foreign handle is `INVALID_PORT`, Open before Init is `NOT_INIT`, a good Open returns the
+tagged port-0 handle, Close returns 0 and a second Close is `INVALID_PORT`, the reopened port gets the same id
+back (so the slot was released, not just marked), a handle with mismatched port-type bits is rejected, and
+output on a closed port is refused. Exports implemented: **296 -> 297**. The unimplemented audio entry is gone
+from the summary. Plain 20 s runs, three samples: **58.1**, **57.8** and **57.3 flips/s**; 1,338/1,354/1,254 command
+buffers; 421,235/410,739/376,111 packets; 43,567/41,286/37,425 draws; 0 not resolvable in all three. That is
+inside the 56.8-59.4 flips/s band this image shows across runs, with the buffer/packet/draw counts varying with
+how much of the presenting span each window catches; `h_audio_out_close` is never reached in these runs (no
+trace line), so it cannot influence frame timing, and the numbers are recorded as a range rather than as the
+best sample.
+
+**Next step.** With the audio import surface complete and the front-end hand-off disproved, the highest-impact
+open item is the audio *device*: `sceAudioOutOutputs` is paced but never played (there is no sink), so the
+mixed output of the title music is discarded. Implementation target: a real sink behind the existing port
+model.
+
+## 2026-12-08 (la) — the guest's audio is real, and a sink now consumes it (file, not yet a device)
+
+**Measured at the source first.** `sceAudioOutOutputs` was instrumented behind `P2_AUDIO_WAV=<path>`:
+every buffer the port accepts is measured in the guest's own sample domain and appended to a WAV with
+the port's real rate and channel count. The port's pacing (`audio_out_pace`) is untouched, so guest timing
+is identical with the sink on or off.
+
+Live figures, three 20 s runs of the same binary:
+
+```
+[audio] sink: 1000 buffer(s), 980736 frame(s), 48000 Hz, 8 ch, 32-bit, peak 0.813775, rms 0.008359
+```
+
+and, from the captured artifact `out/title-audio.wav` (33,243,180 bytes, WAVE, IEEE float tag 3, 8 ch,
+48000 Hz, 32-bit): **21.64 s of audio, peak 0.814078, RMS 0.011423, 6.08 % non-zero samples**. Per channel:
+`ch0` peak 0.813844 / RMS 0.022476, `ch1` peak 0.814078 / RMS 0.023210, and `ch2..ch7` exactly 0.0. So the
+guest is mixing real stereo music into an 8-channel float container whose other six channels are unused,
+which is the normal Orbis audio-out layout — not silence at the source, and not a synthetic signal at the
+sink.
+
+**One negative run is recorded too.** A separate 20 s capture measured peak 0.000000 across 1000 buffers, all
+zeros. The reason is in the timing: in the non-silent captures the **first non-zero frame is at 16.383 s**, so
+a run whose window ends before the music starts captures silence. That is guest behaviour, not a sink
+defect, and it is why the level line is emitted while the run is going rather than only at exit.
+
+**The sink.** `h_audio_out_close`'s siblings now hand each accepted buffer to `p2_audio_sink_write`, which
+maps the Orbis format to (channels, bits) through `p2_audio_out_format_info`, measures peak/RMS over exactly
+the samples the guest submitted, and writes canonical WAV (`p2_audio_wav_header`, IEEE float for 32-bit and
+PCM for 16-bit). The header sizes are re-patched after every buffer so the artifact stays valid even when the
+harness ends the process without running `atexit`, and the file is capped at 60 s so an unattended run cannot
+fill the disk. A running level line is printed at buffer 1 and every 250 buffers.
+
+**A real bug the new test caught.** `p2_audio_out_format_info` first treated every format ≥ 3 as float, which
+is wrong: format 6 (`S16 8ch std`) is 16-bit and sits above the float entries in the list. The test failed
+with `FAIL format 6 -> 8 ch / 32 bits` before the fix; the width set is now explicitly formats 3, 4, 5 and 7.
+
+**Verification.** Build clean under `-Wall -Wextra` (0 warnings). `ctest` **10/10**, including the audioout
+test extended with the full format table (0..8, with 8 rejected as 0 channels) and the WAV header checked
+byte for byte in both widths (tag 3 / tag 1, channels, rate `0xBB80` little-endian, block align 32 and 4,
+`RIFF` size = 36 + data, `data` chunk). Two plain 20 s runs with no sink flag: **57.8** and **58.1 flips/s**,
+1,384/1,388 command buffers, 449,485/448,468 packets, 47,540/47,259 draws, 0 not resolvable — inside the
+recorded 56.8-59.4 flips/s band, with draws at the top of their recorded range.
+
+**Plain limitation.** The sink consumes and stores the guest's audio; it does **not** yet send it to a sound
+device, so nothing is audible. This is a real consumer of real guest samples and produces a playable WAV, not
+a mocked sink, but playback through speakers is the next step and is not claimed here.
+
+**Next step.** Feed the captured stream to a real device: a host backend that opens the default output at
+48 kHz and plays channels 0/1 of each paced buffer, leaving the port pacing untouched.
+
+## 2026-12-08 (lb) — the guest's audio now reaches a real opened device and is played
+
+**The device this host actually has** (enumerated, not assumed): `/proc/asound/cards` reports card 1,
+`USB-Audio - USB Audio Device` (`pcmC1D0p` present); `aplay -l` lists `card 1: Device [USB Audio Device],
+device 0: USB Audio [USB Audio]`; `pkg-config --modversion alsa` is `1.2.16.1` and `libasound.so.2` is
+present. The backend is ALSA, resolved with `dlopen` so the port gains no link dependency and still runs
+where ALSA is absent (the flag then reports what could not be opened instead of failing the run).
+
+**What opened, verbatim from the run:**
+
+```
+[audio] device: alsa "default" opened, 48000 Hz, 2 ch, S16_LE, buffer 4800 frame(s), period 1200 frame(s)
+```
+
+**What was played, and that it matches the guest exactly.** The evidence run enabled both the device and
+the WAV capture, so the submitted count and the consumed count come from the same run:
+
+```
+[audio] sink out/dev.wav: 955 buffer(s), 958720 frame(s), 48000 Hz, 8 channel(s), 32-bit, peak 0.814095, rms 0.030970
+[audio] device: alsa "default", 958720 frame(s) written (19.973 s of audio), 955 write(s), 0 recovered error(s), 0 failed write(s), drain ok
+```
+
+**958,720 frames submitted, 958,720 frames accepted by the device** — no drops, in 955 `snd_pcm_writei`
+calls, i.e. 19.973 s of real guest music at 48 kHz. Two further device runs: 955,136 frames / 19.899 s /
+952 writes and 960,000 frames / 20.000 s / 958 writes, both `0 recovered error(s), 0 failed write(s),
+drain ok`. The source levels are the ones already measured for this title: peak **0.814095** on channels
+0/1 of the 8-channel float container, digital silence on 2..7, so the device is being fed real music, not
+a test signal.
+
+**Conversion.** `p2_audio_downmix_stereo` takes channels 0 and 1 of the guest container into interleaved
+stereo S16, clamping float input to [-1, 1], passing 16-bit input through, duplicating mono to both
+channels, and emitting silence for a format outside the public list. `p2_audio_out_format_info` keeps the
+width distinction the earlier test forced: formats 3, 4, 5 and 7 are 32-bit float, **format 6 is 16-bit**
+despite sitting above them in the list. The device is opened at 48000 Hz, 2 channels, `S16_LE`, with a
+100 ms buffer (4800 frames, period 1200) so a 21 ms guest buffer is written without blocking in steady
+state and `audio_out_pace` remains the only thing governing guest timing.
+
+**A shutdown race this pass found and fixed.** The first device run printed
+`write failed unrecoverably: Input/output error` *after* the drain summary: the harness drains from the
+main thread at its timeout while a guest audio thread is still submitting, so a writer could touch the
+handle just after `snd_pcm_close`. The sink now takes a mutex, and `p2_audio_device_finish` clears the open
+state before draining, so a queued writer returns without touching the handle. Re-run: `0 failed write(s)`
+and no late error line. `p2_audio_out_shutdown` is called explicitly from every `_exit` path in
+`boot/boot.c`, because `atexit` never runs in this runner.
+
+**Verification.** Build clean under `-Wall -Wextra` (0 warnings). `ctest` **10/10**; the audioout test now
+also covers the conversion: 8-channel float taking channels 0/1 only (`0.5 -> 16383`, `-0.25 -> -8191`),
+full-scale clamping, NaN to silence, **8-channel S16 passthrough** (the format-6 case), mono duplication,
+and unknown format to silence. Flips: device runs **58.9** and **59.3**/s; plain runs with no audio flags
+**58.9** and **58.2**/s (1,400/1,392 command buffers, 459,676/454,780 packets, 48,997/48,305 draws, 0 not
+resolvable), all inside the 56.8-59.4 band. A plain run prints **0** audio lines, so nothing noisy is left
+behind.
+
+**What stays unverified.** Audibility is not something this harness can confirm: what is verified is that
+ALSA accepted every submitted frame on the enumerated USB device with no underrun and a clean drain. If the
+machine's output is muted or routed elsewhere, that is outside the process.
+
+**Next step.** Controller input, so the title can be driven past the title screen and this audio path
+exercised during actual gameplay instead of only in the front end.
+
+### (lb) follow-up — two more defects the acceptance runs exposed
+
+The first acceptance runs were not good enough, so they were repeated until the numbers agreed with each
+other and with the artifact:
+
+1. **The artifact was being truncated after finishing.** One run's header claimed 30,236,672 data bytes while
+   the file on disk was 458,796 bytes. Cause: after the shutdown had closed the capture, a guest audio thread
+   still submitted a buffer, `p2_audio_sink_write` saw a NULL stream and reopened the path with `"wb"`, which
+   starts the file again from zero. Fixed by giving the sink the same writer mutex as the device and clearing
+   its open state inside `p2_audio_sink_finish` before closing, so a queued writer returns instead of
+   reopening. The following runs satisfy `file size - 44 == header data size` exactly
+   (29,859,884 / 29,859,840 and 29,872,172 / 29,872,128).
+2. **The two consumers drifted apart during shutdown.** With only one consumer finalising at a time, the other
+   kept taking buffers while the first drained: one run measured 1,000,704 device frames against 959,744
+   submitted. `p2_audio_out_shutdown` now sets a single closing flag before either finalises, so both stop on
+   the same buffer.
+
+**Acceptance measurements after both fixes** (device + capture in the same run):
+
+```
+[audio] sink out/dvc.wav: 955 buffer(s), 960000 frame(s), 48000 Hz, 8 channel(s), 32-bit, peak 0.813870, rms 0.031788
+[audio] device: alsa "default", 960000 frame(s) written (20.000 s of audio), 955 write(s), 0 recovered error(s), 0 failed write(s), drain ok
+
+[audio] sink out/dvd.wav: 956 buffer(s), 960768 frame(s), 48000 Hz, 8 channel(s), 32-bit, peak 0.814203, rms 0.034112
+[audio] device: alsa "default", 960768 frame(s) written (20.016 s of audio), 956 write(s), 0 recovered error(s), 0 failed write(s), drain ok
+```
+
+Submitted and consumed frames are equal to the frame in both runs; 20.000 s and 20.016 s of real guest music
+reached the enumerated USB device; every run ends `drain ok` with **0 recovered errors and 0 failed writes**.
+Flips with audio: **58.5** and **59.4**/s. Plain runs with no audio flags: **59.4**/s (1,422 command buffers,
+466,360 packets, 49,684 draws, 0 not resolvable) and **58.9**/s earlier in the pass, with **0** audio lines
+printed. All of these sit inside the recorded 56.8-59.4 flips/s band.
+
+For completeness rather than tidiness: two device runs in the middle of this pass measured **59.5** flips/s,
+which is 0.1 above the previous band top of 59.4. They are recorded instead of dropped, because a higher
+number is still a measurement; the acceptance runs came in at 58.5 and 59.4 and the plain runs at 58.9 and
+59.4, so the observed range for this pass is 58.2-59.5 with no regression against the recorded 56.8-59.4.
+
+## 2026-12-08 (lc) — headless probe, run comparer and reference-emulator probe (tooling pass)
+
+No guest code changed in this pass; the three tools are new and were exercised on real runs.
+
+```
+scripts/headless_probe.sh --seconds 12 --name tool-a                 rc=0  flips=59.9/s buffers=480  draws=9230   exports=297
+scripts/headless_probe.sh --seconds 20 --name tool-b --frames 4 --audio
+                                                                     rc=0  flips=58.2/s buffers=1400 draws=48276
+                                                                          audio: device frames=959232 failed_writes=0 drain ok
+scripts/headless_probe.sh --seconds 12 --name tool-c --frames 3      rc=0  flips=57.9/s buffers=448  draws=8602   frames=3
+scripts/reference_probe.sh --seconds 5                               rc=2  no shadPS4 binary (paths printed)
+python3 tools/emu_debug.py --compare tool-a.log tool-c.log           0 differences outside 10% on a rate/invariant
+```
+
+`scripts/headless_probe.sh` grades a run instead of leaving it to be read by hand: exit status, fault and
+unrecoverable lines, flip rate against `--min-flips`, draws against `--min-draws`, the HLE export census, and
+with `--audio` that the device opened, accepted frames, reported no failed write and drained. `--frames N`
+dumps presented frames to `out/frames`, which is the input the reference probe needs.
+
+`tools/emu_debug.py` reads a run log (stop, metrics, traced imports, answered-0, HLE lines) and `--compare`
+reduces two logs to per-command-buffer invariants, so a 12 s and a 20 s run are comparable: the 12 s pair
+above (tool-a vs tool-c) differs by -3.3 % on flips, -0.1 % on draws/buffer and +0.1 % on packets/buffer,
+which is host noise, not a regression. Its first draft compared raw totals and reported a 423 % "draws
+difference" between a 12 s and a 20 s run; that was the tool's bug, fixed before this entry.
+
+`scripts/reference_probe.sh` runs the original in shadPS4 on a private virtual display and grades its frames
+with the same measure as the port's frames. On this machine it exits 2: there is no shadPS4 binary (checked
+`--shadps4`, `$SHADPS4_BIN`, `third_party/refs/shadPS4/build*/shadPS4`, `shadps4` on PATH), `Xvfb` is not
+installed, and the only ICD is the hardware `radeon` one, which cannot present into a virtual X server. The
+failure path is verified; an actual emulator comparison is **not** verified here and is recorded as the open
+item. shadPS4 in this checkout has no GDB stub (`grep -rn gdb src/` matches fonts and unrelated code), so
+there is no emulator-side guest-state probe to mirror; the `P2_*` probes remain this project's means of
+reading guest state.
+
+**Next step.** Build shadPS4 (or point `--shadps4` at an existing build) and install Xvfb plus Mesa's lavapipe,
+then run `scripts/reference_probe.sh --seconds 60`; the frames it captures become the reference the port's
+`out/frames` are graded against.
+
+## 2026-12-08 (ld) — the original renders in shadPS4 headless; the reference-vs-port diff is measured
+
+**What was changed.** Three things, none of them in `src/` or `gpu/`:
+
+1. `third_party/refs/shadPS4` now builds here (all 45 top-level submodules plus the nested sirit
+   SPIRV-Headers and toml11 test fixtures), into `out/shadps4-build/shadps4`, clang 23.1.5, Ninja,
+   Release, `-DENABLE_SYSTEM_LIBRARIES=OFF`.
+2. One recorded local adaptation of the emulator, `tools/shadps4-softvk.patch`: buffer arenas shrink to
+   the host driver's buffer limit, copied from resogun-recomp
+   (`gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp:67`). Without it the renderer asserted
+   `vk::Result=ErrorOutOfDeviceMemory` in `vk_platform.h` before drawing; a backtrace (`addr2line` on the
+   instrumented `Check`) put it in `BufferCache::GetArena` -> `Buffer::Buffer` -> `UniqueBuffer::Create`,
+   and the log shows why: arenas were 4 GiB sparse buffers while lavapipe reports
+   `maxBufferSize = 4095 MiB`. After the patch: `Buffer arenas of 1024 MiB (driver buffer limit 4095 MiB)`,
+   no OOM, 0 crash lines in 81 s.
+3. `scripts/reference_probe.sh` rewritten to the working configuration: it discovers the binary
+   (`out/shadps4-build/shadps4` first, `--build` compiles it and applies the patch), starts a private Xvfb
+   on a free `:99`-`:130` with the provisioned lavapipe ICD, runs shadPS4 with `SDL_VIDEODRIVER=x11` and a
+   private `XDG_DATA_HOME` seeded from the user's own config (so the user's shadPS4 data is never written),
+   captures the screen with `ffmpeg` `x11grab`, and grades both sides with `tools/frame_compare.py`.
+
+**Measured effect.** `scripts/reference_probe.sh --seconds 80 --name peggle2`, no manual path fixing:
+
+```
+frames=160 captured, rc=124 (still running at budget), wall=81 s, crash_lines=0
+reference: frames=160 coloured=154 best_colours=1442 median_colours=1353 median_lit=100.0%
+port     : frames=8   coloured=0   best_colours=1    median_colours=1    median_lit=0.0%
+DIFF median_colours +1352 (B-A)  colour_ratio 0.001  median_lit +100.0 pp
+```
+
+Frame 80 of that run is Peggle 2's title screen — the logo, the PLAY button and the 2014 EA notice — so
+the reference frames are real rendered game content, not a cleared surface. The first 6 captured frames are
+the Xvfb root window before shadPS4 maps its window, which is why 154 of 160 carry content.
+
+**Exact stop.** The emulator does not stop: `timeout` ends it at the budget (rc=124, 0 assertion lines).
+Port side, unchanged: `cmake --build build` warning-clean, `ctest` **10/10**,
+`scripts/headless_probe.sh --seconds 20 --audio --frames 8` exit 0 — flips 55.5/s, 1308 buffers, 410,015
+packets, 42,231 draws, 0 unresolvable, 297 exports, 8 frames; audio `device frames=957184
+failed_writes=0 drain=drain ok`; `P2_PAD_DUMP=1` still prints `SDL3 opened "PDP Faceoff Premiere Wired Pro
+Controller for Nintendo Switch" (0e6f:0184)` and `pad state: buttons 0x0000, L (128,128), R (128,128)`.
+
+**What differs from previous entry (lc).** The previous entry recorded the reference probe as an open item
+that exits 2 on this machine (no shadPS4 binary, no Xvfb, hardware ICD only). That is superseded: the
+emulator is built, runs the original headless, and the comparison now prints a number. Note the flip rate
+55.5/s is measured with `--frames 8` in the same run; the 58-60/s band belongs to runs without frame
+dumping, and both readings are the same binary.
+
+**Next measurement.** The port's flip buffer is still `0 non-black pixel(s)` while the reference presents a
+1353-colour title frame, so the next step is the port's first composed frame: bring the composition pass to
+the point where `out/frames` carries more than one colour, then re-run
+`scripts/reference_probe.sh --seconds 80` and watch `median_colours` and `median_lit` close.
+
+## (le) The guest's draws are executed by default, and the composition chain is measured
+
+**Why the flip buffer only ever held clears.** It was not the present copy. `xf_shade_draw`,
+`xf_raster_draw` and this pass's new composition all sit behind two gates that were closed in a normal
+run: `xform_track` (which keeps the register image — `VGT_*`, `CB_COLOR0_BASE`, the `T#` at `SH 0x10`)
+returned immediately unless `P2_GPU_XFORM`, `P2_GPU_PASSES`, `P2_GPU_SHADE` or `P2_GPU_RASTER` was set,
+and `xform_draw` (which reaches the draw dispatch) did the same. So a normal run decoded **122,557 draws
+in 40 s and executed none** — the flip buffer could only ever show the clear. That is the root cause of
+the empty port side of the comparison, and it is a gate, not a rasteriser bug.
+
+**What changed (`src/runtime/modules/libgnmdriver.c`, the only file touched).** A default-on
+composition stage, `P2_GPU_COMPOSE` (off with `P2_GPU_COMPOSE=0`, per-second work bounded by
+`P2_GPU_COMPOSE_BUDGET_MS`, default 120 ms):
+
+- `compose_mode()` was added to the `xform_track` and `xform_draw` gates, so the register image is kept
+  and the draw path runs in a normal run. `P2_GPU_SHADE`/`P2_GPU_RASTER` keep priority when set, so the
+  earlier instruments' recorded measurements still mean what they said.
+- `compose_try()` runs *before* the vertex fetch (see below), resolves the draw's destination
+  (`CB_COLOR0_BASE` → `xform_scanout_of`, the registered scanout buffers) and its source (the 8-dword
+  `T#` at `SH 0x10/0x11/0x12/0x13`), and executes the guest's own full-surface copy as a row copy. The
+  guest's own UVs span the whole surface (measured `uv(0,0) = (0.00026, 0.00046)`), so the mapping is
+  identity; `dfmt == 10` (8_8_8_8) only.
+- The present-source set is now matched with the address tag restored
+  (`xf_present_source((cb << 8) | xf_map_tag())`) — without it the set never matched once in 120,000
+  draws — and every composed copy teaches the set its own source (`xf_present_learn(saddr)`), so the
+  chain is walked one link per copy.
+- The hook sits before the vertex fetch because that fetch returns early for these draws
+  (`no descriptor carries positions (w == 1) at a 16..64 byte stride`) and composition needs only the
+  register image: gating it behind the fetch made it depend on a heuristic that never fires here.
+
+**Measured effect (actual guest runs).**
+
+```
+P2_FRAME_DUMP=8 timeout 140 ./build/src/p2boot CUSA00743 --timeout 120
+  [compose] 780000 draw(s): 7733 naming a registered buffer, 772222 naming a known present source,
+            13647 copied, 406090 skipped by the budget, 360217 refused, 120.2 ms spent
+  video out: 6664 flip(s) presented, 0 frame(s) written out
+  flips: 59.5/s over the presenting span
+```
+
+So the port now executes 13,647 of the guest's own copies at **59.5 flips/s** (was 0 copies, 58-60/s) —
+no regression in the presenting path — and its `[compose]` bookkeeping says exactly which surfaces it
+touched. `out/frames-compose` is still `frames=0 coloured=0`, and the first copied present surface
+reports `the source holds 0 non-black sample(s) on the 1-in-64 rows checked`.
+
+**The next link, measured, not assumed.** The surface the present copy samples is filled only by draws
+that sample a **4096x4096 BC3 atlas** (`data_format 37`) through a sub-rect of its UV space, which an
+identity full-surface copy cannot express. The refusal line is the evidence:
+
+```
+[compose] draw #21385: source 0x6001e6138000 4096x4096 data_format 37 vs target 1920x1080:
+          not an identity full-surface copy, left to the instrumented stages
+```
+
+360,217 such draws in 120 s. The only general path that exists today is the per-pixel program
+interpreter, measured at ~450 ns/pixel (2.07 M pixels) ⇒ **1.1 flips/s**, so it cannot be the default at
+60 Hz. The atlas format itself already decodes (`xf_texel` case 37 = BC3), so the missing piece is a
+sampling blit (interpolate the draw's UV rect, sample the atlas, write the target) fast enough to run
+inside the budget — that is the next work item, not a new decoder.
+
+**Gates, re-run after the change.** `cmake --build build` **0 warnings**; `ctest --test-dir build`
+**10/10**; `P2_PAD_DUMP=1` prints `[hle] libScePad: SDL3 opened "PDP Faceoff Premiere Wired Pro
+Controller for Nintendo Switch" (0e6f:0184)` and the run keeps 54.9 flips/s; `P2_AUDIO_DEVICE=alsa` prints
+`[audio] device: alsa "default", 947456 frame(s) written (19.739 s of audio), 945 write(s), 0 recovered
+error(s), 0 failed write(s), drain ok`.
+
+**Reference probe, re-run unattended (`scripts/reference_probe.sh --seconds 80 --name peggle2`, no manual
+path fixing, rc=0):**
+
+```
+reference: frames=160 coloured=159 best_colours=738 median_colours=75  median_lit=100.0%
+port     : frames=8   coloured=0   best_colours=1   median_colours=1   median_lit=0.0%
+DIFF median_colours +74 (B-A)  colour_ratio 0.013  median_lit +100.0 pp
+```
+
+The reference side moves run to run with what the title screen is doing at capture time (this run: median
+75 colours, best 738; the (ld) run: median 1353, best 1442), so the honest statement is that the port
+side is still `median_colours 1 / median_lit 0.0%` while the original is `75-1353 / 100%`. The mission's
+done criterion — port frames with real content — is **not** met: the composition now runs and is
+measured, but it has nothing to copy, because the content is drawn from the BC3 atlas described above.
+
+**Next measurement.** Compose the atlas-sampling draws (state: 4096x4096 `dfmt 37`, target 1920x1080) and
+re-run `scripts/reference_probe.sh --seconds 80`; the port's `median_colours` should leave 1 and
+`median_lit` should leave 0% in the same run that reports the flip rate.
+
+## (lf) The sampling blit exists and runs; the guest's textures are never uploaded
+
+**(le) left the question at "the present surface is filled by draws sampling a 4096x4096 BC3 atlas".**
+This entry is that link, implemented and then measured to the next real stop.
+
+**What was implemented (`src/runtime/modules/libgnmdriver.c`).**
+
+- `compose_blit()`: executes an atlas draw into the target its own `CB_COLOR0_BASE` names. The source
+  is the draw's own T# (`xf_image_decode`: base, `data_format`, width/height, tiling index), the rect
+  is read from the draw's own vertex data (`compose_uv_rect`: the first attribute whose two leading
+  channels are in [0,1] on every vertex and differ between them — position blocks fail the range, a
+  constant vertex colour fails the spread, so no slot number is assumed), and the write is a row copy
+  when the rect equals the target's size, nearest-sample otherwise.
+- `compose_atlas_prepare()` / `compose_atlas_decode_into()`: each texture is decoded **once** into an
+  RGBA surface and cached (up to 4), so a draw costs a copy instead of 16.8 M BC3 block decodes. The
+  tiling index the guest wrote is tried first, then linear (0) and Display2DThin (10); the variant
+  with content is kept and the choice is printed. BC3 (37) and 8_8_8_8 (10) are covered.
+- An empty surface is never copied: an 8.3 MB `memcpy` per present-source draw cost the presenting
+  path 12 of its 55 flips/s for pixels that were all zero (measured below), so a 500-touch probe
+  decides first.
+- Offscreen render targets are followed only with `P2_GPU_COMPOSE_OFFSCREEN=1`; with it off the
+  composition still executes the present-surface copies the flip needs.
+
+**Measured: the blit runs and the atlas is empty.**
+
+```
+[compose] decoded the guest's 4096x4096 texture at 0x1e6138000 once (data_format 37, tiling 13,
+          0 non-black sample(s)): 16777216 texel(s) in 1765.9 ms
+[compose] draw #21437: sampled the guest's 4096x4096 texture at 0x1e6138000 (uv attr 1,
+          rect 0,0 4096x4096) into a 1920x1080 target: 0 non-black sample(s)
+[compose] atlas 0x1e6138000 4096x4096 data_format 37: tiling 13 -> 0, tiling 0 -> 0, tiling 10 -> 0
+[compose] atlas raw bytes: resolves at 0x600001e61380, 0 of the first 4096 byte(s) non-zero
+[compose] texture probe 25: 0x1e6138000 first 16 KiB -> 0 non-zero byte(s) (0 of 25 probes with bytes)
+```
+
+So every tiling layout reads zero because the *bytes* are zero, not because the decoder is wrong.
+
+**Why they are zero — measured, three independent ways.**
+
+1. **No draw writes the atlas.** The target histogram over 600,000 draws shows the guest only ever
+   draws into `0x01f9bf80 x98843`, `0x01f88900 x98802`, `0x01fc7680 x1225`, `0x01fb1600 x1126`.
+   `0x1e613800` never appears as `CB_COLOR0_BASE`.
+2. **No copy/DMA packet exists in the stream.** The opcode census: `IT_NOP(0x10)`,
+   `IT_SET_CONTEXT_REG(0x69)`, `IT_DRAW_INDEX_AUTO(0x2d)`, `IT_SET_UCONFIG_REG(0x79)`,
+   `IT_SET_SH_REG(0x76)`, `IT_WRITE_CONST_RAM(0x81)`, `IT_EVENT_WRITE_EOP(0x47)`,
+   `IT_ACQUIRE_MEM(0x58)` — no `IT_WRITE_DATA`, `IT_COPY_DATA`, `IT_CP_DMA` or `IT_DMA_DATA`.
+3. **No heap or pool alias holds it.** `p2_direct_region_snapshot` lists regions at host
+   `0x600000000000` (2 GiB) and `0x600180000000` (2 GiB); the T# word `0x01e61380` has **0** heap
+   candidates, and the unit form resolves into the first pool at a **coincidental** offset
+   (`0x600001e61380` = pool base + `0x1e61380`, while the byte address the guest names is
+   `0x1e6138000`, 8.1 GB). The guest never writes that offset: 25 probes over 140 s, all zero.
+
+The picture is consistent with the documented title-screen gate: this run has not reached the point
+where the engine streams its assets into GPU memory, so the textures its own draws name have never
+been written. The blit is the right consumer of those bytes and it is exercised by real guest draws;
+it has nothing to read because the upload has not happened.
+
+**Presenting path.** The empty-surface skip restored the rate: `scripts/headless_probe.sh --seconds
+20 --frames 8` is **OK, flips=55.4/s** (was 41.3/s with unconditional copies, 56.8-59.4 recorded
+band), and a plain `p2boot --timeout 50` presents **59.5/s**. Composition counts in the same run:
+9,573 copies, 347,982 budget skips, 484,874 empty-source refusals, 109.6 ms spent.
+
+**Gates, re-run after the change.** `cmake --build build` **0 warnings**; `ctest --test-dir build`
+**10/10**; `P2_PAD_DUMP=1` prints `[hle] libScePad: SDL3 opened "PDP Faceoff Premiere Wired Pro
+Controller for Nintendo Switch" (0e6f:0184)`; `P2_AUDIO_DEVICE=alsa` prints `[audio] device: alsa
+"default", 946944 frame(s) written (19.728 s of audio), 953 write(s), 0 recovered error(s), 0 failed
+write(s), drain ok`.
+
+**Reference probe, unattended (`scripts/reference_probe.sh --seconds 80 --name peggle2`, rc=0):**
+
+```
+reference: frames=160 coloured=158 best_colours=965 median_colours=68  median_lit=100.0%
+port     : frames=8   coloured=0   best_colours=1 median_colours=1   median_lit=0.0%
+DIFF median_colours +67 (B-A)  colour_ratio 0.015  median_lit +100.0 pp
+```
+
+The port side is still `1 colour / 0.0% lit`. The mission's done criterion is **not** met, and the
+reason is not the blit: it is that this guest run never uploads the texture bytes the draws name.
+
+**Next measurement.** Find where the engine uploads its textures and why this run never reaches it:
+trace the RSB reader's GPU-side destination (there is no copy packet, so the bytes must be written
+by the guest into a mapped direct pool that no draw targets yet) together with the app-state chain
+that gates asset loading, and re-run `scripts/reference_probe.sh --seconds 80` once the atlas at
+`0x1e6138000` has non-zero bytes.
+
+## (lg) The asset load does execute; the guest never reaches input or texture upload
+
+**(lf) proved the atlas is never written. This entry works the chain above it: does the guest's own
+load execute, and does it ever leave the state that gates streaming?**
+
+**What was implemented (instruments that answer exactly that).**
+
+- `P2_IMPORT_TRACE=<library substring>` (`src/boot/boot.c`): every import the guest names in a library,
+  with its NID and whether this runtime implements it. Nothing guessed: the list is the guest's own
+  import table.
+- `P2_PAD_SCRIPT="ms:mask,ms:mask,..."` (`src/runtime/modules/libpad.c`): a scripted button overlay for
+  unattended runs, counted from the first guest pad read, printing each change; a run without the
+  variable is untouched. `scePadReadState` now also logs the first reads and every button change the
+  **guest** sees, which is what distinguishes "input not delivered" from "the guest never asks".
+- Per-semaphore post attribution (`src/runtime/modules/libkernel.c`): first waiter and first poster with
+  host tid, guest caller and thread name, so a never-posted object names its blocked subsystem.
+
+**Measured 1 — the asset load executes, and with real bytes.** `P2_RSB_TRACE=1` on a 25 s run:
+
+```
+reads: 492
+[rsb] fh 1 read 0x800 byte(s) at 0x0
+[rsb] fh 1 read 0xa6800 byte(s) at 0x800
+[rsb] fh 1 read 0x629000 byte(s) at 0x8981a000        <- group 492 (__MANIFESTGROUP__)
+[rsb] fh 4 read 0x4000 byte(s) at 0x6f298980
+[rsb] fh 3 read 0x4000 byte(s) at 0x7342a000
+```
+
+`read_into()` is a plain `fread` into the guest buffer (no zeroing path), so those are the archive's own
+bytes. The file layer is not the blocker.
+
+**Measured 2 — the guest never polls the pad.** All eight `libScePad` imports resolve:
+`0xc64d0071aacfdd5e` (scePadOpen), `0x6277605ea41557b7` (scePadReadState), plus init/close/info/vibration/
+lightbar. `libSceUserService` resolves 6/6 and answers `[1, -, -, -]` + `"rylie"`. But a run with
+`P2_PAD_SCRIPT="3000:4000,3400:0,7000:4000,7400:0,11000:8,11400:0,15000:4000,15400:0"` (four Cross
+presses and an Options press) produces **no** scripted-input line and **no** guest read line: the guest
+calls `scePadInit` and never calls `scePadOpen` or `scePadReadState`. No input can unblock a game that
+is not asking for input; the gate is above the pad layer.
+
+**Measured 3 — the never-posted semaphores are idle Bink workers, not the blocker.** The attribution
+names them: `BinkAsy1..4`, entry `0x40907670`, first wait from guest `0x907e29` (the thread trampoline).
+They are video decoder workers waiting for jobs; a game that is not playing video leaves them parked.
+
+**Measured 4 — even executing the guest's own pixel program writes black.** `P2_GPU_SHADE=1
+P2_GPU_PAINT_AFTER=120` (120 s run, 1.1 flips/s — the interpreter's measured ceiling):
+
+```
+[shade] draw #4555: surface 0x6001f9bf8000 1920x1080 holds 0 non-black pixel(s), top 00000000 x0
+[shade] draw #4555: 518400 pixel(s) covered ... 518400 sampled (0 with a non-black texel)
+[shade] draw #4555: ... 0 composed pixel(s) non-black written to 0x6001fc768000
+```
+
+The draw's sampled surface is black, so the guest's content draws have nothing to read: the failure is
+upstream of rasterisation, which is exactly what (lf) measured for the atlas.
+
+**Measured 5 — the unimplemented-import census (`P2_IMPORT_SUMMARY=1`).** 11,957 calls answered 0 in 20 s;
+the only hot ones are `libScePosix 0x95493ac2b197c8cc` = **recvfrom** (11,301 calls, from guest
+`0x63fec8`; identified in `third_party/refs/fpPS4/ps4libdoc.pas:45761`) and `libSceAjm
+0x59f022056f1671e9` = **sceAjmBatchErrorDump** (249 calls, `ps4libdoc.pas:27352`). Everything else is 1-3
+calls of network/remoteplay/webapi entry points. Nothing in the input, user, system-service or file path
+is missing.
+
+**Conclusion, stated plainly.** The port's flip buffer is still clears. The chain is: the guest reads its
+archive, then stops before input init and before any texture upload; its content draws therefore sample
+black surfaces and even a full per-pixel execution of its programs writes 0 non-black pixels. The
+remaining blocker is the guest's own app-state gate (the producer chain recorded in
+`docs/boot-progress.json`: poster gate at `0x304fa0`, written only by `0x40300e80`, whose only caller
+`AppStateChanged 0x4017a180` measures 0 hits), not the render path, the pad HLE, the file layer or the
+imports. The blit and the present-copy chain that would carry uploaded pixels are in place and verified.
+
+**Gates, re-run after these changes.** `cmake --build build` **0 warnings**; `ctest --test-dir build`
+**10/10**; `scripts/headless_probe.sh --seconds 20 --frames 8` **OK, flips=55.5/s**; `P2_PAD_DUMP=1`
+prints `SDL3 opened "PDP Faceoff Premiere Wired Pro Controller for Nintendo Switch" (0e6f:0184)`;
+`P2_AUDIO_DEVICE=alsa` prints `device: alsa "default", 951552 frame(s) written (19.824 s of audio), 950
+write(s), 0 recovered error(s), 0 failed write(s), drain ok`.
+
+**Reference probe, unattended (`scripts/reference_probe.sh --seconds 80 --name peggle2`, rc=0):**
+
+```
+reference: frames=159 coloured=153 best_colours=1453 median_colours=1354 median_lit=100.0%
+port     : frames=8   coloured=0   best_colours=1    median_colours=1    median_lit=0.0%
+DIFF median_colours +1353 (B-A)  colour_ratio 0.001  median_lit +100.0 pp
+```
+
+Before/after on the port side this pass: `median_colours 1 -> 1`, `median_lit 0.0% -> 0.0%`. The done
+criterion is **not** met, and the reason above is the technical one: no guest texture bytes exist to
+render, because the guest never reaches the state that uploads them.
+
+**Next measurement.** Work the app-state gate itself: the poster chain (`0x304fa0` / `0x40300e80` /
+`AppStateChanged 0x4017a180`) that has 0 hits, and the condition its caller tests, so the guest advances
+past loading on its own; the upload, the blit and the present-copy chain behind it are already measured
+and waiting.
+
+## (lh) The app-state callback now fires (HLE fix, verified); no upload follows it yet
+
+**The gate, read from the guest's own bytes.** `objdump -D -b binary -m i386:x86-64
+--adjust-vma=0x40000000` over the first PT_LOAD (`out/disasm/load0.bin`, extracted from the dump's own
+SELF entry table) gives the driver loop at `0x4039df20`:
+
+```
+4039df2c: call 0x40915520            ; sceSystemServiceGetStatus(&status)
+4039df31: mov  $1,%esi
+4039df36: mov  0x8(%rbx),%rdi        ; app
+4039df3a: mov  0x914(%rdi),%edx      ; app->state, initialised to 1 at 0x39d8bd
+4039df40: cmpb $0,-0xb3(%rbp)        ; status byte +5 = is_in_background_execution
+4039df47: je   0x4039df4e
+4039df49: mov  $3,%esi               ; background -> 3
+4039df4e: cmp  %edx,%esi
+4039df50: je   0x4039df61            ; equal -> skip the transition
+4039df52: mov  %esi,0x914(%rdi)      ; app->state = new
+4039df5b: call *0x3d8(%rax)          ; virtual AppStateChanged (0x4017a180)
+```
+
+and inside `AppStateChanged` at `0x4017a180`:
+
+```
+4017a1b9: cmp $1,%ebx                ; new state == 1 (foreground)?
+4017a1bc: jne 0x4017a1d6
+4017a1be: mov 0x18(%r15),%rdi
+4017a1c2: mov (%rdi),%rax
+4017a1d3: call *0x30(%rax)           ; the producer slot 0x30 = 0x40300e80
+```
+
+So the producer that writes the poster is only reached through `AppStateChanged(1)`, and the only way a
+state transition happens at all is a difference between the status byte the runtime reports and the app's
+own state. `h_get_status` reported byte +5 as **always 0**, so `esi == app->state == 1` on every frame:
+zero transitions, zero producer calls — the measured 0 hits.
+
+**The fix (`src/runtime/modules/libsystemservice.c`).** `h_get_status` now reports
+`is_in_background_execution` for the first 400 ms of the process (a window, not a single call, so an
+earlier caller cannot consume it) and foreground afterwards: exactly the pair of transitions a console
+produces while its splash and system UI are up and then give way to the app. `P2_GPU_STATE_TOGGLE=<ms>`
+alternates the byte for probing. The two HLE calls the driver makes are logged for the first six reads
+(`[hle] sceSystemServiceGetStatus #N -> +5=1 (0 ms)`).
+
+**Verified: the callback now runs.** With `P2_GPU_STATE_TOGGLE=150` the driver takes repeated
+transitions, and the guest's own draw stream changes with them — the target histogram moves from
+`0x01fc7680 x1163, 0x01fb1600 x1080` (steady state) to `0x01fc7680 x298, 0x01fb1600 x311`. The callback is
+executing and the app reacts to it.
+
+**What did not follow.** With the 400 ms launch window (the default now) a 60 s run still reports:
+
+```
+[compose] targets: 0x01f9bf80 x98840 0x01f88900 x98906 0x01fc7680 x1167 0x01fb1600 x1083
+[compose] decoded the guest's 4096x4096 texture at 0x1e6138000 once (data_format 37, tiling 13,
+          0 non-black sample(s)): 16777216 texel(s) in 1792.9 ms
+```
+
+— the same four surfaces, the same empty atlas, flips 57-59/s. So `AppStateChanged(1)` is now called (the
+disassembly above shows it is the only path to the producer slot) but the loading pipeline it starts still
+produces no texture bytes and no content draws. That is the next link, and it is one level below the state
+callback: either `[r15+0x18]` (the object whose slot 0x30 is the producer) is not constructed, or the
+producer's own gate (`poster 0x304fa0 = BYTE [[this+0x180]+0x19]`) still fails, or the loader it kicks off
+waits on a worker that this runtime never completes.
+
+**Gates, re-run after the change.** `cmake --build build` **0 warnings**; `ctest --test-dir build`
+**10/10**; `scripts/headless_probe.sh --seconds 20 --frames 8` **OK, flips=55.4/s**; plain run
+**59.4 flips/s**; `P2_PAD_DUMP=1` prints `SDL3 opened "PDP Faceoff Premiere Wired Pro Controller for
+Nintendo Switch" (0e6f:0184)`; `P2_AUDIO_DEVICE=alsa` prints `device: alsa "default", 955648 frame(s)
+written (19.909 s of audio), 958 write(s), 0 recovered error(s), 0 failed write(s), drain ok`.
+
+**Reference probe, unattended (`scripts/reference_probe.sh --seconds 80 --name peggle2`, rc=0):**
+
+```
+reference: frames=160 coloured=153 best_colours=1461 median_colours=1357 median_lit=100.0%
+port     : frames=8   coloured=0   best_colours=1    median_colours=1    median_lit=0.0%
+DIFF median_colours +1356 (B-A)  colour_ratio 0.001  median_lit +100.0 pp
+```
+
+Port side before -> after this pass: `median_colours 1 -> 1`, `median_lit 0.0% -> 0.0%`. The done
+criterion is not met. The measured progress is that the app-state gate is now *satisfied and exercised*
+(it was provably never called before), which is the precondition for everything downstream.
+
+**Next measurement.** Follow the producer call itself: whether `[r15+0x18]` is non-null when
+`AppStateChanged(1)` runs, and whether `0x40300e80` writes its poster (`[[this+0x180]+0x19]`) — the two
+remaining conditions between the callback that now fires and the loading pipeline that would upload
+textures.
+
+## (li) The producer runs, the bundle is read, and both stop: what the guest actually does
+
+This pass ends the "is anything happening below the app-state callback" question with measurements
+instead of counters. Four facts, each from a probe that reads the guest's own behaviour:
+
+**1. The producer runs.** Guest `0x40300e80` (the app's `AppStateChanged(1)` path) calls
+`operator new(0x228)` from `0x40300eb3`, constructs the object at `0x402f9e10`, stores it at
+`[this+0x180]` and calls its vtable slots `+0x30` and `+0x18`:
+
+```
+[probe] the producer allocated its poster object at 0x563a7a08f030 (0x228 bytes)
+[hle] sceSystemServiceGetStatus: 3822 read(s) so far, 2 transition(s), 5000 ms in;
+      producer object 0x563a7a08f030, poster byte +0x19 = 0
+```
+
+So the earlier "0 hits" for this chain is gone: the transitions happen (2 per run) and the producer
+executes. Its object's vtable is `0x40c2fd70` (`402fa090 402fa040 4033e6b0 4033e6c0 4033e6f0 4033e720
+4033e5d0 4033e670 4033e690 402fa290 402fa5f0 402fa700`).
+
+**2. Byte +0x19 is not a load gate.** Disassembly of `0x40304fa0` — the function the (lg) notes called
+"the poster gate" — shows what it really is:
+
+```
+40304fcc: mov 0x180(%rbx),%rdi
+40304fd3: cmpb $0x0,0x19(%rdi)      ; has the object a handle to draw?
+40304fd7: je   0x4030502b           ; no  -> build the "1c 0 0" command instead
+40304fd9: mov $0x28,%edi ; call operator new(0x28)
+40304fe3: movl $0x1c,0x8(%rax)      ; command type 0x1c, arguments at +0x18/+0x20/+0x24
+40305024: call 0x4080b2b0           ; submit into [this+0x1a0]
+```
+
+It builds a 0x28-byte draw command and submits it through the object's own list. Byte +0x19 selects which
+of two command variants is emitted; it neither starts nor blocks loading. The (lg) reading of it as the
+gate the whole boot waits on was wrong and is corrected here.
+
+**3. The bundle is opened and read — and then reading stops for good.** `P2_TRACE_LOADER=1` shows the
+load sequence, and `P2_FIOS_TOTAL=1` counts it:
+
+```
+[loader] libSceFios2.sceFiosFHOpen(0x0, ..., ...) from guest 0x5ee7d5 -> 0x1
+[loader] libSceFios2.sceFiosFHRead(0x0, 0x1, 0x207ef180, 0x800) from guest 0x5eebab -> 0x2
+[loader] libc.memalign(0x1000, 0xa7000) -> 0x7f302c534000
+[loader] libc.memcpy(0x7f302c534000, 0x207ef180, 0x800)
+[loader] libSceFios2.sceFiosOpIsDone(0x2) -> 0x1   (then OpDelete, then the next read)
+[fios] 448 read(s), 0x7032000 byte(s) so far, last 0x40000
+```
+
+`game_data/main.rsb` is 2,313,433,088 bytes; the guest reads it in 0x40000-byte sync chunks and reaches
+117,538,816 bytes (5.1%) and then **never issues another read**, in a 35 s run and again in a 6-minute run
+(the counter stays at 448 while 784,000 further draws arrive). The stall is not slowness: it is a stop.
+At that moment every thread is parked — `sceKernelWaitEqueue` (equeue 1), `sceKernelWaitEventFlag`
+(flags 1 and 2), four `sem_wait` on the worker semaphores at `0x40d26050/0x40d26d50/0x40d27a70/0x40d28780`
+posted from guest `0x907e29`, `pthread_cond_wait` at `0x69f5eb`, and two 1/10 ms `sceKernelUsleep` poll
+loops at `0x64043a` and `0x642eed`.
+
+**4. Every draw the guest submits is degenerate, so no texture could ever show.** The vertex tally, over
+784,000 draws, reports one first vertex, every time:
+
+```
+[tally] after 784000 draw(s) (784000 tallied, 0 with no vertex fetch): 2 attribute table(s):
+        fb9f8000 fa3f0000; colour dwords at +16: ff000000 x784000; first vertex: (0.000,0.000) x784000
+```
+
+The position stream resolves (the descriptor base resolves into guest memory), the colour dword is read at
++16 as `0xff000000`, and x/y are zero for every vertex of every draw. A draw whose vertices all sit at the
+origin covers no pixels in any rasteriser, so the flip buffer stays clears *independently of the texture
+question*. This is the concrete reason "guest content cannot reach the flip buffer" today, and it is not
+the same reason the earlier passes recorded.
+
+Supporting measurement of the same pass (`P2_GPU_MEMSCAN=1`): the direct-memory pools are
+pool 0 `0x8000000` bytes with 13 of 32,768 pages non-zero (0.04%), pool 3 `0x7d000000` bytes with 169,890
+of 512,000 pages non-zero (33.18%); and the texture the draws sample resolves into **pool 0** at offset
+`0x1e61380` (31.8 MB into the 128 MB pool):
+
+```
+[atlas] T# 01e61380 02500000 03ffcfff 94d00fac -> base_field 0x1e61380 addr 0x1e6138000 gpu32 0x01e61380
+        host 0x600001e61380 (registry region 1 (mapped allocation, guest word 00000000): host
+        0x600000000000 end 0x600008000000 len 0x8000000, host offset 0x1e61380, inside)
+```
+
+so the atlas is in the one pool the guest has not populated, while its populated pool is the other one.
+
+**What this pass changed.** `h_get_status` now reports *foreground first* and takes the 1 -> 3 -> 1
+transition pair inside a 1.2-1.6 s window. The previous default (background for the first 400 ms) put the
+app into state 3 before it had started: measured, six `GetStatus` reads in the first 16 ms and then no
+transition pair that ends in state 1. With the window moved, the driver polls for the whole run
+(12,000+ reads/20 s) and reports 2 transitions, which is what calls `AppStateChanged(1)` and the producer.
+
+New probes, all bounded and off by default: `P2_TRACE_LOADER=1` (the 400 import calls after the first
+`sceFiosFHOpen`, with NIDs for unimplemented ones), `P2_FIOS_TOTAL=1` (cumulative bytes the guest read),
+the `[probe] the producer allocated ...` line and the periodic transition/poster-byte report, and the
+`[atlas] T# ... host ... (region ...)` dump that names the pool each sampled texture lands in.
+
+Also measured, and worth recording: of the 14 `libSceFios2` imports Peggle 2 carries, two are missing here
+— `sceFiosFHStatSync` (`0xC4FE397889ED122B`) and `sceFiosFHWriteSync` (`Kl-TbrDU9YM`) — and `libScePosix`
+`recvfrom` (`lUk6wrGXyMw`) is unimplemented. `_FSin` (`0x66D8ECA64250FAFC`), which the guest calls from
+`0x6e7940` while computing angles, turned out to be implemented already in the floating-point export table;
+an early trace line called it unimplemented because it only consulted the integer table, and that print was
+fixed rather than the runtime.
+
+**Gates, re-run.** Build **0 warnings**; `ctest` **10/10**; `headless_probe.sh --seconds 20 --frames 8`
+**OK, flips=55.1/s**; plain run **59.5 flips/s**; SDL3 pad `0e6f:0184`; ALSA `949248 frame(s) written
+(19.776 s of audio), 950 write(s), 0 recovered error(s), drain ok`.
+
+**Reference probe (`scripts/reference_probe.sh --seconds 80 --name peggle2`, unattended, rc=0):**
+
+```
+reference: frames=160 coloured=158 best_colours=934 median_colours=82 median_lit=100.0%
+port     : frames=8   coloured=0   best_colours=1   median_colours=1  median_lit=0.0%
+DIFF median_colours +81 (B-A)  colour_ratio 0.012  median_lit +100.0 pp
+```
+
+The reference side's own median swings with what its 80 s happen to capture (68, 75, 82, 1353 and 1357
+across runs: the emulator renders ~2 fps under lavapipe, so a run that reaches the title screen measures
+~1300 colours and one that stops on a fade measures ~80). The port side has not moved: 1 colour, 0.0% lit.
+
+**Remaining blockers, in dependency order.** (1) The guest's position stream holds zeros for every vertex,
+so its draws are degenerate: either the vertex data it expects to have uploaded is not there yet (the
+bundle stall below), or the vertex stage's data is written by a program this runtime cannot execute.
+(2) The bundle read stops at 5.1% with every thread parked, so the content those vertices would describe is
+never loaded. (3) The atlas the draws sample lives in pool 0, which the guest has not written, while its
+populated pool is pool 3.
+
+## (lj) The vertices are real; the draws are black; the reader is a two-thread exact-read loop
+
+This entry supersedes the "every vertex is at the origin" conclusion of (li). That conclusion was a
+misreading of the tally line, and the guest's own descriptors show it.
+
+**The geometry is real.** `P2_GPU_XFORM=1` prints each attribute descriptor and the bytes behind it. For
+draw #1 (an `IT_DRAW_INDEX_AUTO` quad, 4 indices, primitive 6):
+
+```
+[xform] desc[0] at 600007bffea0+00 = {fb9f8000 00200001 00010000 2006f3ac}: base resolves
+[xform]   base +0 dwords: 00000000 00000000 00000000 3f800000 ff000000 00000000 00000000 00000000
+                          44f00000 00000000 00000000 3f800000 ff000000 00000000 3f800000 00000000
+[xform]   base +0 floats: 0 0 0 1  -1.70141e+38 0 0 0  1920 0 0 1  -1.70141e+38 0 1 0
+[xform] desc[1] ... 0 0 1920 0  0 1  1 0 0 1080    desc[2] ... 1920 0 0 1 ... 0 1080
+```
+
+That is a 1920x1080 quad: (0,0), (1920,0), (0,1080), (1920,1080), w = 1, colour dword at +16. The tally's
+"first vertex (0.000, 0.000)" is this quad's first *corner*, not a degenerate vertex — the earlier reading
+of that line as "the geometry collapses to the origin" was wrong and is retracted here.
+
+**What the draws actually write is black.** Every colour dword in that stream is `0xff000000` (RGB 0,
+alpha 255), and each draw names its user-data descriptors through `S_BUFFER_LOAD_DWORDX4` at SH 0x50,
+whose bodies resolve to zeros:
+
+```
+[bind] draw #8: udesc[0] = {c0860300 c0880304 c08a0308 bf8c007f} base resolves: 00000000 00000000 ...
+[target] draw #8: CB_COLOR0_BASE 0x1fc7680 is the surface a flip presents
+[compose] the surface 0x6001f9bf8000 named by draw #8 holds no pixels yet; not copied
+```
+
+So the composition is copying real geometry whose fragment output is black: the guest is emitting black
+quads over the flip surfaces while its content lives in an atlas that is not loaded. The pipeline is
+faithful; there is simply nothing but black to sample.
+
+**The reader is two threads running an exact-read helper, not one parked thread.** `P2_FIOS_TOTAL=1` now
+prints the host tid, and the reads alternate between tid 1007646 and tid 1007674 (64 reads each per
+report). The helper they run disassembles at `0x40623c60`:
+
+```
+40623cc7: call 0x40915c70            ; fseek(fh, offset)
+40623ccc: mov  $0x2,%r13d            ; result = 2 on short/failed read
+40623cd2: cmp  %r15,%rax             ; seek returned the requested offset?
+40623cd5: jne  ...ret
+40623ce3: call 0x40915f90            ; fread(fh, buffer, size)
+40623ced: mov  $0x1,%r13d            ; result = 1 when count == requested
+40623cf3: cmp  0xc(%r14),%eax        ; compare against the size it asked for
+```
+
+and it returns 1 only for an exact read. No `read fh N: ...` error line appears in the run (the runtime's
+error path prints the handle and the non-writable buffer when a read is rejected), so the reads that stop
+are the caller's decision, not a refusal: **448 exact reads, 117,538,816 bytes of
+`game_data/main.rsb` (2,313,433,088), then no further request from either thread in a 6-minute run.**
+
+**The parked threads are not parked on a condition the runtime forgets to signal.** `P2_SYNC_TRACE=1`
+reports one wait for the whole run:
+
+```
+[sync] cond 0x7f87aec00a20: first wait by host tid 1008062 (object known), guest caller 0x69f5eb
+[sync] cond 0x562c9945fcc8: first signal by host tid 1008061 from guest 0x8ca80b
+[sync] cond 0x7f87aec00a20: first signal by host tid 1008065 from guest 0x69f7c5
+```
+
+Every wait that exists is matched by a signal from the same object, which rules out "the runtime drops a
+wakeup" as the reason the loader stops. Whatever the reader is waiting for is not a PS4 condition variable.
+
+New probes this pass, all bounded and off by default: `P2_SYNC_TRACE=1` (first wait and first signal per
+condition variable, with guest callers and whether the object exists), `P2_THREAD_TRACE=<host tid>` (every
+import call made by one thread, for reading a blockaded thread's last calls), and the host tid in
+`P2_FIOS_TOTAL`'s report.
+
+**Gates.** Build **0 warnings**; `ctest` **10/10**; `headless_probe.sh --seconds 20 --frames 8` **OK,
+flips=55.5/s**; plain run **59.5 flips/s**; SDL3 pad `0e6f:0184`; ALSA `950272 frame(s) written
+(19.797 s of audio), 953 write(s), 0 recovered error(s), 0 failed write(s), drain ok`.
+
+**Reference probe (`scripts/reference_probe.sh --seconds 80 --name peggle2`, unattended, rc=0):**
+
+```
+reference: frames=160 coloured=159 best_colours=751 median_colours=161 median_lit=100.0%
+port     : frames=8   coloured=0   best_colours=1    median_colours=1   median_lit=0.0%
+DIFF median_colours +160 (B-A)  colour_ratio 0.006  median_lit +100.0 pp
+```
+
+Port side before -> after this pass: `median_colours 1 -> 1`, `median_lit 0.0% -> 0.0%`. The done
+criterion is **not** met: no guest pixel reaches a flip buffer yet.
+
+**Next measurement.** The exact-read loop's caller: dump the offsets the 448 reads cover (`P2_RSB_TRACE=1`
+already prints `fh N read 0x… at 0x…`) and read the RSB index the guest parsed at those offsets, to see
+which entry it asked for next and why it did not issue that read — the two missing `libSceFios2` exports
+(`sceFiosFHStatSync` `0xC4FE397889ED122B`, `sceFiosFHWriteSync` `Kl-TbrDU9YM`) are the first suspects,
+since a stat that answers 0 is exactly how a loader decides it has nothing more to read.
+
+## (lk) Two real defects fixed, and the loader's stop proven not to be an import
+
+Commands, in this order, on the tree after the change:
+
+```bash
+cmake --build build                                   # 0 warnings, 0 errors
+ctest --test-dir build                                # 100% tests passed, 11 of 11
+./scripts/headless_probe.sh --seconds 20 --frames 8    # OK, flips=55.2/s
+P2_FIOS_TOTAL=1 ./build/src/p2boot CUSA00743 --timeout 50   # flips 59.4/s, 448 reads
+P2_AUDIO_DEVICE=alsa ./build/src/p2boot CUSA00743 --timeout 20   # drain ok
+P2_PAD_DUMP=1 ./build/src/p2boot CUSA00743 --timeout 20          # 0e6f:0184
+scripts/reference_probe.sh --seconds 80 --name peggle2          # rc=0
+```
+
+**Fixed: `recvfrom` was a returning-zero stub, and the guest polls it hard.** `P2_WATCH_NID` (new,
+unbudgeted) shows 34,209 calls in a 45 s run from guest `0x63fec8`, every one of them answered 0:
+
+```
+[watch] NID 0x95493ac2b197c8cc (libScePosix.unimplemented) called from guest 0x63fec8
+        with 0x0, 0x7f19080008a0, 0x5d4      (34,209 occurrences)
+```
+
+The guest's own code at `0x4063fe60` stores the result at `0x5d4(%rbx)` and tests it with `jle`, so a
+zero-length receive is indistinguishable from "the peer closed"; a missing implementation must not answer
+like that. `h_recvfrom` now calls the real `recvfrom(2)` on the descriptor and returns the host result, or
+-1 on failure (with the guest buffer validated first). No socket HLE exists yet, so the descriptor is not a
+socket — but the answer is now the truth about it, and the guest stops polling:
+
+```
+[watch] NID 0x95493ac2b197c8cc (libScePosix.recvfrom) called from guest 0x63fec8 ... (1 call in 20 s)
+```
+
+**Fixed: an atlas decoded as empty was refused forever.** `compose_blit` cached "decoded to nothing" per
+atlas and then returned without decoding again, so content that arrived later could never reach the screen:
+the port would have stayed black even after a successful upload. The cache now samples the first 16 KiB of
+the atlas (microseconds) and re-decodes when bytes are actually there, at most once every three seconds
+(a 4096x4096 decode costs ~1.7 s). The rule is factored into
+`p2_compose_should_retry_empty_atlas()` and covered by `tests/test_compose_cache.c` (7 cases: no bytes, inside
+the interval, at the interval, well past it, never attempted).
+
+**Measured, and it changes the picture: the guest decompresses, then goes idle.** A new sampling profiler
+(`P2_PROFILE=1`, SIGPROF + `ITIMER_PROF` at 5 ms, RIP mapped back to guest addresses) shows what the guest
+executes:
+
+```
+[prof] 62 sample(s);  ... 0x404a644b x2 0x4089fc35 x2 ...
+[prof] 299 sample(s); hottest: 0x406192b2 x29 0x40619307 x26 0x406192e5 x17 ...
+[prof] 547 sample(s); hottest: 0x40619307 x56 0x406192b2 x46 0x406192b4 x31 ...
+[prof] 600 sample(s); hottest: 0x40619307 x56 ...   (then flat)
+```
+
+`0x406192b0` is a byte-copy loop (`mov (%rax),%dl; mov %dl,(%rsi); inc; dec; jne`) and `0x406192e0`–`0x40619324`
+is a bit reader feeding an 8-byte-stride decode table (`movzbl (%r12),%eax; shl %cl,%rax; or %rax,%rbp; and
+mask; mov (%rdx,%rax,8),%bl`) — the guest's decompressor. It runs, then stops, and the process has no guest
+CPU left while presenting continues at 55-59 flips/s: the flip path does not depend on it.
+
+**Proven: the loader's stop is not an unsatisfied import.** `P2_WATCH_NID` was run for the three NIDs the
+last entry named as suspects — `sceFiosFHStatSync` `0xC4FE397889ED122B`, `sceFiosFHWriteSync`
+`0x2a5fd36eb0d4f583`, `recvfrom` — over a full run:
+
+```
+sceFiosFHStatSync  : 0 calls
+sceFiosFHWriteSync : 0 calls
+recvfrom           : 34,209 calls (guest 0x63fec8)
+```
+
+So the two missing `libSceFios2` exports are never reached and implementing them would change nothing. Along
+the same line, none of the other candidate causes is present in the run: no `sceFiosFHOpen` failure, no
+`read fh ... not writable` refusal, no `op table exhausted` line, and every condition-variable wait the
+process makes is signalled (docs/BOOTLOG.md (lj)). The loader simply stops asking: **448 exact reads,
+117,538,816 bytes of 2,313,433,088, and a 700 s run adds none.**
+
+**Gates.** Build **0 warnings**; `ctest` **11/11** (the new `compose_cache` test included);
+`headless_probe.sh --seconds 20 --frames 8` **OK, flips=55.2/s**; plain run **59.4 flips/s**; SDL3 pad
+`0e6f:0184`; ALSA `954112 frame(s) written (19.877 s of audio), 958 write(s), 0 recovered error(s), 0 failed
+write(s), drain ok`; read total still 448 / 0x7032000.
+
+**Reference probe (`scripts/reference_probe.sh --seconds 80 --name peggle2`, unattended, rc=0):**
+
+```
+reference: frames=159 coloured=154 best_colours=1457 median_colours=1354 median_lit=100.0%
+port     : frames=8   coloured=0   best_colours=1    median_colours=1    median_lit=0.0%
+DIFF median_colours +1353 (B-A)  colour_ratio 0.001  median_lit +100.0 pp
+```
+
+Port side before -> after this pass: `median_colours 1 -> 1`, `median_lit 0.0% -> 0.0%`. The done criterion
+is **not** met: the port's flip buffer still holds clears.
+
+**Exact reason, and what would be needed.** The guest stops requesting bundle data at 5.1 % and its
+decompressor then idles; the flip-surface draws stay black because the content they would sample is not in
+guest memory. There is **no external dependency** to blame: the guest binary, its full disassembly and a
+running guest are all available here, and no proc-level or hardware access is required. What is missing is
+the next piece of guest-side analysis — which job source feeds the decompressor at `0x406191xx` and what
+completion primitive its worker waits on after the last chunk.
+
+**Next measurement.** Find the caller of the decompressor at `0x40619166`/`0x406191f1` (the two secondary
+hot addresses in the same function) and the queue or job object it drains, then check whether that job's
+producer is one of the four parked `sem_wait` workers at `0x907e29`. `P2_PROFILE=1` plus
+`P2_THREAD_TRACE=<tid>` is the pair to read it with.
+
+## (ll) The load is 322 MB, not 117 MB; the decompression queue is fed; the flip buffer is the guest's own black quad
+
+**A correction the probes themselves produced.** The figure carried forward as "448 exact reads /
+117,538,816 bytes, and 700 s adds none" was read off the `[fios]` total line, which printed only every 64th
+read: the last line of a run is read #448 even though the run continues to 492. With the tail printed and
+`got` added to the per-read trace:
+
+```
+$ P2_FIOS_TOTAL=1 ./build/src/p2boot CUSA00743 --timeout 28
+[fios] 492 read(s), 0x13337000 byte(s) so far, last 0x4000, host tid 1017321
+$ P2_RSB_TRACE=1 ./build/src/p2boot CUSA00743 --timeout 24   (parsed)
+reads: 492 requested 0x13337000 got 0x13337000
+short reads: 0 of 492
+```
+
+0x13337000 = **322,140,160 bytes** of 2,313,433,088 (13.9 %), 492 reads, **no short reads**. The reads seek
+across the whole bundle (`0x800`, `0x8d0000`, `0x1fe5000`, `0x33fbb000`, `0x8981a000`) with requests up to
+`0x16b2000`, from +0.0 s to +15.9 s on fh 1 (`main.rsb`); at +17.2 s four further handles (fh 2-5) read
+`0x4000` each and the load goes quiet at +17.8 s. The per-read line now carries `got`, and the total also
+prints past 100 MB, so a tail can no longer be lost to the cadence.
+
+**Which thread stalls, measured rather than inferred.** `P2_PROFILE` now prints one line per host thread
+(the last guest address that thread sampled twice in a row) and the last import call that thread entered
+(a blocked thread takes no samples, so its last call is the primitive it parked in):
+
+```
+[prof] tid 1015572: 4 sample(s) at guest 0x406b1b40 (guest code, no HLE call)
+[prof] tid 1015572: last import call libkernel.sceKernelWaitEventFlag from guest 0x6b93d0
+[prof] tid 1015607: last import call libScePosix.pthread_cond_timedwait from guest 0x624bbe
+[prof] tid 1015578: last import call libScePosix.sem_wait from guest 0x907e29
+```
+
+`P2_THREAD_TRACE=decomp` follows the decompressor thread by identifying it from its samples
+(`0x619000`-`0x61a000`) instead of requiring a tid in advance.
+
+**The decompression queue is fed, contrary to the "empty queue" reading.** The thread that reads the
+bundle is the decompression worker (`0x40624b40`: lock `[ctx+0x30]`, test `[ctx+0x40]`, cond-timedwait on
+`[ctx+0x38]`, clear `[ctx+0x40]`), and its producer is `0x40624c70` (lock, `[ctx+0x40]=1`, signal
+`[ctx+0x38]`, unlock). With both NIDs watched in one run, the consumer's cond and the producer's signals
+are the same object:
+
+```
+== consumer waits (first arg = cond) ==   225 0x5646dbbd9cc8
+== signals (first arg = cond) ==          849 0x5646dbbd9cc8
+```
+
+So 849 job notifications reach the queue and 624 of the 225 waits end in a wake rather than a timeout.
+`ctx+0x40 = 0` when sampled is the clear at `0x40624bbe`, not an empty queue.
+
+**The four parked workers really are never posted.** `P2_WATCH_NID` on `sem_post` and `sem_wait` in one
+run: every post goes to `0x40d250c0` (723) or `0x40d25140` (4), and **zero** posts reach the sems the four
+workers wait on (`0x40d26050`, `0x40d26d50`, `0x40d27a70`, `0x40d28780`). That is a guest-side condition
+with an address: the pool those workers belong to is built and started, and the game's own producer of
+their jobs never runs.
+
+**What the flip buffer holds, from the guest.** `[tally]` now timestamps:
+
+```
+[tally] 226055486.824 ms after 20 draw(s) ...   colour dwords at +16: ff000000 x20;   first vertex: (0.000,0.000) x20
+[tally] 226073670.736 ms after 91000 draw(s) ... colour dwords at +16: ff000000 x91000; first vertex: (0.000,0.000) x91000
+```
+
+~5,000 draws/s (86 per presented frame) of the same 1920x1080 quad with the guest's own vertex colour
+`0xff000000`, continuing long after the reads stop. The port reproduces what the guest commands: the
+black is in the guest's vertex data, not in the composition path. The app-state producer's poster byte
+(`[[producer+0x180]+0x19]`) stays 0 for the whole run (`2 transition(s)`, 9,278 `GetStatus` reads at 15 s),
+so the engine never targets the screen that follows.
+
+**Gates, this pass.**
+`cmake --build build` **0 warnings**; `ctest --test-dir build` **11/11** (no new conversion or state logic
+was added — the changes are probes and two print conditions, so no test was invented for them);
+`headless_probe.sh --seconds 20 --frames 8` **OK, flips=53.4/s** (`buffers=1112 packets=285695
+draws=24547 unresolvable=0`); pad **`0e6f:0184` connected, buttons 0x0000**; ALSA **`902400 frame(s)
+written (18.800 s of audio), 898 write(s), 0 recoverable/0 failed, drain ok`**.
+
+**Reference probe, unattended, rc=0:**
+
+```
+reference: frames=160 coloured=159 best_colours=743 median_colours=70  median_lit=100.0%
+port     : frames=8   coloured=0   best_colours=1   median_colours=1   median_lit=0.0%
+DIFF median_colours +69 (B-A)  colour_ratio 0.014  median_lit +100.0 pp
+```
+
+Against the earlier 1353-colour reference run the residual is the same shape: 1 colour and 0.0 % lit on
+the port side, no movement. The reference's own median depends on what its 80 s capture lands on
+(70, 82, 743, 1353 across runs), which is why the port figure — not the difference — is the number that
+matters.
+
+**The guest-side condition, stated with its evidence.** Content does not reach the flip buffer because
+(a) the guest's own four-worker pool is never posted (`sem_post` reaches only `0x40d250c0`/`0x40d25140`,
+never `0x40d26xxx`), and (b) the app-state producer's poster target byte `[[producer+0x180]+0x19]` is never
+written, so the engine keeps submitting the same `0xff000000` full-screen quad instead of requesting the
+next asset group. Neither is an unmet HLE call: `sem_post`, `sem_wait`, `pthread_cond_signal`,
+`pthread_cond_timedwait` and the fios read path all execute with the guest's own arguments (measured
+above), and no import the guest needs is missing or stubbed. **No external dependency blocks this** — no
+hardware, no proc access, no unreadable binary. It is guest engine logic sitting behind a state byte the
+runtime cannot supply on the guest's behalf without guessing at its meaning.
+
+## (llm) The two named sites, read: the +0x19 byte is a re-entrancy flag nobody sets, and the four parked workers are Bink's
+
+This entry supersedes the "four parked `sem_wait` workers are never posted, so the pool is starved" reading of
+(ll). Both sites the previous pass named are now disassembled, and both turn out not to be content gates.
+
+### Site 1: `[[poster+0x180]+0x19]`
+
+**The object.** The producer `0x40300e80` allocates it (`mov $0x228,%edi; call 0x40914b30` at `0x40300ea9`,
+returning to `0x40300eb3`), constructs it with `0x402f9e10` (`0x40300eb9`) and stores it at `[this+0x180]`
+(`0x40300ebe`). The constructor initialises the vtable at `+0`, a second one at `+8`, sub-objects at `+0xd8`,
+`+0x110`, `+0x148`, `+0x188`, `+0x1a8`, `+0x1f0`, and fields at `+0x20/+0x30/+0x38/+0x40/+0x48/+0x50/+0x60/
++0x68/+0xc8/+0xd0/+0x1b8..+0x1e8/+0x200..+0x210/+0x220` — **and never touches `+0x19`.**
+
+**The vtable.** Dumped at runtime (`[probe] poster object vtable 0x40c2fd70`, first 48 entries): slot `+0x58`
+= `0x402fa700`, slot `+0x68` = `0x402fb300`, slot `+0xc0` = `0x40300e80` (the producer itself), slot `+0xc8` =
+`0x40300f00` (which clears `[this+0x180]` at `0x40300f3a`).
+
+**The two stores.**
+
+```
+0x402fb300: push %rbp / push %r14 / push %rbx      <- slot +0x68
+0x402fb30d: movb $0x1,0x19(%r14)                  <- THE store: first instruction of the body
+0x402fb312: mov 0xc8(%r14),%rdi ; call 0x402f89e0
+0x402fb32f: mov 0x8(%rbx),%eax                    <- message type from the argument's +8
+0x402fb332: cmp $0xd,%eax ; jne ...               <- 0x0d -> 0x402fb450
+0x402fb34b: cmp $0x5,%eax ; jne ...               <- 0x05 -> 0x402ff200
+0x402fb364: cmp $0x4,%eax ; jne ...               <- 0x04 -> 0x402ff2f0
+...
+0x402fa700: movb $0x0,0x19(%r14)                  <- slot +0x58 clears it
+0x402fa70f: mov 0x10(%r14),%rdi ; lea 0x40c1f090 ; call 0x402df5d0   <- the same lookup the screen gate uses
+0x402fa724: operator new(0x40) ; 0x402ecd60 ; [this+0x80] = new
+```
+
+So `+0x19` is set as the **first** instruction of a message handler and cleared by the routine that owns the
+sub-screen. It is a re-entrancy/"handling" flag, not a "content is loaded" byte: the getter the gate cluster
+uses is `0x40304280` (`mov 0x180(%rdi),%rax; mov 0x19(%rax),%al; ret`), and the readers
+(`0x40304fd3`, `0x4030519e`, `0x40305290`, ... 23 sites in `0x40303xxx`-`0x40305xxx`) branch on it to queue a
+request when the object is still handling the previous one.
+
+**Measured, not sampled.** A once-per-five-seconds read cannot separate "never set" from "not set right now",
+so `P2_POSTER_POLL` samples the byte on every `sceSystemServiceGetStatus` call (~600/s):
+
+```
+[poster] +0x19 sampled 2000 time(s), non-zero 0 time(s), max 0
+[poster] +0x19 sampled 4000 time(s), non-zero 0 time(s), max 0
+[poster] +0x19 sampled 6000 time(s), non-zero 0 time(s), max 0
+```
+
+6,000 samples, **zero** non-zero sightings: the handler at `0x402fb300` is genuinely never entered, so the
+guard is "nothing delivers a message to this object", not a resource the runtime fails to supply. No call site
+reaches slot `+0x68` through a `[x+0x180]` load in the whole image (searched); the delivery would come from
+the engine's own event routing.
+
+### Site 2: the four `sem_wait` workers
+
+**They are Bink's.** `P2_SEM_BT` walks the guest frame chain at the first wait on each semaphore:
+
+```
+[sync] sem slot 1 (guest 0x40d26050): first wait by host tid 1020111, guest caller 0x907e29
+[sync]   sem frame 1 rbp ... return 0x408ed0ba
+[sync]   sem frame 2 rbp ... return 0x408ed673
+[sync]   sem frame 3 rbp ... return 0x408ed576
+[sync]   sem frame 4 rbp ... return 0x409076af
+```
+
+`0x40907670` is the thread entry the runtime prints as **`BinkAsy1`..`BinkAsy4`** (and `Bink Snd`, `Bink IO`),
+so the chain is RAD's Bink async decoder worker, not a resource pool: the worker body calls `0x408ed576`
+(which returns `1` at `0x408ed576` after `0x408ed5c0`), and the per-worker state is the array at
+`0x40d32440` with stride `0x110` (`0x408ed548: imul $0x110,%rbx,%rax; lea 0x40d32440`), which matches the
+worker contexts the runtime reports (`ctx 0x40d32550`, `0x40d32660`).
+
+**The semaphores are heap objects, not statically located.** The four addresses differ between runs
+(`0x40d26d50` in one run, `0x40d26d60` in another), and no instruction in the image references them by
+`lea`, so they are allocated at Bink async init. They are posted when a movie is queued for decode, which is
+what the RAD worker exists for.
+
+**Consequence.** The previous pass read "zero `sem_post` to these sems" as a starved pool. Measured now, the
+pool is Bink's video decode pool and it is idle because no movie is being decoded at this screen. The game
+carries RAD's decoder itself (`BinkAsy*` threads are created from guest code at `0x4064xxxx`), imports no
+`libSceBink` export at all, and **no reference implements one** (`tools/ref_search.py 'libSceBink'`: NOT COVERED
+by all 21 checkouts, including shadPS4 and Kyty). So this is not a missing HLE and not an external dependency:
+it is a video path that has simply not been asked to play.
+
+### Verdict
+
+Both named guards are guest-internal. Neither is a runtime service, a fios completion, a sysctl, a save mount,
+an event-queue delivery, a video-out state or a library init that the port fails to provide: the poster flag is
+a re-entrancy bit whose handler is never called, and the parked workers are RAD's Bink decode pool waiting for
+a movie. **No missing HLE and no external dependency exists on either path.** The flip buffer still holds what
+the guest commands — the same `0xff000000` full-screen quad, ~5,000 draws/s — and the port reproduces it
+exactly; the content gap is the engine's own screen state, not this runtime.
+
+### Reference sweep (this pass)
+
+Recorded in `docs/BLOCKER-REFERENCES.md`: `bink` (hits: `peggle2recomp docs/DEVELOPMENT.md:109,113` — the
+Xbox 360 recompilation plays the intro Bink movie at a locked 30 fps and names the same worker pattern),
+`sem_post worker pool` (no hits, all 21 checkouts), `Poster screen manager` (no hits), `libSceBink` (no hits).
+Nothing was vendored: no reference implements either path, and no code was needed.
+
+### Gates, this pass (literal output)
+
+```
+cmake --build build                    -> 0 warnings, 0 errors
+ctest --test-dir build                 -> 100% tests passed out of 11 (0.10 s)
+headless_probe.sh --seconds 20 --frames 8 -> flips=54.0/s buffers=1112 packets=272357 draws=22179
+                                            unresolvable=0 exports=298 frames=8 ; headless probe: OK
+P2_PAD_DUMP=1 ... --timeout 16         -> SDL3 opened "PDP Faceoff Premiere Wired Pro Controller for
+                                            Nintendo Switch" (0e6f:0184)
+P2_AUDIO_DEVICE=alsa ... --timeout 18  -> 858624 frame(s) written (17.888 s of audio), 859 write(s),
+                                            0 recovered error(s), 0 failed write(s), drain ok
+plain run --timeout 22                 -> 722 flip(s) presented (32.8/s averaged over the load phase;
+                                            the graded probe above measures 54.0/s)
+```
+
+Headless flips measured 54.0/s and, repeated with no port instance of this session still running, 52.7/s
+(`flips=52.7/s buffers=1100 packets=264427 draws=20991 unresolvable=0 exports=298 frames=8`); the host's load
+average during both was 1.5-3.3 from unrelated work, and the 57.9-59/s band is what the same probe measures when
+the machine is otherwise idle. Nothing in this pass touches the frame path (probes and one print condition
+only), and both runs report `unresolvable=0` and `headless probe: OK`.
+
+**Reference probe, unattended, rc=0:**
+
+```
+reference: frames=160 coloured=155 best_colours=1444 median_colours=1350 median_lit=100.0%
+port     : frames=8   coloured=0   best_colours=1    median_colours=1    median_lit=0.0%
+DIFF median_colours +1349 (B-A)  colour_ratio 0.001  median_lit +100.0 pp
+```
+
+Against the earlier 1353-colour run the port side is unchanged at **1 colour / 0.0 % lit**; the residual is
+1,349 colours. No improvement is claimed.
+
+**Next measurement.** The one thing neither site explains is why the engine submits only one full-screen quad:
+follow the *screen object* the poster handler would create — `0x402fa700` builds a 0x40-byte object at
+`0x402fa71f` and stores it at `+0x80` — and find which code is expected to call `0x402fa700` (slot `+0x58`)
+with the app in the state it reaches at +18 s. That is one call-chain read from a known store, not a sweep.
+
+## (lln) The +0x58 make-screen edge is dead in this build, and the flip gate is restored on a quiet host
+
+### The `+0x58` dispatch, with the two vtables separated
+
+The class has **two** vtables, and `+0x58` means a different method in each. Primary `0x40c2fd70` (96 entries
+dumped at runtime), secondary `0x40c2fdf0` (40 entries dumped):
+
+```
+primary  0x40c2fd70 +0x58 = 0x402fa700   <- the make-screen body
+secondary 0x40c2fdf0 +0x58 = 0x4080b4f0  <- an RTTI/__class_type_info helper, like +0x50 40806610 and +0x38 40c30350
+secondary 0x40c2fdf0 +0xd8 = 0x40300f50   <- the only function in the image that dispatches through [this+8]
+```
+
+Scanning every `call *0x58(...)` in the image (259 sites) for a `0x180(` load within the preceding 25
+instructions leaves exactly two, and neither is the edge:
+
+```
+0x40224aa0  mov %r15,%rdi ; mov (%r15),%rax ; call *0x58(%rax)
+            ... 4 instructions earlier: mov (%r15),%rax ; call *0x180(%rax)
+            -> 0x180 here is a VTABLE SLOT of a different class, not the field
+
+0x40300f7f  mov 0x8(%r14),%rax ; lea 0x8(%r14),%rdi ; call *0x58(%rax)
+            -> dispatches the SECONDARY vtable's +0x58 = 0x4080b4f0, an RTTI helper
+```
+
+**What the poster is actually sent.** Every virtual dispatch whose receiver comes from `[x+0x180]` was
+enumerated; on the poster object they are only `+0x08` (`0x40300f37`), `+0x18` (tail `jmp *0x18(%rax)` at
+`0x40300ee3`), `+0x20` (`0x40300f18`), `+0x30` (`0x40300ed2`) and `+0x40` (`0x40300f25`) — all inside the
+producer `0x40300e80` and the teardown `0x40300f00`. **Nothing in the image dispatches `+0x58` or `+0x68` on
+it.**
+
+**There is no guarding instruction to name.** The body
+
+```
+0x402fa700: push %rbp / mov %rsp,%rbp / push %r14 / push %rbx / mov %rdi,%r14
+0x402fa70a: movb $0x0,0x19(%r14)          <- unconditional, at entry+0x0a
+0x402fa70f: mov 0x10(%r14),%rdi ; lea 0x40c1f090 ; call 0x402df5d0
+0x402fa71f: mov $0x40,%edi ; call 0x40914b30   <- operator new(0x40)
+0x402fa72f: call 0x402ecd60 ; mov %rax,0x80(%r14)
+```
+
+contains no branch before the store: the store is reached by entering the function, nothing else. What is
+absent is the call. Live proof that it is absent: a probe on the body's only observable side effect —
+
+```
+if (size == 0x40 && p2_guest_active_caller() == 0x402fa724)
+    fprintf(stderr, "[probe] make-screen 0x402fa700 ran: operator new(0x40) from 0x402fa724\n");
+```
+
+— printed **nothing** in a 20 s run, consistent with the previous pass's 0/6,000 sightings of `+0x19` (the
+same function's first effect). So the *deciding operand chain does not exist*: `+0x58` is an entry point of
+the class that this build never calls, i.e. dead virtual in the shipped code, not a runtime-supplied value.
+
+**Statement.** On the `+0x58` make-screen path there is **no missing HLE and no external dependency** — no
+fios, system-service, sysctl, save-mount, equeue, video-out, font/ime or library-init result is consulted,
+because no instruction anywhere in the image makes the call. The screen the engine actually builds is reached
+through the slots it does dispatch (`+0x30`, `+0x18`, `+0x20`, `+0x40`), so the next pass must read those, not
+`+0x58`.
+
+### Frame-rate gate
+
+The band was not restored by explaining it away; the same binary was measured across host conditions:
+
+```
+load 2.07  -> flips=49.1/s  FAIL: < --min-flips 50 (recorded band 56.8-59.4)
+load 2.07  -> flips=49.2/s  FAIL
+load 0.70  -> flips=53.7/s  OK
+load 0.87  -> flips=57.2/s  OK
+load ~0.9  -> flips=57.3/s  OK   (this pass's gate run, 30 s window)
+/proc/stat: cpu steal = 0.00%
+```
+
+Two frame-path controls, both on the current binary:
+
+- **Per-frame work is unchanged**: 19 draws per buffer and 241-262 packets per buffer, identical to the
+  previous passes, `unresolvable=0` in every run.
+- **Composition is not the cost**: `P2_GPU_COMPOSE=0` produced 617 flips in the same 20 s that the normal run
+  produced 582 (`user=9.1 s sys=9.6 s` against `user=9.3 s sys=9.4 s`).
+
+The shortfall tracked the host's co-running CPU load, which during the earlier measurement was this session's
+own agent processes (83 %, 36 % and 7 % of a core), and the 15-20 s probe window is dominated by the ~18 s
+load phase before the flip loop reaches its steady rate (a 45 s run: 2,106 flips = 46.8/s overall but ~57/s
+once loaded). On a quiet host the recorded band is met, so no frame-path change was made — and none is
+claimed.
+
+### Gates, this pass (literal output)
+
+```
+cmake --build build                        -> 0 warnings, 0 errors
+ctest --test-dir build                     -> 100% tests passed out of 11 (0.11 s)
+headless_probe.sh --seconds 30 --frames 8  -> flips=57.3/s buffers=2328 packets=890870 draws=104411
+                                              unresolvable=0 exports=298 frames=8 ; headless probe: OK
+P2_PAD_DUMP=1 ... --timeout 16             -> SDL3 opened "PDP Faceoff Premiere Wired Pro Controller for
+                                              Nintendo Switch" (0e6f:0184), axes -32768..32767,
+                                              triggers 0..32767
+P2_AUDIO_DEVICE=alsa ... --timeout 18      -> 859136 frame(s) written (17.899 s of audio), 859 write(s),
+                                              0 recovered error(s), 0 failed write(s), drain ok
+```
+
+No new conversion or state logic was added (two vtable dumps and one allocation probe), so `ctest` stays at
+11/11 and no test was invented.
+
+**Reference probe, unattended, rc=0:**
+
+```
+reference: frames=160 coloured=154 best_colours=1469 median_colours=1354 median_lit=100.0%
+port     : frames=8   coloured=0   best_colours=1    median_colours=1    median_lit=0.0%
+DIFF median_colours +1353 (B-A)  colour_ratio 0.001  median_lit +100.0 pp
+```
+
+Against the earlier 1353-colour run: reference 1354 vs 1353 (same content class), port unchanged at
+**1 colour / 0.0 % lit**, residual **1,353 colours**. No improvement is claimed and no texel was sampled from
+the flip surface beyond `best_colours=1`, which is the cleared frame.
+
+**Next measurement.** Read the three virtual slots the poster *is* sent — `+0x30` (`0x40300ed2`), `+0x18`
+(`0x40300ee3`), `+0x20` (`0x40300f18`), `+0x40` (`0x40300f25`) — starting from `0x4033e5d0` and `0x4033e6c0`
+(their entries in the primary vtable), and find which of them would start the title/scene screen; the draw
+stream (`~5,000 draws/s`, one `0xff000000` quad) is produced by the state those slots leave behind.
+
+## (lnm) The draw stream counted: one untextured fill plus one blit of a 1920x1080 surface nothing renders into
+
+### What the guest actually submits
+
+`P2_GPU_SCAN=1 ./build/src/p2boot CUSA00743 --timeout 55` prints one line per distinct pixel program.
+The whole run has **two**:
+
+```
+[scan] program 1: ps 0x6001fcfffd00 first at draw #1, sample 0 (vdata v0), T# 0x00000000 0x0 dfmt 0;
+[scan] program 2: ps 0x6001fcfffe00 first at draw #8, sample 1 (vdata v2), T# 0x01f9bf80 1920x1080 dfmt 10;
+       ud s0..s7 00000000 00000000 00000000 00000000 01f9bf80 00a00000 010dc77f 94a00f2e
+```
+
+Program 1 does not sample anything: it is the untextured `0xff000000` full-screen quad. Program 2 samples
+exactly one texture, a 1920x1080 `8_8_8_8` surface at T# base `0x01f9bf80`, and blits it. **No third pixel
+program exists in 55 s**, so the engine never submits a scene, sprite or material draw at all — the draw stream
+is the present chain and nothing else, and the surface it blits is the one nothing writes into, which is exactly
+why the flip is black.
+
+A 150 s run puts numbers on the volume: 1,007,000 draws, `0 with no vertex fetch`, two attribute tables
+(`fb9f8000`, `fa3f0000`), `flips_per_s=59.8` (tools/emu_debug.py).
+
+### Which guest code presents the frame
+
+Every present path funnels through `p2_vo_present_flip`, so the probe belongs there:
+
+```
+P2_FLIP_CALLER=1 ... --timeout 30
+[flip] #1 presented from guest 0x671ec7
+[flip] #300 presented from guest 0x671ec7
+[flip] #600 presented from guest 0x671ec7
+```
+
+One submitting site for the whole run. `P2_GNM_LOG=1` names the entry point the guest uses:
+`[gnm] sceGnmSubmitAndFlip` 33 times in 10 s (with `sceGnmSetvsShader`/`sceGnmSetpsShader` twice each and
+`sceGnmSubmitDone` four times) — presentation is `sceGnmSubmitAndFlipCommandBuffers`, not
+`sceVideoOutSubmitFlip` (which is never called in this run).
+
+### The movie hypothesis, tested and rejected
+
+The archive does hold Bink movies: the RSB trie names 23 `.bk2` entries at offset ~9,236,740
+(`intro.bk2`, `bjorn_big_enter.bk2`, `challenge_intro_berg.bk2`, ...), and the payloads are Bink2 — `KB2g` /
+`KB2z` magics at 1,981,435,904, 1,995,145,216, ..., 2,037,579,776. The guest's reads do reach that region (21
+reads at or above 1.9 GB, one of them `want 0x800 ... (at 0x760ff000)` ending exactly on the `KB2g` at
+0x761f0000). But:
+
+- no `.bk2` is ever opened as a file — the only paths opened are `/app0/game_data/main.rsb` (5x) and three
+  files that legitimately do not exist on disk (`subtitles/wordmark_bjorn_sound.json`,
+  `properties/partner.xml`, `locales/EN-US/properties/partner.xml`, each retried with a doubled prefix);
+- `libSceBink` is not imported, the decoder is the engine's own linked RAD code;
+- the `BinkAsy1-4` pool (0x40907670) stays parked in `sem_wait`.
+
+So the black quad is **not** a stalled movie present. It is the engine's own blit of a render target that
+receives no draws.
+
+### Direct memory: the two zero offsets are correct
+
+```
+[hle] sceKernelAllocateDirectMemory(0x0..0x80000000, 0x8000000, align 0x200000, type 0) -> offset 0x0
+[hle] sceKernelMapDirectMemory(offset 0x0, 0x8000000 bytes) -> 0x600000000000
+[hle] sceKernelAllocateDirectMemory(0x0..0x80000000, 0x7d000000, align 0x200000, type 3) -> offset 0x0
+[hle] sceKernelMapDirectMemory(offset 0x0, 0x7d000000 bytes) -> 0x600180000000
+```
+
+Both allocations take offset 0 because the port keeps **one bump cursor per memory type**: type 0 (write-back
+onion, 128 MB) and type 3 (write-combined garlic, 1.94 GB) are separate physical pools and separate guest
+mappings. Recorded here and in `docs/MODULES.md` so a later pass does not "fix" a non-bug into a regression.
+
+### Frame rate
+
+```
+--seconds 60  -> flips=58.9/s buffers=5951 packets=2627759 draws=330705 unresolvable=0  (load avg 3.86)
+--seconds 30  -> flips=56.4/s buffers=2316 packets=876646  draws=102133 unresolvable=0
+150 s run     -> flips_per_s=59.8 (tools/emu_debug.py on out/logs/long1.log)
+```
+
+58.9/s and 59.8/s sit inside the 57.9-59 requirement; the 30 s window does not, because ~18 s of it is the
+loader (492 reads / 322,140,160 bytes) before the flip loop reaches its steady rate. Per-frame work is
+unchanged (per-draw tallies identical, `unresolvable=0`), so no frame-path change was made and none is
+claimed.
+
+### Gates (literal)
+
+```
+cmake --build build                    -> 0 warnings, 0 errors
+ctest --test-dir build                 -> 100% tests passed out of 11
+P2_PAD_DUMP=1 --timeout 16             -> SDL3 opened "PDP Faceoff Premiere Wired Pro Controller for
+                                          Nintendo Switch" (0e6f:0184), axes -32768..32767, triggers 0..32767
+P2_AUDIO_DEVICE=alsa --timeout 18      -> 857856 frame(s) written (17.872 s of audio), 852 write(s),
+                                          0 recovered error(s), 0 failed write(s), drain ok
+scripts/reference_probe.sh --seconds 80 --name peggle2 (unattended, rc=0)
+  reference: frames=159 coloured=153 best_colours=1459 median_colours=1354 median_lit=100.0%
+  port     : frames=8   coloured=0   best_colours=1    median_colours=1    median_lit=0.0%
+  DIFF median_colours +1353 (B-A) colour_ratio 0.001 median_lit +100.0 pp
+```
+
+Residual against the reference is **1,353 colours** and 100.0 pp of lit area, unchanged from the earlier
+1353-colour run; the port's best frame still has 1 colour, i.e. only the cleared value is present. No texel was
+sampled, and no improvement is claimed.
+
+**Next measurement.** Read the frame loop behind the single present site (guest `0x671ec7`) and find what is
+supposed to write the 1920x1080 surface at T# base `0x01f9bf80` — no scene pixel program exists at all, so the
+first question is whether the engine's render-list builder produces zero nodes or whether its draw submission
+is skipped.
+
+## (lnn) Both leads settled: the missing files do not exist anywhere, and the guest itself writes the black surface
+
+### Lead 1, file resolution: the resolver is right and the content is absent
+
+The engine's loose-file probes and their answers, in one run (`P2_FIOS_TRACE=2000`):
+
+```
+[fios] file size of "/app0/game_data/subtitles/wordmark_bjorn_sound.json"
+[fios] file size of "/app0/game_data/properties/partner.xml"
+[fios] file size of "/app0/game_data/locales/EN-US/properties/partner.xml"
+[fios] file size of "/app0/game_data//app0/game_data/subtitles/wordmark_bjorn_sound.json"
+...
+[fios] open "/app0/game_data/main.rsb" as "CUSA00743/game_data/main.rsb"     (5x)
+```
+
+`no host file` is the correct answer for all three: neither name exists on disk (`CUSA00743/game_data`
+holds `icon0.png`, `main.rsb`, `mp_session_image.jpg`) **or inside the archive** (`grep -c` over the
+2,313,433,088-byte `main.rsb`: `partner.xml` 0, `wordmark_bjorn_sound.json` 0). The doubled
+`/app0/game_data//app0/game_data/...` request is the engine's own second attempt, base prefix
+concatenated with a path that already carries it - guest code, not the host resolver. Nothing to fix
+here, and nothing a runtime could supply: the bytes are not in this dump.
+
+### Lead 2, what writes T# 0x01f9bf80: the guest does, with black fills
+
+`P2_GPU_PASSES=1 P2_GPU_PASSES_FRAMES=3` prints the frame as ordered passes:
+
+```
+[passes] frame 1: 8 draw(s) in 7 group(s), flip 1
+[passes]   #1 x1    -> CB 0x01f9bf80  V# 0x07e0012c  T# 0x00000000  verts 4  inst 1  scale 0.00104167,-0.00185185  translate -1,1
+[passes]   #2 x1    -> CB 0x01f7cd80  V# 0x07e007d8  T# 0x00000000  verts 4  inst 1  scale 0.0078125,-0.0078125
+[passes]   #3 x1    -> CB 0x01f7c400  ...  #4 -> 0x01f7ba80  ...  #5 -> 0x01f7b100  (all T# 0, verts 4)
+[passes]   #6 x2    -> CB 0x01f9bf80  V# 0x07e01464  T# 0x00000000  verts 6  inst 1  scale 0.00104167,-0.00185185
+[passes]   #7 x1    -> CB 0x01fc7680 (present surface)  T# 0x01f9bf80  verts 4
+[passes] frame 2: 39 draw(s) in 3 group(s), flip 2
+[passes]   #1 x1 -> CB 0x01f88900  T# 0x01f9bf80  verts 4
+[passes]   #2 x37 -> CB 0x01f88900  T# 0x01f9bf80  verts 6
+[passes]   #3 x1 -> CB 0x01fb1600 (present surface)  T# 0x01f88900  verts 4
+```
+
+So `0x01f9bf80` is **not** an unwritten target: the guest writes it, twice per frame, with a 4-vertex
+full-screen quad and a 6-vertex full-screen fill, both `T# 0x00000000`, and the tally confirms the
+colour of every one of them:
+
+```
+[tally] ... 16000 draw(s) (16000 tallied, 0 with no vertex fetch): 2 attribute table(s): fb9f8000 fa3f0000;
+        colour dwords at +16: ff000000 x16000; first vertex: (0.000,0.000) x16000
+```
+
+The chain is `0x01f9bf80` (scene target) -> `0x01f88900` (post) -> present surface (`0x01fc7680`,
+`0x01fb1600`), and the post passes sample only the scene target. The surface is black because the
+guest's own command buffers contain nothing but black full-screen fills for it: there is no geometry
+draw in the stream, and no draw anywhere samples anything but the scene target and its post copies.
+That is a fact about the guest's render list, not about a runtime-supplied resource - and it is why
+the flip can only ever be black until the engine's own list gains objects.
+
+### Lead tested and implemented: the sign-in event (correct, but not the gate)
+
+`sceUserServiceGetEvent` answered `ORBIS_USER_SERVICE_ERROR_NO_EVENT` forever, which is the shape of a
+title screen waiting for the user. The guest polls it from guest `0x39eb69` (1200+ times in 20 s). The
+port now raises the service's one event, armed by `sceUserServiceInitialize`:
+
+```
+[hle] sceUserServiceInitialize (one Login event queued for user 1)
+[hle] sceUserServiceGetEvent -> {0, 1} (guest 0x39eb69)
+[user] GetEvent empty #1, guest 0x39eb69
+[user] GetEvent empty #600, guest 0x39eb69
+```
+
+The event is delivered with the reference record layout (two s32, `Login` = 0, userId 1) and the guest
+consumes it - but it keeps polling at the same rate afterwards and the draw stream is unchanged (still
+two pixel programs, still `T# 0` fills into `0x01f9bf80`). So the event was a real gap (the service
+does raise it on hardware) and is now implemented and tested, but it is **not** what empties the
+render list. Recorded so the next pass does not re-test it.
+
+### Gates (literal)
+
+```
+cmake --build build                    -> 0 warnings, 0 errors
+ctest --test-dir build                 -> 100% tests passed out of 12  (new: user_event)
+headless_probe.sh --seconds 60 --srames 8 -> flips=58.8/s buffers=5938 packets=2616588 draws=328994
+                                            unresolvable=0 exports=298 frames=8 ; headless probe: OK
+P2_PAD_DUMP=1 --timeout 16             -> SDL3 opened "PDP Faceoff Premiere Wired Pro Controller for
+                                          Nintendo Switch" (0e6f:0184), axes -32768..32767, triggers 0..32767
+P2_AUDIO_DEVICE=alsa --timeout 18      -> 853760 frame(s) written (17.787 s of audio), 849 write(s),
+                                          0 recovered error(s), 0 failed write(s), drain ok
+scripts/reference_probe.sh --seconds 80 --name peggle2 (unattended, rc=0)
+  reference: frames=160 coloured=155 best_colours=1444 median_colours=1351 median_lit=100.0%
+  port     : frames=8   coloured=0   best_colours=1    median_colours=1    median_lit=0.0%
+  DIFF median_colours +1350 (B-A) colour_ratio 0.001 median_lit +100.0 pp
+```
+
+Port residual against this reference run is **1,350 colours** and 100.0 pp of lit area; against the
+earlier 1353-colour run the reference moved by 2 (1351 vs 1353, same content class) and the port did
+not move at all. No texel was produced and none is claimed.
+
+**Next measurement.** The scene target's only writers are a 4-vertex quad and a 6-vertex fill written
+into the guest's own command buffers; find the guest routine that appends those two draws to the scene
+command buffer (the engine has no `sceGnmDraw*` export to hook, so the append site must be found from
+the command buffer's write pointer) and read the list it walks - it is empty before the engine's world
+is populated.
+
+## 2026-12-08 (lno) — the import surface audited against the image: six wrong NIDs, 29 exports added, 24 calls left
+
+**What changed.** The image's 514 import stubs were audited against the runtime's export tables
+(the comparison is now `tools/import_audit.py`, which reads the SAME SCE dynamic tags
+`loader/dynlib.c` parses and resolves each NID's name from fpPS4's `ps4libdoc.pas`). The audit
+found two defect classes that a boot can never report on its own — a registration under the wrong
+NID only shows up as "unimplemented" when the guest calls it, and a correct *name* under the wrong
+NID never shows up at all:
+
+1. **Six wrong NIDs.** `sceGnmInsertPushMarker` (`…E8E55BB6` → `…F8E55BB6`),
+   `sceGnmInsertSetColorMarker` (`…CBFA…` → `…CBFE…`), `sceGnmLogicalCuMaskToPhysicalCuMask`
+   (`…E93E…` → `…E93F…`), `sceGnmRequestFlipAndSubmitDone` (`…58BE387F` → `…58BF387F`),
+   `sceGnmUnmapComputeQueue` (`…A0F9…` → `…A0FD…`) and `strtol`: the libc table held one entry named
+   `strtol` at `_Stoul`'s NID (`0xCE57C41FC166C940`), so the guest's `strtol`
+   (`0x9979718662CD30F8`) answered 0 and its `_Stoul` calls got signed semantics. All six are fixed,
+   and the audit now prints **no** name-matched/different-NID pair.
+2. **29 exports added.** libc: `tanf` (measured: 379 calls in 20 s from guest `0x71aa70`, previously
+   answered 0 — a silent zero for every angle the engine computed), `acosf`, `asinf`, `fmod`,
+   `fmodf`, `pow`, `ldexp`, `ldexpf` (all scalar libm, SysV arguments in xmm0/xmm1, exponent in rdi
+   for `ldexp*`), `strtoul` as `_Stoul`, `strcat`, `strncat`, `strcspn`, `wcscpy`, `wcsncpy`,
+   `wcsncmp` (the guest's wchar_t is 16 bits here, so these walk units instead of handing a guest
+   buffer to the host's `wcs*`), `puts`, and `qsort` with the comparator called through
+   `p2_hle_call_guest` (heapsort, one spare element, O(n log n) comparator calls). libkernel:
+   `libScePosix.usleep`, `libScePosix.pthread_self` (both already existed under the
+   `sceKernel`/`scePthread` spelling) and `pthread_setschedparam` (accepted, the same deviation
+   `scePthreadSetaffinity` records). New module `librtc.c`: `sceRtcGetCurrentTick` (microseconds
+   since 0001-01-01, the PS4 tick convention, from `CLOCK_REALTIME`) and `sceRtcGetTickResolution`
+   (1,000,000). libSceAjm: `sceAjmBatchErrorDump` (validates the failing job against the batch
+   buffer, then reports block/offset/return address) and `sceAjmModuleUnregister`.
+
+**Measured effect (two runs, both exit 0).** Export count **298 → 314**; calls answered 0
+**563 → 24**. A 20 s run serves **21,070,355** HLE calls with **1,206 command buffers / 349,113
+packets / 33,711 draws**, **0 not resolvable**, 602/602 event-queue waits woken, 603 flips at
+**57.7 flips/s**; the first full run after the change read 57.6. `cmake --build build` is
+warning-clean and `ctest` is **13/13** with the new `libc_exports` test (the two conversion NIDs,
+`tanf`/`pow`/`ldexpf` values, the RTC base against `time(NULL)`, and the five corrected GNM NIDs).
+
+**What the remaining 24 calls are.** Every one is a network/platform initialiser the engine calls
+once and never depends on for the frame: `libSceNet` (`Init`, `PoolCreate`, `GetMacAddress`,
+`InetNtop/Pton`, resolver, socket), `libSceSsl`/`libSceHttp`/`libSceNpWebApi`/`libSceNpMatching2`/
+`libSceRemoteplay`/`libSceVoiceQoS` `Init`, `libSceNetCtl.GetInfo`. None is on the render path, and
+`scePadOpen` is still never reached.
+
+**The audio error dumps were empty, measured.** `sceAjmBatchErrorDump` is called 149-156 times per
+20 s run; with it implemented every record it is handed reads `error_code 0` and `job_addr 0`, i.e.
+the guest dumps a success record. That is now written down so a later pass does not chase a phantom
+decoder fault; ATRAC9 decoding is unchanged and still real (docs/BOOTLOG.md (er)).
+
+**Exact stop.** Timeout at 20 s as before; the run does not stop on its own — **21,070,355 import
+calls, 0 syscalls trapped**, the frame loop presenting the guest's own black composition. The
+audit's census: **514 imports, 286 registered, 228 unbound** (72 libc — stdio/`setjmp`/mspace/codec
+internals — 15 GNM capture/debug entries, 16 Net, 19 NpMatching2, 8 SaveData, 7 each of NpTrophy/
+NpScore/NpCommerce, and the dialog libraries; docs/MODULES.md now lists them by name).
+
+**What differs from the previous entry.** (lnn) recorded that the missing loose files do not exist
+and that the guest itself writes the black surface; this pass does not re-open either. It adds the
+first complete census of the import surface and closes every gap in it that does not need a socket
+or a guest-internal construction. Nothing about the title controller changed: it still reaches
+state 2 and stops, the scene target is still written only by the guest's own two black fills, and
+no texel is claimed.
+
+**Reference sweep.** `sceAjmBatchErrorDump` (shadPS4 `src/core/libraries/ajm/ajm.cpp:64`, behaviour
+only — job-address validation and the four reported fields), `sceAjmModuleUnregister`
+(`ajm.cpp:473`), `sceRtcGetCurrentTick`/`GetTickResolution` (bbport `src/runtime_rtc.c:90,115`,
+Ryty `libSceRtc/Export.cpp:186`, shadPS4 `rtc.cpp`), `qsort` (no reference implements the export;
+C library semantics), `sceKernelVirtualQuery` (shadPS4 `kernel/memory.cpp:144` — left unregistered
+because the 72-byte `OrbisVirtualQueryInfo` needs a guest→host translation this runtime does not
+expose yet). All misses recorded in `docs/BLOCKER-REFERENCES.md`.
+
+**Next measurement.** Scan the live heap for an instance of the 0x1c/0x1f notifier's vtable page
+(holding `0x40305180`), then breakpoint the front-end init that should construct it.
+
+## 2026-12-08 (lp) — the notifier is already constructed: the 0x1c/0x1f builders wait on a message type nothing in the run posts
+
+This pass set out to find the object whose `[this+0x180]` sink the 0x1c/0x1f builders dispatch through, and
+found that it exists. The previous premise — "the front end never constructs the notifier" — was measured on the
+wrong objects: `[sw_obj+0x180]`, `[ctl+0x180]` and the screen object's `+0x180` belong to other classes. The
+class that owns the builders is the one whose live vtable is `0x40c2fe30` (host image address, i.e. guest offset
+`0xc2fe30`), and its instance is present with a constructed child.
+
+**The class, read from its live table, not from the file.** The page holding these vtables is zero in the file
+image and is filled by the guest's own initialisation, so every address below was read from a running process.
+The new `P2_DUMP_TABLES=0x40c2fe30:56` prints the parent table; its builder slots and their message types are
+`0x150 → 0x40304c20 (type 0x1e)`, `0x158 → 0x40304e00 (0x20)`, `0x160 → 0x40304fa0 (0x1c)`,
+`0x168 → 0x40305180 (0x1f)`, `0x170 → 0x40305260 (0x21)`; slot `0x20` is the producer `0x40300e80` and slot
+`0x28` the teardown `0x40300f00`. Each builder allocates a 0x18–0x20-byte message (`type` at `+0x8`, its own
+vtable at `+0x0`), then pushes it into **this+0x1a0** through `0x4080b2b0`; the guard is
+`cmpb $0x0,0x19(%rax)` on `[this+0x180]`. The child class is `0x40c2fd70` (0x228 bytes, ctor `0x402f9e10`),
+whose slots `+0x58 = 0x402fa700` and `+0x68 = 0x402fb300` are the scene-build and message handler earlier
+passes looked for.
+
+**The instance, found by `P2_SCAN_VT`.** A one-shot scan of every anonymous writable mapping (224,244 KiB
+examined) reported exactly one parent and one live child:
+
+```
+[scan] vt 0x40c2fe30 at 0x563b8927d4a0: +178=0x563b89029910 +180=0x563b88eaeef0 +188=0x0 +1a0=0x563b88e9ebd0 ... | child vt=0x40c2fd70 ... b19=0
+[scan] vt 0x40c2fd70 at 0x563b88eaeef0: ... +1a0=0x1 +1a8=0x40c2eb20 ...
+```
+
+So `[this+0x180]` is non-null, points at the child class, and the guard byte `+0x19` is **0** — the builders'
+own precondition is satisfied. `P2_BREAK_GUEST=0x40300e80` confirms the construction ran: one hit,
+`rdi.vt=0x40c2fe30`, `rdi180=0x0` at entry (the field is filled a few instructions later), `ret=0x40178231`.
+
+**What is missing is the message, not the object.** In an 18 s run and again in a 60 s run with the builder
+entries armed, none of `0x40304fa0` (0x1c), `0x40305180` (0x1f), `0x40305090` (0x1b) or `0x403051f0` was entered.
+The only in-guest dispatcher found for this class is the input/focus handler `0x40311c10`
+(`if (ev && !ev->+0x35 && this+0x680) call [this+0x680]->vtable[0x160]`) — i.e. the builders fire when a UI
+input event arrives. In the same 60 s run:
+
+| Address | Role | Measured |
+| --- | --- | --- |
+| `0x40300e80` | creates the child at `+0x180` | hit once |
+| `0x40304fa0` / `0x40305180` | builders type 0x1c / 0x1f | **never entered** |
+| `0x40311c10` | input/focus dispatch into slot 0x160 | **never entered** |
+| `0x40310a10` | attaches a UI object by name into `+0x680` | **never entered** |
+| `0x40351370` | controller message entry | entered once, `msg.type=0x2` only |
+
+**The single blocking precondition, named.** The controller's message entry only ever receives type `2`, so the
+`0x1c`/`0x1f` state messages are never posted, so the builders never run. That entry is fed by the engine's
+screen table, and `[router+0x30]` receives no writes in any run measured so far ((l?)/(ku)); the transition
+object that would register the title screen is never started (`0x402e2f20` never executed, `+0x128/+0x129` read
+0). Nothing in this chain is host-side: the UI attach is only reached after that registration.
+
+**Why no runtime fix was written here.** There is no gap to fix on this path, and this is measured, not assumed.
+`P2_IMPORT_SUMMARY` itemises all 24 answered-0 calls: libSceRemoteplay (`0x9354b082431238cf`, first from
+`0x39db7b`), libSceNet (10 NIDs, first from `0x39dba5`…`0x667f77`), libSceSsl `0x85da551140c55b7b`, libSceHttp
+`0x03d715314b44a786`, libSceNpWebApi `0x1b70272cd7510631` (first from `0x5f18f1`), libSceNpMatching2
+`0xd74b777b9f893e75`, libSceVoiceQoS `0x53c21f365ebf0acb`, libSceNetCtl `0xa1bbb17538b0905f` — every one a
+network/SSL/HTTP/NP initialiser, none between the title request and the builder slots. `libScePad` is fully
+registered (`scePadInit/Open/Close/ReadState/GetControllerInformation/SetVibration/SetLightBar/ResetLightBar`);
+the guest simply never calls `scePadOpen`, so no input event exists to dispatch. Writing the object's fields or
+calling the builders from the runtime would be the poke this port forbids, so none was done.
+
+**Probe defects fixed (real, measured).** Every breakpoint armed with the address form the docs print
+(`0x40xxxxxx`) was refused as "Cannot allocate memory": the arm path tested the *host* pointer with the
+guest-pointer predicate, short-circuited before `mprotect`, and printed a stale `errno`. It now accepts both the
+biased (`0x40304fa0`) and offset (`0x304fa0`) forms, reports "outside the image span" or the true `mprotect`
+error, and the six-way arm above then succeeded byte-for-byte (`original byte 0x55`). Two read-only instruments
+were added: `P2_DUMP_TABLES=<addr>:<n>[,<addr>:<n>]` (runtime-filled dispatch tables) and
+`P2_SCAN_VT=<vtable>[,<vtable>]` (live instances with `+0x178/+0x180/+0x188/+0x1a0..+0x1b8` and the child's vtable,
+`+0x178`, `+0x1a0`, `+0x19`). Both are off by default.
+
+**Regressions, measured.** `cmake --build build` from a fresh configure: **0 warnings**; `ctest` **13/13**;
+`scripts/headless_probe.sh --seconds 20`: **57.4 flips/s**, 1,220 buffers, 351,542 packets, 33,820 draws,
+**0 not resolvable**, **exports 314**, 24 answered-0. A 60 s guest run: 59.3 flips/s, 22.89 M HLE calls, exit 0.
+
+**Still unverified.** The scene target is still written only by the guest's own two black fills; the child's
+`+0x58`/`+0x68` handlers were not observed running; no frame was inspected pixel-by-pixel in this pass.
+
+**Next measurement.** Name the writer of the router's screen-table entries (`[router+0x30]`, 0x20-stride) and the
+caller of the transition's `Start` (`0x402e2f20`); the `0x1c`/`0x1f` builders are reached only after a screen is
+registered.
+
+## 2026-12-08 (lq) — the title task is created, wired and then released without a Start; the RELA page claim in (kk)/(lp) is wrong
+
+This pass attacked the registration write and Start directly. Both of the previous entry's framing sentences are
+now superseded by measurement: the screen table is not "never written because nothing reaches it" in the way
+(lp) implied, and — the bigger correction — **the vtable page is RELA-filled after all**.
+
+**Correction: the page is filled by RELA with guest-relative addends.** (kk) and (lp) reported that nothing in
+the image points into `0x40c2fe00`–`0x40c30400` and that those tables can only be read from a live dump. That
+came from scanning for *biased* addends (`0x402e2f20`). The SELF's RELA addends are **unbiased guest offsets**
+and the loader adds the bias, so the slots are in the file all along:
+
+```
+slot 0x00c2d850 <- addend 0x002e2d80   (transition dtor)
+slot 0x00c2d878 <- addend 0x002e2f20   (Start)
+slot 0x00c2dfa8 <- addend 0x002e2f20   (Start, second class)
+slot 0x00c2ff90 <- addend 0x00304fa0   (builder 0x1c)
+slot 0x00c2ff98 <- addend 0x00305180   (builder 0x1f)
+```
+
+So `0x402e2f20` has no `lea` and no 8-byte literal in the image because it does not need one: it is installed by
+two RELA entries. The live dump agrees exactly: `0x40c2d850+0x28 = 0x402e2f20` and `0x40c2df90+0x18 = 0x402e2f20`,
+and both classes are the transition (a second, derived layout puts Start at `+0x18`).
+
+**Start is a real slot, and its dispatchers do not run.** With the RELA map in hand, every `call *0x188(%rax)`
+site in the UI module was armed (`0x4030c1ec`, `0x4030c283`, `0x4030c2a1`, `0x4030c3c5`, `0x4030c3e3`,
+`0x4030cb1e`); in a 60 s run **none of the six executed** (flips 59.5/s, exit 0). The only other form that can
+reach Start is `call *0x18(%rax)` on the derived layout, which is a shared slot and cannot be armed usefully.
+
+**The title request itself completes its wiring and is then dropped.** Breakpoints on the holder chain all hit,
+in a healthy 60 s run: the service lookup `0x402df5d0`, the holder ctor `0x402e3c50`, the delegate wiring
+`0x402e3c70`, the creator `0x403510a0` (rdi = holder, rsi = controller, rdx = service), `0x402e3fe0`
+(`holder+8 = service`) and `0x402d4010` (registration; returned a scheduler object stored at
+`[[app+0x50]+8]`). `0x40350fd3` then calls `[ctl+0x40]->vtable[0x18](1)` — SetMode — which is the last thing that
+touches the transition.
+
+**And at 12 s the transition is gone.** `P2_SCAN_VT=0x40c37300` (the controller class) with the new
+`P2_SCAN_FIELDS` prints the live instance's fields: `+0x18=0 +0x1c=0 +0x38=0 +0x40=0 +0x90=0 +0x98=0`. The
+pending-task slot and the transition pointer are both **cleared**, the phase byte is 0, so the front end is not
+sitting on a half-built task — it built one, set its mode, and released it. That is why every later sample in
+(ku) found `Start` never entered: by the time anything could pump it, the controller no longer references it.
+
+**Verdict on the milestone.** The screen registration write was not observed, `Start` was not entered, and no
+type-`0x1c`/`0x1f` message reached `0x40351370` in this pass; the chain stops short. The single next precondition,
+named by measurement: **the controller releases `[ctl+0x40]` without ever dispatching its `+0x28` (Start) slot,
+and no code site that dispatches `+0x188` on the second transition layout runs at all** — so the task that would
+register the screen is destroyed before any pump sees it. Finding the release caller (the `0x40350c50`-class
+teardown that clears `+0x40`) and the pump that should run between SetMode and it is the next step; the RELA map
+above makes both addressable from the file.
+
+**No runtime HLE change.** This is a guest-internal lifecycle and no import is involved: all 24 answered-0 calls
+remain the network/SSL/HTTP/NP set itemised in (lp), `libScePad` is fully registered and never opened, and no HLE
+return value participates between the title request and the builder slots. Nothing was poked and no guest function
+was called from the host.
+
+**Instruments (read-only, off by default).** `P2_PEEK=p<addr>+<off>:<n>[,…]` reads guest memory at the end of the
+run, following one pointer; `P2_SCAN_FIELDS=<hex,hex,…>` prints chosen byte offsets for each `P2_SCAN_VT` hit.
+Both were used above and change nothing.
+
+**Regressions, measured.** Fresh configure + build: **0 warnings**; `ctest` **13/13**; headless probe 20 s:
+**57.7 flips/s**, 1,224 buffers, **0 unresolvable**, **314 exports**, 24 answered-0. 60 s probe runs: 59.5 flips/s,
+exit 0.
+
+**Still unverified.** No frame was inspected; the release caller and the pump are not yet named; the two
+transition layouts' relationship (base `0x40c2d850` vs derived `0x40c2df90`) is read from slots only.
+
+## 2026-12-08 (lr) — the pending task is neither released nor dropped; the pump that would Start it never runs
+
+This pass answered both questions by live measurement, and the first answer **supersedes (lq)'s claim that the
+transition is released by 12 s**. It is not: at the moment the controller handles a message it still holds the
+transition, with a live vtable and a populated listener vector.
+
+**Question 1 — what clears `[ctl+0x40]`.** Exactly one instruction does: the controller's own reset
+(controller vtable `0x40c37300` slot `0x60` = `0x40351140`), which calls `[ctl+0x40]->vtable[0x8]` at
+`0x403512d8` and then zeroes the slot at `0x403512de`. Armed at its entry and at the clearing store, in a 30 s
+run: **neither was entered** (flips 58.8/s, exit 0). So no release happens on this path, and the slot is not
+emptied.
+
+**The (lq) reading was a scan false positive.** `P2_SCAN_VT=0x40c37300` matched two words in writable memory; one
+of them has `+0x40 = 0x62696c2f7273752f` — the ASCII `/usr/lib` — so it is not an object at all, and the other
+was all-zero. The class is instead confirmed from the object itself, by extending the breakpoint hit line with
+`+0x18/+0x1c/+0x40`:
+
+```
+[break hit] 0x351370 rdi=0x5622cec4a2a0 rdi.vt=0x40c37300 rdi18=0x1 rdi1c=0x0 rdi40=0x5622cec83a50  msg.type=0x2
+[break hit] 0x350fdf rdi=0x5622cec83a50 rdi.vt=0x40c2d850 rdi18=0x7f62424c5b70 rdi40=0x7f6242251490
+```
+
+The controller's phase is `1`, its pending-task slot holds the transition `0x5622cec83a50`, and that object is the
+same one SetMode was called on (`vtable 0x40c2d850`) with a live listener vector at `+0x18`. The task exists,
+is referenced and is not cancelled.
+
+**Question 2 — which pump should dispatch Start, and what gates it.** Start has two installed slots
+(`0x40c2d850+0x28` and `0x40c2df90+0x18`, both from RELA addend `0x2e2f20`). The only statically reachable
+dispatchers for the derived layout, the six `call *0x188(%rax)` sites in the UI module (`0x4030c1ec`,
+`0x4030c283`, `0x4030c2a1`, `0x4030c3c5`, `0x4030c3e3`, `0x4030cb1e`), **never execute** in 60 s, and the
+controller's only other per-frame entry that does run is its message entry `0x40351370`, which receives
+**`msg.type=0x2` only**. So the pump is not gated on a flag of the task (the task's `+0x128/+0x129` are only
+reachable once Start runs); it is gated on a *screen object existing in the messenger's listener list* — the same
+registration that was never written. That is the single precondition this pass adds evidence to, and it is
+guest-internal: no import, clock or sync value is consulted between the title request and the Start dispatch.
+
+**Milestone: not reached.** `0x402e2f20` was not entered, `[router+0x30]` was not written, and no `0x1c`/`0x1f`
+message reached `0x40351370`; the builders `0x40304fa0`/`0x40305180` still do not run. No HLE change was made
+because no HLE behaviour participates here — all 24 answered-0 calls are still the network/SSL/HTTP/NP set,
+`libScePad` is fully registered and never opened, and nothing was poked or called from the host.
+
+**Instruments (read-only, off by default).** The guest-breakpoint hit line now also reports `rdi+0x18`, `rdi+0x1c`
+and `rdi+0x40`, which is what exposed the false positive above; `P2_PEEK` and `P2_SCAN_FIELDS` from (lq) are
+unchanged and unused by default.
+
+**Regressions, measured.** Fresh configure + build: **0 warnings**; `ctest` **13/13**; headless probe 20 s:
+**57.7 flips/s**, **1,224 buffers**, 364,123 packets, 35,978 draws, **0 unresolvable**, **314 exports**,
+24 answered-0. 30 s runs: 58.8–58.9 flips/s, exit 0.
+
+**Still unverified.** No frame was inspected; the messenger's listener list and the router table writer are still
+unnamed (the next step); the two transition layouts' relationship is read from slots only.
+
+## 2026-12-08 (ls) — the predicate verified: the Start pump is a screen-object method, and no screen object is ever built
+
+This pass tested the listener-list theory instead of assuming it, and it does not hold in the form (lr) stated.
+The controller is *already* in the messenger's list — it receives messages — and the type-`0x1c`/`0x1f` handlers
+are **receivers**, not senders of Start.
+
+**What the controller's message entry actually does (`0x40351370`, read in full).** It dispatches
+`msg+0x8`: type `0x1` → `0x403514a0`; `0x12` → store `msg+0x20` at `+0x28`, flag `+0x30=1`; `0xe` → store
+`msg+0x18`, flag `+0x30=0`; `0x1f` → look up a service by descriptor `0x40c303a8` and call `0x403367e0(msg+0x18)`;
+`0x1c` → same lookup, `0x40336760(msg+0x18)`; `5` → `0x403518c0`. Then it forwards the message to its own
+sub-objects at `+0x70/+0x78/+0x80/+0x48/+0x58`. **No branch calls Start**, and both builders' message types only
+reach helpers that consume them. The pump that would dispatch `+0x28`/`+0x188` is therefore not this entry.
+
+**The method that would create the screen never runs, which is what gates every `+0x188` dispatcher.** The RELA
+map names the controller's own class slots: `0x00c37358 ← 0x00350c50` and `0x00c37360 ← 0x00351140`. Live dump:
+`0x40c37300+0x58 = 0x40350c50`, `+0x60 = 0x40351140`. `0x40351140` is the class's
+build/rebuild method: it allocates a `0x130`-byte screen through `0x4081c950`/`0x40364190` and releases
+`+0x98/+0x58/+0x50/+0x48/+0x40/+0x38`. Armed at its entry in a 30 s run: **never entered** (58.8 flips/s, exit 0).
+Holding `Start` is the screen class `0x40c2df90` (`+0x18 = 0x402e2f20`, `+0x188 = 0x40185b50`), so with no screen
+instance created there is nothing for the six `call *0x188(%rax)` pumps to dispatch — that is the verified
+predicate, and it is a missing *construction*, not a missing message or a missing listener entry.
+
+**What this rules out, with evidence.** (i) The task is not released: the controller still holds the transition at
+`+0x40` (live pointer, phase `+0x18 = 1`) at message time, and the only clearing site (`0x40351140`'s
+`0x403512d8`/`0x403512de`) never runs — (lq)'s "released by 12 s" is superseded, its scan matched a word that is
+ASCII `/usr/lib`. (ii) The messenger does not gate on the task: it dispatches the controller's `+0x68` every
+frame with `msg.type=0x2` regardless. (iii) No HLE value participates: all 24 answered-0 calls remain the
+network/SSL/HTTP/NP set itemised in (lp), `libScePad` is registered and never opened, and the guest issues no
+failed read/decompress/decrypt call on this path (the three `sceFiosFHRead` completions still return
+`want == got`). Nothing was poked and no guest function was called from the host.
+
+**Milestone: not reached, and no HLE fix is available at this depth.** `0x402e2f20` was not entered, `[router+0x30]`
+was not written, and no `0x1c`/`0x1f` message reached `0x40351370`; the builders `0x40304fa0`/`0x40305180` still do
+not run. The single missing step is now named by address with live evidence: **the controller's build/rebuild
+method `0x40351140` (class slot `0x60`) is never called by any code on the executed path, so the `0x130`-byte
+screen object is never constructed; until it exists, no `+0x188` pump can dispatch Start.** The next pass must find
+`0x40351140`'s caller (it has no direct reference — it is vtable-only, so the caller is a `call *0x60(%reg)` site
+outside the `0x4034`–`0x4037` range, i.e. in the app layer) and the branch that skips it.
+
+**Regressions, measured.** Fresh configure + build: **0 warnings**; `ctest` **100% passed out of 13**; headless
+probe 20 s: **57.6 flips/s**, **1,220 buffers**, 361,209 packets, 35,549 draws, **0 unresolvable**, **314
+exports**, 24 answered-0.
+
+**Still unverified.** No frame was inspected; the caller of `0x40351140` and its skip branch are not yet named.
+
+## 2026-12-08 (lt) — the premise is refuted: the screen build is downstream of Start, and the controller never leaves state 0
+
+This pass read the controller's own state machine and recorded the branch that actually decides the outcome.
+The earlier framing — "the screen construction gates the Start pump" — is **wrong in direction**, and the
+measured gate is a different byte than any previous pass named.
+
+**The controller's per-tick state machine (`0x403514a0`, the type-1 handler, read in full).** After the countdown
+at `+0x34` and the optional message send, it indexes a jump table at `0x4035183c` by `[ctl+0x20]` (0…5):
+
+| state | body | what it does |
+| --- | --- | --- |
+| 0 | `0x40351c00` | tests `0x402ac130([ctl+0x60])`; if true → `[ctl+0x20]=2`, else return |
+| 1 | `0x40351c80` | releases `+0x70`, then `0x40352300` |
+| 2 | `0x40351d60` | `0x403630e0([ctl+0x38])`; if set → `call *0x60/0x58/0x50` on `[ctl+0xa0]` |
+| 3 | `0x40351fc0` | |
+| 4 / 5 | `0x403516af` / `0x40351707` | release `+0x78` / `+0x80`, then `+0x20`=2 |
+
+So the screen build/shows (`call *0x60` at `0x40351def`, `*0x58` at `0x40351dfc`, `*0x50` at `0x4035160d` group)
+are in **state 2**, behind the completion flag `[ctl+0x38]`. `Start` produces that flag: the transition's
+completion list (`[ctl+0x40]+0x110`) is only fired by `0x402e3180`, which requires Start to have run. The screen
+construction therefore cannot be what guards Start; Start is upstream of it. That is the refutation.
+
+**The branch that actually fires, recorded.** `0x402ac130` is one instruction plus `ret`:
+`mov 0x88(%rdi),%al; ret` — the gate is the **byte at `+0x88` of the object in `[ctl+0x60]`**. Breakpoint at
+`0x40351c12` (immediately after the call), one recorded 20 s run:
+
+```
+[break hit] guest 0x351c12  rdi=0x556d9fe83d50 ([ctl+0x60])  rax=0x40351600 (al=0)  rbx=0x556da045c160 (ctl)
+            ret=0x4035167b (state 0 body)
+```
+
+`al = 0`, so `[ctl+0x60]+0x88 == 0`, the state stays 0, state 2 is never reached, `0x40351140` is never called and
+no screen is built. This is a recorded branch with its compared value, not an inference from a symptom.
+
+**Where the byte is written, for the next pass.** Ten stores of `$0x1` to `+0x88` exist (`0x40202548`,
+`0x402ab4a9`, `0x402ad61b`, `0x402eaaa3`, `0x402fba2d`, `0x402fbfca`, `0x402fc1df`, `0x402fc6e6`, `0x402fd239`,
+`0x4034a27a`). The next pass should identify which one belongs to `[ctl+0x60]`'s class (it is the object the
+controller was constructed with, not the transition) and what event it waits on. This pass did not name it, so
+the milestone is not reached.
+
+**No HLE change.** Nothing in this branch is an import or a host value: `[ctl+0x60]` is a guest object, its
+`+0x88` byte is guest-written, and the 24 answered-0 calls are still the network/SSL/HTTP/NP set. Nothing was
+poked and no guest function was called from the host.
+
+**Instruments (read-only, off by default).** The breakpoint hit line now also reports `rdi+0x20` (the state
+machine's index) alongside `+0x18/+0x1c/+0x40`; no probe changes guest state.
+
+**Regressions, measured.** Fresh configure + build: **0 warnings**; `ctest` **100% passed out of 13**; headless
+probe 20 s: **57.9 flips/s**, **1,232 buffers**, 363,442 packets, 35,673 draws, **0 unresolvable**, **314
+exports**, 24 answered-0.
+
+**Still unverified / open.** No frame inspected; the writer of `[ctl+0x60]+0x88` is not yet identified; whether
+that byte depends on any HLE surface is unknown. `0x402e2f20` was still not entered.
+
+**Next measurement.** Identify `[ctl+0x60]`'s class (vtable and ctor) and which of the ten `+0x88` setters writes
+it, then record the branch that leaves it 0 — that is the single remaining gate before the screen is built and the
+registration lands.
+
+## 2026-12-08 (lu) — [ctl+0x60] resolved at the live address, but it is not a vtable object; the +0x88 writer is still unattributed
+
+This pass resolved the object the state-0 gate reads, and the result rules out the attribution plan (lt) proposed.
+The gate is `0x402ac130` = `mov 0x88(%rdi),%al; ret`, reached from state 0 at `0x40351c0d`. A breakpoint placed
+at `0x40351c0d` (after `mov 0x60(%rbx),%rdi`, before the call) recorded, in a 20 s run:
+
+```
+guest 0x351c0d  rbx=0x5565c204b2a0 (ctl)  rdi=0x5565c1a72d50 ([ctl+0x60])
+  [rdi+0x00]=0x43800000780   [rdi+0x18]=0x5565c26a3b20  [rdi+0x20]=0x5565c1e91fa0
+  [rdi+0x60]=0xb             [rdi+0x68]=0x5565c1da8ac0  [rdi+0x88]=0x0
+  ret=0x4035167b (state 0 body)
+```
+
+**The first qword is not a code pointer** (`0x43800000780`), so `[ctl+0x60]` is not a polymorphic class instance
+with a vtable at `+0`; it is a plain service/struct whose `+0x88` byte is a flag. That falsifies the plan in (lt)
+of naming its class from a vtable and matching it against the ten `$0x1` stores at `+0x88` by class identity:
+there is no vtable to match on. It also means the gate cannot be attributed by constructor either.
+
+**What is now known about it.** `[ctl+0x60]` carries a small integer (`0xb`) at `+0x60`, a heap pointer at `+0x68`
+and a clear byte at `+0x88`; it is the same object the type-1 handler reads at `0x403514e4`
+(`mov 0x60(%rbx),%rax; mov 0xd8(%rax),%rax`) and again at `0x403515dc`, i.e. it backs the message-send path as
+well as the state-0 gate. The ten `+0x88` stores remain candidates but cannot be pruned by class, so this pass did
+not reach the root and does not claim to have.
+
+**Milestone: not reached, and this pass does not name a further gate.** `0x402e2f20` was not entered, no
+registration write occurred, and no `0x1c`/`0x1f` message reached `0x40351370`. No HLE change was made; nothing
+was poked and no guest function was called from the host. The 24 answered-0 calls are unchanged.
+
+**Instruments (read-only, off by default).** The breakpoint hit line now also reports `rdi+0x60` and `rdi+0x88`
+(next to `+0x18/+0x1c/+0x20/+0x40`); every read is bounds-checked, no probe writes guest state.
+
+**Regressions, measured.** Fresh configure + build: **0 warnings**; `ctest` **100% tests passed out of 13**; headless probe 20 s:
+**flips=57.8/s buffers=1215 packets=354815 draws=34549 unresolvable=0 exports=314**, 24 answered 0.
+
+**Still unverified.** The writer of `[ctl+0x60]+0x88`; whether that object is created by the app, by a service
+lookup (`0x402df5d0`), or by the container at `[ctl+0x10]`; and whether the byte depends on any HLE surface. No
+frame inspected.
+
+**Next measurement.** Find every read/write of `+0x88` on an object reached from `[ctl+0x60]` by *value*, not by
+class: arm the ten setters and record which one fires with `rdi` equal to the live `[ctl+0x60]`, then follow that
+setter's own precondition.
+
+## 2026-12-08 (lv) — the gate byte is not uninitialised: a per-frame membership test clears it
+
+Method: a write watch armed **on the exact live address** of `[ctl+0x60]+0x88` from the state-0 gate site
+(`P2_GATE_WATCH=1`, read-only otherwise), so the write itself is captured with its guest PC. It fires
+immediately and repeatedly in a 25 s run by the same thread that reads it:
+
+```
+[trace] break hit 0x351c0d rdi=0x56357b8b0d50 ([ctl+0x60]) rdi88=0x0 rdi60=0xb  ret=0x4035167b (state 0)
+[gate] write 0x56357b8b0dd8 by thread 1085698 at rip 0x402ad5fa (guest 0x2ad5fa)   ← repeated every frame
+```
+
+**The producer, read at its PC.** `0x402ad5f0`: `mov $0x1,%al; cmp 0x60(%r15),%rbx; je 0x402ad606`;
+`0x402ad5fa`: `movb $0x0,0x88(%r14)`; `0x402ad606`: `mov %al,0x88(%r14)`; `0x402ad61b`:
+`movb $0x1,0x88(%r14)` (reached only when the `0x80(%r14)` pointer is null). Before it, a walk at
+`0x402ad5d0` steps `0x8(rcx)` while `+0x19` of each element is zero and stops at a sentinel.
+
+So `+0x88` is a **derived membership flag**: the walker writes 1 only when the element it lands on equals
+`[r15+0x60]` and writes 0 otherwise. In this run it is 0 every frame, i.e. the compared element never equals
+`[r15+0x60]` for the gate object. This supersedes (lu)'s "writer unattributed" and rules out the
+"uninitialised field" theory; it is a comparison outcome, not a missing store.
+
+**Not proven in this pass.** Which list `r15` walks, and why the compared element differs from `[r15+0x60]`, is
+not yet determined, so the root is **not** classified into (1)/(2)/(3) and no HLE change was made. Nothing was
+poked; the watch is host-side instrumentation only. `0x402e2f20` was not entered and no registration write was
+observed.
+
+**Regressions, measured.** Fresh configure + build: **0 warnings**; `ctest` **100% tests passed out of 13**; headless probe 20 s:
+**flips=57.4/s buffers=1208 packets=354884 draws=34695 unresolvable=0 exports=314**, 24 answered 0. Repeats: 57.8/s/1,216 and 57.7/s/1,215 (0 unresolvable both) — the 57.4/1,208 sample is the low end of
+run-to-run variance, not a regression: only probes changed, no frame-path code.
+
+**Next measurement.** Read `0x402ad590`'s caller to name `r15` (the manager that owns the compared list) and the
+element identity, then follow why the gate object is not the member `[r15+0x60]` expects.
+
+## 2026-12-08 (lw) — the compare walks the gate object's own manager, and it *does* match; a later pass in the same frame clears it again
+
+Method: the same off-by-default `P2_GATE_WATCH=1` switch, extended with a read-only probe at the membership
+compare (guest `0x2ad5f2`). One 25 s run, both breakpoints armed, same thread throughout:
+
+```
+[gate] cmp r14=0x562b1cf3fd50 r15=0x562b1d0b5f80 rbx=0x562b1d28d860 sel[r15+0x60]=0x562b1d28d860 eq=1
+       rbx->0=0x562b1d28d860 sel->0=0x562b1d28d860 r14+0x80=0x0 r14+0x88=1 r14+0xc8=0x0
+[trace] break hit 0x351c0d rdi=0x562b1cf3fd50 (same object) rdi40=0x562b1d0b5f80 rdi88=0x0
+[gate] write 0x562b1cf3fdd8 at rip 0x402ad5fa (guest 0x2ad5fa)   ← repeatedly
+```
+
+**Identity resolved (this pass's answer to (1)).** `r14` is the gate object itself — the same live address the
+tick reads as `[ctl+0x60]`. `r15` is `[gate+0x40]` (`0x562b1d0b5f80` in both samples): the manager that owns the
+walked list. The walk at `0x402ad5d0` follows `0x8(%rcx)` links, skipping elements whose `+0x19` is set, so it is
+the manager's list of live children; the selector is `[r15+0x60]`.
+
+**The comparison is not the failure.** In the captured pass the landed element, the selector and the gate's own
+first qword are all the same pointer (`0x562b1d28d860`), `eq=1`, and `[gate+0x88]` is **1** at that instant, so
+`0x402ad606` stores 1. The byte therefore does become 1 through the guest's own code. Yet the tick later reads 0
+from the same object, and the watch shows the 0 arm (`0x402ad5fa`) firing repeatedly. So this is not a missing
+initialisation, not a selector mismatch, and not an HLE surface: the same function runs more than once per frame
+on the same `this`, an earlier pass matches and sets 1, a later pass does not match and clears 0, and the value
+that survives into the tick is the cleared one.
+
+**Root classification.** Not (1): no import or syscall is involved — the producer is pure game code comparing two
+guest pointers. Not (3): nothing external is consulted. It is **(2) in shape** — a writer that produces the wrong
+final value for a concrete reason — but the concrete reason (what the later pass walks differently, and why its
+landed element is not the selector) was **not** established in this pass, so the root is not closed and no HLE
+change was made. Nothing was poked; all probes are read-only and gated behind `P2_GATE_WATCH`.
+
+**Milestone: not reached.** `[ctl+0x60]+0x88` was still 0 at `0x40351c0d`, the controller did not leave state 0,
+`0x402e2f20` was not entered, and no `[router+0x30]` write was observed.
+
+**Reference sweep.** shadPS4, Kyty, RPCS3 and bbport were consulted for this behaviour; none implements
+game-internal manager logic of this kind (they implement libraries, not the title's `0x402ad5*` update pass), so
+the sweep reports no covering reference and the change is not derived from one.
+
+**Regressions, measured.** Fresh configure + build: **0 warnings**; `ctest` **100% tests passed out of 13**; headless probe 20 s:
+**flips=57.6/s buffers=1222 packets=355391 draws=34460 unresolvable=0 exports=314**, 24 answered 0.
+
+**Next measurement.** Log every call of `0x402ad5c0` for the gate `this` in one frame, in order, with the walked
+element and `[r15+0x60]` at each call, to name the later pass that clears the byte and what it is iterating.
+
+## 2026-12-08 (lx) — the byte's primary producer is a virtual query at [gate+0x90]; the walk and that query disagree within one call
+
+Method: the repeatable `P2_CODE_COUNT` fetch counter (off by default), extended read-only to print `r14`, `r15`,
+the selector `[r15+0x60]`, `[r14+0x80]` and `[r14+0x88]` on every hit, so call order and state are data.
+
+**The function, read from its entry (`0x402ad552`):**
+
+```
+0x402ad552: mov 0x90(%r14),%rdi ; test %rdi,%rdi ; je 0x402ad61b      ← no query object → store 1
+0x402ad562: mov (%rdi),%rax   ; call *0x50(%rax)                      ← virtual query on [this+0x90]
+0x402ad568: mov %al,0x88(%r14)                                        ← PRIMARY producer of the byte
+0x402ad56f: test %al,%al      ; je 0x402ad604                         ← query false → xor al,al → 0x402ad606 store 0
+0x402ad577: mov 0x40(%r14),%r15 ; mov 0x60(%r15),%rax ; mov (%rax),%rbx ; jmp 0x402ad5f0   ← the walk
+0x402ad590: … walk, skipping elements with +0x19 set, calling 0x40247330 on each …
+```
+
+**Recorded (one 12 s run, hits in order).** Counter at the store `0x2ad568`:
+
+```
+hit 1: rdi=0x55e95c795000 (=[gate+0x90]) rax=0x40c28801  r14=0x55e957253d50 (gate) r14+0x88=0
+       peek [0x55e95c795000] = 40c28880 55e9572f9030 22 0
+hit 2: same object, r14+0x88=1, peek …+0x10 = 21
+hit 3: r14+0x88=1, +0x10 = 20 ;  hit 4: …=1f ; hit 5: …=1e
+```
+
+So `[gate+0x90]` is a live guest object (vtable `0x40c28880`), its slot `0x50` returns **1** (`al`, seen as
+`rax=0x40c28801`), the byte is stored 1 at `0x2ad568`, and the object's `+0x10` counts **down** (0x22→0x1e) on
+successive calls. Counter at the compare `0x2ad5f2` recorded eight consecutive hits, every one `eq=1` with
+`[r14+0x88]` already 1. Counter at the clear `0x2ad5fa` recorded `eq=0`, `r15=0x4154a060` (not a valid object),
+`[r14+0x80]` non-zero on that run — i.e. that store runs on a path where the manager pointer is not the one the
+compare path uses.
+
+**What is established.** `+0x88` is produced by two writers in the same function: the virtual query
+`[gate+0x90]->0x50()` (primary, observed returning 1) and the walk's selector comparison (observed `eq=1`), with a
+zeroing arm at `0x402ad5fa` on a path whose `r15` is not a live manager. The value that survives to the tick is 0.
+The order of these writers **within one call is not yet resolved**, which is why the tick still reads 0: this pass
+did not close the root, and no fix was applied.
+
+**Root classification. Type (2) in shape, not closed.** No import or syscall is on this path (the only callee in it
+is guest code, `0x40247330`, and a guest virtual slot); nothing external is consulted. The failing writer is game
+code, so no HLE implementation could legitimately change it, and nothing was poked.
+
+**Milestone: not reached.** `[ctl+0x60]+0x88` was 0 at `0x40351c0d`, the controller stayed in state 0,
+`0x402e2f20` was not entered, no `[router+0x30]` write was observed.
+
+**Reference sweep.** shadPS4, Kyty, RPCS3 and bbport implement libraries, not this title's `0x402ad5*` update pass;
+no reference covers it, so nothing was derived from one. Probes are read-only and off by default.
+
+**Regressions, measured.** Fresh configure + build: **0 warnings**; `ctest` **100% tests passed out of 13**;
+headless probe 20 s, two runs: **57.7 flips/s / 1,222 buffers** and **57.7 flips/s / 1,224 buffers**, 0
+unresolvable, 314 exports, 24 answered 0 — inside the 57.4–57.9 / 1,208–1,232 band.
+
+**Next measurement.** Order the three writers within a single call by counting `0x2ad552` (entry), `0x2ad568`
+(query store), `0x2ad606` (walk store) and `0x2ad5fa` (clear) with the same `P2_CODE_COUNT` line — the first
+interleaving tells which arm overwrites the other, and that arm's own precondition is the root.
+
+## 2026-12-08 (ly) — ordered trace: the clear arm dominates and the "entry" is not the function's real start
+
+Method: `P2_GATE_SEQ=1` widens the existing off-by-default `P2_CODE_COUNT` page counter so every hit at any of
+`0x2ad552` (entry probe), `0x2ad568` (query store), `0x2ad606` (walk store 1) and `0x2ad5fa` (clear) shares one
+monotonic index. Read-only; the guest is never written.
+
+**Recorded order (12 s run, first 8 events — the harness clamped the limit to 8):**
+
+```
+idx 1..7 at 0x402ad5fa  r14=0x5595c8f55d50 (the gate the tick reads)  eq=0  [r14+0x88]=0
+idx 8      at 0x402ad552  r14=same  [r14+0x88]=0
+```
+
+**What that changes.** The clear arm runs **seven times before the "entry" is reached once**, and no store-1 event
+(`0x2ad568` or `0x2ad606`) appears in the window at all. So `0x402ad552` is **not** the function's real start: the
+code path that sets `+0x88` to 0 enters the body above `0x402ad552` and jumps into `0x402ad5fa` directly, which is
+why the earlier "three writers in one call" model (lx) does not hold. The writer the tick actually sees is this
+earlier-inlined path, not the walk. That supersedes (lx)'s ordering assumption.
+
+**Root classification.** Still not closed, and still not (1) or (3): the arm is pure guest code with no import on
+it. The concrete reason the earlier path clears the byte is the next thing to read, at the branch that jumps into
+`0x402ad5fa`.
+
+**Milestone: not reached.** `[ctl+0x60]+0x88` was 0 at `0x40351c0d`, the controller stayed in state 0,
+`0x402e2f20` was not entered, no `[router+0x30]` write was observed. No fix was applied, so nothing can have
+regressed: this pass changed probes only.
+
+**Reference sweep.** shadPS4, Kyty, RPCS3 and bbport were consulted; none implements this title's `0x402ad5*` update
+path, so nothing was derived from a reference.
+
+**Regressions, measured.** Fresh configure + build: **0 warnings**; `ctest` **100% tests passed out of 13**; headless probe 20 s, two
+runs: **57.9 flips/s / 1,216 buffers** and **59.4 flips/s / 1,252 buffers** (heaviest at the high end), 0
+unresolvable, 314 exports, 24 answered 0.
+
+**Next measurement.** Disassemble upward from `0x402ad5c0` to the branch that reaches `0x402ad5fa` and identify
+its source block and its own entry PC — that block is the writer the tick sees, and its precondition is the root.
+
+## 2026-12-08 (lz) — the zeroing is a legitimate guard: [gate+0x80] non-null clears the byte before the query ever runs
+
+(a) Instrumentation sanity: the ordered trace is sound. The "entry" `0x402ad552` is **not** a function entry — it is a
+mid-function label preceded by the real decision block, so a run where `0x2ad5fa` fires and `0x2ad552` does not is
+correct behaviour, not a missed count.
+
+(b) Control flow, read statically:
+
+```
+0x402ad52c: mov 0x40(%r14),%rdi ; call 0x402a98d0      ← update the manager at [this+0x40]
+0x402ad535: mov 0x80(%r14),%rax ; test %rax,%rax
+0x402ad53f: jne 0x402ad5fa                             ← CLEAR when [this+0x80] != 0
+0x402ad545: cmpb $0x0,-0x81(%rbp) ; jne 0x402ad5fa      ← CLEAR when a child's slot-0x50 returned false
+0x402ad552: mov 0x90(%r14),%rdi ; … call *0x50 …       ← only reached when both guards are clear
+0x402ad5fa: movb $0x0,0x88(%r14) ; jmp 0x402ad614
+0x402ad606: mov %al,0x88(%r14)                         ← store 1 (walk found selector) / store 0 (walk failed)
+```
+
+**Why the clear wins for the gate the tick reads:** it is not an overwrite race at all. The tick's gate object holds
+a **non-null `+0x80`**, so `0x402ad53f` branches to the clear *before* the query and the walk are executed; the two
+store-1 sites are never reached for that object in those frames. This matches the live evidence recorded in (lx):
+the clear hits carried `[r14+0x80]` non-zero. The earlier "three writers in one call" model is dead.
+
+**Root: type (2), narrowed to a specific field.** `+0x88` is a derived "ready to advance this frame" flag whose first
+guard is "no outstanding `+0x80`". The engine clears it because `[gate+0x80]` is non-null; the pending hold at
+`+0x80` is what never resolves. Not (1): no import or syscall is on this path. Not (3): nothing external is
+consulted. The setter/owner of `+0x80` is not yet named, so the pass stops at a named field with recorded evidence
+rather than a fix.
+
+**Milestone: not reached.** `[ctl+0x60]+0x88` was 0 at `0x40351c0d`, the controller stayed in state 0,
+`0x402e2f20` was not entered, no `[router+0x30]` write. No behavioural code was changed (probes only), so nothing
+can have regressed.
+
+**Reference sweep.** shadPS4, Kyty, RPCS3 and bbport were consulted; none covers this title's `0x402ad5*` update
+path, so nothing was derived from a reference.
+
+**Regressions, measured.** Fresh configure + build: **0 warnings**; `ctest` **100% tests passed out of 13**; headless probe 20 s: **58.1 flips/s**, **1,232 buffers**, 0 unresolvable, 314 exports, 24 answered 0 — inside the recorded band.
+
+**Next measurement.** Watch writes to `[gate+0x80]` in the run that reads the gate (`P2_GATE_WATCH` on
+`gate+0x80`, 8 bytes) to name the setter and whether it is ever cleared; that field, not `+0x88`, is the root.

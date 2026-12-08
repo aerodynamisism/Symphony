@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Peggle 2 (CUSA00743) patch file, shadPS4 format.
+
+  This file is a template: the sets below are examples of the shape, not
+  working patches. Addresses must be found in the user's own executable and
+  verified; never add a set that has not been tested (docs/PATCHES.md).
+
+  Conventions, matching shadPS4 and PS4Recomp:
+    * <TitleID> must contain the id from sce_sys/param.sfo.
+    * <Metadata AppVer> must equal APP_VER from sce_sys/param.sfo (this dump: 01.00).
+    * Address is a guest address; the file offset is Address - 0x400000 is NOT
+      the rule for this title — the port resolves it through the program
+      headers. Record what you used in docs/PATCHES.md when adding a set.
+    * Only sets named on the command line are applied, in that order.
+-->
+<Patches>
+  <TitleID>CUSA00743</TitleID>
+
+  <Metadata Title="Peggle 2"
+            TitleID="CUSA00743"
+            Version="01.00"
+            Name="Example: no-op template"
+            AppElf="eboot.bin"
+            AppVer="01.00">
+    <!-- Example layout of a set. Keep `isEnabled="false"` for anything you have
+         not verified in-game; the launcher shows it but does not apply it. -->
+    <PatchList isEnabled="false">
+      <!-- <Line Type="bytes" Address="0x0000000000000000" Value="00"/> -->
+    </PatchList>
+    <CheatList isEnabled="false">
+      <!-- Cheats are optional and are applied through the same write path. -->
+    </CheatList>
+  </Metadata>
+</Patches>

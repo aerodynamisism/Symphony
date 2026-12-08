@@ -1,0 +1,886 @@
+# Blocker → reference matrix
+
+Every pass consults **every** checkout in `third_party/refs/`, not just the reference named in the
+prompt, before working a blocker. This file is where that sweep is recorded, so the next pass starts
+from evidence instead of repeating the search.
+
+## The rule (enforced)
+
+1. Before a blocker is worked, run the sweep for it:
+   `python3 tools/ref_search.py '<pattern>'` (add `--max`, `--repo`, `--case` as needed).
+2. Search **synonyms**, not one spelling: `ajm_mp3.cpp` is not found by `mp3` in every checkout, and
+   `SaveDataDialog` is spelled `Dialog.cpp` in Kyty. A pattern that returns zero everywhere is only
+   evidence after a second, differently-worded sweep.
+3. Record the result in the "Sweeps" section below: the pattern, the date, the hits, and every
+   repository that reported `NOT COVERED`. A recorded miss is a finding — it stops a pass from
+   looking for an implementation that does not exist upstream.
+4. When a reference is *used*, name the file and line in the BOOTLOG entry for that pass, and follow
+   `docs/REFERENCES.md` for licence and attribution. A GPL reference is read for behaviour; code is
+   only copied where the licence permits and the header travels with it.
+
+## Current blockers
+
+State: **copy** = take the code (licence-compatible), **adapt** = reimplement its behaviour here,
+**read** = structure/behaviour only, **none** = no upstream covers it.
+
+| # | Blocker | Reference evidence (path in its checkout) | State |
+| --- | --- | --- | --- |
+| B1 | Front-end screen dispatch: the per-screen handler table at `[router+0x30]` **is** built by guest code (`0x40806af0` from the app at `0x402faaa3`, 8 slots), but every slot is copied from a screen definition whose handler vector is `{0,0,0}` and nothing ever calls an AddHandler for them, so no controller is routed | `PopCapFramework/source/SexyAppFramework/SexyAppBase.cpp` (engine message plumbing); no `ScreenRouter` source in the public framework (0 hits for `ScreenRouter`) — the PS4 router wrapper is not public | read |
+| B1 | as above, for a working PS4 front-end dispatch in another title | `resogun-recomp/src/runtime.h`, `resogun-recomp/gpu/resogun_gpu.h` | read |
+| B2 | Title phase gate: `MultiplayerModeStateModel`'s state dword at `[ctl+0x68]` is 0, so `0x403353a0` returns and the title scene `0x403520e0` is never built; its completion `0x40352410` is the only writer of the phase `+0x1c` the app polls (`0x40352514`), and the mode writers are `0x4033593a`/`0x40335a26`. (The old name `0x40353900` is another class's slot; (ko) supersedes it.) | none: game-specific; the `ProcessDeferredMessage` hit below is the *engine's* deque, not this path | none |
+| B3 | Parked delegate queue `driver+0x140` (dead end per BOOTLOG (kj)) | `PopCapFramework/source/SexyAppFramework/SexyAppBase.cpp:4145` `ProcessDeferredMessages` walks `mDeferredMessages`, a `std::deque<MSG>` (front/pop_front) — not a `std::vector<0x30-byte delegate>`, so the framework proves our queue is *not* the engine's deferred-message list | read (falsification) |
+| B4 | **implemented 2026-12-07 (ko)**: `libSceSaveDataDialog` on the frame-tail pump: `sceSaveDataDialogUpdateStatus` (`KK3Bdg1RWK0`), `...GetResult` (`yEiJ-qqr6Cg`), `...Terminate` (`YuH2FA7azqQ`) plus Initialize/Open/Close and `sceCommonDialogInitialize`; pinned by `tests/test_savedatadialog.c` (the common initializer is guest-called once per run, guest `0x39dc9c`; the six save-data exports are unit-tested only, because the pump that calls them is dormant) | **`ChonkyStation4/ChonkyStation4/OS/Libraries/SceSaveDataDialog/SceSaveDataDialog.cpp`**: all seven exports with NIDs (`s9e3+YpRnzw` Initialize, `4tPhsP6FpDI` Open, `ERKzksauAJA` GetStatus, `fH46Lag88XY` Close) and the status model 0 NONE → 1 INITIALIZED → 2 RUNNING → 3 FINISHED, where `UpdateStatus` returns the previous status and advances 2 → 3, and `GetResult` returns `NOT_FINISHED` unless the status is 3; `shadPS4/src/core/libraries/save_data/dialog/savedatadialog.cpp`; `Ryty/.../libSceSaveDataDialog/Export.cpp`; resogun-recomp `tests/test_services.c:139` (result layout, mode at +52) | adapt |
+| B5 | Message types 5, 0xe, 0x12, 0x1f, 0x1c accepted by `0x40351370` but never delivered | `PopCapFramework` message loop (type vocabulary); no PS4 router source to confirm the delivery path | read |
+| B6 | GPU: the frame is the guest's own black; the texture sample holds the painted vertex colour | **`orbital-qemu/hw/ps4/liverpool/gca/gcn_translator.cpp`** (GCN → SPIR-V via `SpvBuilder`, with `gcn_disasm.c`/`gcn_analyzer.c`); `ChonkyStation4/.../SceComposite/SceComposite.cpp` (compositor DCB the title submits); `shadPS4/src/core/libraries/gnmdriver/gnmdriver.cpp` (+ `texture_cache/`); `opengnm/tests/test_api.c`; `vulkan-ps4/src/vk_ps4_device.c`; `resogun-recomp/gpu/resogun_gpu.h` | read / vendor |
+| B7 | MP3 undecoded; PCM never compared to a reference | `shadPS4/src/core/libraries/ajm/ajm_mp3.cpp` and `ajm_at9.h`; `Ryty/core/libs/prx/libSceAudiodec/src/Codecs.cpp`; `Kyty/source/emulator/src/Audio.cpp` | adapt |
+| B8 | Imports still answered 0: `Np*`, AppContent, Net/Ssl/Http, `recvfrom` — `sceSystemServiceReceiveEvent` (194) and `NpCheckCallback` (196) are now named from the reference NID tables | none for `NpCheckCallback` and `AppContent` behaviour (only their NIDs are named); Pad is covered by `bbport/src/runtime_pad.c`, `resogun-recomp/src/runtime_pad.c`, `Ryty/core/libs/prx/libScePad/Export.cpp`, `shadPS4/src/core/libraries/pad/pad.h`, `GPCS4/GPCS4/SceModules/ScePad/sce_pad_types.h` | none (Np/AppContent), read (pad) |
+
+## Sweeps
+
+Recorded verbatim, so a later pass can tell "not implemented" from "not searched".
+
+### 2026-12-07 (kk) — first full sweep, all 14 checkouts
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `SaveDataDialog` | bbport `src/runtime_services.c`; GPCS4 `Emulator/RegisterModules.cpp`; Kyty `src/Dialog.cpp`; resogun-recomp `tests/test_services.c`; Ryty `core/libs/prx/libSceSaveDataDialog/Export.cpp`; shadPS4 `src/core/libraries/libs.cpp` | fpPS4, obliteration, opengnm, opengnm-stack, peggle2recomp, PopCapFramework, uplift, vulkan-ps4 |
+| `scePadOpen` | bbport `src/runtime_pad.c`; GPCS4 `SceModules/ScePad/sce_pad_types.h`; resogun-recomp `src/runtime_pad.c`; Ryty `core/libs/prx/libScePad/Export.cpp`; shadPS4 `src/core/libraries/pad/pad.h` | fpPS4, Kyty, obliteration, opengnm, opengnm-stack, peggle2recomp, PopCapFramework, uplift, vulkan-ps4 |
+| `ProcessDeferredMessage` | PopCapFramework `source/SexyAppFramework/SexyAppBase.cpp:4145` | all 13 others |
+| `SexyAppBase` | PopCapFramework `source/demos/XMLDemo/XMLDemoApp.h` | all 13 others |
+| `MpegAudio\|mp3` | — (see note) | all 14 |
+| `NpCheckCallback\|AppContent` | — | all 14 |
+| `avcodec\|ATRAC9\|atrac9` | Ryty `core/libs/prx/libSceAudiodec/src/Codecs.cpp`; Kyty `src/Audio.cpp`; shadPS4 `src/core/libraries/ajm/ajm_at9.h`, `ajm_mp3.cpp` | bbport, fpPS4, GPCS4, obliteration, opengnm, opengnm-stack, peggle2recomp, PopCapFramework, resogun-recomp, uplift, vulkan-ps4 |
+| `sceGnmSubmitCommandBuffers\|sceGnmDrawIndexAuto\|GnmDriver` | GPCS4 `Emulator/RegisterModules.cpp`; opengnm `tests/test_api.c`; vulkan-ps4 `src/vk_ps4_device.c`; shadPS4 `src/core/libraries/gnmdriver/gnmdriver.cpp`; resogun-recomp `gpu/resogun_gpu.h` | bbport, fpPS4, Kyty, obliteration, opengnm-stack, peggle2recomp, PopCapFramework, Ryty, uplift |
+
+**Note on `mp3`:** the `MpegAudio|mp3` sweep reported no hits anywhere, which was a *pattern* miss, not
+a coverage gap: shadPS4's implementation is `ajm_mp3.cpp` and the `avcodec|ATRAC9|atrac9` sweep found
+it. This is why the rule above requires a second wording before a gap is recorded.
+
+**What the sweep changed.** B4 now has a concrete implementation reference (Ryty) and a NID-naming
+reference (shadPS4), so that blocker is "adapt", not "unknown"; B7 has a real decoder to port
+(`ajm_mp3.cpp`) instead of an open question; B3 is now documented as *falsified against the engine*
+(the framework's deferred list is a `std::deque<MSG>`, so the parked vector is a different
+structure); and B8's Np/AppContent half is confirmed uncovered by every reference.
+
+### 2026-12-07 (kk) — stub index 190–215 resolved by NID against the references
+
+`P2_STUB_DUMP=1` gives the module and NID of every stub; the same NIDs are string-keyed in the
+reference trees, so the whole unanswered dialog family on the frame tail is now named:
+
+| Stub | Module | NID | Function | Named by |
+| --- | --- | --- | --- | --- |
+| 190 | libSceCommonDialog | `uoUpLGNkygk` | `sceCommonDialogInitialize` | Kyty `Libs/LibDialog.cpp` |
+| 191 | libSceSystemService | `1n37q1Bvc5Y` | `sceSystemServiceGetDisplaySafeAreaInfo` | Kyty `Libs/LibSystemService.cpp` |
+| 193 | libSceSystemService | `rPo6tV8D9bM` | `sceSystemServiceGetStatus` | Kyty `Libs/LibSystemService.cpp` |
+| 194 | libSceSystemService | `656LMQSrg6U` | `sceSystemServiceReceiveEvent` | bbport `src/import_names.inc` |
+| 195 | libSceUserService | `yH17Q6NWtVg` | `sceUserServiceGetEvent` | Kyty `Libs/LibUserService.cpp` |
+| 196 | libSceNpManager | `3Zl8BePTh9Y` | `NpCheckCallback` | Kyty `Libs/LibNet.cpp` |
+| 197 / 198 | libSceErrorDialog | `WWiGuh9XfgQ` / `9XAxK2PMwk8` | `sceErrorDialogUpdateStatus` / `...Terminate` | resogun-recomp `src/import_names.inc` |
+| 199 / 200 / 201 | libSceMsgDialog | `6fIC3XKt2k0` / `Lr8ovHH9l6A` / `ePw-kqZmelo` | `sceMsgDialogUpdateStatus` / `...GetResult` / `...Terminate` | bbport, resogun-recomp |
+| 202 / 203 / 204 | libSceInvitationDialog | `9+g9iOq+7kg` / `8XKR6wa64iQ` / `B6HVJtDYxEE` | `...UpdateStatus` / `...` / `...Terminate` | resogun-recomp, shadPS4 `invitation_dialog.cpp` |
+| 205 / 206 / 207 | libSceNpCommerce | `LR5cwFMMCVE` / `r42bWcQbtZY` / `m-I92Ab50W8` | `...UpdateStatus` / `...` / `...Terminate` | bbport, shadPS4 `np_commerce.cpp` |
+| 208 / 209 / 210 | libSceNpProfileDialog | `haVZE9FgKqE` / `8rhLl1-0W-o` / `0Sp9vJcB1-w` | `...UpdateStatus` / `...GetResult` / `...Terminate` | bbport `src/import_names.inc` |
+| 211 / 212 / 213 | libSceSaveDataDialog | `KK3Bdg1RWK0` / `yEiJ-qqr6Cg` / `YuH2FA7azqQ` | `sceSaveDataDialogUpdateStatus` / `...GetResult` / `...Terminate` | Kyty `Libs/LibDialog.cpp`, resogun-recomp |
+
+This settles what the frame-tail pump `0x4039ec60` is: a **common-dialog result pump** with one arm per
+dialog family (bit 0x01 error, 0x10 invitation/Np-commerce, 0x20 Np-profile, 0x40 save-data), each arm
+asking that family's `UpdateStatus` for `3` (`FINISHED`) before folding `GetResult` into its callbacks.
+The parked title delegate sits in the save-data arm's queue, which is why (kj) measured it as a dead end
+for the title path rather than as its start.
+
+### 2026-12-07 (kl) — six more checkouts (20 total)
+
+Added on request and swept immediately: `ChonkyStation4`, `oosdk_libraries`, `EmuFive`, `OrbisGL`, `liborbis`,
+`orbital-qemu` (sparse: `hw/ps4` only). Patterns and results:
+
+| Pattern | Hits in the new checkouts | Not covered by |
+| --- | --- | --- |
+| `scePadOpen` | ChonkyStation4 `OS/Libraries/ScePad/ScePad.cpp:13` (NID `xk0AcarP3V4` → `scePadOpen`); liborbis `liborbisPad/source/orbisPad.c:216` (client call shape) | oosdk_libraries, EmuFive, OrbisGL, orbital-qemu |
+| `SaveDataDialog` | ChonkyStation4 `OS/Libraries/SceSaveDataDialog/SceSaveDataDialog.cpp` — complete export set and status model (see B4) | oosdk_libraries, EmuFive, OrbisGL, liborbis, orbital-qemu |
+| `sceGnmSubmit` | ChonkyStation4 `OS/Libraries/SceComposite/SceComposite.cpp:104` | oosdk_libraries, EmuFive, OrbisGL, liborbis, orbital-qemu |
+| `sceSystemServiceReceiveEvent` | — | all six |
+
+**Coverage that changed a plan.** B4 stops being "unknown behaviour": ChonkyStation4 is small enough to
+adapt directly and states the exact transition our frame tail gates on (`UpdateStatus` 2 → 3, `GetResult`
+refusing unless 3). B6 gains a real GCN → SPIR-V translator and disassembler in `orbital-qemu`, which is
+the missing half of "decode the guest's shaders" — `gpu/` currently walks packets but does not lift them.
+`oosdk_libraries` is explicitly **not** HLE: it is the set of user libraries a title links, so it is
+reference for Orbis build/link conventions only. `liborbis` and `OrbisGL` are client-side call-shape
+references (how a title is *supposed* to call `scePadOpen`, how it drives GNM for 2D), which is what
+confirms our import signatures.
+### 2026-12-07 (km) — B1 narrowed on the guest side, no reference involved
+
+The sweep for B1 (`scePadOpen`/`Handler`/`ScreenRouter`) found no upstream implementation of the PS4 screen
+router in any of the 20 checkouts (`ScreenRouter`: 0 hits), so this pass's evidence is guest binary plus the
+new `P2_CODE_COUNT_PEEK_REG` probe. Recorded so a later pass does not re-search it: the missing piece is
+guest code that never runs, not an HLE function with a known behaviour to copy.
+
+### 2026-12-07 (ko) — the title gate and the dialog family, swept again
+
+Patterns and their result (`python3 tools/ref_search.py '<pattern>'`):
+
+| Pattern | Hits (path:line) | Misses |
+| --- | --- | --- |
+| `SaveDataDialog` | ChonkyStation4 `OS/Libraries/SceSaveDataDialog/SceSaveDataDialog.cpp` (whole file); shadPS4 `src/core/libraries/save_data/dialog/savedatadialog.cpp:24-160`, `savedatadialog_ui.h:186`; Ryty `core/libs/prx/libSceSaveDataDialog/Export.cpp`; resogun-recomp `tests/test_services.c:139`, `src/runtime_services.c:267` | EmuFive, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+| `CommonDialog` | resogun-recomp `src/runtime_services.c:267`, `:276`; shadPS4 `CMakeLists.txt:437-438` | same 12 |
+| `ProgressBarSetValue` | fpPS4 `tools/ps4libdoc/known_names.txt:35248`; shadPS4 `system/msgdialog.cpp:118-163` (the MsgDialog twin; SaveDataDialog's progress export is not imported by this game) | EmuFive, OrbisGL, PopCapFramework, bbport, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, uplift, vulkan-ps4 |
+| `TitleStateController` | none | all 20 checkouts |
+| `MultiplayerModeState` | none | all 20 checkouts |
+| `ScreenRouter` | none | all 20 checkouts |
+
+The three guest-side names stay **guest-side**: no reference implements Peggle 2's title controller,
+its mode model or its screen router, so those blockers cannot be closed by vendoring. The dialog
+family is the opposite: two independent implementations (ChonkyStation4, shadPS4) and a
+recompilation's runtime (resogun-recomp) agree on the status values and the error set; only
+resogun-recomp finishes a normal dialog at Open (shadPS4 leaves it running until its UI closes it),
+and the headless port follows resogun-recomp. `resogun-recomp/src/runtime_services.c:471-479` supplied
+the parameter offsets (mode +52, type +56, user data +112) that the implementation now reads.
+`docs/MODULES.md` records the resulting behaviour per export with its stub index and numeric NID;
+the NIDs came from the guest's own stub table via the new `P2_STUB_DUMP` column, not from a
+name-to-NID guess.
+
+### 2026-12-07 (kp) — the timed mutex, and the title gate swept again
+
+| Pattern | Hits (path:line) | Misses |
+| --- | --- | --- |
+| `MutexTimedlock` | ChonkyStation4 `OS/Libraries/Kernel/pthread/mutex.cpp:55` (status model: `ETIMEDOUT` mapped to `SCE_KERNEL_ERROR_ETIMEDOUT`), `OS/Libraries/Kernel/Kernel.cpp:93` (NID `IafI2PxcPnQ`); Ryty `core/libs/prx/libkernel/Pthread/src/Mutex.cpp:175` (relative duration, deadline-bounded try-lock); GPCS4 `SceModules/SceLibkernel/sce_libkernel_export.cpp:130` (NID `21A7C8D8FC5C3E74`); bbport `src/import_names.inc:656` | EmuFive, Kyty, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4 |
+| `MultiplayerModeState` | none | all 20 checkouts |
+| `TitleStateController` | none | all 20 checkouts |
+| `ScreenRouter` | none | all 20 checkouts |
+
+The NID `21A7C8D8FC5C3E74` is what settles the name: GPCS4's export table is the only place in the
+checkouts that spells it, and ChonkyStation4/Ryty supply the semantics (relative microseconds, deadline
+acquisition, `ETIMEDOUT` on expiry). The three title-gate patterns stay uncovered, so B1 remains guest
+code that never runs, not an HLE behaviour to copy — the pass's measurement of *which* guest code is in
+`docs/BOOTLOG.md` (kp).
+
+### 2026-12-07 (kq) — the mode controller's start pass, swept
+
+| Pattern | Hits (path:line) | Misses |
+| --- | --- | --- |
+| `MultiplayerModeStateController` | none | all 20 checkouts |
+| `MultiplayerModeStateModel` | none | all 20 checkouts |
+| `PLMModeChangeMessage` | none | all 20 checkouts |
+| `IMessageListener` | none | all 20 checkouts |
+
+The four names that make up the title gate's delivery path (the controller whose `HandleMessage` is
+`0x3353d0`, the model it writes, the mode-change message class whose vtable is `0x40c306f0`, and the
+listener interface such a controller would register as) are absent from every reference checkout, so the
+named pump in `docs/BOOTLOG.md` (kq) is guest front-end code with no implementation to copy. What the pass
+did add is instrumentation, not HLE: the count probe now prints its own hit total at run end, because a
+silent probe is indistinguishable from a function that is never reached (the same run reports 0 hits for
+`0x351d60` at 14 s and 1 hit at 20 s).
+
+### 2026-12-07 (kr) — MainController and the spatial input adapters, swept
+
+| Pattern | Hits (path:line) | Misses |
+| --- | --- | --- |
+| `MainController` | none | all 20 checkouts |
+| `SpatialHandlerTree` | none | all 20 checkouts |
+
+`Sexy::MainController` and the `Spatial*` input adapters it constructs are the front end's own classes; no
+checkout implements them, so the activation step named in `docs/BOOTLOG.md` (kr) has nothing to copy. The
+frame-dump fix in that entry is local instrumentation in `src/runtime/modules/libvideoout.c`, not vendored
+behaviour.
+
+### (ks) 2026-12-08 — who dispatches a service start, and who writes the scanout surface
+Swept `MultiplexMessageHandler` and `IMessageHandler` (the shape the measurement named: a handler list that
+starts what it is handed). Both: **NOT COVERED** by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty,
+OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm,
+opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4) — with (kr) this makes
+four patterns (`MainController`, `SpatialHandlerTree`, `MultiplexMessageHandler`, `IMessageHandler`) that no
+reference implements, so B1 stays guest-side and has no reference to vendor.
+
+Disassembly evidence chain, in the order it was measured:
+1. `0x2fb020` (vtable `+0x60`, first slot after `Start`): flushes `[rbx+0x20]` via `0x33e890`, calls
+   `[IPopNet+0xd8]`, then destroys `[rbx+0xc0]`,`[rbx+0xb8]`,`[rbx+0xb0]`,`[rbx+0xa8]`,`[rbx+0xa0]`… with
+   `call [rax+0x40]` + deleter `call [rax+0x8]`, writing NULL. It is `Shutdown`, not activation — (kr)'s
+   reading of its 0 hits is retracted.
+2. `0x33e930` (the delegate/multiplexer add) starts its argument: the `MainModalDialogController` created at
+   `0x2fa9f6` is added there and its `Start` runs. The guest calls it exactly twice, both inside
+   `MainController::Start`, both for handlers embedded in it ((kr): `ctl+0x148`, `ctl+0x188`).
+3. `0x3345c0` appears in the image only as a vtable slot (idx12 of `0x40c33f80`); it has **no direct caller**,
+   so it can only run through an add of `[X+0xb8]`, which never happens.
+4. The pump works: `0x3514a0` backtraces `0x3513ae` ← `[X+0x1a8]` ← `[X+0x20]` ← `0x40806ada`, i.e. the
+   per-frame pump walks MainController's multiplexer and forwards into the title controller. Delivery is not the
+   defect; the missing registration is.
+5. Scanout: `xform_scanout_of(ctx[0x318])` matches no registered flip buffer in an 18 s run (no `[target]` line
+   printed), so no composition pass targets the presented surface, and the all-mode dump reports 0 non-black
+   pixels of 2,073,600 at flip 1 and at flip 600.
+
+### (kt) 2026-12-08 — the screen/mode selector
+Swept `ScreenStack`: **NOT COVERED** by all 20 checkouts. With (kr)/(ks) that is five patterns
+(`MainController`, `SpatialHandlerTree`, `MultiplexMessageHandler`, `IMessageHandler`, `ScreenStack`) no
+reference implements — the front end's screen stack has no upstream to vendor, so this layer is written from
+measurement.
+
+Owner disassembly (`0x40806aa0`, per-frame; `[rbx+0x10]` base, `[rbx+0x18]` end, stride `0x90`,
+`ecx = [rbx+0x78]` = current index, `call [rax+rcx+0x88]` with `rdi = &slot+0x60`, then
+`jmp 0x408072d0`). Runtime at that instruction: stack = `MainController+0x1a8`, `end-begin = 0x480` = 8 slots,
+**index 0 in every sample**, slot 0's Service vtable `0x40c194f0`. `0x40806af0` (next function) empties the
+table (`[rdi+0x18] = [rdi+0x10]`) and branches on `esi`; it is not a push. Nothing pushes a second screen, so
+the mode controller `[X+0xb8]` never reaches the multiplexer and `0x3345c0` never runs.
+
+What would have to be true: a caller appends a 0x90 entry to `[stack+0x10]`/`[stack+0x18]` and sets
+`[stack+0x78]` non-zero (or adds `[X+0xb8]` to the multiplexer at `[X+0x20]` directly). No such caller exists in
+the reachable code; input is not the gate (`scePadOpen` is unreached while the pump already runs every frame).
+
+### (ku) 2026-12-08 — the pad path and the service-start loop
+Swept `scePadOpen`: **partly covered** — ChonkyStation4 `OS/Libraries/ScePad/ScePad.cpp:150`, GPCS4
+`SceModules/ScePad/sce_pad.cpp:59`, Ryty `core/libs/prx/libScePad/Export.cpp:133`, bbport
+`src/runtime_pad.c:110` (which refuses the call), liborbis `liborbisPad/source/orbisPad.c:216`, plus name-only
+hits in fpPS4 and bbport's import table. NOT COVERED by EmuFive, Kyty, OrbisGL, PopCapFramework,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4. None of
+these helps here: the guest never calls `scePadOpen`, so the reference implementations have nothing to fix.
+
+Measured chain (see the (ku) BOOTLOG entry for the disassembly):
+1. `P2_TRACE_IMPORT=scePad` — exactly one line, `scePadInit(...) -> 0 from guest 0x405f12da`; no `scePadOpen`,
+   `scePadReadState` or `scePadGetControllerInformation` in a 20 s run.
+2. `0x405f12b0` (pad manager ctor) tests `scePadInit`'s return (`js` error path, not taken with 0) and builds
+   four 0x2c8-byte pad objects with `[+0x1e0] = -1` (unopened handle). So the pad subsystem exists and no handle
+   is requested.
+3. `MainController::Start` `Init`s all nine services including `[X+0xb8]` (`call [vtable+0x30]` at `0x2fa8ab`);
+   only `Start` is missing.
+4. `0x40337f10` is the sequenced start (`call [rax+0x10]` IsStarted, `call [rax+0x18]` Start on `[rbx+0x80]`,
+   then `call 0x815150` and `[r14+0x10]++`): **0 hits** (`P2_CODE_COUNT=337f10`), and no reference at all —
+   `find /g 0x40000000..0x41545000` after relocations, plus a scan for `e8` calls, absolute u32 pointers and
+   rip-relative disp32 across the whole image, all report none. It is dead code in this build.
+
+### (kv) 2026-12-08 — the table's identity, by write-watch
+Hardware watchpoints on `[MainController+0x1a8]`+0x10/+0x18/+0x78 (set after `0x2fa700`) in a 22 s run:
+`0x408079e8`/`0x408079e4` set `begin`/`end` to `0x5555558ec060`, `0x408075d7` raises `end` to `0x…c0f0` (one
+`push_back` of 0x90), and `+0x78` is **never written**. `0x40807541..0x408075df` is `std::vector::push_back`
+(`add QWORD PTR [r14+0x10],0x90`); `0x408079b0..0x408079f0` rebuilds begin/end from `base + n*0x90`. The table
+is a `std::vector<Screen>` with one element, so mode selection would be a second push plus a selector write, and
+neither happens. (kt)'s per-slot field values are withdrawn — they were read from a stale `$rax` at the pump's
+entry.
+
+## Sweep 2026-12-08 (jw) — the guest's RTTI data imports and `__dynamic_cast`
+
+| Pattern | Hits | Misses |
+| --- | --- | --- |
+| `ReceiveEvent` | GPCS4 `sce_systemservice.cpp:93` (no body), Ryty `Export.cpp:96` (always NO_EVENT), bbport/resogun `runtime_services.c:396` (`system_event`), shadPS4 `systemservice.cpp:2171` (real queue), fpPS4 `known_names.txt` (name only) | NOT COVERED by ChonkyStation4, EmuFive, Kyty, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+| `__dynamic_cast` | none as an implementation: shadPS4/GPCS4/Kyty forward to their own C++ runtime, which is what this port now does | every checkout for a *guest-side* implementation |
+| `_ZTVN10__cxxabiv11` (RTTI vtables) | fpPS4 `tools/ps4libdoc/ps4libdoc.pas:40534` region (`__dynamic_cast`), data-import NID table | no checkout serves the objects as exports |
+| `_ZTISt9exception`, `_ZTVSt9bad_alloc`, `_ZSt4cout` | fpPS4 `ps4libdoc.pas` (NID -> name only) | none implement them |
+
+Conclusion recorded for the next pass: the libstdc++ singleton imports have no implementation to
+vendor — they are single-instance objects whose Itanium layout is frozen, so serving the host's own
+object is the faithful answer (and it is what the exception path already assumes). `__dynamic_cast`
+likewise forwards to the host CXXABI entry point, which now resolves through those served vtables.
+
+## Sweep 2026-12-08 (jx) — who writes `app+0x6ee`, and the probe that disagrees with itself
+
+| Question | Evidence | Result |
+| --- | --- | --- |
+| Who writes `app+0x6ee = 1`? | byte-write scan `c6 8x ee 06 00 00` over `out/game_image.bin` | `0x4039f82a`, inside `0x4039f810`; the only other writer is the reset `0x4039c1aa` (=0) |
+| How is `0x4039f810` reached? | `lea -0x56(%rip),%rdi # 0x4039f810` at `0x4039f85f`, followed by `jmp 0x404b9a90` | spawned as a thread by `0x4039f840`, not called |
+| What is the thread named? | `0x404b9a90` reads the string at `0x409736e0` | `"SexyThread"` (10 bytes) |
+| Is `0x4039f840` reachable directly? | `e8/e9 rel32` + `48 8d 05` scan, plus 8-byte absolute pointer scan over the raw image | none — only through a relocation-patched vtable slot, so static reachability cannot settle it |
+| Who reads the loading flag `app+0x6ec`? | `cmpb $0,0x6ec(app)` scan | exactly one site: `0x4039d8d0` inside the loader task update `0x4039d8b0` |
+| Does the load start? | probe `0x4039c1a3` | **1 hit**; the reset writes `0x6ec=1`, `0x69e=1` and clears `0x6ed/0x6ee/0x6ef` |
+| Do the stage-complete handlers run? | probes `0x4039e2df`, `0x4039e5d7`, `0x4039e7a6`, `0x4039ebda` | 0 hits each in 12 s |
+| Does the loader update run? | probes `0x4039d8b0`, `0x4039d8b9`, `0x4039d8d0` | 0 hits each in 12 s — **contradicts (el)**, which places `0x39d8b0` on the per-frame path |
+| Is the finish-load thread real? | `P2_THREAD_TRACE=1` exit report | `FinishLoadThreadProc ALIVE tid 847058 entry 0x404b9a60 fn 0x40178db0 ctx 0x…`; wrapper return site `0x4b9a6f` 0 hits; no `sceKernelGetProcessTime` call from `0x40178de8` in the import trace |
+
+Conclusion recorded for the next pass: **do not build on the zero counts.** The positive findings are
+solid (the `0x6ee` writer is the `SexyThread` body `0x4039f810`, spawned by `0x4039f840`; the load reset
+runs once; the loader task update `0x4039d8b0` is the only reader of `0x6ec`), but the code-count probe
+answered 1 hit then 0 hits for the same address across runs and 0 for a function that must run per frame,
+so it has to be validated against `0x3a1dc0` (present) before any of its zeros is treated as evidence.
+References used: fpPS4 `ps4libdoc.pas` for `0xE09DAC5099AE1D94` = `sceKernelGetProcessTime` (the finish
+thread's first import), and the port's own `P2_THREAD_TRACE`/`P2_TRACE_IMPORT` output.
+
+**Update, same pass (jy).** The "do not build on the zero counts" caution above is narrowed: the probe
+does fire (positive hits `0x4b9a6d` 2, `0x4039c1a3` 1, `0x178db0` 1), but it misses code that ran before it
+finished arming, so a zero means "not after arming". The decisive datum from this pass is not a probe at
+all: `P2_APP_STATE=1` in two 40 s runs shows `loaded(0x6ee)` 0 -> 1 and `loadedB(0x6ef)` 0 -> 1 with
+`b8d` 1 -> 0, so **the load completes and is not the title gate**, and `frames(0x638)` stays **1** in all 31
+samples while flips continue. `0x402ece70` is `A && B && ((C|D) & E)` with `D = (app->[0xb8e] == 0) = 0`,
+so the live predicate is `B && C && E` — the virtual call `[module->[0x30] -> +8 -> vtable[0x40]]()` and
+`0x402ac130(...)`.
+
+## Sweep 2026-12-08 (ka) — is the frame loop stalled, and what does the screen gate read?
+
+| Question | Measurement | Result |
+| --- | --- | --- |
+| Does `DoUpdateFrames` run? | probes `0x4039ea86`, `0x4039ea8e` (the two `incl 0x638`) | 200 hits each in 12 s; `0x39ea8e` is 0 at 8 s, so the post-load branch starts between 8 and 12 s |
+| Is `frames(0x638)` a frame counter? | `P2_CODE_COUNT_PEEK_REG=rdi:638` at `0x39ea8e` | no: consecutive hits return the same pre-increment snapshot (`+0x638=0`, `+0x63c=10`, `+0x640=1.0`, `+0x658` advancing) — the probe re-reports one execution |
+| Is the app rebuilt per frame? | probe on the App ctor `0x401761a0` | no: 1 hit in 12 s |
+| Does a served export block the main thread? | timeout report, 22 s | main thread last import `sceKernelUsleep(0x3a98)` from guest `0x39e6d3` (the limiter), and `/proc` shows its `utime` advancing 335 -> 460 -> 589 jiffies over 4 s: it is running, not parked |
+| What does the screen gate read? | static read of `0x402ece70` + probes | `A = 0x40178c60(0x402df5d0(module->[0x10], 0x40c1f090))`; A passes once in 40 s while the singleton's `+0x6ee` is 1 |
+| Is RTTI on that path? | `P2_TRACE_IMPORT=__dynamic_cast`, 15 s | 0 calls |
+| Reference coverage for the frame contract | `tools/ref_search.py 'OrbisAppDriver'`, `'AppDriver'` | no checkout models `Sexy::OrbisAppDriver`; read from the image |
+
+Conclusion for the next pass: the loop iterates and the present path is healthy (59.7 flips/s, 0
+unresolvable), so nothing in `gpu/` or the flips is the frontier; the gate's service lookup resolves a
+byte that is 0 while the singleton's is 1, and that binding is guest data produced by `0x402df5d0`, not a
+runtime export.
+
+## Sweep 2026-12-08 (kb) — the screen gate's object, its fields and its pumps
+
+`0x402ece70` (the gate) reads one object, `[switch+0x80]`, where the switch is the object `0x403000a0` runs
+on (vtable `0x40c2fd70`, so it is not the App singleton). Exact field set, from the listing:
+
+| field | role | measured |
+|---|---|---|
+| `+0x10` | service map, key `0x40c1f090` → the App | valid; `0x40178c60(app)` = `app+0x6ee` |
+| `+0x3c` | ready byte, set by the type-1 message | 1 after the third pumped message |
+| `+0x30` | attached screen, `lookup(map,0x40c19318)->[0xd0]` | set by the same message |
+| `+0x28` | second service map, key `0x40c19318` | set = `+0x10` by the same message |
+| `+0x38` | int counter, `js` skips the body when negative | 0 → 1 at the type-1 message |
+
+Class vtables `0x40c2ef80` / `0x40c2f000` / `0x40c2f040`; size 0x40, from `mov $0x40,%edi` at `0x402fa71f`;
+constructor `0x402ecd60` (sets only the vtables), reset `0x402ecf70`, release `0x402ecf80`/`0x402ecfb0`,
+message handler `0x402ecfe0` (`cmpl $1,0x8(%rsi)`), gate `0x402ece70`.
+
+Pump: `0x40806aa0` — `rax=[rbx+0x10]`, skip when `rax==[rbx+0x18]`, index `[rbx+0x78]`, entry stride 0x90,
+`rdi = entry+0x60`, `call *0x88(entry)`. Message types seen in `rsi`: `0x23`, `3`, `1`, `9`, `2`.
+
+Guest heap: freed blocks are quarantined with `P2_POISON=0xDD` (`src/runtime/modules/libc.c`), and the
+host allocator was recycling that poison into fresh guest allocations. Measured in this object's
+`+0x28`/`+0x30`/`+0x3c` before the fix; fixed by zeroing fresh blocks and clearing the poison at
+quarantine release.
+
+## Sweep 2026-12-09 (kc) — the app screen switch and the title controller state machine
+
+Patterns and hits: `TitleStateController`, `ScreenDriver`, `IsScreenReady`, `AppStateController` —
+**NOT COVERED** by ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4. The machine is game-specific and is read from the image.
+
+Map, measured (2026-12-09):
+
+| Address | Role |
+| --- | --- |
+| `0x403000a0` | app screen switch on `[this+0x220]`, table `0x40300220` |
+| `0x403000ce` | state 0: `al = 0x402ece70([this+0x80])`; returns state 1 only when `al != 0` |
+| `0x403000e6` | state 1: needs `[[this+0x88]+0x1c] == 1` (the TitleStateController phase) |
+| `0x402ece70` | gate: `A && B && ((C\|D) & E)`; `C` needs `module+0x30` and `[screen+8]` |
+| `0x402ecd60` | screen ctor (0x40 bytes, sets only the three vtables) |
+| `0x402ecfe0` | screen type-1 message handler: `+0x3c=1`, `+0x28=+0x10`, `+0x30=[R+0xd0]` |
+| `0x402ecf70` / `0x402ecf80` | reset `+0x38/+0x3c` / release `+0x30` (called from `0x4033e6c0` / `0x4033e6f0`) |
+| `0x408072d0` | driver: hides the old current screen (`call *0x58(entry)`) when the index changes |
+| `0x40806aa0` | pump: `call *0x88(entry)` with `rdi = entry+0x60` |
+| `0x40351370` | controller message handler (types 0xe, 0x1f, 0x1c, 0x5) |
+| `0x4035165e` | controller update: switch on `[ctl+0x20]`, table `0x4035183c` (states 0..5) |
+| `0x40351c00` / `0x40351c80` / `0x40351d60` | state bodies 0 / 1 / 2 |
+| `0x403520e0` | title scene builder (called at `0x40351d81`, tail-called at `0x40351c5d`) |
+| `0x403630e0` / `0x403630f0` | `mov (%rdi),%al; ret` / `movb $0,(%rdi); ret` on `[ctl+0x38]` |
+| `0x40353960` | writes `movl $1,0x1c` (phase); reached only after controller state 3 |
+
+Probe: `src/runtime/modules/libvideoout.c` `gate_report` / `collect_engine_objects` / `gate_lookup`
+(`P2_APP_STATE=1`, `P2_APP_STATE_MS=<ms>`). Trap-based measurement was removed because it starved the run.
+
+## Sweep 2026-12-09 (kd) — the completion flag behind the title controller's state 2
+
+| Address | Role | Evidence |
+| --- | --- | --- |
+| `0x40350cf0` | controller init/reset: clears `+0xa0` and `+0x1c`, allocates the flag, builds `+0x40` | write watch rip |
+| `0x40350d10` | `mov [ctl+0x38], rax` — the flag pointer (allocation from `0x40914b30(1)`) | write watch rip |
+| `0x403630d0` / `0x403630e0` / `0x403630f0` | flag setter / getter / clear (`movb $1,(%rdi)`, `mov (%rdi),%al`, `movb $0,(%rdi)`) | disassembly |
+| `0x40351c16` | `movl $0x2,0x20(ctl)` inside state body `0x40351c00` | write watch rip |
+| `0x40351d60` | state 2 body: calls `0x403520e0`, then `0x403630e0([ctl+0x38])`, advances only if nonzero | disassembly |
+| `0x402e2b20` | ctor of the 0x130-byte object at `ctl+0x40`/`+0x48` (vtable `0x40c2d850`) | disassembly |
+| `0x402e3490` | its start/dispatch: walks listeners at `+0x18..+0x20`, stride 0x30 | disassembly |
+| `0x40774ad0` | `push_back` of a `std::function` into that object's vector at `+0x108` | disassembly |
+
+Measured, not inferred: the flag byte receives **no write** in a 40 s watched run, and the 0x130-byte object
+shows no field change in any sample of a 45 s run. `P2_WW_CTL=1` arms the object-precise watch
+(`p2_watch_write_obj` in `src/boot/boot.c`); the controller build is `src/runtime/modules/libvideoout.c`.
+
+## Sweep 2026-12-09 (ke) — the front-end message router, and the composition window
+
+Patterns: `Message`, `ScreenManager`, `WidgetManager`. Hits are irrelevant to the port: `Message` only matches
+vulkan-ps4 `CMakeLists.txt:30` (`message(FATAL_ERROR ...)`), `ScreenManager` only fpPS4
+`tools/ps4libdoc/known_names.txt:10019` (a name table), `WidgetManager` only PopCapFramework changelogs
+(`Framework 1.21/1.30`). **NOT COVERED** for the port's question by: ChonkyStation4, EmuFive, GPCS4, Kyty,
+OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm,
+opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4.
+
+Measured object chain (2026-12-09, live vtables):
+
+| field | object | vtable | role |
+| --- | --- | --- | --- |
+| `ctl+0x40` | task, 0x130 B | `0x40c2d850` | ctor `0x402e2b20`; slot 3 `0x402e3490` walks listeners at `+0x18..0x20` |
+| `ctl+0x48` | messenger, 0xf8 B | `0x40c2dad0` | holds the flag callback vector at `+0x108` |
+| `ctl+0x50` | handle, 0x20 B | `0x40c2de20` | `+0x18` = task; enabled at init by `0x402e54a0`; handler `0x402e54c0` for message type `0x16` |
+
+Composition path, measured working: `[target]`/`[shade]`/`[pixel]` lines in `libgnmdriver.c` resolve the
+registered scanout surface, cover all 2,073,600 pixels and write them; the input holds only clears
+(`-> ff000000`, 0 non-zero channels). Paint-window fix: `paint_left > 0 && --paint_left <= 0` (the `-1`
+sentinel closed the window on the first present draw, so no content draw ever executed).
+
+## Sweep 2026-12-09 (kf) — message delivery into the front-end controller
+
+Patterns and hits: `EventBus` (fpPS4 `tools/ps4libdoc/known_names.txt:32400`, a name table),
+`onMessage` (orbital-qemu `monitor.c:4155`, its QMP parser), `MessageQueue` (uplift
+`uplift/src/syscalls.cpp:1167`, a syscall enum). **NOT COVERED** by: ChonkyStation4, EmuFive, GPCS4, Kyty,
+OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm,
+opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4.
+
+Measured message path (2026-12-09, live run):
+
+| address | role |
+| --- | --- |
+| `0x40351370` | controller message entry (0 call sites — vtable only); forwards to `+0x70/+0x78/+0x80` if non-null, then messenger `+0x48` and hub `+0x58` |
+| `0x402e4770` | messenger slot 5: accepts `msg->[8]==0xe`, forwards to `vtable[7]` |
+| `0x402e4960` | messenger slot 7 |
+| `0x403634cb`, `0x4036353b` | hub dispatch: `rdi = [elem+0x18]`, `call *0x8(elem)` (delegate invoker) |
+| `0x402e54c0` | handle message handler: only `msg->[8]==0x16`, then `vtable[6]` (a `ret`) |
+| `0x403000ed` | app case 1: takes over only when `[ctl+0x1c] == 1` |
+
+Measured nulls: controller `+0x28`, `+0x70`, `+0x78`, `+0x80` are all 0; `module+0x30` is 0 while
+`[R+0xd0]` is non-null. Callback registration measured correct: `fn=0x403630d0`, `capture == [ctl+0x38]`
+(match=1), vector at `task+0x110` with n=2.
+
+## Sweep 2026-12-09 (kg) — type-0x16 message producers and the callback invoker
+
+Sweep re-run for the producer wording (`MessageQueue`, `EventBus`, `onMessage`) was already recorded for `kf`
+and returned no implementation in any checkout. New conclusion from this pass: the producers are the app's own
+interface methods, not an engine subsystem a reference could supply.
+
+| address | role | evidence |
+| --- | --- | --- |
+| `0x40301ed0` + 9 siblings | type-0x16 message producers (two float coordinates) | stack-form `movl $0x16,-0x30(%rbp)`, gate `*(u8*)(*(void**)0x40ca8330+0x69e)`, dispatch `[this+0x180]->vtable[5]` |
+| `0x40c2fe80`–`0x40c30200` | runtime-filled interface slots holding those ten producers | live vtable-page scan, 10/10 found |
+| `0x402e4770` | messenger slot 5: accepts `msg->[8]==0xe`, forwards to slot 7 | static, 2026-12-09 |
+| `0x402e4960` | messenger slot 7: gate `0x402e89e0(&messenger[0x30])` → `task->vtable[5]()` + `task->vtable[6]()` | static, 2026-12-09 |
+| `0x403630d0` | flag setter stored in `task+0x110` element 0 | measured capture == `[ctl+0x38]`, match=1 |
+| `0x402e54c0` | handle handler: `msg->[8]==0x16`, then `vtable[6]` (a `ret`) | static |
+
+**NOT COVERED** by every reference (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4): a message/event bus with per-type listener containers. It is
+guest-side engine code, so it should not need a reference implementation at all — the missing piece is an
+invocation, not a binding.
+
+## Sweep 2026-12-09 (kh) — the [ctl+0x68] state struct and the controller's screen build
+
+| address | role | evidence |
+| --- | --- | --- |
+| `0x403353a0` | gate: `return *(int*)p != 0` | read directly, 3 instructions |
+| `0x403353b0` | reset: `[p]=0; [p+0x18]=0; [p+0x10]=0` | read; called from `0x402ff8e8`, `0x402ffa8b`, `0x402ffba6`, `0x40300009` |
+| `0x403520e0` | builds the child screen into `ctl+0x70`, calls `0x403630f0(flag)`, sets `[ctl+0x20]=1` | read; only caller `0x40351d81` (state-2 body) |
+| `0x4033593a`, `0x40335a26` | setters of state 1 / 2 on the same struct | `movl $1/($2),(base)` scan |
+| `0x40336856`, `0x403367ce` | second pair of setters, state 1 / 2 | same scan |
+
+Measured live: `[ctl+0x68]` non-null, `*(int*)[ctl+0x68] == 0` in every sample of every run.
+
+**NOT COVERED** by all references (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4): no reference carries this engine's front-end screen-request
+struct. It is guest-side state, so no binding can supply it.
+
+## Sweep 2026-12-09 (ki) — the front-end queue dispatcher and the 0x1c/0x1f message entry
+
+| address | role | evidence |
+| --- | --- | --- |
+| `0x40351370` | controller message entry: type switch driving `[ctl+0x68]` | read in full; 0x1c → `0x40336760` (state 1), 0x1f → `0x403367e0` (state 2), both after `lookup(map, 0x40c303a8)` |
+| `0x40336760`, `0x403367e0` | state setters on the service object | callers: `0x403513f0`/`0x40351421`, `0x402ff61c`/`0x402ff682`, `0x40337d11`/`0x40337d73`/`0x40337f37`/`0x40337fb4` |
+| `0x40337c50` | manager queue dispatcher: `if ([this+0xa8]==0) return;` then per-element calls, decrement | read; **0 direct callers** |
+| `0x40337e00`, `0x40337e90` | per-element handlers that set the state via the setters | read from the dispatcher |
+| `0x40815070` | container front accessor used by the dispatcher | called at `0x40337c79`, `0x40337c2b` |
+
+`lea` xref census into `0x40c2f000`–`0x40c30400`: **106 sites**. Service key `0x40c303a8` appears at
+`0x402fa4a3`, `0x402fa680`, `0x40327299`, `0x4032758a`, `0x40334561`, `0x40337cfe`, `0x40337d60`, `0x40337e73`,
+`0x40337ef1`, `0x40337f24`, `0x40337fa1`, `0x40350c0d`, `0x403513dd`, `0x4035140e`, `0x40351870`, `0x403518a0`,
+`0x40351cfd`, `0x40352668`.
+
+**NOT COVERED** by all references (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4): this engine's front-end queue/dispatcher pair. Guest-side code, so
+no binding can supply it; the missing piece is still an invocation.
+
+### kj: container-fill candidates, all measured dead
+
+| Candidate container | Fill site | Verdict |
+| --- | --- | --- |
+| `manager+0xa8` queue counter (`0x40337c50`) | only `movl $0` at `0x403376f4`, `0x40337af6` | never non-zero → dispatcher unreachable, dead by design |
+| `driver+0x138` delegate vector (3 entries, `0x40351070` attach among them) | posted by the attach path, drained at `0x4039f0a8` | drain needs `driver+0x1e4` bits 0x20/0x40; image only ever sets 0x2 (`0x4039f5e5`, `0x4039f75e`) and 0x4 (`0x4039dcd4`); measured `0x1e4 = 0x00` → dead by design |
+| app per-type dispatcher → switch `0x402ff5f0` (sets controller state 1/2) | live; direct caller `0x402fb3d4` | reachable, so the failure is upstream: the type-0x1c/0x1f **message is never produced** |
+| type-0x1f producer `0x40305180` / `0x403051f0`, type-0x1c `0x40304fa0` / `0x40305090` | runtime-vtable interface slots, no image caller | gate is only `[this+0x180]+0x19 == 0`; owner of the interface unresolved |
+
+Drain gate disassembly anchor: `0x4039f0a8` (`mov 0x140(%r12),%rdi`), `0x4039f0b0` (`mov 0x148(%r12),%r14`),
+stride `0x30`, dispatch `call *0x28(%rax,%rbx,1)`. PLT thunks used as the source test: `0x40915610`
+(GOT `0x40c51ec8`), `0x40915640` (GOT `0x40c51ef0`); both must return 3.
+
+### kk: producer vtable map (live) and the one live call site
+
+| Producer | Live slot | Caller in image |
+| --- | --- | --- |
+| `0x40304fa0` (hide, 0x1c) | `0x40c2ff90` | none |
+| `0x40305180` (show, 0x1f) | `0x40c2ff98` | none |
+| `0x40305090` (hide, 0x1c) | `0x40c30300` | none |
+| `0x403051f0` (show, 0x1f) | `0x40c30308` | none |
+| `0x40338930` / `0x403389b0` (0x1c) | `0x40c34320` / `0x40c343a8` | none |
+| `0x40338a30` / `0x40338aa0` (0x1f) | `0x40c34328` / `0x40c343b0` | none |
+| `0x406e2990` (0x1f) | not in the scanned page | **`0x406bcc20`** (record reader, requires each `0x406bf540` field read to return 1) |
+
+The vtable region `0x40c2fd70`–`0x40c30400` is zero in `out/game_image.bin` and filled from relative relocations
+at load; there is no `lea` and no 8-byte constant anywhere in the image that points into `0x40c2fe00`–`0x40c30400`,
+so the tables can only be named from a live dump. `sw_obj+0x180` (the dispatch target every producer dereferences
+at `+0x19`) measures `0`.
+
+### kk sweep (2026-12-08)
+
+- `python3 tools/ref_search.py 'OnScreenShow'` — NOT COVERED by all 21 checkouts (ChonkyStation4, EmuFive, GPCS4,
+  Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm,
+  opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4).
+- No reference implements the title-screen show/hide notification path, so nothing was vendored this pass; the
+  behaviour is guest-side C++ and was read from the image only.
+
+### kl: measured message flow at the front end (no reference covers it)
+
+| Site | Evidence | Result |
+| --- | --- | --- |
+| `0x6bcc20` → `0x6e2990` | `[trace] break hit guest 0x6bcc20 ret=0x406bf4c1`, then `0x6e2990` with `ret=0x406bcc25` | the record-reader → producer call executes; its `rcx`/`r8d` skip gates measure non-zero |
+| `0x6e2990` | list walk on `this+0x1268`, `$0x1f` stored at `-0x34(%rbp)` | a record updater, **not** a message producer |
+| `0x351370` (controller message entry) | `ret=0x40806ada`, `msg.type=0x2` | entered by the engine messenger; type 2 is not a branch the entry handles |
+| `0x2ff5f0` (switch handler) | `ret=0x402fb3d9`, `msg.type=0x23` | entered from the app's per-type dispatcher; type 0x23 is not 0x1f/0x1c |
+| `[ctl+0x68]` / `[switch+0x68]` | both `0x56021d355130` | one shared service, so the state channel is wired |
+| `0x304fa0`, `0x305090`, `0x305180`, `0x3051f0` | zero hits in 30 s | the producers of types 0x1c/0x1f are never called |
+| `[this+0x180]` | `0` on both the switch and the controller | the dispatch sink the producers need is on an object never created here |
+
+### kl sweep (2026-12-08)
+
+- `python3 tools/ref_search.py 'msg.type 0x1f'` — NOT COVERED by all 21 checkouts (ChonkyStation4, EmuFive, GPCS4,
+  Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm,
+  opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). No reference
+  implements the title screen-notification message flow, so it was read from the image and the live trace only.
+- No reference was vendored this pass; the change is a harness facility (`P2_BREAK_GUEST`) written here because no
+  checkout covers guest-address execution tracing.
+
+### km: setter callers and candidate sinks (live, measured)
+
+| Item | Value |
+| --- | --- |
+| `0x3367e0` (state 2) callers | `0x402ff61c`, `0x3513f0`, `0x40337d73`, `0x40337fb4` |
+| `0x336760` (state 1) callers | `0x402ff682`, `0x351421`, `0x40337d11`, `0x40337f37` |
+| `[sw_obj+0x180]` | `0` |
+| `[ctl+0x180]` | `0` |
+| `[screen1b8+0x180]` | `0x40c2ea60` (static class descriptor, `[0x40c2ea60]=0x40806ef0`, byte `+0x19 = 0x32`) |
+| switch handler message | type `0x23`, caller `0x402fb3d9` |
+| controller entry message | type `0x2`, caller `0x40806ada` |
+| builders `0x304fa0`/`0x305090`/`0x305180`/`0x3051f0` | zero hits |
+
+The `0x40337c50` manager dispatcher is dead by design (`kj`), so the four live call sites above are exhaustive:
+without a `0x1c`/`0x1f` message no instruction can set the controller state.
+
+### km sweep (2026-12-08)
+
+- `python3 tools/ref_search.py 'screen notification class'` — NOT COVERED by all 21 checkouts (ChonkyStation4,
+  EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries,
+  opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). Nothing was
+  vendored this pass; the obstruction is guest-side object construction read from the image and live trace.
+
+### kn: message-type origin, measured
+
+| Element | Address / value |
+| --- | --- |
+| screen-table dispatcher | `0x40806aa0`; `call *0x88(entry)` at `0x40806ad3`, `rdi = entry+0x60`, index at `[this+0x78]`, stride `0x90`, bounds `[this+0x10]`/`[this+0x18]` |
+| its caller | `ret=0x4033e915` inside broadcaster `0x4033e8e0` (listener loop on `[this+0x10]`, count `[this+0x28]`, stops when `msg[0x10] != 0`) |
+| broadcaster's only caller | `0x402fe54b` |
+| type-choosing instruction | `0x402fe4fe` `movl $0x1a,-0x558(%rbp)`; message vtable `0x40c30e50+0x10` |
+| types observed live | `0x23` (switch), `0x2` (controller), `0x1a` (this site), `0x3` (second broadcast) |
+| `0x1f`/`0x1c` builders | `0x304fa0`, `0x305090`, `0x305180`, `0x3051f0` — zero hits |
+| `[ctl+0x180]` | `0` (measured at the controller entry hit, `rdi180=0x0`) |
+### broadcast listener message type
+  NOT COVERED by: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4
+
+
+### ko: dispatch-target identity (live)
+
+| Hit | `rdi` | vtable | `[rdi+0x180]` | `msg.type` | caller |
+| --- | --- | --- | --- | --- | --- |
+| controller entry `0x351370` | the probe's `ctl` | `0x40c37300` | `0` | `0x2` | `0x40806ada` |
+| switch handler `0x2ff5f0` | the switch | `0x40c2fd70` | `0` | `0x23` | `0x402fb3d9` |
+| builders `0x304fa0`, `0x305180` | — | — | — | — | zero hits |
+
+`0x40806aa0` computes `rdi = table + index*0x90 + 0x60` and calls `*(table + index*0x90 + 0x88)`; since that `rdi`
+is the controller, the record lives in the table at `ctl-0x60`, not inside the controller, so per-second
+ctl-relative samples of that record are not evidence (the record is populated only around the transition).
+
+### ko sweep (2026-12-08)
+
+- `python3 tools/ref_search.py 'notification class constructor'` — NOT COVERED by all 21 checkouts. Nothing
+  vendored; the obstruction is guest object construction read from the image and live trace.
+
+### kp: screen-id writer and transition order (live, measured)
+
+| Item | Value |
+| --- | --- |
+| mode/screen-id writer | guest `0x807325` = `mov %ebx,0x78(%r14)` in `0x408072d0` |
+| watched address | `0x561e10824f40` = `router+0x78` = `sw_obj+0x220` |
+| transition loop | `0x408072d0`: `next = 0x40806f90(this)`; exit when `next == [this+0x78]`; hide `*0x58(rec+0x30)`; store id; show `*0x28(rec)` |
+| chooser | `0x40806f90`: entry table `[this+0x30] + id*0x20`, gates at `+0x8`/`+0x18`, predicate at `+0x28` |
+| order observed (60 s) | ctor `0x2faa30` → transition `0x408072d0` → chooser `0x40806f90` → switch handler `0x2ff5f0` (`0x23`) → controller entry `0x351370` (`0x2`) |
+| final state | `mode(0x220)=1`, `phase(0x1c)=0`, `inner(0x20)=2`, `[ctl+0x180]=0` |
+
+The transition is reached and the id advances once; the chooser then always answers with the id already current, so
+the loop exits and the screen that builds the notification class is never selected.
+
+### kq: front-end next-screen decision (live, measured)
+
+| Item | Value |
+| --- | --- |
+| candidate vector | `[router+0x30] + current*0x20`, `vector<Entry>` with 0x68-byte entries |
+| observed | 40/40 chooser calls `current=0`, `begin=end=cap=0` — list empty |
+| table writer | none: write watch on `[router+0x30]` saw **zero** writes in a 40 s run |
+| fallback decider | `*0x70(router+0x48)`; `[router+0x50]=0x403000a0`, `[router+0x60]=app object`, `[router+0x70]=0x4080b8a0` |
+| policy | `0x403000a0(app)`, jump table `0x40300220` on `[app+0x220]` (modes 0..7) |
+| mode-1 gate | `0x403000ed: cmpl $0x1,0x1c(%rdi)`, `rdi=[app+0x88]` (controller) |
+| pass result | `0x403000ff: 2*al + 2` from `0x40352660` → screen 2 or 4 |
+| phase writer (only one) | `0x40350cfb movq $0x0,0x1c(%r14)` — the controller constructor |
+| phase raise (never reached) | `0x40353a18 movl $0x1,0x1c(%rbx)`, `0x40353a65` |
+| raise preconditions | `[ctl+0x48]+0x138` byte, `*0x20([ctl+0x330])`, `0x402e5f80(ctl+0x88)`, then `0x40352ae0([ctl+0x48]+0x110)` |
+
+The front end never registers transitions, so the chooser never evaluates a predicate; it asks the GameApp policy,
+which stays on the current mode because the controller's phase is 0 and nothing raises it.
+
+### kr: phase raiser and transition table (live, measured)
+
+| Item | Value |
+| --- | --- |
+| required by policy | `0x403000ed cmpl $0x1,0x1c(%rdi)`, `rdi=[app+0x88]` |
+| field | `[ctl+0x1c]` = `0` all run |
+| only writer | `0x40350cfb movq $0x0,0x1c(%r14)` — controller ctor |
+| raiser | `0x40353960` (`case phase==0 && 0x402d6680([ctl+0x338])==1` → `0x40353a18 movl $0x1,0x1c`) |
+| raiser execution | **never**: breakpoints at `0x353960/0x3539a0/0x3539c7/0x3539d5/0x353ae0/0x353a18` all armed, none fired in 35 s |
+| raiser references | no `call rel32`, no 8-byte constant, no slot in controller vtable `0x40c37300` (0–95) |
+| transition table | `[router+0x30]` receives **zero writes** in the whole run |
+| consequence | no guard is ever evaluated; the 0x1f branch needs a runtime-fabricated call or a field write (a poke) |
+
+Sweeps: `ScreenRouter transition table`, `controller phase state machine update` — NOT COVERED by all 21 checkouts.
+
+### ks: NP callback pump and add-on content inventory (2026-12-09)
+
+Two sweeps, run with `python3 tools/ref_search.py`, for the pass that implemented `libSceNpManager` and
+`libSceAppContent`:
+
+`'sceNpRegisterStateCallback'`
+
+| Reference | Hit |
+| --- | --- |
+| shadPS4 | `src/core/libraries/np/np_manager.cpp:981` (register), `:1007` (A variant) |
+| Ryty | `core/libs/prx/libSceNpManager/Export.cpp:192`, `:229` |
+| bbport | `src/runtime_services.c:429`, `src/import_names.inc:313` |
+| fpPS4 | `tools/ps4libdoc/known_names.txt:33729` (names only) |
+| resogun-recomp | `tools/ps4_names.txt:1403` (names only) |
+| NOT COVERED | EmuFive, Kyty, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+
+`'GetAddcontInfoList'`
+
+| Reference | Hit |
+| --- | --- |
+| shadPS4 | `src/core/libraries/app_content/app_content.cpp:285` (implementation), `:685` (IroTag variant) |
+| Kyty | `source/emulator/src/Libs/LibAppContent.cpp:55` |
+| bbport | `src/import_names.inc:618`, `scripts/prepare.py:225` (name lists) |
+| fpPS4 | `tools/ps4libdoc/known_names.txt:28725` (names only) |
+| resogun-recomp | `tools/ps4_names.txt:1539` (names only) |
+| NOT COVERED | EmuFive, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+
+The behaviour implemented is shadPS4's (`np_manager.cpp` register/duplicate/delivery contract, `app_content.cpp`
+list semantics and `OrbisAppContentAddcontInfo` layout, `app_content_error.h`, `np_error.h`), read for behaviour
+and reimplemented in this port's C runtime; the content itself is the user's own `DLC/` folder, read at run time.
+The title gate is NOT COVERED by any checkout, as recorded above (kq/kr): no reference models PopCap's screen
+transition table.
+
+### kt: screen-mode broadcast and the load-completion callback (2026-12-09)
+
+Two sweeps for the pass that traced gate term C to the screen manager's type-1 handler and the front end's
+title request to the controller's un-fired completion callback:
+
+`'ModeBroadcast'` — NOT COVERED by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4).
+
+`'ScreenTransitionCallback'` — NOT COVERED by the same 20 checkouts.
+
+What this pass needed is PopCap's own framework — the screen manager's `+0x30` visibility slot, its type-1
+"show" message, the `0x30`-stride listener broadcast and the controller's completion `std::function` — and it
+is written in the guest image, not in any emulator or recompilation reference. The trace is therefore from the
+image plus the live run only: `docs/BOOTLOG.md` (kt) records each hop with its breakpoint, `ret` and register.
+
+### ku: the front end's transition object lifecycle (2026-12-09)
+
+`'Transition'` — hits are all unrelated to a UI transition object: ChonkyStation4's Vulkan image-layout
+`transition()` (`GCN/Backends/Vulkan/TextureCache.hpp:41`, `RenderTarget.cpp:67`), EmuFive's HTML/CSS
+`cover_transition` (`lib/ps5/store.py:45`, `system.py:1814`), GPCS4's register mask
+(`Tools/gc_9_2_1_sh_mask.h:1870`). No checkout models a screen transition object.
+
+`'Delegate'` — hits are generic C++/CLI plumbing: ChonkyStation4's bundled CLI11
+(`Dependencies/CLI11/CLI11.hpp:8348`, `:9293`), GPCS4's rtaudio (`3rdParty/rtaudio/.../iasiothiscallresolver.cpp:24`,
+`:564`), Kyty's zstd header (`source/3rdparty/zstd/lib/zstd.h:372`). No checkout implements a 0x30-byte
+listener/delegate list.
+
+The behaviour under investigation — `SetMode` notifying `0x30`-stride lists, `Start`/`Enable` gating a firing
+method, and the completion delegate captured on `[ctl+0x38]` — is PopCap's own framework in the guest image. It
+is read from the image and the live run only; `docs/BOOTLOG.md` (ku) records each breakpoint with its armed
+byte, `ret` and register state.
+
+## 2026-12-08 (kv) sweep — screen router / screen manager message producers
+
+`tools/ref_search.py` over the vendored trees for the two classes involved in the recorded blocker:
+
+- `ScreenRouter` — **NOT COVERED** by all 18 references (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+  PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+  orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4).
+- `ScreenManager` — only hits are `WebCore::FullscreenManager` symbols in fpPS4's
+  `tools/ps4libdoc/known_names.txt`, which are library-name data, not an implementation.
+
+So there is nothing to vendor for this step: the router, its mode switch, the controller's message dispatch and
+the phase raiser are all game-code (`Sexy`/PopCap framework code compiled into this title), not Orbis HLE
+surface. The vendor-where-possible rule does not apply here, and the recorded blocker must be closed by
+understanding this title's own dispatch, not by importing another project's implementation.
+
+### Sweep 2026-12-08 (kw) — message producer / notification queue
+
+Blocker: the router never leaves mode 1 because the title-scene builder `0x403520e0`, entered every frame,
+returns at `0x403353a0([ctl+0x68])` with `[[ctl+0x68]] = 0` (measured); only `0x40336760`/`0x403367e0` set it,
+from the type-`0x1c`/`0x1f` branches whose posters `0x304fa0`/`0x305090` measure zero hits.
+
+| Pattern | Hits | Misses |
+| --- | --- | --- |
+| `MessageQueue` | Kyty `sdl2/src/video/haiku/SDL_BWin.h:440,441` (SDL/Haiku window queue, unrelated); fpPS4 `tools/ps4libdoc/known_names.txt:1072` and `ps4_names.txt:1602` (name list only, `_Z21clearIpmiMessageQueuei`); uplift `src/syscalls.cpp:1167` (`EmptyMessageQueue = 597`) | ChonkyStation4, EmuFive, GPCS4, OrbisGL, PopCapFramework, Ryty, bbport, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, vulkan-ps4 |
+| `NotifyMessage` | fpPS4 `known_names.txt:8395`, `ps4_names.txt:13213` (WebCore name list) | all 18 others |
+| `MessageProducer` | none | all 18 |
+
+No reference implements a guest-engine notification queue, so nothing was vendored: the chain
+`0x40351d60 → 0x403520e0 → 0x403353a0 → [[ctl+0x68]]` and its two writers are game code, and no import appears
+on the posters' path (their only callees are `0x40914b30` operator new and `0x4080b2b0` queue push). The
+earlier `ScreenRouter`/`ScreenManager` sweep stands: not covered by any reference.
+
+### Sweep 2026-12-08 (kx) — app state change / system event delivery
+
+Blocker: the type-`0x1c` poster's gate `BYTE [[this+0x180]+0x19]` is never satisfied because `[obj+0x180]` is
+written only by the producer's slot `+0x30` (`0x40300e80`), reached only from AppStateChanged `0x4017a180`
+(0 hits), gated by `cmp esi,edx` at `0x4039df5b` on `sceSystemServiceGetStatus[+5]` and `[app+0x914]`.
+
+| Pattern | Hits | Misses |
+| --- | --- | --- |
+| `sceSystemServiceGetStatus` | shadPS4 `src/core/libraries/system/systemservice.cpp` (the export the record layout here was taken from; its event handling is `sceSystemServiceReceiveEvent` with a real queue, not a state-change virtual) | ChonkyStation4, EmuFive, GPCS4, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, uplift, vulkan-ps4 |
+| `GetStatus` | shadPS4 (same file) | all others |
+| `is_in_background_execution` | shadPS4 record layout comment | all others |
+
+No reference implements the app's `+0x3d8` state-change virtual or its `+0x914` state field: those are game
+code, and the only host input is the status byte. Nothing was vendored, because no reference owns this
+behaviour and inventing a background state is a fabricated transition rather than an implementation.
+
+Blocker: the reference emulator asserts `VK_ERROR_OUT_OF_DEVICE_MEMORY` before its first frame, because its
+buffer arenas are 4 GiB sparse buffers and this host's software Vulkan reports `maxBufferSize = 4095 MiB`.
+
+| Pattern | Hits | Misses |
+| --- | --- | --- |
+| `ARENA_PAGE\|sparse buffer\|SparseBinding` | resogun-recomp `gpu/shadps4/video_core/buffer_cache/buffer_cache.h:44` (`MAX_ARENA_PAGE_BITS = 32`) and `buffer.cpp:139` (sparse flags); shadPS4 `src/video_core/buffer_cache/buffer.cpp:116`, `buffer_cache.h:51`; bbport `tools/sparse_host_probe.c:101` (`sparseBinding = VK_TRUE` host probe); GPCS4 `Graphics/Violet/VltAdapter.cpp:205`; vulkan-ps4 `src/vk_ps4_instance.c:126` (sparseBinding off); Kyty (SDL2/SDK headers only) | ChonkyStation4, EmuFive, OrbisGL, PopCapFramework, Ryty, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift |
+| `maximum buffer size\|maxBufferSize\|arena page` | resogun-recomp `gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp:68` — the clamp this pass copied (`(u64{2} << arena_page_bits) > instance.GetMaxBufferSize()`), and `buffer_cache.h:42` (comment naming AMD's 2 GiB limit as the reason); bbport `gpu/buffers/buffer_cache.cpp:789` (same two-page assertion, no clamp); shadPS4 `buffer_cache.cpp:334` | ChonkyStation4, EmuFive, Kyty, OrbisGL, Ryty, fpPS4, obliteration, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+
+Adopted: the resogun-recomp clamp, applied to the emulator build as `tools/shadps4-softvk.patch` (not to
+`gpu/`, which the port still does not link), with the origin named in the patched comment and in
+`docs/TOOLING.md`. Nothing else in this blocker is owned by a reference: the driver limit itself is a host
+property, read at runtime.
+
+## Sweep 2026-12-08 (llm) — the two named guards
+
+Worked: `[[poster+0x180]+0x19]` and the four `sem_wait` workers. Both resolved in disassembly and trace; no
+reference implements either, and nothing was vendored.
+
+| pattern | hits | NOT COVERED |
+| --- | --- | --- |
+| `libSceBink` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4 |
+| `bink` | peggle2recomp `docs/DEVELOPMENT.md:109` (renderer: only the three Bink movie shaders go through the creation hook; intro/menu draw path) and `:113` (the intro movie plays at a locked 30 fps; the movie-texture retry is the hitch source) | ChonkyStation4, EmuFive, GPCS4, OrbisGL, PopCapFramework, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, resogun-recomp, uplift, vulkan-ps4 |
+| `sem_post worker pool` | none | all 21 checkouts |
+| `Poster screen manager` | none | all 21 checkouts |
+
+Reading: the only reference that describes this path at all is peggle2recomp, and it describes the *Xbox 360*
+build playing a Bink intro through the same RAD worker pattern — it does not contain a poster/screen state
+machine to copy. The game carries RAD's decoder in its own image (`BinkAsy1..4` created by guest code), so
+there is no libSceBink HLE to implement and no checkout to borrow one from. Recorded as a miss, not a gap to
+fill by writing new code.
+
+## Sweep 2026-12-08 (lnm) — draw stream: which reference implements the present/flip entry point
+
+Patterns: `RequestFlipAndSubmitDone`, `SubmitAndFlipCommandBuffers`.
+
+Hits (behaviour read, nothing copied):
+
+- `GPCS4/SceModules/SceGnmDriver/sce_gnm_submit.cpp:16` — `sceGnmSubmitAndFlipCommandBuffers` signature
+  (count, dcbs, sizes, ccbs, sizes, port, index, mode, arg): confirms the nine-argument shape this port reads
+  from the recorded guest stack words.
+- `GPCS4/SceModules/SceGnmDriver/sce_gnmdriver.cpp:235` — `sceGnmRequestFlipAndSubmitDone` exists as its own
+  export; Kyty `source/emulator/src/Libs/LibGraphicsDriver.cpp:30` and bbport
+  `gpu/platform/gnm/gnm_driver.cpp:695` agree on the four-argument form.
+- `shadPS4/src/core/libraries/gnmdriver/gnmdriver.h:144`,
+  `opengnm/docs/reference/driver.md:384`, `ChonkyStation4/OS/Libraries/SceGnmDriver/SceGnmDriver.cpp:13` —
+  name/NID tables only; no implementation of the flip itself to vendor.
+- `fpPS4/tools/ps4libdoc/known_names.txt:30961` — name only.
+
+NOT COVERED: no reference implements the presentation or the render-target write path, so there is nothing to
+copy for the draw-stream question this pass. The finding is guest-side (`P2_GPU_SCAN` shows two pixel programs
+in 55 s and none of them renders the scene), and the references confirm only the calling conventions, which
+this port already matches.
+
+## Sweep 2026-12-08 (lnn) — sign-in event and the file-request path
+
+Patterns: `sceUserServiceGetEvent`, `OrbisUserServiceEvent`.
+
+- `shadPS4/src/core/libraries/system/userservice.h:50-58` — `enum class OrbisUserServiceEventType { Login = 0,
+  Logout = 1 }` and `struct OrbisUserServiceEvent { OrbisUserServiceEventType event; OrbisUserServiceUserId
+  userId; }`. This is the layout implemented and tested (two s32, 8 bytes).
+- `shadPS4/src/core/libraries/system/userservice.cpp:145` — `sceUserServiceGetEvent` pops from a queue and
+  returns `ORBIS_USER_SERVICE_ERROR_NO_EVENT` when empty. The port's queue follows that shape with exactly one
+  armed event.
+- `GPCS4/SceModules/SceUserService/sce_userservice_export.cpp:11`, `ChonkyStation4/OS/Libraries/SceUserService/
+  SceUserService.cpp:12`, `Ryty/core/libs/prx/libSceUserService/Export.cpp:59`,
+  `bbport/src/runtime_services.c:394` — signatures/NIDs only; no event is ever queued by those references
+  either, so nothing more was available to vendor.
+- `fpPS4`, `resogun-recomp`, `opengnm` — name tables only.
+
+NOT COVERED: no reference implements a user-service event source or the file-request/resolver path; the
+implemented behaviour is the documented API contract (raise one Login on start) plus the guest's observed
+polling, which is recorded in `docs/BOOTLOG.md` (lnn).
+
+## Sweep 2026-12-08 (lno) — the import census and the exports it added
+
+Every checkout in `third_party/refs/` was consulted for each new export before it was written.
+
+| Pattern | Hits | Not covered |
+| --- | --- | --- |
+| `sceAjmBatchErrorDump` | shadPS4 `src/core/libraries/ajm/ajm.cpp:64` (behaviour: buffer/job validation, the four reported fields) | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, uplift, vulkan-ps4 |
+| `sceAjmModuleUnregister` | shadPS4 `ajm.cpp:473` (registration only) | EmuFive, Kyty, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+| `sceRtcGetTickResolution` | shadPS4 `src/core/libraries/rtc/rtc.cpp:1206` | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+| `sceRtcGetCurrentTick` | bbport `src/runtime_rtc.c:90`, Ryty `core/libs/prx/libSceRtc/Export.cpp:186`, shadPS4 `rtc.cpp` | EmuFive, Kyty, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+| `qsort` | none implements the export (only shadPS4's vendored mesa uses its own `ImQsort`) | ChonkyStation4, EmuFive, OrbisGL, obliteration, opengnm-stack, peggle2recomp, uplift, vulkan-ps4 |
+| `sceKernelVirtualQuery` | shadPS4 `src/core/libraries/kernel/memory.cpp:144`, struct at `memory.h:55` | EmuFive, Kyty, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+
+Derived from a reference: `sceAjmBatchErrorDump` (shadPS4, behaviour read, own C written),
+`sceRtcGetCurrentTick` base (bbport/Ryty/shadPS4 agree on the 0001-01-01 microsecond tick). No code
+was copied in this pass, so nothing is added to `gpu/VENDOR.txt`.
+
+### lp: the notifier's class tables read from a live process (corrects (kk))
+
+- `python3 tools/ref_search.py 'Breakpoint'` — only GPCS4 `3rdParty/tinydbr/tinydbr.h`, Kyty's SDL assert macros and
+  bbport `src/runtime_rewatch.c` (perf_event based). None implements a guest-address INT3 arm plus a live-vtable
+  heap scan, so the harness facilities stay project-local and nothing was vendored.
+- `python3 tools/ref_search.py 'Vtable'` — only SDL/DBus plumbing and Ryty's `GuestLocale::FacetVtable`; no
+  reference names an Orbis guest class table.
+- **Correction to (kk).** Its "no `lea` and no 8-byte constant anywhere in the image points into
+  `0x40c2fe00`–`0x40c30400`" is true of the *slots*, not of the table bases: `0x402f9e26` loads `0x40c2fd60` and
+  `0x40300504` loads `0x40c2fe20` (each `+0x10` is stored into the object as its vtable), so the bases are
+  code-referenced while the slot contents appear only after the guest's own initialisation. A live dump
+  (`P2_DUMP_TABLES`) names the slots; a file read cannot. Measured this pass: `0x40c2fd70+0x58 = 0x402fa700`,
+  `+0x68 = 0x402fb300`; `0x40c2fe30+0x20 = 0x40300e80` (producer), `+0x160 = 0x40304fa0` (type 0x1c builder).
+- No reference vendored in (lp); nothing added to `gpu/VENDOR.txt`.
+
+### lq: RELA addends are guest-relative (corrects (kk) and (lp))
+
+- **Correction.** (kk) and (lp) concluded the vtable page `0x40c2fe00`–`0x40c30400` is not RELA-filled. That scan
+  looked for biased addends (`0x402e2f20`); SELF RELA addends are unbiased guest offsets (`0x2e2f20`) and the
+  loader adds `P2_GUEST_BIAS`. Re-scanning for the guest-relative form finds the slots directly:
+  `0x00c2d878 ← 0x002e2f20` (Start), `0x00c2ff90 ← 0x00304fa0` (builder 0x1c), `0x00c2ff98 ← 0x00305180`
+  (builder 0x1f). Use `tools/disasm_range.py` for code and a RELA dump for tables; a live dump is confirmation,
+  not the only source.
+- `python3 tools/ref_search.py 'Start'`/`'transition'` — no checkout models this engine's task lifecycle; nothing
+  vendored in (lq).
+- No reference implements the screen-registration lifecycle, so the behaviour stays guest-side C++ read from the
+  image and the live trace.

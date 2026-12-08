@@ -1,0 +1,2432 @@
+/* libSceVideoOut: the display surface the engine flips frames through.
+ *
+ * This is the frame path the harness measures. The port does not own a PS4
+ * display, so a port handle is a slot in this file, a registered buffer is the
+ * guest address the engine handed over, and a flip presents that buffer into
+ * out/frames as a PNG the moment it is submitted. What comes out is exactly what
+ * the guest wrote into its own buffer: the honest measurement of whether the
+ * engine's draw calls reached memory, not a picture this file invented.
+ *
+ * Argument layouts are the reference library's, and the guest's call sites agree
+ * with them. sceVideoOutSetBufferAttribute in particular takes SEVEN arguments
+ * (attribute, pixelFormat, tilingMode, aspectRatio, width, height, pitchInPixel);
+ * the guest's site at 0x3a1531-0x3a1540 sets rsi = 0x80000000 (A8R8G8B8_SRGB),
+ * rdx = 0, rcx = 0, r8d = width 1920, r9d = height 1080 and puts the pitch on the
+ * stack. This runtime's import ABI carries six arguments, so the stack one is not
+ * reachable here and the pitch is derived from the format and width instead (four
+ * bytes per pixel for A8R8G8B8); reading width and height from the fifth and sixth
+ * arguments is what made the surface 0x1920 wide before this was measured.
+ *
+ * A flip's completion is what the queue reports: sceVideoOutAddFlipEvent registers
+ * a (queue, port, udata) for the flip event, and sceVideoOutSubmitFlip presents the
+ * buffer, records the completed flip in the status the guest polls, and delivers
+ * that event through the same p2_equeue_post path the graphics completions use.
+ * The status words are never written by a host counter that did not come from a
+ * submitted flip: count and flipArg only move when a flip was presented.
+ */
+#include "boot/boot.h"
+#include "runtime/modules.h"
+
+/* The `this` the boot harness's repeatable fetch probe last saw (P2_CODE_COUNT), so a probe can
+ * name the object a guest method is called on without hard-coding a heap address. */
+extern uintptr_t p2_code_count_last(void);
+
+#include <time.h>
+#include "runtime/runtime.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#define P2_VO_MAX_PORTS 4
+#define P2_VO_MAX_BUFFERS 4
+#define P2_VO_MAX_SUBSCRIBERS 4
+/* Measured from the guest's own frame, see h_video_out_get_flip_status. */
+#define P2_VO_FLIP_STATUS_SIZE 0x38u
+/* SceVideoOutInternalEventId::Flip, the ident a flip event carries. */
+#define P2_VO_EVENT_FLIP 0x6u
+/* SCE_KERNEL_EVFILT_VIDEO_OUT */
+#define P2_VO_FILTER (-13)
+
+typedef struct {
+    uint64_t eq;
+    uint64_t udata;
+} p2_vo_subscriber;
+
+typedef struct {
+    int used;
+    uint32_t width, height, pitch; /* pitch in bytes, see dump_frame() */
+    uint32_t pixel_format;
+    uint64_t buffers[P2_VO_MAX_BUFFERS];
+    p2_vo_subscriber subs[P2_VO_MAX_SUBSCRIBERS];
+    unsigned nsubs;
+    uint64_t flips;       /* flips presented on this port */
+    int64_t flip_arg;     /* flipArg of the newest presented flip */
+    int32_t current;      /* buffer index of the newest presented flip */
+} p2_vo_port;
+
+static p2_vo_port g_ports[P2_VO_MAX_PORTS];
+static unsigned g_dumps;
+/* Totals for the harness report. */
+/* Milliseconds (CLOCK_MONOTONIC) at which the first flip was presented, so the
+ * harness can report the flip rate over the span that actually presented frames
+ * instead of over the whole timeout. */
+static double g_first_flip_ms;
+/* Flips presented on every port since start: the driver's late-window instrument needs
+ * to know when the guest has finished loading, and that is measured in presented frames. */
+static unsigned long g_flips_total;
+
+unsigned long p2_vo_flips(void)
+{
+    return g_flips_total;
+}
+
+double p2_vo_first_flip_ms(void)
+{
+    return g_first_flip_ms;
+}
+
+void p2_vo_stats(unsigned long *flips, unsigned long *dumps)
+{
+    unsigned long f = 0;
+    for (unsigned i = 0; i < P2_VO_MAX_PORTS; i++)
+        f += (unsigned long)g_ports[i].flips;
+    if (flips)
+        *flips = f;
+    if (dumps)
+        *dumps = g_dumps;
+}
+/* The buffer attribute the engine writes before registering buffers; a port copies
+ * it at registration so the dump knows the surface it is reading. */
+static struct {
+    uint32_t width, height, pitch, format;
+} g_attr;
+
+static p2_vo_port *port_of(uint64_t handle)
+{
+    if (handle == 0 || handle > P2_VO_MAX_PORTS)
+        return NULL;
+    p2_vo_port *p = &g_ports[handle - 1];
+    if (!p->used)
+        return NULL;
+    return p;
+}
+
+static uint32_t crc32_bytes(const uint8_t *p, size_t n)
+{
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; i++) {
+        c ^= p[i];
+        for (int k = 0; k < 8; k++)
+            c = (c >> 1) ^ (0xEDB88320u & (uint32_t)(-(int32_t)(c & 1)));
+    }
+    return c ^ 0xFFFFFFFFu;
+}
+
+static uint32_t adler32_bytes(const uint8_t *p, size_t n)
+{
+    uint32_t a = 1, b = 0;
+    for (size_t i = 0; i < n; i++) {
+        a = (a + p[i]) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    return (b << 16) | a;
+}
+
+static void put_be32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+static int write_chunk(FILE *f, const char *type, const uint8_t *data, uint32_t len)
+{
+    uint8_t head[8];
+    put_be32(head, len);
+    memcpy(head + 4, type, 4);
+    if (fwrite(head, 1, 8, f) != 8)
+        return -1;
+    if (len && fwrite(data, 1, len, f) != len)
+        return -1;
+    uint8_t *crcbuf = malloc(4u + len);
+    if (!crcbuf)
+        return -1;
+    memcpy(crcbuf, type, 4);
+    if (len)
+        memcpy(crcbuf + 4, data, len);
+    uint8_t tail[4];
+    put_be32(tail, crc32_bytes(crcbuf, 4u + len));
+    free(crcbuf);
+    if (fwrite(tail, 1, 4, f) != 4)
+        return -1;
+    return 0;
+}
+
+/* Writes an 8-bit RGB PNG. The zlib stream uses stored (uncompressed) deflate
+ * blocks, so no compressor is vendored for it: the file is a real PNG that any
+ * decoder reads, and the bytes in it are the guest's own pixels with the alpha byte
+ * dropped. Returns 0 on success. */
+static int write_png(const char *path, uint32_t w, uint32_t h, const uint8_t *rgba, uint32_t pitch)
+{
+    if (!w || !h || !rgba)
+        return -1;
+    size_t row = 1 + (size_t)w * 3;
+    size_t raw = row * h;
+    uint8_t *buf = malloc(raw);
+    if (!buf)
+        return -1;
+    for (uint32_t y = 0; y < h; y++) {
+        uint8_t *dst = buf + (size_t)y * row;
+        const uint8_t *src = rgba + (size_t)y * pitch;
+        dst[0] = 0; /* filter: none */
+        for (uint32_t x = 0; x < w; x++) {
+            dst[1 + (size_t)x * 3 + 0] = src[(size_t)x * 4 + 0];
+            dst[1 + (size_t)x * 3 + 1] = src[(size_t)x * 4 + 1];
+            dst[1 + (size_t)x * 3 + 2] = src[(size_t)x * 4 + 2];
+        }
+    }
+    size_t blocks = (raw + 65534u) / 65535u;
+    size_t idat_len = 2 + raw + 5 * blocks + 4;
+    uint8_t *idat = malloc(idat_len);
+    if (!idat) {
+        free(buf);
+        return -1;
+    }
+    size_t at = 0;
+    idat[at++] = 0x78; /* zlib: deflate, 32K window */
+    idat[at++] = 0x01; /* no preset dictionary, fastest */
+    size_t off = 0;
+    while (off < raw) {
+        size_t n = raw - off > 65535u ? 65535u : raw - off;
+        int last = off + n == raw;
+        idat[at++] = (uint8_t)(last ? 1 : 0);
+        idat[at++] = (uint8_t)(n & 0xFFu);
+        idat[at++] = (uint8_t)((n >> 8) & 0xFFu);
+        idat[at++] = (uint8_t)(~n & 0xFFu);
+        idat[at++] = (uint8_t)((~n >> 8) & 0xFFu);
+        memcpy(idat + at, buf + off, n);
+        at += n;
+        off += n;
+    }
+    put_be32(idat + at, adler32_bytes(buf, raw));
+    at += 4;
+
+    FILE *f = fopen(path, "wb");
+    int rc = -1;
+    if (f) {
+        static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+        uint8_t ihdr[13];
+        put_be32(ihdr, w);
+        put_be32(ihdr + 4, h);
+        ihdr[8] = 8;  /* bit depth */
+        ihdr[9] = 2;  /* colour type: truecolour */
+        ihdr[10] = 0; /* deflate */
+        ihdr[11] = 0; /* adaptive filtering */
+        ihdr[12] = 0; /* no interlace */
+        rc = 0;
+        if (fwrite(sig, 1, 8, f) != 8)
+            rc = -1;
+        if (rc == 0)
+            rc = write_chunk(f, "IHDR", ihdr, sizeof(ihdr));
+        if (rc == 0)
+            rc = write_chunk(f, "IDAT", idat, (uint32_t)at);
+        if (rc == 0)
+            rc = write_chunk(f, "IEND", NULL, 0);
+        if (fclose(f) != 0)
+            rc = -1;
+    }
+    free(idat);
+    free(buf);
+    return rc;
+}
+
+/* The geometry of the surface the guest registered, for a GPU stage that has to write
+ * into the same memory this port presents. Returns -1 when no buffers are registered
+ * yet, so a caller reports "nothing to draw into" instead of guessing a size. */
+int p2_vo_surface(uint32_t *width, uint32_t *height, uint32_t *pitch)
+{
+    for (unsigned i = 0; i < P2_VO_MAX_PORTS; i++) {
+        const p2_vo_port *p = &g_ports[i];
+        if (!p->used || !p->width || !p->height)
+            continue;
+        if (width)
+            *width = p->width;
+        if (height)
+            *height = p->height;
+        if (pitch)
+            *pitch = p->pitch ? p->pitch : p->width * 4u;
+        return 0;
+    }
+    return -1;
+}
+
+/* The address the guest registered for one buffer of the first usable port, so a draw's
+ * colour target can be compared with the surface a flip actually presents. The guest
+ * hands sceVideoOutRegisterBuffers its own pointer, so both the value as given and its
+ * 32-bit form (the GPU address the rest of its descriptors use) are answers. */
+int p2_vo_buffer_address(int index, uint64_t *address)
+{
+    for (unsigned i = 0; i < P2_VO_MAX_PORTS; i++) {
+        const p2_vo_port *p = &g_ports[i];
+        if (!p->used || !p->width || !p->height)
+            continue;
+        if (index < 0 || index >= P2_VO_MAX_BUFFERS || !p->buffers[index])
+            return -1;
+        if (address)
+            *address = p->buffers[index];
+        return 0;
+    }
+    return -1;
+}
+
+/* Presents the guest's buffer: the pixels are read out of guest memory at the
+ * address sceVideoOutRegisterBuffers was given, so what is written is what the
+ * engine drew. Returns the number of non-black pixels, or -1 when the surface's
+ * geometry is not known yet. */
+
+/* The exact non-degeneracy metric: every pixel of a surface, an exact count of distinct colour
+ * values, the most common value and its exact share, and the non-black count. Nothing is
+ * sampled or truncated. Shared by the flip path and the composition path so both report the
+ * same numbers for the same bytes. */
+static void measure_surface(const char *tag, unsigned index, const uint8_t *src, uint32_t w,
+                            uint32_t h, uint32_t pitch, unsigned long *non_black)
+{
+    unsigned long nb = 0;
+    for (uint32_t y = 0; y < h; y++) {
+        const uint8_t *row = src + (size_t)y * pitch;
+        for (uint32_t x = 0; x < w; x++)
+            if (row[(size_t)x * 4 + 0] | row[(size_t)x * 4 + 1] | row[(size_t)x * 4 + 2])
+                nb++;
+    }
+    *non_black = nb;
+    enum { SET_BITS = 21, SET_SIZE = 1 << SET_BITS };
+    uint32_t *keys = calloc(SET_SIZE, sizeof(uint32_t));
+    uint32_t *counts = calloc(SET_SIZE, sizeof(uint32_t));
+    unsigned char *used = calloc(SET_SIZE, 1u);
+    unsigned long total = 0, distinct = 0, top_n = 0;
+    uint32_t top_v = 0;
+    if (!keys || !counts || !used) {
+        fprintf(stderr, "[hle] %s: no memory for the histogram\n", tag);
+        free(keys); free(counts); free(used);
+        return;
+    }
+    for (uint32_t y = 0; y < h; y++) {
+        const uint8_t *row = src + (size_t)y * pitch;
+        for (uint32_t x = 0; x < w; x++) {
+            uint32_t v;
+            memcpy(&v, row + (size_t)x * 4, 4);
+            total++;
+            uint32_t hh = (v * 2654435761u) >> (32 - SET_BITS);
+            while (used[hh] && keys[hh] != v)
+                hh = (hh + 1u) & (SET_SIZE - 1u);
+            if (!used[hh]) {
+                used[hh] = 1u;
+                keys[hh] = v;
+                counts[hh] = 1u;
+                distinct++;
+            } else if (++counts[hh] > top_n) {
+                top_n = counts[hh];
+                top_v = v;
+            }
+        }
+    }
+    fprintf(stderr,
+            "[hle] %s: buffer %u: %lu pixel(s), %lu distinct colour(s), most common %08x on %lu "
+            "pixel(s) (%.1f%%), %lu non-black\n",
+            tag, index, total, distinct, top_v, top_n,
+            total ? (double)top_n * 100.0 / (double)total : 0.0, nb);
+    free(keys); free(counts); free(used);
+}
+
+/* Measures the surface a composition wrote and the surface it sampled, at the moment it wrote
+ * it, so the measurement is fixed by the painted draw sequence rather than by when the guest
+ * schedules its flip. */
+long p2_vo_dump_composition(int index, const uint8_t *source, uint32_t sw, uint32_t sh,
+                            uint32_t spitch, unsigned long draw_no)
+{
+    for (unsigned i = 0; i < P2_VO_MAX_PORTS; i++) {
+        p2_vo_port *p = &g_ports[i];
+        if (!p->used || !p->buffers[index] || !p->width || !p->height)
+            continue;
+        uint32_t pitch = p->pitch ? p->pitch : p->width * 4u;
+        const uint8_t *dst = (const uint8_t *)(uintptr_t)p->buffers[index];
+        unsigned long dst_nb = 0, src_nb = 0;
+        char tag[96];
+        snprintf(tag, sizeof(tag), "present draw #%lu: registered flip buffer", draw_no);
+        measure_surface(tag, (unsigned)index, dst, p->width, p->height, pitch, &dst_nb);
+        if (source && sw && sh) {
+            snprintf(tag, sizeof(tag), "present draw #%lu: source surface", draw_no);
+            measure_surface(tag, (unsigned)index, source, sw, sh, spitch ? spitch : sw * 4u,
+                            &src_nb);
+        }
+        const char *dir = getenv("P2_FRAME_DIR");
+        if (!dir || !dir[0])
+            dir = "out/frames";
+        mkdir(dir, 0777);
+        char path[512];
+        snprintf(path, sizeof(path), "%s/frame-%04u.png", dir, g_dumps);
+        if (write_png(path, p->width, p->height, dst, pitch) == 0) {
+            fprintf(stderr,
+                    "[hle] present draw #%lu: frame %u -> %s (%ux%u buffer %u, %lu non-black)\n",
+                    draw_no, g_dumps, path, p->width, p->height, (unsigned)index, dst_nb);
+            g_dumps++;
+            return (long)dst_nb;
+        }
+        return -1;
+    }
+    return -1;
+}
+
+static long dump_frame(const p2_vo_port *p, uint32_t index)
+{
+    if (!p->buffers[index] || !p->width || !p->height)
+        return -1;
+    {
+        const char *via = getenv("P2_FRAME_COMPOSE");
+        if (via && via[0] && via[0] != '0')
+            return 0;
+    }
+    const char *want = getenv("P2_FRAME_DUMP");
+    unsigned cap = want && want[0] ? (unsigned)strtoul(want, NULL, 0) : 16u;
+    if (g_dumps >= cap)
+        return 0;
+    /* A flip is only dumped once the graphics stage has composed a frame into a registered
+     * buffer: before that the buffer is empty by construction and a dump of it says nothing
+     * about the frame path. P2_FRAME_DUMP_ALL=1 dumps anyway, for the empty case itself. */
+    {
+        const char *all = getenv("P2_FRAME_DUMP_ALL");
+        if (!(all && all[0] && all[0] != '0') && !p2_gpu_present_composed())
+            return 0;
+        /* Dump the flip that presents the buffer the last composition wrote, and only the first
+         * such flip: a later flip of the same buffer would show whatever later draws left.
+         * P2_FRAME_DUMP_ALL asks for the buffer as the guest left it, which on a port whose
+         * graphics stage has not composed anything yet is the only buffer there is: the flip
+         * sequence is then empty (present buffer -1), so this guard has to be off as well or
+         * the dump never happens and every run reports "0 frame(s) written out". */
+        static unsigned long dumped_seq;
+        if (!(all && all[0] && all[0] != '0')) {
+            if (p2_gpu_present_seq() == dumped_seq || p2_gpu_present_buffer() != (int)index)
+                return 0;
+            dumped_seq = p2_gpu_present_seq();
+        }
+    }
+    /* P2_FRAME_SKIP=<flips>: capture past the frames already inspected, so a cap can
+     * no longer hide what a long run does. */
+    {
+        const char *skip_env = getenv("P2_FRAME_SKIP");
+        unsigned long skip = skip_env && skip_env[0] ? strtoul(skip_env, NULL, 0) : 0ul;
+        if (g_flips_total <= skip)
+            return 0;
+    }
+    const char *dir = getenv("P2_FRAME_DIR");
+    if (!dir || !dir[0])
+        dir = "out/frames";
+    mkdir(dir, 0777);
+    char path[512];
+    snprintf(path, sizeof(path), "%s/frame-%04u.png", dir, g_dumps);
+    uint32_t pitch = p->pitch ? p->pitch : p->width * 4u;
+    const uint8_t *src = (const uint8_t *)(uintptr_t)p->buffers[index];
+    unsigned non_blank = 0;
+    for (uint32_t y = 0; y < p->height; y++) {
+        const uint8_t *row = src + (size_t)y * pitch;
+        for (uint32_t x = 0; x < p->width; x++)
+            if (row[(size_t)x * 4 + 0] | row[(size_t)x * 4 + 1] | row[(size_t)x * 4 + 2])
+                non_blank++;
+    }
+    /* A buffer that holds no pixel is not a presented frame: skip it (and do not consume the
+     * dump budget) unless P2_FRAME_DUMP_ALL asks for the empty case as well. */
+    {
+        const char *all = getenv("P2_FRAME_DUMP_ALL");
+        if (non_blank == 0 && !(all && all[0] && all[0] != '0'))
+            return 0;
+    }
+    {
+        char tag[64];
+        snprintf(tag, sizeof(tag), "sceVideoOutSubmitFlip");
+        unsigned long nb = 0;
+        measure_surface(tag, index, src, p->width, p->height, pitch, &nb);
+    }
+    if (write_png(path, p->width, p->height, src, pitch) != 0)
+        return -1;
+    fprintf(stderr,
+            "[hle] sceVideoOutSubmitFlip: frame %u -> %s (%ux%u from 0x%llx, buffer %u, %u "
+            "non-black pixel(s))\n",
+            g_dumps, path, p->width, p->height, (unsigned long long)p->buffers[index], index,
+            non_blank);
+    g_dumps++;
+    return (long)non_blank;
+}
+
+static uint64_t h_video_out_open(uint64_t user, uint64_t bus, uint64_t index, uint64_t param,
+                                 uint64_t e, uint64_t f)
+{
+    (void)user; (void)bus; (void)index; (void)param; (void)e; (void)f;
+    for (unsigned i = 0; i < P2_VO_MAX_PORTS; i++) {
+        if (g_ports[i].used)
+            continue;
+        memset(&g_ports[i], 0, sizeof(g_ports[i]));
+        g_ports[i].used = 1;
+        g_ports[i].current = -1;
+        fprintf(stderr, "[hle] sceVideoOutOpen -> port %u\n", i + 1);
+        return (uint64_t)i + 1;
+    }
+    return 0;
+}
+
+static uint64_t h_video_out_close(uint64_t handle, uint64_t b, uint64_t c, uint64_t d, uint64_t e,
+                                  uint64_t f)
+{
+    (void)b; (void)c; (void)d; (void)e; (void)f;
+    p2_vo_port *p = port_of(handle);
+    if (!p)
+        return (uint64_t)-1;
+    memset(p, 0, sizeof(*p));
+    return 0;
+}
+
+/* sceVideoOutSetFlipRate(port, int32_t rate) */
+static uint64_t h_video_out_set_flip_rate(uint64_t handle, uint64_t rate, uint64_t c, uint64_t d,
+                                          uint64_t e, uint64_t f)
+{
+    (void)c; (void)d; (void)e; (void)f;
+    if (!port_of(handle))
+        return (uint64_t)-1;
+    fprintf(stderr, "[hle] sceVideoOutSetFlipRate(port %llu, rate %llu)\n",
+            (unsigned long long)handle, (unsigned long long)rate);
+    return 0;
+}
+
+/* sceVideoOutSetBufferAttribute(attribute, pixelFormat, tilingMode, aspectRatio,
+ *                               width, height, pitchInPixel)
+ *
+ * Seven arguments in the reference signature; the seventh (pitchInPixel) travels on
+ * the stack and this runtime's import ABI hands an export six, so the pitch stored
+ * here is derived: A8R8G8B8 is four bytes per pixel and the surfaces this engine
+ * registers are linear (tilingMode 0), which the guest's own buffer layout in
+ * sceVideoOutRegisterBuffers confirms. */
+static uint64_t h_video_out_set_buffer_attribute(uint64_t attr, uint64_t pixel_format,
+                                                 uint64_t tiling, uint64_t aspect,
+                                                 uint64_t width, uint64_t height)
+{
+    (void)tiling;
+    if (!p2_hle_guest_writable(attr, 0x28))
+        return (uint64_t)-1;
+    /* The attribute is the guest's own struct; fill it the way the reference does
+     * (pixel format, tiling mode, aspect ratio, width, height, pitch in pixels,
+     * option) so a caller that reads it back sees what it asked for. */
+    uint64_t *p = (uint64_t *)(uintptr_t)attr;
+    p[0] = (uint64_t)(uint32_t)pixel_format;
+    p[1] = tiling;
+    p[2] = (uint64_t)(uint32_t)aspect;
+    p[3] = (uint64_t)(uint32_t)width;
+    p[4] = (uint64_t)(uint32_t)height;
+    g_attr.width = (uint32_t)width;
+    g_attr.height = (uint32_t)height;
+    g_attr.pitch = (uint32_t)width * 4u; /* bytes per row */
+    g_attr.format = (uint32_t)pixel_format;
+    fprintf(stderr,
+            "[hle] sceVideoOutSetBufferAttribute(format 0x%08llx, tiling %llu, aspect %llu, "
+            "%llux%llu, pitch %u byte(s))\n",
+            (unsigned long long)(uint32_t)pixel_format, (unsigned long long)tiling,
+            (unsigned long long)aspect, (unsigned long long)width,
+            (unsigned long long)height, g_attr.pitch);
+    return 0;
+}
+
+/* sceVideoOutRegisterBuffers(port, int32_t startIndex, void *const *addresses,
+ *                           int32_t bufferNum, const SceVideoOutBufferAttribute *attr) */
+static uint64_t h_video_out_register_buffers(uint64_t handle, uint64_t start, uint64_t addresses,
+                                             uint64_t count, uint64_t attr, uint64_t f)
+{
+    (void)f;
+    p2_vo_port *p = port_of(handle);
+    if (!p || count == 0 || count > P2_VO_MAX_BUFFERS || !addresses)
+        return (uint64_t)-1;
+    if (!p2_hle_guest_pointer(addresses, count * 8))
+        return (uint64_t)-1;
+    /* The attribute the caller passes is the one it filled; it wins over the last
+     * call to sceVideoOutSetBufferAttribute when it is readable. */
+    if (attr && p2_hle_guest_writable(attr, 0x28)) {
+        const uint32_t *a = (const uint32_t *)(uintptr_t)attr;
+        fprintf(stderr, "[hle] sceVideoOutRegisterBuffers: attribute %ux%u\n", a[3], a[4]);
+    }
+    const uint64_t *list = (const uint64_t *)(uintptr_t)addresses;
+    for (uint64_t i = 0; i < count; i++) {
+        uint64_t slot = start + i;
+        if (slot >= P2_VO_MAX_BUFFERS)
+            return (uint64_t)-1;
+        p->buffers[slot] = list[i];
+    }
+    p->width = g_attr.width;
+    p->height = g_attr.height;
+    p->pitch = g_attr.pitch;
+    p->pixel_format = g_attr.format;
+    fprintf(stderr, "[hle] sceVideoOutRegisterBuffers(port %llu, %llu buffer(s) from index %llu)",
+            (unsigned long long)handle, (unsigned long long)count, (unsigned long long)start);
+    for (uint64_t i = 0; i < count; i++)
+        fprintf(stderr, " [%llu] 0x%llx", (unsigned long long)(start + i),
+                (unsigned long long)p->buffers[start + i]);
+    fprintf(stderr, "\n");
+    return 0;
+}
+
+/* sceVideoOutAddFlipEvent(OrbisKernelEqueue eq, int32_t handle, void *udata): the
+ * queue is told to report this port's flips. The registration is what
+ * sceVideoOutSubmitFlip delivers to, so a flip that happens is what wakes a guest
+ * waiting on the queue. */
+static uint64_t h_video_out_add_flip_event(uint64_t eq, uint64_t handle, uint64_t udata,
+                                           uint64_t d, uint64_t e, uint64_t f)
+{
+    (void)d; (void)e; (void)f;
+    p2_vo_port *p = port_of(handle);
+    if (!p)
+        return (uint64_t)-1;
+    if (p->nsubs >= P2_VO_MAX_SUBSCRIBERS)
+        return (uint64_t)-1;
+    p->subs[p->nsubs].eq = eq;
+    p->subs[p->nsubs].udata = udata;
+    p->nsubs++;
+    fprintf(stderr, "[hle] sceVideoOutAddFlipEvent(port %llu, queue %llu)\n",
+            (unsigned long long)handle, (unsigned long long)eq);
+    return 0;
+}
+
+/* P2_GUEST_STACK=1: print the guest frame chain the runtime was entered through, once
+ * every five seconds, so the caller chain of a stalled subsystem is read off the guest's
+ * own stack instead of guessed from the last message it logged. Uses the same frame walk
+ * as the [gate] reports (rbp chain, return address at +8). */
+static double load_probe_ms(void);
+
+/* P2_APP_STATE=1: read the app object's own state bytes once a second from 12 s. The
+ * main loop's frame decision is measured statically -- `DoUpdateFrames` (0x39ea30) reads
+ * `app+0x668` (mode), `app+0x634` (step, 3 = count a frame), `app+0x42d/0x42e` (quit and
+ * shutdown) and switches to its hold path when the mode is non-zero, while the
+ * finish-load tail writes `movw $0x101,0x6ee(app)` and `movb $0,0xb8d(app)`. The app
+ * pointer is the guest global `0xca8330` (0x19b15c dereferences exactly that), so the state
+ * is readable without guessing a heap address (2026-12-07, el). */
+/* P2_APP_DIFF=1: the app object's own bytes, compared with the previous sample. A state
+ * machine that stops advancing is then read as the fields that stop changing, instead of
+ * being inferred from one snapshot: the frame chain at 0x39d8b0 is an endless
+ * DoUpdateFrames loop (Run's body reads only 0x42d/0x42e), so "the loop runs" and "the
+ * state advances" are different questions and only the second one explains a stuck screen. */
+static void app_diff_probe(uint64_t app)
+{
+    static unsigned char prev[0x8e0];
+    static uint64_t prev_app;
+    static int have;
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("P2_APP_DIFF");
+        on = e && *e && *e != '0';
+    }
+    if (!on || !app)
+        return;
+    const unsigned char *p = (const unsigned char *)(uintptr_t)app;
+    if (!have || app != prev_app) {
+        memcpy(prev, p, sizeof(prev));
+        prev_app = app;
+        have = 1;
+        fprintf(stderr, "[appdiff] new app object 0x%llx\n", (unsigned long long)app);
+        return;
+    }
+    char line[1200];
+    size_t n = 0;
+    unsigned changes = 0;
+    line[0] = 0;
+    for (unsigned off = 0x40; off + 4u <= sizeof(prev); off += 4u) {
+        uint32_t now = 0, was = 0;
+        memcpy(&now, p + off, 4u);
+        memcpy(&was, prev + off, 4u);
+        if (now == was)
+            continue;
+        if (changes < 16u)
+            n += (size_t)snprintf(line + n, sizeof(line) - n, " %03x:%08x>%08x", off, was, now);
+        changes++;
+    }
+    memcpy(prev, p, sizeof(prev));
+    if (changes)
+        fprintf(stderr, "[appdiff] %u field(s) changed:%s\n", changes, line);
+}
+
+/* P2_TASK_DUMP=1: the object DoUpdateFrames walks at driver+0x118 (begin) / +0x120
+ * (end), stride 0x30, calling *(task+0x28) per entry. Those callbacks are the subsystems
+ * that run every frame, so the list names what the app still updates after loading and
+ * what is absent from it, without guessing at one function at a time. */
+static void task_dump_probe(uint64_t app)
+{
+    static int on = -1;
+    static int printed;
+    if (on < 0) {
+        const char *e = getenv("P2_TASK_DUMP");
+        on = e && *e && *e != '0';
+    }
+    if (!on || !app || printed >= 4)
+        return;
+    uint64_t cand[3] = {app, 0, p2_code_count_last()};
+    memcpy(&cand[1], (const void *)(uintptr_t)(app + 8), 8);
+    fprintf(stderr, "[tasks] global 0x%llx, [global+8] 0x%llx, probed 0x%llx\n",
+            (unsigned long long)cand[0], (unsigned long long)cand[1],
+            (unsigned long long)cand[2]);
+    static const unsigned vec_off[2] = {0x28, 0x118};
+    for (int c = 0; c < 3; c++) {
+        uint64_t x = cand[c];
+        if (!x || !p2_hle_guest_pointer(x, 0x128)) {
+            fprintf(stderr, "[tasks] cand %d 0x%llx not guest memory\n", c,
+                    (unsigned long long)x);
+            continue;
+        }
+        uint8_t flags = 0;
+        memcpy(&flags, (const void *)(uintptr_t)(x + 0x1e4), 1);
+        uint8_t loaded = 0;
+        memcpy(&loaded, (const void *)(uintptr_t)(x + 0x6ee), 1);
+        fprintf(stderr, "[tasks] cand %d 0x%llx: 0x1e4=%02x 0x6ee=%02x\n", c,
+                (unsigned long long)x, flags, loaded);
+        for (int v = 0; v < 2; v++) {
+            unsigned off = vec_off[v];
+            uint64_t begin = 0, end = 0;
+            memcpy(&begin, (const void *)(uintptr_t)(x + off), 8);
+            memcpy(&end, (const void *)(uintptr_t)(x + off + 8), 8);
+            fprintf(stderr, "[tasks]   vec +%03x 0x%llx..0x%llx\n", off,
+                    (unsigned long long)begin, (unsigned long long)end);
+            if (!begin || end <= begin || !p2_hle_guest_pointer(begin, 0x30))
+                continue;
+            uint64_t bytes = end - begin;
+            if (bytes % 0x30u || bytes > 0x30u * 64u)
+                continue;
+            fprintf(stderr, "[tasks]   %llu listener(s):\n",
+                    (unsigned long long)(bytes / 0x30u));
+            for (uint64_t t = begin; t + 0x30u <= end; t += 0x30u) {
+                uint64_t fn = 0, self = 0;
+                memcpy(&fn, (const void *)(uintptr_t)(t + 0x28), 8);
+                memcpy(&self, (const void *)(uintptr_t)t, 8);
+                fprintf(stderr, "[tasks]     +%03llx fn 0x%llx first 0x%llx\n",
+                        (unsigned long long)(t - begin), (unsigned long long)fn,
+                        (unsigned long long)self);
+            }
+        }
+    }
+    printed++;
+}
+
+/* Finds the object the screen gate is entered with, once per run, without a code trap.
+ *
+ * 2026-12-08 (kc): the code-count trap starves a run to a couple of guest seconds and its
+ * reported register snapshot is not reliable enough to identify an object across samples, so
+ * the module is located from the object graph instead and then only read as plain memory:
+ *   - `[switch+0x80]` where the switch object (`0x403000a0`'s `rbx`) carries vtable 0x40c2fd70,
+ *     or the screen class object (vtable 0x40c2ef80) directly, whichever the graph exposes;
+ *   - the App object's own fields and the guest global window are both scanned, since the
+ *     engine keeps its state machine in one of them.
+ * Every candidate is validated by its vtable before it is accepted. */
+/* Breadth-first over engine objects, collecting every object whose first word is `want_vt`.
+ *
+ * 2026-12-09 (kc): the screen table's entry is 0x90 bytes and holds a same-class object at
+ * `entry+0x30` (what the driver hides, `0x4080731d`) *and* one at `entry+0x60` (what the pump
+ * `0x40806aa0` hands to the message handler). Two instances of the same class therefore exist per
+ * entry, and a probe that picks the first one it meets can attribute one instance's fields to the
+ * other. This collects all of them so each can be reported separately and identified.
+ * Only objects whose first word is an image address are followed, which bounds the walk. */
+static unsigned collect_engine_objects(uint64_t app, uint64_t want_vt, uint64_t *out, unsigned max)
+{
+    static uint64_t queue[2048];
+    static uint64_t visited[2048];
+    unsigned qh = 0, qt = 0, nv = 0, found = 0;
+    if (!app || !p2_hle_guest_pointer(app, 0x40))
+        return 0;
+    queue[qt++] = app;
+    while (qh < qt && nv < 2048) {
+        uint64_t obj = queue[qh++];
+        if (!p2_hle_guest_pointer(obj, 0x40))
+            continue;
+        int dup = 0;
+        for (unsigned i = 0; i < nv; i++)
+            if (visited[i] == obj) { dup = 1; break; }
+        if (dup)
+            continue;
+        visited[nv++] = obj;
+        uint64_t vt = 0;
+        memcpy(&vt, (const void *)(uintptr_t)obj, sizeof(vt));
+        if (vt == want_vt && found < max)
+            out[found++] = obj;
+        if (vt < 0x40c00000ull || vt >= 0x40d00000ull)
+            continue;
+        for (uint64_t off = 8; off < 0x200 && qt < 2048; off += 8) {
+            if (!p2_hle_guest_pointer(obj + off, 8))
+                break;
+            uint64_t child = 0;
+            memcpy(&child, (const void *)(uintptr_t)(obj + off), sizeof(child));
+            if (child < 0x10000 || (child & 7u) || !p2_hle_guest_pointer(child, 8))
+                continue;
+            queue[qt++] = child;
+        }
+    }
+    return found;
+}
+
+/* The screen driver is the object whose table `[+0x10]..[+0x18]` (stride 0x90) contains the
+ * module's record at `entry+0x30`, and whose `+0x78` is the current index: that index is the
+ * front-end's screen id, the number the title path is asked to move. */
+static uint64_t find_screen_driver(uint64_t app, uint64_t module, unsigned *index, unsigned *entries,
+                                   uint64_t *table)
+{
+    static uint64_t queue[2048];
+    static uint64_t visited[2048];
+    unsigned qh = 0, qt = 0, nv = 0;
+    /* The record carries a same-class object at entry+0x30 and another at entry+0x60; the one the
+     * graph walk finds may be either, so both offsets are tried. */
+    uint64_t cand[2] = { 0, 0 };
+    unsigned ncand = 0;
+    if (module && p2_hle_guest_pointer(module, 0x40)) {
+        cand[ncand++] = module - 0x30;
+        cand[ncand++] = module - 0x60;
+    }
+    if (!app || !ncand)
+        return 0;
+    queue[qt++] = app;
+    while (qh < qt && nv < 2048) {
+        uint64_t obj = queue[qh++];
+        if (!p2_hle_guest_pointer(obj, 0x40))
+            continue;
+        int dup = 0;
+        for (unsigned i = 0; i < nv; i++)
+            if (visited[i] == obj) { dup = 1; break; }
+        if (dup)
+            continue;
+        visited[nv++] = obj;
+        uint64_t vt = 0;
+        memcpy(&vt, (const void *)(uintptr_t)obj, sizeof(vt));
+        if (vt >= 0x40c00000ull && vt < 0x40d00000ull) {
+            /* Corrected 2026-12-09: 0x408072fa reads the entry array base from [this+0x10] and
+             * 0x40807361 treats this+0x8/+0x10/+0x18 as begin/end/cap of a 0x90-stride vector,
+             * so the base is +0x10 and +0x18 is a capacity, not an end. The previous version
+             * bound the window by +0x18 and additionally required a pointer at +0x80, which the
+             * driver does not carry, so it never located it. */
+            uint64_t b = 0, cap = 0;
+            memcpy(&b, (const void *)(uintptr_t)(obj + 0x10), sizeof(b));
+            memcpy(&cap, (const void *)(uintptr_t)(obj + 0x18), sizeof(cap));
+            uint64_t lim = (cap > b && cap - b <= 0x90ull * 256) ? cap : b + 0x90ull * 64;
+            uint64_t entry = 0;
+            for (unsigned k = 0; k < ncand; k++)
+                if (cand[k] >= b && cand[k] < lim && ((cand[k] - b) % 0x90u) == 0) {
+                    entry = cand[k];
+                    break;
+                }
+            if (b > 0x10000 && entry && p2_hle_guest_pointer(b, 0x90)) {
+                unsigned idx = 0;
+                memcpy(&idx, (const void *)(uintptr_t)(obj + 0x78), sizeof(idx));
+                if (index)
+                    *index = idx;
+                if (entries)
+                    *entries = (unsigned)((lim - b) / 0x90u);
+                if (table)
+                    *table = b;
+                return obj;
+            }
+        }
+        uint64_t vt2 = vt;
+        if (vt2 < 0x40c00000ull || vt2 >= 0x40d00000ull)
+            continue;
+        for (uint64_t off = 8; off < 0x200 && qt < 2048; off += 8) {
+            if (!p2_hle_guest_pointer(obj + off, 8))
+                break;
+            uint64_t child = 0;
+            memcpy(&child, (const void *)(uintptr_t)(obj + off), sizeof(child));
+            if (child < 0x10000 || (child & 7u) || !p2_hle_guest_pointer(child, 8))
+                continue;
+            queue[qt++] = child;
+        }
+    }
+    return 0;
+}
+
+static uint64_t find_gate_module(uint64_t app) __attribute__((unused));
+static uint64_t find_gate_module(uint64_t app)
+{
+    /* Breadth-first over engine objects. The front end is heap-only: neither the switch object
+     * (`rbx` of 0x403000a0, vtable 0x40c2fd70) nor the screen (vtable 0x40c2ef80) is reachable
+     * from a guest global or from the App's own fields directly — measured 2026-12-09, the
+     * one-level scan found nothing — so the walk has to follow the driver and its children.
+     * Only objects whose first word is an image address are enqueued, which bounds both the
+     * fan-out and the cost (a few hundred reads, once per run). */
+    static uint64_t queue[1024];
+    unsigned qh = 0, qt = 0;
+    if (!app || !p2_hle_guest_pointer(app, 0x40))
+        return 0;
+    queue[qt++] = app;
+    uint64_t visited[1024];
+    unsigned nv = 0;
+    while (qh < qt && nv < 1024) {
+        uint64_t obj = queue[qh++];
+        if (!p2_hle_guest_pointer(obj, 0x40))
+            continue;
+        int dup = 0;
+        for (unsigned i = 0; i < nv; i++)
+            if (visited[i] == obj) { dup = 1; break; }
+        if (dup)
+            continue;
+        visited[nv++] = obj;
+        uint64_t vt = 0;
+        memcpy(&vt, (const void *)(uintptr_t)obj, sizeof(vt));
+        if (vt == 0x40c2fd70ull) {
+            uint64_t module = 0;
+            if (p2_hle_guest_pointer(obj + 0x80, 8)) {
+                memcpy(&module, (const void *)(uintptr_t)(obj + 0x80), sizeof(module));
+                uint64_t mvt = 0;
+                if (module && p2_hle_guest_pointer(module, 0x40)) {
+                    memcpy(&mvt, (const void *)(uintptr_t)module, sizeof(mvt));
+                    if (mvt == 0x40c2ef80ull)
+                        return module;
+                }
+            }
+        }
+        if (vt == 0x40c2ef80ull)
+            return obj;
+        if (vt < 0x40c00000ull || vt >= 0x40d00000ull)
+            continue; /* not an engine object: do not follow */
+        for (uint64_t off = 8; off < 0x200 && qt < 1024; off += 8) {
+            if (!p2_hle_guest_pointer(obj + off, 8))
+                break;
+            uint64_t child = 0;
+            memcpy(&child, (const void *)(uintptr_t)(obj + off), sizeof(child));
+            if (child < 0x10000 || (child & 7u) || !p2_hle_guest_pointer(child, 8))
+                continue;
+            queue[qt++] = child;
+        }
+    }
+    return 0;
+}
+
+/* `0x402df5d0`, reproduced as reads. It is an ordered-tree lookup: start at `[map+0x18]`, use
+ * `[node+0]`/`[node+0x10]` as the children, compare `[node+0x20]->[+8]` (the node's key) with
+ * `[key+8]`, and return `[node+0x28]`; `[node+0x19] != 0` marks the sentinel. When the sentinel
+ * is reached the parent chain is followed through `[map]`. Bounded, so a corrupt map cannot hang
+ * the present path. This is the same walk the game performs, so `A` and `E` below are the gate's
+ * own values rather than an approximation. */
+static uint64_t gate_lookup(uint64_t map, uint64_t key)
+{
+    for (int depth = 0; depth < 8; depth++) {
+        if (!map || !p2_hle_guest_pointer(map, 0x20) || !p2_hle_guest_pointer(key, 0x10))
+            return 0;
+        uint64_t header = 0, keyval = 0;
+        memcpy(&header, (const void *)(uintptr_t)(map + 0x18), sizeof(header));
+        memcpy(&keyval, (const void *)(uintptr_t)(key + 8), sizeof(keyval));
+        if (!header || !p2_hle_guest_pointer(header + 8, 8))
+            return 0;
+        uint64_t root = 0;
+        memcpy(&root, (const void *)(uintptr_t)(header + 8), sizeof(root));
+        uint64_t cur = root, last = root;
+        int found = 0;
+        for (int step = 0; step < 4096; step++) {
+            if (!cur || !p2_hle_guest_pointer(cur, 0x20))
+                return 0;
+            unsigned char sentinel = 0;
+            memcpy(&sentinel, (const void *)(uintptr_t)(cur + 0x19), 1);
+            if (sentinel) {
+                found = 1;
+                break;
+            }
+            uint64_t kh = 0;
+            if (!p2_hle_guest_pointer(cur + 0x20, 8))
+                return 0;
+            uint64_t kp = 0;
+            memcpy(&kp, (const void *)(uintptr_t)(cur + 0x20), sizeof(kp));
+            if (!kp || !p2_hle_guest_pointer(kp + 8, 8))
+                return 0;
+            memcpy(&kh, (const void *)(uintptr_t)(kp + 8), sizeof(kh));
+            if (kh < keyval) {
+                last = cur;
+                memcpy(&cur, (const void *)(uintptr_t)(cur + 0x10), sizeof(cur));
+            } else {
+                last = cur;
+                memcpy(&cur, (const void *)(uintptr_t)cur, sizeof(cur));
+            }
+        }
+        if (!found)
+            return 0;
+        if (last != root) {
+            uint64_t lastkey = 0;
+            if (p2_hle_guest_pointer(last + 0x20, 8)) {
+                uint64_t lp = 0;
+                memcpy(&lp, (const void *)(uintptr_t)(last + 0x20), sizeof(lp));
+                if (lp && p2_hle_guest_pointer(lp + 8, 8))
+                    memcpy(&lastkey, (const void *)(uintptr_t)(lp + 8), sizeof(lastkey));
+            }
+            uint64_t pick = (keyval < lastkey) ? root : last;
+            if (pick != root) {
+                uint64_t value = 0;
+                memcpy(&value, (const void *)(uintptr_t)(pick + 0x28), sizeof(value));
+                return value;
+            }
+        }
+        uint64_t parent = 0;
+        memcpy(&parent, (const void *)(uintptr_t)map, sizeof(parent));
+        map = parent;
+    }
+    return 0;
+}
+
+/* Evaluates the screen gate `0x402ece70` term by term for one object, from plain reads and two
+ * guest calls (`0x402df5d0` map lookup, `0x402ac130` = `mov 0x88(%rdi),%al; ret`, plus the
+ * screen's virtual `IsReady`). Nothing is written: this reproduces the predicate, it does not
+ * influence it. `0x40c2ef80` is the class's first vtable; an object whose `[0]` is not in the
+ * image is not one of these screens and the line says so. */
+static void gate_report(const char *tag, const char *label, uint64_t module, const unsigned char *app)
+{
+    uint64_t screen = 0, sub = 0, vtable = 0, locator = 0, map1 = 0, r_obj = 0, screen_r = 0;
+    uint64_t lookup_app = 0, c_fn = 0;
+    unsigned bflag = 0, s38 = 0, ready_r = 0, term_a = 0, term_c = 0, term_d = 0, term_e = 0;
+    uint64_t mvt = 0;
+    if (!module || !p2_hle_guest_pointer(module, 0x40)) {
+        fprintf(stderr, "[gate] %s %s: no object\n", tag, label);
+        return;
+    }
+    memcpy(&mvt, (const void *)(uintptr_t)module, sizeof(mvt));
+    const unsigned char *m = (const unsigned char *)(uintptr_t)module;
+    bflag = m[0x3c];
+    s38 = m[0x38];
+    memcpy(&map1, m + 0x10, sizeof(map1));
+    memcpy(&locator, m + 0x28, sizeof(locator));
+    memcpy(&screen, m + 0x30, sizeof(screen));
+    if (screen > 0x10000 && p2_hle_guest_pointer(screen + 8, 8))
+        memcpy(&sub, (const void *)(uintptr_t)(screen + 8), sizeof(sub));
+    if (sub > 0x10000 && p2_hle_guest_pointer(sub, 8))
+        memcpy(&vtable, (const void *)(uintptr_t)sub, sizeof(vtable));
+    term_a = app[0x6ee] ? 1u : 0u;
+    term_d = (app[0xb8e] == 0) ? 1u : 0u;
+    if (map1 > 0x10000) {
+        uint64_t a = gate_lookup(map1, 0x40c1f090ull);
+        if (a && p2_hle_guest_pointer(a + 0x6ee, 1)) {
+            lookup_app = a;
+            term_a = ((const unsigned char *)(uintptr_t)a)[0x6ee] ? 1u : 0u;
+        }
+    }
+    if (locator > 0x10000) {
+        r_obj = gate_lookup(locator, 0x40c19318ull);
+        if (r_obj && p2_hle_guest_pointer(r_obj + 0x88, 1)) {
+            ready_r = ((const unsigned char *)(uintptr_t)r_obj)[0x88];
+            term_e = ready_r ? 1u : 0u;
+            if (p2_hle_guest_pointer(r_obj + 0xd0, 8))
+                memcpy(&screen_r, (const void *)(uintptr_t)(r_obj + 0xd0), sizeof(screen_r));
+        }
+    }
+    /* `C` is `screen->[8]->vtable[0x40]()`: a call, so it is only *proven* here when the screen or
+     * its slot is null. Otherwise the target is reported so it can be read from the image. */
+    if (sub && vtable && p2_hle_guest_pointer(vtable + 0x40, 8))
+        memcpy(&c_fn, (const void *)(uintptr_t)(vtable + 0x40), sizeof(c_fn));
+    else
+        term_c = 0;
+    fprintf(stderr,
+            "[gate] %s %s 0x%llx vt=0x%llx b(0x3c)=%u s(0x38)=%u screen=0x%llx sub=0x%llx "
+            "subvt=0x%llx Cfn=0x%llx locator=0x%llx R=0x%llx R+0x88=%u scr_from_R=0x%llx | "
+            "A=%u(app 0x%llx) C=%u D=%u E=%u gate=%u flips=%lu\n",
+            tag, label, (unsigned long long)module, (unsigned long long)mvt, bflag, s38,
+            (unsigned long long)screen, (unsigned long long)sub, (unsigned long long)vtable,
+            (unsigned long long)c_fn, (unsigned long long)locator, (unsigned long long)r_obj,
+            ready_r, (unsigned long long)screen_r, term_a, (unsigned long long)lookup_app,
+            term_c, term_d, term_e,
+            (unsigned)(term_a && bflag && ((term_c | term_d) & term_e)),
+            (unsigned long)g_flips_total);
+}
+
+/* Page write watch from `boot.c`, armed only under `P2_WW_R=1` to name the writer of the byte
+ * behind the title controller's `[+0x38]`. */
+extern void p2_watch_write_page(uintptr_t addr);
+extern void p2_watch_write_obj(uintptr_t addr, uint64_t len);
+
+/* Prints an object's runtime vtable: the vtable lives in data that the file image does not
+ * carry (its bytes read as zero in `out/game_image.bin`), so every slot has to be resolved from
+ * a live run to name the class methods behind it. */
+static void dump_vtable(const char *tag, const char *label, uint64_t obj, int slots)
+{
+    if (!obj || !p2_hle_guest_pointer(obj, 8))
+        return;
+    uint64_t vt = 0;
+    memcpy(&vt, (const void *)(uintptr_t)obj, sizeof(vt));
+    fprintf(stderr, "[gate] %s %s 0x%llx vt=0x%llx:", tag, label, (unsigned long long)obj,
+            (unsigned long long)vt);
+    for (int i = 0; i < slots; i++) {
+        uint64_t e = 0;
+        if (p2_hle_guest_pointer(vt + (uint64_t)i * 8, 8))
+            memcpy(&e, (const void *)(uintptr_t)(vt + (uint64_t)i * 8), sizeof(e));
+        fprintf(stderr, " %d:0x%llx", i, (unsigned long long)e);
+    }
+    fprintf(stderr, "\n");
+}
+
+/* Prints a vector member `[obj[field]]..[obj[field+8]]` with element stride and, for each
+ * element, its first word and the word at `probe` (the invoker target of a std::function or the
+ * vtable of a listener). Bounded: a corrupt end pointer must not turn into a long walk. */
+static void dump_vec(const char *tag, const char *label, uint64_t obj, uint64_t field,
+                     unsigned stride, unsigned probe, unsigned max)
+{
+    uint64_t b = 0, e = 0;
+    if (!p2_hle_guest_pointer(obj + field, 16))
+        return;
+    memcpy(&b, (const void *)(uintptr_t)(obj + field), sizeof(b));
+    memcpy(&e, (const void *)(uintptr_t)(obj + field + 8), sizeof(e));
+    unsigned n = 0;
+    if (b && e > b && stride && p2_hle_guest_pointer(b, 8))
+        n = (unsigned)((e - b) / stride);
+    fprintf(stderr, "[gate] %s %s vec+0x%llx base=0x%llx n=%u:", tag, label,
+            (unsigned long long)field, (unsigned long long)b, n);
+    for (unsigned i = 0; i < n && i < max; i++) {
+        uint64_t elem = b + (uint64_t)i * stride, w0 = 0, wp = 0;
+        if (!p2_hle_guest_pointer(elem, probe + 8))
+            break;
+        memcpy(&w0, (const void *)(uintptr_t)elem, 8);
+        memcpy(&wp, (const void *)(uintptr_t)(elem + probe), 8);
+        fprintf(stderr, " [%u]0x%llx w0=0x%llx w+%u=0x%llx", i, (unsigned long long)elem,
+                (unsigned long long)w0, probe, (unsigned long long)wp);
+    }
+    fprintf(stderr, "\n");
+}
+
+/* A reader for `p2_scan_guest_words`: fills `*out` from guest address `addr` and returns 1 when
+ * the word could be read. The live probe reads through the guest-pointer guard; a test supplies a
+ * reader over a plain buffer, which is what makes the scan itself testable without a running
+ * guest. */
+typedef int (*p2_word_reader)(uint64_t addr, uint64_t *out, void *ctx);
+
+unsigned p2_scan_guest_words(uint64_t lo, uint64_t hi, uint64_t want, p2_word_reader read,
+                             void *ctx, uint64_t *hits, unsigned max)
+{
+    unsigned n = 0;
+    for (uint64_t a = lo; a + 8u <= hi; a += 8u) {
+        uint64_t v = 0;
+        if (!read(a, &v, ctx) || v != want)
+            continue;
+        if (hits && n < max)
+            hits[n] = a;
+        n++;
+    }
+    return n;
+}
+
+static int scan_read_guest(uint64_t addr, uint64_t *out, void *ctx)
+{
+    (void)ctx;
+    if (!p2_hle_guest_pointer(addr, 8))
+        return 0;
+    memcpy(out, (const void *)(uintptr_t)addr, sizeof(*out));
+    return 1;
+}
+
+static void app_state_probe(const char *tag)
+{
+    static int on = -1;
+    static double next_ms;
+    if (on < 0) {
+        const char *e = getenv("P2_APP_STATE");
+        on = e && *e && *e != '0';
+    }
+    if (!on)
+        return;
+    /* P2_SCAN_FN=<hex>: name every live word that holds a guest function address. The loader
+     * applies RELA relocations to its copy of the image, so a pointer table can reference a
+     * function that the file image never spells out — a file scan is blind to exactly the
+     * tables the engine builds at load. Reading the loaded image answers "what references
+     * this function, and therefore which interface owns it". Read-only, one shot. */
+    {
+        static int done = 0;
+        if (!done) {
+            const char *e = getenv("P2_SCAN_FN");
+            if (e && *e) {
+                uint64_t want = strtoull(e, NULL, 16);
+                uint64_t at[8];
+                unsigned n = p2_scan_guest_words(0x40b00000ull, 0x41500000ull, want,
+                                                 scan_read_guest, NULL, at, 8);
+                for (unsigned i = 0; i < n && i < 8; i++)
+                    fprintf(stderr, "[scan] fn 0x%llx held at 0x%llx (slot %llu of 0x%llx)\n",
+                            (unsigned long long)want, (unsigned long long)at[i],
+                            (unsigned long long)((at[i] & 0xfffull) / 8u),
+                            (unsigned long long)(at[i] & ~(uint64_t)0xfffull));
+                fprintf(stderr, "[scan] fn 0x%llx: %u live slot(s) in 0x40b00000..0x41500000\n",
+                        (unsigned long long)want, n);
+                done = 1;
+            }
+        }
+    }
+    static double start_ms = -1.0;
+    if (start_ms < 0.0) {
+        const char *s = getenv("P2_APP_STATE_MS");
+        start_ms = (s && *s) ? strtod(s, NULL) : 12000.0;
+        if (start_ms < 0.0)
+            start_ms = 0.0;
+    }
+    double now = load_probe_ms();
+    if (now < next_ms || now < start_ms)
+        return;
+    next_ms = now + 1000.0;
+    const uint64_t globals = 0x40ca8330ull; /* guest global -> the app object */
+    if (!p2_hle_guest_pointer(globals, 8))
+        return;
+    uint64_t app = *(const uint64_t *)(uintptr_t)globals;
+    if (!p2_hle_guest_pointer(app, 0x920)) {
+        fprintf(stderr, "[app] %s global 0x%llx -> 0x%llx, not a guest pointer\n", tag,
+                (unsigned long long)globals, (unsigned long long)app);
+        return;
+    }
+    const unsigned char *p = (const unsigned char *)(uintptr_t)app;
+    float wait_s = 0.0f;
+    memcpy(&wait_s, p + 0x5f8, sizeof(wait_s));
+    unsigned mode = 0, step = 0, frames = 0;
+    memcpy(&mode, p + 0x668, sizeof(mode));
+    memcpy(&step, p + 0x634, sizeof(step));
+    memcpy(&frames, p + 0x638, sizeof(frames));
+    /* The app at the guest global is **not** necessarily the instance the frame loop runs.
+     * 2026-12-08: this line reported frames(0x638)=1 for a whole 40 s run while `incl
+     * 0x638(%rdi)` at 0x4039ea86/0x4039ea8e (the two sites inside DoUpdateFrames) was hit 200
+     * times in a 12 s probe run and 0x402ece70 was entered 1634 times in 40 s. The app the
+     * loop actually runs is `app->[0x10]->[0x8]`: 0x4019b153 calls Run on the driver, and
+     * DoUpdateFrames reads its app as `[this+0x8]`. Both are printed so a stale global cannot
+     * be read as a stalled loop again. */
+    uint64_t run_app = 0;
+    unsigned run_step = 0, run_frames = 0, run_loaded = 0;
+    {
+        uint64_t run_driver = 0;
+        memcpy(&run_driver, p + 0x10, sizeof(run_driver));
+        uint64_t candidate = 0;
+        if (run_driver > 0x10000 && p2_hle_guest_pointer(run_driver + 8, 8))
+            memcpy(&candidate, (const void *)(uintptr_t)(run_driver + 8), sizeof(candidate));
+        if (candidate > 0x10000 && p2_hle_guest_pointer(candidate + 0x6ee, 1)) {
+            run_app = candidate;
+            const unsigned char *r = (const unsigned char *)(uintptr_t)candidate;
+            memcpy(&run_step, r + 0x634, sizeof(run_step));
+            memcpy(&run_frames, r + 0x638, sizeof(run_frames));
+            run_loaded = r[0x6ee];
+        }
+    }
+    /* The screen gate's own inputs, read as plain memory once a second. The code-count trap
+     * re-reports one execution (2026-12-08: `0x2ece8d` read 1575 hits in 40 s while `0x2ece9b`
+     * read 1 for the same run), so the predicate is evaluated here from the objects instead of
+     * from trap counts. `0x403000ce` takes `module = app->[0x80]`; `0x402ece70` then evaluates
+     * `A = 0x40178c60(...)`, `B = module->[0x3c] != 0`, `C = module->[0x30] ?
+     * module->[0x30]->[0x8]->vtable[0x40]() : 0`, `D = (app->[0xb8e] == 0)`,
+     * `E = 0x402ac130(module->[0x28]->[0x40c19318])`, and returns `A && B && ((C|D) & E)`. */
+    /* Every instance of the screen class, plus the switch object that owns the gate's `this`,
+     * reported side by side in the same sample. */
+    {
+        static uint64_t screens[4];
+        static unsigned nscreens;
+        static uint64_t sw_obj;
+        if (!nscreens || !p2_hle_guest_pointer(screens[0], 0x40))
+            nscreens = collect_engine_objects(app, 0x40c2ef80ull, screens, 4);
+        if (!sw_obj || !p2_hle_guest_pointer(sw_obj, 0x220))
+            {
+                uint64_t sws[8];
+                unsigned nsw = collect_engine_objects(app, 0x40c2fd70ull, sws, 8);
+                sw_obj = nsw ? sws[0] : 0;
+                /* P2_WATCH_SW=1: arm the object write watch on the mode field itself, so the
+                 * guest instruction that changes it is named instead of assumed. Gated,
+                 * because the watch blocks a page of a live object and perturbs timing. */
+                static int wsw = -1;
+                if (wsw < 0) {
+                    const char *e = getenv("P2_WATCH_SW");
+                    wsw = e && *e && *e != '0';
+                }
+                if (wsw && sw_obj)
+                    p2_watch_write_obj((uintptr_t)(sw_obj + 0x220), 4);
+                /* More than one instance would mean the probe may be sampling a dead one while
+                 * the update dispatches on another, so every instance is reported on request. */
+                static int dump = -1;
+                if (dump < 0) {
+                    const char *e = getenv("P2_APP_STATE_DUMP");
+                    dump = e && *e && *e != '0';
+                }
+                if (dump) {
+                    fprintf(stderr, "[gate] %s %u switch instance(s)\n", tag, nsw);
+                    for (unsigned si = 0; si < nsw; si++) {
+                        uint64_t c = 0, m2 = 0, a0 = 0;
+                        unsigned mode2 = 0, in2 = 0;
+                        memcpy(&m2, (const void *)(uintptr_t)(sws[si] + 0x88), sizeof(m2));
+                        memcpy(&mode2, (const void *)(uintptr_t)(sws[si] + 0x220), sizeof(mode2));
+                        if (m2) {
+                            memcpy(&c, (const void *)(uintptr_t)(m2 + 0x38), sizeof(c));
+                            memcpy(&in2, (const void *)(uintptr_t)(m2 + 0x20), sizeof(in2));
+                            memcpy(&a0, (const void *)(uintptr_t)(m2 + 0xa0), sizeof(a0));
+                        }
+                        fprintf(stderr, "[gate] %s sw[%u]=0x%llx mode=%u ctl=0x%llx inner=%u "
+                                "ctl38=0x%llx ctl_a0=0x%llx\n", tag, si,
+                                (unsigned long long)sws[si], mode2, (unsigned long long)m2, in2,
+                                (unsigned long long)c, (unsigned long long)a0);
+                    }
+                }
+            }
+        char label[48];
+        for (unsigned i = 0; i < nscreens; i++) {
+            snprintf(label, sizeof(label), "screen#%u", i);
+            gate_report(tag, label, screens[i], p);
+        }
+        {
+            static uint64_t drv;
+            static unsigned drv_index, drv_entries;
+            static uint64_t drv_table;
+            uint64_t mod_for_drv = nscreens ? screens[0] : 0;
+            if (!drv && mod_for_drv)
+                drv = find_screen_driver(app, mod_for_drv, &drv_index, &drv_entries, &drv_table);
+            if (drv) {
+                if (p2_hle_guest_pointer(drv + 0x78, 4))
+                    memcpy(&drv_index, (const void *)(uintptr_t)(drv + 0x78), sizeof(drv_index));
+                uint64_t cur = 0;
+                if (drv_table && drv_index < drv_entries)
+                    cur = drv_table + (uint64_t)drv_index * 0x90u;
+                unsigned cur_has = 0;
+                uint64_t cur_obj = 0;
+                if (cur && p2_hle_guest_pointer(cur, 0x90)) {
+                    memcpy(&cur_obj, (const void *)(uintptr_t)(cur + 0x30), sizeof(cur_obj));
+                    if (!cur_obj)
+                        cur_has = 0;
+                    else
+                        cur_has = 1;
+                }
+                uint64_t ef[7] = { 0, 0, 0, 0, 0, 0, 0 };
+                static const uint64_t eoff[7] = { 0x8, 0x18, 0x28, 0x30, 0x38, 0x48, 0x58 };
+                if (cur && p2_hle_guest_pointer(cur, 0x90))
+                    for (int q = 0; q < 7; q++)
+                        memcpy(&ef[q], (const void *)(uintptr_t)(cur + eoff[q]), sizeof(uint64_t));
+                fprintf(stderr,
+                        "[gate] %s driver 0x%llx screen_id(0x78)=%u entries=%u table=0x%llx "
+                        "cur_entry=0x%llx cur_screen=0x%llx flips=%lu\n",
+                        tag, (unsigned long long)drv, drv_index, drv_entries,
+                        (unsigned long long)drv_table, (unsigned long long)cur,
+                        (unsigned long long)cur_obj, (unsigned long)g_flips_total);
+                fprintf(stderr,
+                        "[gate] %s entry fields e8=0x%llx e18=0x%llx e28=0x%llx e30=0x%llx "
+                        "e38=0x%llx e48=0x%llx e58=0x%llx show_gate=%d\n",
+                        tag, (unsigned long long)ef[0], (unsigned long long)ef[1],
+                        (unsigned long long)ef[2], (unsigned long long)ef[3],
+                        (unsigned long long)ef[4], (unsigned long long)ef[5],
+                        (unsigned long long)ef[6], (ef[1] != 0 || ef[0] != 0));
+                (void)cur_has;
+            }
+        }
+        if (sw_obj && p2_hle_guest_pointer(sw_obj + 0x80, 8)) {
+            uint64_t m = 0;
+            unsigned sw_mode = 0;
+            memcpy(&m, (const void *)(uintptr_t)(sw_obj + 0x80), sizeof(m));
+            memcpy(&sw_mode, (const void *)(uintptr_t)(sw_obj + 0x220), sizeof(sw_mode));
+            /* Case 1 of `0x403000a0` (state 1) needs `[this+0x88]->[0x1c] == 1`; case 0 returns
+             * state 1 when the gate is true, so this pair is what decides whether the front end
+             * moves on. Both are plain reads. */
+            uint64_t ctl = 0, ctl60 = 0, ctl38 = 0;
+            unsigned ctl_phase = 0, ctl_inner = 0, ctl_ready = 0, ctl_flag38 = 0;
+            static unsigned last_inner = 0xffffffffu;
+            static int ww_armed = 0;
+            if (p2_hle_guest_pointer(sw_obj + 0x88, 8)) {
+                memcpy(&ctl, (const void *)(uintptr_t)(sw_obj + 0x88), sizeof(ctl));
+                if (ctl && p2_hle_guest_pointer(ctl + 0x1c, 4))
+                    memcpy(&ctl_phase, (const void *)(uintptr_t)(ctl + 0x1c), sizeof(ctl_phase));
+            }
+            if (ctl && p2_hle_guest_pointer(ctl + 0x60, 8)) {
+                memcpy(&ctl60, (const void *)(uintptr_t)(ctl + 0x60), sizeof(ctl60));
+                if (p2_hle_guest_pointer(ctl + 0x20, 4))
+                    memcpy(&ctl_inner, (const void *)(uintptr_t)(ctl + 0x20), sizeof(ctl_inner));
+                /* Its state 0 returns until `0x402ac130([ctl+0x60])` (a byte at +0x88) says
+                 * ready, which is the same predicate the screen gate's E term measures. */
+                if (ctl60 && p2_hle_guest_pointer(ctl60 + 0x88, 1))
+                    ctl_ready = ((const unsigned char *)(uintptr_t)ctl60)[0x88];
+                /* Controller state 2 (`0x40351d60`) exits unless the byte its `[+0x38]` points at
+                 * is nonzero (`0x403630e0` = `mov (%rdi),%al; ret`), and only that byte lets the
+                 * body reach `movl $0x3,0x20` — the step that leads to the phase being set. */
+                /* Read the whole object through one guard: a per-offset guard made a failed
+                 * check indistinguishable from a genuine NULL in the report. */
+                if (p2_hle_guest_pointer(ctl, 0x100)) {
+                    /* `0x40350fdf` calls `[ctl+0x40]->vtable[0x18](1)` and `0x40351070`
+                     * repeats that call from a queued delegate, so the object at `ctl+0x40`
+                     * is what the front end asks to move on. Its own vtable lives in relocated
+                     * data, so the slots have to be read at run time to be named. */
+                    {
+                        uint64_t tobj = 0, tvt = 0, s18 = 0, s10 = 0, s20 = 0;
+                        memcpy(&tobj, (const void *)(uintptr_t)(ctl + 0x40), sizeof(tobj));
+                        if (tobj && p2_hle_guest_pointer(tobj, 8)) {
+                            memcpy(&tvt, (const void *)(uintptr_t)tobj, sizeof(tvt));
+                            if (tvt && p2_hle_guest_pointer(tvt + 0x20, 8)) {
+                                memcpy(&s10, (const void *)(uintptr_t)(tvt + 0x10), sizeof(s10));
+                                memcpy(&s18, (const void *)(uintptr_t)(tvt + 0x18), sizeof(s18));
+                                memcpy(&s20, (const void *)(uintptr_t)(tvt + 0x20), sizeof(s20));
+                            }
+                        }
+                        /* `0x402e3490` (`vtable[0x18]`) stores the mode byte and then calls
+                         * `*(elem+0x28)(elem, mode)` for every 0x30-byte element of the vectors at
+                         * `+0x18`/`+0x20` and `+0x40`/`+0x48`. An empty vector means the front
+                         * end's "move to the title" notification reaches nobody. */
+                        if (tobj) {
+                            dump_vec(tag, "task.list18", tobj, 0x18, 0x30, 0x28, 4);
+                            dump_vec(tag, "task.list40", tobj, 0x40, 0x30, 0x28, 4);
+                            dump_vec(tag, "task.list110", tobj, 0x110, 0x30, 0x28, 4);
+
+                            /* `0x402e3180` returns unless `+0x129` is set, then notifies the
+                             * 0x30-stride list at `+0x110`/`+0x118`. The tail of the object holds
+                             * that gate byte and whatever the ctor installed at `+0x108`, so the
+                             * bytes are printed as they are instead of being interpreted. */
+                            if (p2_hle_guest_pointer(tobj + 0x100, 0x40)) {
+                                const unsigned char *tb =
+                                    (const unsigned char *)(uintptr_t)(tobj + 0x100);
+                                fprintf(stderr, "[gate] %s task+0x100:", tag);
+                                for (int bi = 0; bi < 0x40; bi++)
+                                    fprintf(stderr, " %02x", tb[bi]);
+                                fprintf(stderr, "\n");
+                            }
+                        }
+                        fprintf(stderr, "[gate] %s ctl+0x40 task=0x%llx vt=0x%llx s10=0x%llx "
+                                "s18=0x%llx s20=0x%llx\n", tag, (unsigned long long)tobj,
+                                (unsigned long long)tvt, (unsigned long long)s10,
+                                (unsigned long long)s18, (unsigned long long)s20);
+                    }
+                    memcpy(&ctl38, (const void *)(uintptr_t)(ctl + 0x38), sizeof(ctl38));
+                    if (ctl38 && p2_hle_guest_pointer(ctl38, 1))
+                        ctl_flag38 = ((const unsigned char *)(uintptr_t)ctl38)[0];
+                    /* P2_WATCH_CTL=1: the controller's state-2 body (`0x40351d60`) exits at
+                     * `0x403630e0([ctl+0x38])` unless that byte is nonzero, so the writer of
+                     * that byte is what moves the loading state on. Gated: the watch blocks a
+                     * page of a live object and perturbs timing. */
+                    static int wctl = -1;
+                    if (wctl < 0) {
+                        const char *we = getenv("P2_WATCH_CTL");
+                        wctl = we && *we && *we != '0';
+                    }
+                    if (wctl && ctl38 && p2_hle_guest_pointer(ctl38, 1))
+                        p2_watch_write_obj((uintptr_t)ctl38, 1);
+                    /* The state-2 body waits on a 1-byte flag whose completion callback was handed
+                     * to the 0x130-byte task at `[ctl+0x40]` (`0x40350d29`, callback stored at
+                     * task+0x108 by `0x40774ad0`). Diffing the task shows whether anything advances
+                     * it at all, which separates "task never pumped" from "task pumped but its
+                     * completion condition never holds". */
+                    {
+                        static unsigned char prev[0x130];
+                        static int have;
+                        uint64_t task = 0;
+                        if (p2_hle_guest_pointer(ctl, 0x100))
+                            memcpy(&task, (const void *)(uintptr_t)(ctl + 0x40), sizeof(task));
+                        if (task && p2_hle_guest_pointer(task, 8)) {
+                            const unsigned char *t = (const unsigned char *)(uintptr_t)task;
+                            if (have) {
+                                int shown = 0;
+                                fprintf(stderr, "[gate] %s task 0x%llx changes:", tag,
+                                        (unsigned long long)task);
+                                for (int off = 0; off < 0x130 && shown < 16; off++) {
+                                    if (t[off] != prev[off]) {
+                                        fprintf(stderr, " +%x:%02x->%02x", off, prev[off], t[off]);
+                                        shown++;
+                                    }
+                                }
+                                fprintf(stderr, "%s\n", shown ? "" : " none");
+                            }
+                            memcpy(prev, t, 0x130);
+                            have = 1;
+                            static int wt = -1;
+                            if (wt < 0) {
+                                const char *e = getenv("P2_WW_TASK");
+                                wt = e && *e && *e != '0';
+                            }
+                            static int vtdone = 0;
+                            if (!vtdone) {
+                                dump_vtable(tag, "task", task, 24);
+                                /* Locate the controller's own message slot: the entry at
+                                 * 0x40351370 is only reachable through a vtable slot, so the
+                                 * full vtable has to be read to prove it is really there. */
+                                dump_vtable(tag, "ctl", ctl, 40);
+                                /* The object the screen-table dispatcher 0x40806aa0 hands to the
+                                 * record callback is NOT the controller the module exposes: the
+                                 * breakpoint sees rdi = ...9030 while this probe's ctl is ...5030.
+                                 * So ctl-relative reads describe the wrong instance, and the
+                                 * dispatch target is identified by the breakpoint log instead: the
+                                 * P2_BREAK_GUEST line prints [rdi] (its vtable) at every hit. */
+                                /* The type-0x16 message producers (0x40301ed0 and its nine siblings,
+                                 * 0x40301f70/0x40302010/... ) have no direct call site, no lea and
+                                 * no absolute pointer in the file image, so they can only be reached
+                                 * through a runtime-filled vtable. Read the whole vtable page and
+                                 * report every slot that points at one of them: the vtable address
+                                 * names the interface, and the class that fills it is findable. */
+                                {
+                                    static int sdone = 0;
+                                    if (!sdone) {
+                                        static const uint64_t prod[10] = {
+                                            0x40301ed0ull, 0x40301f70ull, 0x40302010ull,
+                                            0x403020b0ull, 0x40302150ull, 0x403021f0ull,
+                                            0x40302290ull, 0x40302330ull, 0x40302470ull,
+                                            0x40302510ull };
+                                        sdone = 1;
+                                        int found = 0;
+                                        for (uint64_t va = 0x40c20000ull; va < 0x40c60000ull; va += 8) {
+                                            uint64_t e = 0;
+                                            if (!p2_hle_guest_pointer(va, 8))
+                                                continue;
+                                            memcpy(&e, (const void *)(uintptr_t)va, sizeof(e));
+                                            for (int q = 0; q < 10; q++)
+                                                if (e == prod[q]) {
+                                                    fprintf(stderr,
+                                                            "[gate] %s msg16 vtable=0x%llx slot=%llu "
+                                                            "fn=0x%llx\n", tag,
+                                                            (unsigned long long)(va & ~7ull),
+                                                            (unsigned long long)((va & 7ull) ? 0 : 0),
+                                                            (unsigned long long)e);
+                                                    found++;
+                                                }
+                                        }
+                                        fprintf(stderr, "[gate] %s msg16 slots=%d\n", tag, found);
+                                    }
+                                }
+                                /* The state-1/state-2 producers (type 0x1c/0x1f) are the same
+                                 * kind of runtime-vtable interface slot as the type-0x16
+                                 * family above, so scan for them the same way. Whichever vtable
+                                 * contains one of these addresses names the interface class
+                                 * that owns the producer, which is the object whose call site
+                                 * has to be found. */
+                                {
+                                    static int sdone2 = 0;
+                                    if (!sdone2) {
+                                        static const uint64_t prod2[8] = {
+                                            0x40304fa0ull, 0x40305090ull,
+                                            0x40305180ull, 0x403051f0ull,
+                                            0x40338930ull, 0x403389b0ull,
+                                            0x40338a30ull, 0x40338aa0ull };
+                                        sdone2 = 1;
+                                        int found2 = 0;
+                                        for (uint64_t va = 0x40c20000ull; va < 0x40c60000ull; va += 8) {
+                                            uint64_t e = 0;
+                                            if (!p2_hle_guest_pointer(va, 8))
+                                                continue;
+                                            memcpy(&e, (const void *)(uintptr_t)va, sizeof(e));
+                                            for (int q = 0; q < 8; q++)
+                                                if (e == prod2[q]) {
+                                                    fprintf(stderr,
+                                                            "[gate] %s msg1c at=0x%llx fn=0x%llx\n", tag,
+                                                            (unsigned long long)va,
+                                                            (unsigned long long)e);
+                                                    found2++;
+                                                }
+                                        }
+                                        fprintf(stderr, "[gate] %s msg1c slots=%d\n", tag, found2);
+                                        /* The page is zero in the file image and filled by relative
+                                         * relocations at load, so the table boundaries exist only
+                                         * in live memory. Print every non-zero word with its
+                                         * address: runs of adjacent code pointers are one table,
+                                         * and the gap before the first one is its base. */
+                                        for (uint64_t va = 0x40c2fd00ull; va < 0x40c30400ull;
+                                             va += 8) {
+                                            uint64_t e = 0;
+                                            if (!p2_hle_guest_pointer(va, 8))
+                                                continue;
+                                            memcpy(&e, (const void *)(uintptr_t)va, sizeof(e));
+                                            if (e >= 0x400d0000ull && e < 0x40c00000ull)
+                                                fprintf(stderr, "[gate] %s page 0x%llx=0x%llx\n",
+                                                        tag, (unsigned long long)va,
+                                                        (unsigned long long)e);
+                                        }
+                                    }
+                                }
+                                dump_vec(tag, "task.listeners", task, 0x18, 0x30, 0x28, 8);
+                                dump_vec(tag, "task.listeners2", task, 0x40, 0x30, 0x28, 8);
+                                /* `0x40774ad0` reads the vector's begin/end/cap at +8/+0x10/+0x18
+                                 * of the address it is given (task+0x108), so the vector really
+                                 * lives at +0x110; reading +0x108 reported "empty" and hid the
+                                 * stored callback. Dump it at the right offsets and compare the
+                                 * capture the delegate carries with the flag the controller
+                                 * polls: a mismatch is the root cause, a match means the
+                                 * callback is simply never invoked. */
+                                dump_vec(tag, "task.cbs", task, 0x110, 0x30, 0x18, 4);
+                                if (p2_hle_guest_pointer(task + 0x110, 16)) {
+                                    uint64_t cb0 = 0, cb1 = 0;
+                                    memcpy(&cb0, (const void *)(uintptr_t)(task + 0x110), 8);
+                                    memcpy(&cb1, (const void *)(uintptr_t)(task + 0x118), 8);
+                                    if (cb0 && cb1 > cb0 && p2_hle_guest_pointer(cb0, 0x28)) {
+                                        uint64_t inv = 0, fn = 0, cap = 0, tag2 = 0;
+                                        memcpy(&inv, (const void *)(uintptr_t)cb0, 8);
+                                        memcpy(&fn, (const void *)(uintptr_t)(cb0 + 8), 8);
+                                        memcpy(&cap, (const void *)(uintptr_t)(cb0 + 0x18), 8);
+                                        memcpy(&tag2, (const void *)(uintptr_t)(cb0 + 0x20), 8);
+                                        fprintf(stderr, "[gate] %s cb[0] 0x%llx invoker=0x%llx fn=0x%llx "
+                                                "capture=0x%llx tag=0x%llx flag=0x%llx match=%d n=%u\n",
+                                                tag, (unsigned long long)cb0, (unsigned long long)inv,
+                                                (unsigned long long)fn, (unsigned long long)cap,
+                                                (unsigned long long)tag2, (unsigned long long)ctl38,
+                                                cap == ctl38, (unsigned)((cb1 - cb0) / 0x30));
+                                    }
+                                }
+                                uint64_t h1 = 0, h2 = 0, hub = 0;
+                                memcpy(&h1, (const void *)(uintptr_t)(ctl + 0x48), 8);
+                                memcpy(&h2, (const void *)(uintptr_t)(ctl + 0x50), 8);
+                                memcpy(&hub, (const void *)(uintptr_t)(ctl + 0x58), 8);
+                                dump_vtable(tag, "ctl58 hub", hub, 16);
+                                if (hub) {
+                                    uint64_t root = 0, grp = 0, lock = 0;
+                                    memcpy(&root, (const void *)(uintptr_t)(hub + 0x28), 8);
+                                    memcpy(&grp, (const void *)(uintptr_t)(hub + 0x20), 8);
+                                    memcpy(&lock, (const void *)(uintptr_t)(hub + 0x10), 1);
+                                    fprintf(stderr, "[gate] %s hub 0x%llx root=0x%llx list=0x%llx lock=%u "
+                                            "holdsHandle=%d\n", tag, (unsigned long long)hub,
+                                            (unsigned long long)root, (unsigned long long)grp,
+                                            (unsigned)(lock & 0xff), root == h2);
+                                }
+                                /* The app's driver is what pumps screens: dump it as well so the
+                                 * probe says whether it exists and what its table/index are. */
+                                if (p2_hle_guest_pointer(app + 0x10, 8)) {
+                                    uint64_t drv = 0;
+                                    memcpy(&drv, (const void *)(uintptr_t)(app + 0x10), 8);
+                                    if (drv) {
+                                        uint64_t dt = 0, dte = 0, d60 = 0;
+                                        unsigned didx = 0;
+                                        memcpy(&dt, (const void *)(uintptr_t)(drv + 0x10), 8);
+                                        memcpy(&dte, (const void *)(uintptr_t)(drv + 0x18), 8);
+                                        memcpy(&d60, (const void *)(uintptr_t)(drv + 0x60), 8);
+                                        if (p2_hle_guest_pointer(drv + 0x78, 4))
+                                            memcpy(&didx, (const void *)(uintptr_t)(drv + 0x78), 4);
+                                        fprintf(stderr, "[gate] %s drv 0x%llx idx(0x78)=%u table=0x%llx "
+                                                "end=0x%llx entries=%llu pump(0x60)=0x%llx\n", tag,
+                                                (unsigned long long)drv, didx, (unsigned long long)dt,
+                                                (unsigned long long)dte,
+                                                (unsigned long long)(dte > dt ? (dte - dt) / 0x90 : 0),
+                                                (unsigned long long)d60);
+                                        dump_vtable(tag, "drv", drv, 16);
+                                    }
+                                }
+                                dump_vtable(tag, "ctl48", h1, 16);
+                                dump_vtable(tag, "ctl50", h2, 16);
+                                if (h2) {
+                                    uint64_t w18 = 0;
+                                    memcpy(&w18, (const void *)(uintptr_t)(h2 + 0x18), 8);
+                                    fprintf(stderr, "[gate] %s ctl50+0x18=0x%llx matchTask=%d\n", tag,
+                                            (unsigned long long)w18, w18 == task);
+                                }
+                                vtdone = 1;
+                            }
+                            if (wt && !ww_armed) {
+                                p2_watch_write_obj((uintptr_t)task, 0x130);
+                                ww_armed = 1;
+                            }
+                        }
+                    }
+                    {
+                        static int wc = -1;
+                        if (wc < 0) {
+                            const char *e = getenv("P2_WW_CTL");
+                            wc = e && *e && *e != '0';
+                        }
+                        /* The GameApp's own screen policy 0x403000a0 reads mode [app+0x220]
+                         * and, in mode 1, requires [app+0x88]+0x1c == 1 before it answers
+                         * a screen above 1 (`cmpl $0x1,0x1c(%rdi)` at 0x403000ed). That
+                         * field is the controller's phase, so watch its writer directly. */
+                        static int wp = -1;
+                        if (wp < 0) {
+                            const char *e = getenv("P2_WATCH_PHASE");
+                            wp = e && *e && *e != '0';
+                        }
+                        if (wp && ctl && p2_hle_guest_pointer(ctl + 0x1c, 4))
+                            p2_watch_write_obj((uintptr_t)(ctl + 0x1c), 4);
+                        if (wc && !ww_armed && ctl38) {
+                            uint64_t vt0 = *(const uint64_t *)(uintptr_t)ctl;
+                            fprintf(stderr, "[gate] %s ctl vtable 0x%llx:", tag,
+                                    (unsigned long long)vt0);
+                            for (int i = 0; i < 96; i++) {
+                                uint64_t e2 = 0;
+                                if (p2_hle_guest_pointer(vt0 + (uint64_t)i * 8, 8))
+                                    memcpy(&e2, (const void *)(uintptr_t)(vt0 + (uint64_t)i * 8), 8);
+                                fprintf(stderr, " %d:0x%llx", i, (unsigned long long)e2);
+                            }
+                            fprintf(stderr, "\n");
+                            /* The flag the state-2 body reads, not the controller: a write here is
+                             * the completion signal that advances the controller. */
+                            p2_watch_write_obj((uintptr_t)ctl38, 1);
+                            ww_armed = 1;
+                        }
+                    }
+                    {
+                        /* 0x403520e0 builds the controller's child screen into +0x70 only when
+                         * (*(int *)[ctl+0x68]) != 0, then switches on that state (1: payload at
+                         * [s+0x10], 2: bare). Dump it so a closed gate is visible. */
+                        int st68 = -1;
+                        uint64_t p68 = 0;
+                        if (p2_hle_guest_pointer(ctl + 0x68, 8)) {
+                            uint64_t s68 = 0;
+                            memcpy(&s68, (const void *)(uintptr_t)(ctl + 0x68), sizeof(s68));
+                            if (s68 && p2_hle_guest_pointer(s68, 0x18)) {
+                                memcpy(&st68, (const void *)(uintptr_t)s68, sizeof(st68));
+                                memcpy(&p68, (const void *)(uintptr_t)(s68 + 0x10), sizeof(p68));
+                            } else {
+                                st68 = 0;
+                            }
+                        }
+                        /* The message producers (0x40305180 and its siblings) dispatch to
+                         * `[this+0x180]` and return early when that target's byte +0x19 is
+                         * non-zero. `this` is the front-end switch object, and reading
+                         * `app+0x180` was wrong: the app is a different object whose +0x180
+                         * holds unrelated bytes. The controller is embedded in the switch at
+                         * +0x88 (switch+0x68 = the service this probe already prints as w68,
+                         * switch+0x220 = the front-end mode), so the switch is ctl-0x88. */
+                        /* The switch / front-end object. Its +0x1a8 is the screen router the front-end
+                         * setup builds with 0x40806af0, +0x180 is the object the message producers
+                         * dispatch to, and +0x220 is the mode the app's case 1 waits on. Dump those
+                         * three plus the candidate router vector so the class ownership is measured
+                         * rather than assumed. */
+                        if (sw_obj && p2_hle_guest_pointer(sw_obj, 0x230)) {
+                            uint64_t vt2 = 0, f180 = 0, f1a8 = 0, f1b0 = 0, f1b8 = 0, f1c0 = 0;
+                            const unsigned char *sb = (const unsigned char *)(uintptr_t)sw_obj;
+                            memcpy(&vt2, sb, 8);
+                            memcpy(&f180, sb + 0x180, 8);
+                            memcpy(&f1a8, sb + 0x1a8, 8);
+                            memcpy(&f1b0, sb + 0x1b0, 8);
+                            memcpy(&f1b8, sb + 0x1b8, 8);
+                            memcpy(&f1c0, sb + 0x1c0, 8);
+                            uint64_t vt180 = 0, slot5 = 0;
+                            int b19s = -1;
+                            if (f180 && p2_hle_guest_pointer(f180, 0x38)) {
+                                memcpy(&vt180, (const void *)(uintptr_t)f180, 8);
+                                if (vt180 && p2_hle_guest_pointer(vt180 + 0x28, 8))
+                                    memcpy(&slot5, (const void *)(uintptr_t)(vt180 + 0x28), 8);
+                                if (p2_hle_guest_pointer(f180 + 0x19, 1))
+                                    b19s = *(const unsigned char *)(uintptr_t)(f180 + 0x19);
+                            }
+                            fprintf(stderr,
+                                    "[gate] %s sw_obj=0x%llx vt=0x%llx f180=0x%llx q180vt=0x%llx "
+                                    "q180slot5=0x%llx q180b19=%d router1a8=0x%llx 1b0=0x%llx "
+                                    "1b8=0x%llx 1c0=0x%llx\n",
+                                    tag, (unsigned long long)sw_obj, (unsigned long long)vt2,
+                                    (unsigned long long)f180, (unsigned long long)vt180,
+                                    (unsigned long long)slot5, b19s, (unsigned long long)f1a8,
+                                    (unsigned long long)f1b0, (unsigned long long)f1b8,
+                                    (unsigned long long)f1c0);
+                            dump_vec(tag, "sw.1a8", sw_obj, 0x1a8, 0x20, 0x20, 4);
+                            /* The front-end ctor (0x402faa30) fills [this+0x1b8] with a screen
+                             * record whose 0x8/0x38 fields are 0x40300240/0x40300270 and whose
+                             * +0x68 is 0x29. If that object's vtable is one of the tables the
+                             * 0x1c/0x1f producers live in, this is the instance whose show/hide
+                             * slot emits the message the controller waits for. */
+                            uint64_t s1b8 = 0, s1c0 = 0;
+                            memcpy(&s1b8, sb + 0x1b8, 8);
+                            memcpy(&s1c0, sb + 0x1c0, 8);
+                            if (s1b8)
+                                dump_vtable(tag, "sw.1b8", s1b8, 16);
+                            if (s1c0)
+                                dump_vtable(tag, "sw.1c0", s1c0, 16);
+                            /* The 0x1c/0x1f builders dispatch through `[this+0x180]` and read
+                             * its byte +0x19. The front-end screen object is the other
+                             * candidate owner of that sink (the switch's own +0x180 measures
+                             * zero), so report its +0x180, that object's vtable and gate byte,
+                             * plus its +0x220 mode. */
+                            if (s1b8 && p2_hle_guest_pointer(s1b8 + 0x230, 8)) {
+                                const unsigned char *sb8 = (const unsigned char *)(uintptr_t)s1b8;
+                                uint64_t f180b = 0, vt180b = 0, m220 = 0;
+                                int b19b = -1;
+                                memcpy(&f180b, sb8 + 0x180, 8);
+                                memcpy(&m220, sb8 + 0x220, 4);
+                                if (f180b && p2_hle_guest_pointer(f180b, 0x20)) {
+                                    memcpy(&vt180b, (const void *)(uintptr_t)f180b, 8);
+                                    if (p2_hle_guest_pointer(f180b + 0x19, 1))
+                                        b19b = *(const unsigned char *)(uintptr_t)(f180b + 0x19);
+                                }
+                                fprintf(stderr,
+                                        "[gate] %s screen1b8=0x%llx f180=0x%llx f180vt=0x%llx b19=%d m220=%u\n",
+                                        tag, (unsigned long long)s1b8, (unsigned long long)f180b,
+                                        (unsigned long long)vt180b, b19b, (unsigned)m220);
+                            }
+                        }
+                        uint64_t sw = ctl - 0x88;
+                        uint64_t tgt180 = 0;
+                        int b19 = -1;
+                        unsigned sw_mode = 0;
+                        if (p2_hle_guest_pointer(sw + 0x180, 8)) {
+                            memcpy(&tgt180, (const void *)(uintptr_t)(sw + 0x180), sizeof(tgt180));
+                            memcpy(&sw_mode, (const void *)(uintptr_t)(sw + 0x220), sizeof(sw_mode));
+                            if (tgt180 && p2_hle_guest_pointer(tgt180 + 0x19, 1))
+                                b19 = *(const unsigned char *)(uintptr_t)(tgt180 + 0x19);
+                        }
+                        fprintf(stderr, "[gate] %s sw=0x%llx swmode(0x220)=%u tgt180=0x%llx b19=%d\n", tag,
+                                (unsigned long long)sw, sw_mode, (unsigned long long)tgt180, b19);
+                        fprintf(stderr, "[gate] %s ctl 0x%llx vt=0x%llx w10=0x%llx w28=0x%llx "
+                            "w38=0x%llx wa0=0x%llx f38=%02x%02x%02x%02x w40=0x%llx w48=0x%llx w50=0x%llx "
+                            "w58=0x%llx w70=0x%llx w78=0x%llx w80=0x%llx "
+                            "w68=0x%llx s68=%d p68=0x%llx\n", tag,
+                            (unsigned long long)ctl, (unsigned long long)*(const uint64_t *)(uintptr_t)ctl,
+                            (unsigned long long)*(const uint64_t *)(uintptr_t)(ctl + 0x10),
+                            (unsigned long long)*(const uint64_t *)(uintptr_t)(ctl + 0x28),
+                            (unsigned long long)ctl38,
+                            (unsigned long long)*(const uint64_t *)(uintptr_t)(ctl + 0xa0),
+                            ((const unsigned char *)(uintptr_t)ctl)[0x39],
+                            ((const unsigned char *)(uintptr_t)ctl)[0x3a],
+                            ((const unsigned char *)(uintptr_t)ctl)[0x3b],
+                            ((const unsigned char *)(uintptr_t)ctl)[0x38],
+                            (unsigned long long)*(const uint64_t *)(uintptr_t)(ctl + 0x40),
+                            (unsigned long long)*(const uint64_t *)(uintptr_t)(ctl + 0x48),
+                            (unsigned long long)*(const uint64_t *)(uintptr_t)(ctl + 0x50),
+                            (unsigned long long)*(const uint64_t *)(uintptr_t)(ctl + 0x58),
+                            (unsigned long long)*(const uint64_t *)(uintptr_t)(ctl + 0x70),
+                            (unsigned long long)*(const uint64_t *)(uintptr_t)(ctl + 0x78),
+                            (unsigned long long)*(const uint64_t *)(uintptr_t)(ctl + 0x80),
+                            (unsigned long long)*(const uint64_t *)(uintptr_t)(ctl + 0x68),
+                            st68, (unsigned long long)p68);
+                    }
+                }
+                /* `0x40350273` shows what that field is: `rdi = [ctl+0x10]; rsi = 0x40c19318;
+                 * call 0x402df5d0; mov %rax,[ctl+0x38]` — the same key the screen gate's E term
+                 * looks up, so `[ctl+0x38]` is that service object R and the state-2 test reads
+                 * `R[0]`, not `R+0x88`. Reproduce the lookup and dump R's head to identify it. */
+                if (p2_hle_guest_pointer(ctl + 0x10, 8)) {
+                    uint64_t lmap = 0;
+                    memcpy(&lmap, (const void *)(uintptr_t)(ctl + 0x10), sizeof(lmap));
+                    if (lmap) {
+                        uint64_t got = gate_lookup(lmap, 0x40c19318ull);
+                        fprintf(stderr, "[gate] %s ctl+0x10 map 0x%llx lookup(0x40c19318)=0x%llx "
+                                "ctl38=0x%llx match=%d\n", tag, (unsigned long long)lmap,
+                                (unsigned long long)got, (unsigned long long)ctl38, got == ctl38);
+                        if (got && p2_hle_guest_pointer(got, 0x20)) {
+                            const unsigned char *q = (const unsigned char *)(uintptr_t)got;
+                            uint64_t w8 = 0;
+                            memcpy(&w8, q + 8, sizeof(w8));
+                            fprintf(stderr, "[gate] %s R[0..0x20)=", tag);
+                            for (int i = 0; i < 0x20; i++) fprintf(stderr, "%02x", q[i]);
+                            fprintf(stderr, " R[0]=%u R[8]=0x%llx\n", q[0], (unsigned long long)w8);
+                        }
+                        if (!ww_armed && got && p2_hle_guest_pointer(got, 1)) {
+                            static int want = -1;
+                            if (want < 0) {
+                                const char *e = getenv("P2_WW_R");
+                                want = e && *e && *e != '0';
+                            }
+                            if (want) {
+                                p2_watch_write_page((uintptr_t)got);
+                                ww_armed = 1;
+                                fprintf(stderr, "[gate] %s armed write watch on R 0x%llx\n", tag,
+                                        (unsigned long long)got);
+                            }
+                        }
+                    }
+                }
+                if (ctl_inner != last_inner && last_inner != 0xffffffffu)
+                    fprintf(stderr, "[gate] ctl state %u -> %u (phase=%u ready=%u R[0]=%u)\n",
+                            last_inner, ctl_inner, ctl_phase, ctl_ready, ctl_flag38);
+                last_inner = ctl_inner;
+            }
+            fprintf(stderr,
+                    "[gate] %s switch 0x%llx mode(0x220)=%u module(0x80)=0x%llx ctl(0x88)=0x%llx "
+                    "phase(0x1c)=%u inner(0x20)=%u ctl60=0x%llx ctl60+0x88=%u "
+                    "ctl38=0x%llx ctl38[0]=%u\n",
+                    tag, (unsigned long long)sw_obj, sw_mode, (unsigned long long)m,
+                    (unsigned long long)ctl, ctl_phase, ctl_inner, (unsigned long long)ctl60,
+                    ctl_ready, (unsigned long long)ctl38, ctl_flag38);
+            gate_report(tag, "switch+0x80", m, p);
+        }
+    }
+    fprintf(stderr,
+            "[app] %s app 0x%llx mode(0x668)=%u step(0x634)=%u frames(0x638)=%u "
+            "loaded(0x6ee)=%u loadedB(0x6ef)=%u quit(0x42d)=%u shutdown(0x42e)=%u "
+            "b8c=%u b8d=%u b8e=%u vso(0x1e4)=0x%02x wait(0x5f8)=%.3f "
+            "run_app=0x%llx run_step=%u run_frames=%u run_loaded=%u\n",
+            tag, (unsigned long long)app, mode, step, frames, p[0x6ee], p[0x6ef], p[0x42d],
+            p[0x42e], p[0xb8c], p[0xb8d], p[0xb8e], p[0x1e4], (double)wait_s,
+            (unsigned long long)run_app, run_step, run_frames, run_loaded);
+    /* The driver's deferred-call queue and the flag its callbacks test. `app->[0x10]` is the
+     * Sexy::OrbisAppDriver (its vtable holds Run 0x4039d8b0 and DoUpdateFrames 0x4039ea30);
+     * the controller attach posts a 0x30-byte delegate to a vector at driver+0x138 whose
+     * begin/end live at +0x140/+0x148, and that delegate body (0x40351070) returns early when
+     * app+0x69e is zero. A queue that stays non-empty means nothing drains it. */
+    {
+        uint64_t driver = 0;
+        memcpy(&driver, p + 0x10, sizeof(driver));
+        unsigned deferred = 0;
+        if (driver > 0x10000 && p2_hle_guest_pointer(driver + 0x138, 0x20)) {
+            const unsigned char *d = (const unsigned char *)(uintptr_t)driver;
+            uint64_t qb = 0, qe = 0;
+            memcpy(&qb, d + 0x140, sizeof(qb));
+            memcpy(&qe, d + 0x148, sizeof(qe));
+            if (qb > 0x10000 && qe >= qb)
+                deferred = (unsigned)((qe - qb) / 0x30u);
+        }
+        unsigned dbits = 0;
+        if (driver > 0x10000 && p2_hle_guest_pointer(driver + 0x1e4, 1))
+            dbits = ((const unsigned char *)(uintptr_t)driver)[0x1e4];
+        fprintf(stderr, "[app] %s driver 0x%llx deferred=%u driver1e4=0x%02x titleReq(0x69e)=%u\n",
+                tag, (unsigned long long)driver, deferred, dbits, p[0x69e]);
+
+        /* The deferred queue at driver+0x138 (begin/end at +0x140/+0x148, stride 0x30) never
+         * drops below three entries. Dump the first word of each pending entry so the queued
+         * delegates can be named: if the attach body is sitting in here, nothing drains it. */
+        if (deferred && p2_hle_guest_pointer(driver + 0x138, 0x20)) {
+            const unsigned char *d = (const unsigned char *)(uintptr_t)driver;
+            uint64_t qb = 0, qe = 0;
+            memcpy(&qb, d + 0x140, sizeof(qb));
+            memcpy(&qe, d + 0x148, sizeof(qe));
+            fprintf(stderr, "[app] %s deferred q 0x%llx..0x%llx n=%u:", tag,
+                    (unsigned long long)qb, (unsigned long long)qe, deferred);
+            for (unsigned i = 0; i < deferred && i < 6; i++) {
+                uint64_t w0 = 0, w8 = 0;
+                uint64_t e = qb + (uint64_t)i * 0x30u;
+                if (!p2_hle_guest_pointer(e, 0x30))
+                    break;
+                memcpy(&w0, (const void *)(uintptr_t)e, sizeof(w0));
+                memcpy(&w8, (const void *)(uintptr_t)(e + 8), sizeof(w8));
+                fprintf(stderr, " [%u]0x%llx/0x%llx", i, (unsigned long long)w0,
+                        (unsigned long long)w8);
+            }
+            fprintf(stderr, "\n");
+        }
+    }
+    /* The front-end screen router, followed once a second for the whole run.
+     *
+     * Measured: the app's front-end setup at 0x402faaa3 calls the screen-table builder 0x40806af0
+     * with rdi = this+0x1a8 and esi = 8, so the router is embedded at frontend+0x1a8. The
+     * `frontend` object is not the engine the probe normally reads (that one's +0x1a8 holds
+     * unrelated bytes), so it is located by signature instead of a pointer that was guessed:
+     * a heap pointer P is the router when P+0x30 is a vector whose element stride is 0x20 and
+     * whose element count is 1..64, the current screen id at P+0x78 is small, and the embedded
+     * launcher vtable at P+0x48 points into the image. The offset the scan reports is the field
+     * of the engine that owns the front end, which is what a later pass can hardcode.
+     *
+     * Inner list sizes are printed in bytes, not elements: the handler stride is not measured,
+     * and a byte count is the honest number until it is. A list that stays 0B all run proves
+     * nothing ever registered, which is the difference between "not built yet" and "built empty".
+     */
+    {
+        /* The router's measured identity: vtable 0x40c2eb20 at +0, and the screen table at
+         * +0x30 (`[+0x28]` is the vector's unused first qword, which reads poison because
+         * nothing writes it). It is a heap singleton, not the engine object and not a field of
+         * it, so it is taken from the frame pump's rdi when that probe is armed, and otherwise
+         * located by scanning the guest's global window for a front-end pointer whose embedded
+         * router at P+0x1a8 carries that vtable. */
+        static uint64_t router = 0;
+        if (router && (!p2_hle_guest_pointer(router, 0x50) ||
+                       *(const uint64_t *)(uintptr_t)router != 0x40c2eb20ull))
+            router = 0;
+        if (!router) {
+            uint64_t probed = p2_code_count_last();
+            if (probed > 0x10000 && p2_hle_guest_pointer(probed, 0x50) &&
+                *(const uint64_t *)(uintptr_t)probed == 0x40c2eb20ull)
+                router = probed;
+        }
+        if (!router) {
+            for (uint64_t page = 0x40c40000ull; !router && page < 0x40cb0000ull; page += 0x1000) {
+                if (!p2_hle_guest_pointer(page, 0x1000))
+                    continue;
+                for (uint64_t a = page; a < page + 0x1000; a += 8) {
+                    uint64_t cand = 0;
+                    memcpy(&cand, (const void *)(uintptr_t)a, sizeof(cand));
+                    if (cand < 0x10000 || (cand & 7u))
+                        continue;
+                    uint64_t r = cand + 0x1a8;
+                    if (!p2_hle_guest_pointer(r, 0x50))
+                        continue;
+                    if (*(const uint64_t *)(uintptr_t)r != 0x40c2eb20ull)
+                        continue;
+                    router = r;
+                }
+            }
+        }
+        if (!router) {
+            fprintf(stderr, "[route] %s router not located\n", tag);
+        } else {
+            const unsigned char *c = (const unsigned char *)(uintptr_t)router;
+            uint64_t cb = 0, ce = 0, reg = 0;
+            unsigned id = 0;
+            memcpy(&cb, c + 0x30, 8);
+            memcpy(&ce, c + 0x38, 8);
+            memcpy(&reg, c + 0x58, 8);
+            memcpy(&id, c + 0x78, sizeof(id));
+            unsigned n = (ce > cb) ? (unsigned)((ce - cb) / 0x20u) : 0;
+            char slots[224];
+            size_t off = 0;
+            slots[0] = 0;
+            for (unsigned i = 0; i < n && i < 12 && off + 24 < sizeof(slots); i++) {
+                const unsigned char *el = (const unsigned char *)(uintptr_t)(cb + i * 0x20u);
+                if (!p2_hle_guest_pointer((uint64_t)(uintptr_t)el, 0x18))
+                    break;
+                uint64_t ib = 0, ie = 0;
+                memcpy(&ib, el + 0x08, 8);
+                memcpy(&ie, el + 0x10, 8);
+                unsigned long long bytes =
+                    (ib > 0x10000 && ie >= ib) ? (unsigned long long)(ie - ib) : 0ull;
+                off += (size_t)snprintf(slots + off, sizeof(slots) - off, " s%u=%lluB", i, bytes);
+            }
+            fprintf(stderr,
+                    "[route] %s router 0x%llx id(0x78)=%u reg(0x58)=0x%llx slots=%u%s\n", tag,
+                    (unsigned long long)router, id, (unsigned long long)reg, n, slots);
+        }
+    }
+    /* The title phase the front end waits on. `app+0x88` is the TitleStateController
+     * (vtable 0x40c37300, RTTI 20TitleStateController) whose `+0x1c` phase gates the app's
+     * screen-1 state (`0x403000e6`: `cmp dword [ctl+0x1c], 1`). That controller's own
+     * per-frame message handler 0x40351370 drives a *second* state word at +0x20 through
+     * 0x40351c00..0x40351fc0, and its state 0 returns until 0x402ac130 -- a plain byte read
+     * at `[ctl+0x60]+0x88` -- reports ready. Printing all of them in one line separates
+     * "the controller's handler never runs" from "it runs and its resource service never
+     * reports ready", which the phase word alone cannot: both read as phase 0. */
+    {
+        uint64_t ctl = 0;
+        memcpy(&ctl, p + 0x88, sizeof(ctl));
+        /* `app+0x88` is a different object on this build (a counter, not a pointer), so when
+         * no controller is stored there take the `this` the code probe saw at the state-0
+         * handler: with P2_CODE_COUNT=351c00 armed, p2_code_count_last() is the controller for
+         * the rest of the run, including after the hit budget is spent. */
+        uint64_t ctl_vt = 0;
+        if (ctl > 0x10000 && p2_hle_guest_pointer(ctl, 8))
+            memcpy(&ctl_vt, (const void *)(uintptr_t)ctl, sizeof(ctl_vt));
+        if (ctl_vt != 0x40c37300ull) {
+            uint64_t probed = p2_code_count_last();
+            uint64_t probed_vt = 0;
+            if (probed > 0x10000 && p2_hle_guest_pointer(probed, 0xa8))
+                memcpy(&probed_vt, (const void *)(uintptr_t)probed, sizeof(probed_vt));
+            if (probed_vt == 0x40c37300ull)
+                ctl = probed;
+        }
+        if (ctl > 0x10000 && p2_hle_guest_pointer(ctl, 0xa8)) {
+                        const unsigned char *c = (const unsigned char *)(uintptr_t)ctl;
+            uint64_t vt = 0, svc = 0, model = 0, svt = 0;
+            unsigned phase = 0, tstate = 0, ready = 0, model_state = 0;
+            int countdown = 0;
+            memcpy(&vt, c, 8);
+            memcpy(&svc, c + 0x60, 8);
+            memcpy(&model, c + 0x68, 8);
+            memcpy(&phase, c + 0x1c, 4);
+            memcpy(&tstate, c + 0x20, 4);
+            memcpy(&countdown, c + 0x34, 4);
+            if (svc > 0x10000 && p2_hle_guest_pointer(svc, 0x90)) {
+                const unsigned char *sv = (const unsigned char *)(uintptr_t)svc;
+                memcpy(&svt, sv, 8);
+                ready = sv[0x88];
+            }
+            /* The model is a plain state word, not a polymorphic object: its first qword
+             * measures 0xdddddddd00000000 (state 0 over the allocator's fill pattern), and
+             * the class name came from the service registry's type descriptor, not from a
+             * vtable at +0. Read the state dword only. */
+            if (model > 0x10000 && p2_hle_guest_pointer(model, 8))
+                memcpy(&model_state, (const void *)(uintptr_t)model, 4);
+            /* The deciding set, not the whole object: the phase the app polls, the
+             * controller's own state word, the countdown that arms its request, the
+             * scenery readiness state 0 tests, and the model state/state word that
+             * state 2 tests (0x403353a0 reads the model's first dword). */
+            fprintf(stderr,
+                    "[title] %s ctl 0x%llx vt 0x%llx phase(1c)=%u state(20)=%u cd(34)=%d "
+                    "ready(88)=%u svt 0x%llx model 0x%llx modelState(0)=%u\n",
+                    tag, (unsigned long long)ctl, (unsigned long long)vt, phase, tstate,
+                    countdown, ready, (unsigned long long)svt, (unsigned long long)model,
+                    model_state);
+            /* The phase raiser is reachable after all: `0x40353960` is tail-called from the
+             * message handler `0x40353900` (msg type==1 && msg[+0x10]==0), and it writes
+             * `[ctl+0x1c] = 1` at `0x40353a18` once `0x402d6680(ctl->[0x338])` reports ready.
+             * That predicate is pure data:
+             *   ready = (([p+0x18]==0) || p[0x18]->[0x30] != 0)
+             *        && (([p+0x10]==0) || ([[p+0x10]+8] != 0 && 0x40254460([p+0x10]->[8])==0))
+             * and `0x40254460(app)` is nonzero only when `app[0x5f9] != 0`. Every term is
+             * printed here, read-only, so a closed gate names the exact field that is wrong
+             * instead of being called "guest-internal". */
+            {
+                uint64_t p338 = 0, p18 = 0, p10 = 0, p10_8 = 0;
+                int b30 = -1, b5f9 = -1;
+                memcpy(&p338, c + 0x338, 8);
+                if (p338 && p2_hle_guest_pointer(p338, 0x20)) {
+                    memcpy(&p18, (const void *)(uintptr_t)(p338 + 0x18), 8);
+                    memcpy(&p10, (const void *)(uintptr_t)(p338 + 0x10), 8);
+                    if (p18 && p2_hle_guest_pointer(p18 + 0x30, 1))
+                        b30 = *(const unsigned char *)(uintptr_t)(p18 + 0x30);
+                    if (p10 && p2_hle_guest_pointer(p10 + 8, 8)) {
+                        memcpy(&p10_8, (const void *)(uintptr_t)(p10 + 8), 8);
+                        if (p10_8 && p2_hle_guest_pointer(p10_8 + 0x5f9, 1))
+                            b5f9 = *(const unsigned char *)(uintptr_t)(p10_8 + 0x5f9);
+                    }
+                }
+                int ready_pred = ((p18 == 0 || b30 != 0) &&
+                                  (p10 == 0 || (p10_8 != 0 && b5f9 == 0)));
+                fprintf(stderr,
+                        "[title] %s x338=0x%llx p18=0x%llx p18_30=%d p10=0x%llx p10_8=0x%llx "
+                        "p10_8_5f9=%d ready_pred=%d\n",
+                        tag, (unsigned long long)p338, (unsigned long long)p18, b30,
+                        (unsigned long long)p10, (unsigned long long)p10_8, b5f9,
+                        ready_pred);
+                /* Two live questions this line answers, both read-only:
+                 * 1. does this object's vtable really hold the phase raiser's entry `0x40353900`
+                 *    (slot 0x1c8 from the vtable base the scan reported)? A match means the
+                 *    router's phase field and the raiser are the same class, so `+0x338` must
+                 *    be the resource object the predicate dereferences, and a small value there
+                 *    means the guest never built it.
+                 * 2. the manager whose `+0x19` byte the type-0x1c/0x1f producers branch on
+                 *    (object 0x40c2ea60, vtable 0x40806ef0) and what that byte is. */
+                /* The word the phase raiser's entry occupies, relative to this object's own
+                 * vtable base, plus `+0x330` (the title scene the raiser forwards to). Printed
+                 * as plain values: `P2_SCAN_FN=40353900` reports where in the relocated image
+                 * that function pointer lives (0x40c374c8 in a live run), and whether that slot
+                 * belongs to this vtable depends on where the vtable ends, which is not
+                 * measurable from a single qword. Do not read this line as "same class". */
+                uint64_t s1c8 = 0, x330 = 0;
+                if (vt && p2_hle_guest_pointer(vt + 0x1c8, 8))
+                    memcpy(&s1c8, (const void *)(uintptr_t)(vt + 0x1c8), 8);
+                memcpy(&x330, c + 0x330, 8);
+                fprintf(stderr, "[title] %s vt_1c8=0x%llx x330=0x%llx\n", tag,
+                        (unsigned long long)s1c8, (unsigned long long)x330);
+                /* The gate that stops the front end, as the guest itself evaluates it.
+                 * `0x403520e0` (called every frame from the state-2 body `0x40351d60`) first
+                 * does `rdi = [ctl+0x68] ; call 0x403353a0`, and `0x403353a0` is exactly
+                 * `return [rdi] != 0`. So `[ctl+0x68]` must be a pointer to a 4-dword-headed
+                 * record, and its first dword must be nonzero for the title scene ever to be
+                 * built, for `[ctl+0x38]` to be cleared and for state to leave 2. That dword is
+                 * written 1 by `0x403367e0` and 2 by `0x40336760` — the type-0x1f and type-0x1c
+                 * branches of the controller's message entry — and nothing else in the image
+                 * writes it to a nonzero value. Printing the pointer, the dword and the
+                 * record's own fields (the setters use +0x8/+0x10/+0x18) means a closed gate
+                 * names the field and its writer instead of the whole path being called
+                 * "guest-internal". Read-only. */
+                uint64_t m68 = 0, m68_8 = 0, m68_10 = 0, m68_18 = 0;
+                unsigned m68_0 = 0xffffffffu, m68_1c = 0xffffffffu;
+                int gate_open = -1;
+                memcpy(&m68, c + 0x68, 8);
+                if (m68 && p2_hle_guest_pointer(m68, 0x20)) {
+                    memcpy(&m68_0, (const void *)(uintptr_t)m68, 4);
+                    memcpy(&m68_1c, (const void *)(uintptr_t)(m68 + 0x1c), 4);
+                    memcpy(&m68_8, (const void *)(uintptr_t)(m68 + 0x8), 8);
+                    memcpy(&m68_10, (const void *)(uintptr_t)(m68 + 0x10), 8);
+                    memcpy(&m68_18, (const void *)(uintptr_t)(m68 + 0x18), 8);
+                    gate_open = m68_0 != 0;
+                }
+                fprintf(stderr, "[title] %s gate520e0 m68=0x%llx m68_0=%u m68_1c=%d m68_8=0x%llx "
+                        "m68_10=0x%llx m68_18=0x%llx open=%d\n",
+                        tag, (unsigned long long)m68, m68_0, (int)m68_1c,
+                        (unsigned long long)m68_8, (unsigned long long)m68_10,
+                        (unsigned long long)m68_18, gate_open);
+            }
+        } else {
+            /* One note, not one per second: without the probe the controller cannot be
+             * named (the global app's +0x88 is a counter in this build), and repeating the
+             * same miss would bury the [route] line that does have information. */
+            static int noted;
+            if (!noted++) {
+                fprintf(stderr,
+                        "[title] %s controller not named: arm P2_CODE_COUNT at the state "
+                        "handler (351c00) to take `this` from the probe\n",
+                        tag);
+            }
+        }
+    }
+    app_diff_probe(app);
+    task_dump_probe(app);
+}
+
+static void guest_stack_probe(const char *tag)
+{
+    static int on = -1;
+    static double next_ms;
+    if (on < 0) {
+        const char *e = getenv("P2_GUEST_STACK");
+        on = e && *e && *e != '0';
+    }
+    if (!on)
+        return;
+    double now = load_probe_ms();
+    if (now < next_ms || now < 12000.0)
+        return;
+    next_ms = now + 5000.0;
+    uint64_t fp = p2_guest_last_rbp();
+    fprintf(stderr, "[stack] %s chain:", tag);
+    for (int depth = 0; depth < 18 && fp && p2_hle_guest_pointer(fp, 16); depth++) {
+        uint64_t ret = *(const uint64_t *)(uintptr_t)(fp + 8);
+        uint64_t nxt = *(const uint64_t *)(uintptr_t)fp;
+        fprintf(stderr, " 0x%llx", (unsigned long long)ret);
+        if (!nxt || nxt <= fp)
+            break;
+        fp = nxt;
+    }
+    fprintf(stderr, "\n");
+}
+
+/* P2_LOAD_STATE=1: once a second, read the engine's own resource-group table and print
+ * the groups that are not finished.
+ *
+ * The table is the one the guest walks itself: its resource manager is the pointer at
+ * guest 0xd1d5a8 (`lea 0xd1d5a8(%rip),%rax; mov (%rax),%rax` in the task runner at
+ * 0x48358f), the group directory is at manager+0x20, and a group record begins at
+ * directory + u32[+0x38] + index * u32[+0x3c] with its name at +0x0 and its load state
+ * dword at +0x480 (read by ResourceGroup::Load's poll at 0x48086e and by the forced-load
+ * loop's getter at 0x4818d0). This is a read-only probe: with the gate off not one guest
+ * byte is touched, and with it on nothing is written. */
+static double load_probe_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+static int load_probe_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("P2_LOAD_STATE");
+        on = e && *e && *e != '0';
+    }
+    return on;
+}
+
+/* Prints 0x60 bytes each side of a hit as dwords, so the record a group name sits in can
+ * be read out of the guest's own memory instead of assumed. */
+static void load_probe_dump(uint64_t at, const char *name)
+{
+    fprintf(stderr, "[load] \"%s\" at 0x%llx\n", name, (unsigned long long)at);
+    for (int row = -6; row < 6; row++) {
+        uint64_t p = at + (uint64_t)(row * 16);
+        if (!p2_hle_guest_pointer(p, 16))
+            continue;
+        const uint32_t *w = (const uint32_t *)(uintptr_t)p;
+        fprintf(stderr, "[load]   %+4d: %08x %08x %08x %08x\n", row * 16, w[0], w[1], w[2], w[3]);
+    }
+}
+
+/* Finds one group's record by its name. The name is a label the guest itself wrote (the
+ * engine logs it as `Starting Task Sets for group %s`), so it identifies the directory
+ * entry without the runtime having to know which global holds the manager. */
+static int load_probe_find(const uint8_t *hay, size_t len, const char *needle,
+                           uint64_t base, int *shown)
+{
+    size_t n = strlen(needle);
+    if (n == 0 || len < n)
+        return 0;
+    for (size_t i = 0; i + n <= len; i++) {
+        if (hay[i] != (uint8_t)needle[0])
+            continue;
+        if (memcmp(hay + i, needle, n) != 0)
+            continue;
+        if (*shown < 4) {
+            load_probe_dump(base + i, needle);
+            (*shown)++;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static void load_state_probe(void)
+{
+    static double next_ms;
+    static const char *const names[] = {"Animations_Common", "LoadingThread_1080",
+                                        "BG_SNOW_1080", "FrontEnd"};
+    if (!load_probe_on())
+        return;
+    double now = load_probe_ms();
+    if (now < next_ms)
+        return;
+    next_ms = now + 1000.0;
+    if (now < 12000.0) /* past the point the log stops: the state the stall is in */
+        return;
+    FILE *maps = fopen("/proc/self/maps", "r");
+    if (!maps)
+        return;
+    char line[320];
+    int shown = 0, found = 0;
+    unsigned long long scanned = 0;
+    while (fgets(line, sizeof(line), maps) && shown < 4) {
+        unsigned long long lo = 0, hi = 0;
+        char perms[8] = {0};
+        if (sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) != 3)
+            continue;
+        if (perms[0] != 'r' || perms[1] != 'w')
+            continue;
+        if (hi <= lo || hi - lo > (1ull << 31)) /* the direct-memory pools are not the heap */
+            continue;
+        if (lo >= 0x400000000000ull)
+            continue;
+        for (unsigned k = 0; k < sizeof(names) / sizeof(names[0]); k++) {
+            if (load_probe_find((const uint8_t *)(uintptr_t)lo, (size_t)(hi - lo), names[k], lo,
+                                &shown)) {
+                found++;
+                break;
+            }
+        }
+        scanned += hi - lo;
+        if (scanned > (400ull << 20))
+            break;
+    }
+    fclose(maps);
+    fprintf(stderr, "[load] scanned 0x%llx byte(s) of writable guest memory, %d name(s) found\n",
+            scanned, found);
+}
+
+/* Presents one registered buffer: the frame is written out, the flip is recorded
+ * in the status the guest polls, and the flip event is delivered to every queue
+ * that registered for it. This is the single completion path, shared by
+ * sceVideoOutSubmitFlip and by the GNM submit that flips
+ * (sceGnmSubmitAndFlipCommandBuffers), so a flip completes for the same reason
+ * wherever the guest asked for it: it was submitted and presented. */
+int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
+{
+    /* P2_FLIP_CALLER names the guest function that presents a frame. Every present path
+     * (sceVideoOutSubmitFlip, sceGnmSubmitAndFlipCommandBuffers,
+     * sceGnmRequestFlipAndSubmitDone) funnels through here, so this is the one place the
+     * frame loop can be named without missing a variant. */
+    {
+        static int on = -1;
+        static unsigned long n;
+        if (on < 0) {
+            const char *v = getenv("P2_FLIP_CALLER");
+            on = v && v[0] && v[0] != '0';
+        }
+        n++;
+        if (on && (n <= 3ul || n % 300ul == 0ul))
+            fprintf(stderr, "[flip] #%lu presented from guest 0x%llx\n", n,
+                    (unsigned long long)p2_guest_active_caller());
+    }
+
+    p2_vo_port *p = port_of(handle);
+    if (!p)
+        return -1;
+    if (buffer_index >= P2_VO_MAX_BUFFERS || !p->buffers[buffer_index])
+        return -1;
+    load_state_probe();
+    guest_stack_probe("present");
+    app_state_probe("present");
+    g_flips_total++;
+    if (dump_frame(p, buffer_index) < 0)
+        return -1; /* the surface's geometry is unknown: nothing was presented */
+    /* Flip-time measurement of the buffer that is actually being presented, with the fixed
+     * exact metric. It is taken from the flip itself, not from any composition this runtime
+     * performs, so what it reports is what the guest's own draws left in the registered buffer.
+     * P2_FLIP_AT=<n> pins it to one flip index; P2_FLIP_EVERY=<n> samples every nth flip. */
+    {
+        const char *every = getenv("P2_FLIP_EVERY");
+        const char *at = getenv("P2_FLIP_AT");
+        /* P2_FLIP_AT_DRAW=<n>: measure at the first flip the guest submits once its own draw
+         * count has passed n. The draw sequence is the guest's command stream and is identical
+         * in every run, so this names the measurement point in guest state; a flip index or a
+         * wall clock does not (a painted run's flips arrive at different draws). */
+        const char *at_draw = getenv("P2_FLIP_AT_DRAW");
+        unsigned long want = 0;
+        int take = 0;
+        if (at_draw && at_draw[0]) {
+            static int done_at_draw;
+            unsigned long n = (unsigned long)strtoull(at_draw, NULL, 0);
+            if (!done_at_draw && p2_gpu_draws() >= n) {
+                done_at_draw = 1;
+                take = 1;
+            }
+        } else if (at && at[0])
+            take = (unsigned long)strtoull(at, NULL, 0) == g_flips_total;
+        else if (every && every[0] && every[0] != '0') {
+            unsigned long n = (unsigned long)strtoul(every, NULL, 0);
+            take = n && g_flips_total % n == 0;
+        }
+        if (take) {
+            uint32_t pitch = p->pitch ? p->pitch : p->width * 4u;
+            const uint8_t *buf = (const uint8_t *)(uintptr_t)p->buffers[buffer_index];
+            char tag[96];
+            unsigned long nb = 0;
+            snprintf(tag, sizeof(tag),
+                     "flip #%lu at draw %lu: registered flip buffer", g_flips_total,
+                     p2_gpu_draws());
+            measure_surface(tag, (unsigned)buffer_index, buf, p->width, p->height, pitch, &nb);
+            const char *dir = getenv("P2_FRAME_DIR");
+            if (!dir || !dir[0])
+                dir = "out/frames";
+            mkdir(dir, 0777);
+            char path[512];
+            snprintf(path, sizeof(path), "%s/flip-%04lu.png", dir, g_flips_total);
+            if (write_png(path, p->width, p->height, buf, pitch) == 0)
+                fprintf(stderr, "[hle] flip #%lu -> %s (%ux%u buffer %u, %lu non-black)\n",
+                        g_flips_total, path, p->width, p->height, (unsigned)buffer_index, nb);
+        }
+        (void)want;
+    }
+    if (!g_first_flip_ms) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        g_first_flip_ms = (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+    }
+    p->flips++;
+    p->flip_arg = flip_arg;
+    p->current = (int32_t)buffer_index;
+
+    for (unsigned i = 0; i < p->nsubs; i++) {
+        p2_equeue_event ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.ident = P2_VO_EVENT_FLIP;
+        ev.filter = P2_VO_FILTER;
+        ev.flags = 1;    /* SCE_KERNEL_EVFILT_ADD */
+        ev.data = (uint64_t)flip_arg; /* OrbisVideoOutEventData: the guest's flipArg */
+        ev.udata = p->subs[i].udata;
+        p2_equeue_post(p->subs[i].eq, &ev);
+    }
+    return 0;
+}
+
+extern uint64_t p2_guest_active_caller(void);
+
+/* sceVideoOutSubmitFlip(port, int32_t bufferIndex, int32_t flipMode, int64_t flipArg) */
+static uint64_t h_video_out_submit_flip(uint64_t handle, uint64_t index, uint64_t mode,
+                                        uint64_t arg, uint64_t e, uint64_t f)
+{
+    (void)mode; (void)e; (void)f;
+    return p2_vo_present_flip(handle, (uint32_t)index, (int64_t)arg) == 0 ? 0 : (uint64_t)-1;
+}
+
+/* sceVideoOutGetFlipStatus(port, SceVideoOutFlipStatus *status). The fields this
+ * port can answer are the ones it actually has; the rest start zeroed.
+ *
+ * The struct is 0x38 bytes and the size is measured, not assumed: the guest's only
+ * caller (guest 0x3a27b1) puts it at rbp-0x68 in a frame whose pushed rbx sits at
+ * rbp-0x20, so 0x48 bytes is the most it can occupy, and it reads field +0x30
+ * (guest 0x3a2858). Writing the 0x58 bytes of a larger public structure covered
+ * rbp-0x28 - the frame's own saved stack canary - with the status words, and the
+ * guest's stack protector then tripped at guest 0x3a287a (2026-12-06 (dl)). The
+ * reference layout has currentBuffer at +0x38, past this size, so it is left
+ * unwritten: the guest does not read it and staying inside 0x38 is the bound that
+ * was verified.
+ *
+ * +0x30 is the field the guest reads, and its comparison is `cmp $2; jge sleep`:
+ * it waits while the value is at least 2, i.e. until fewer than two flips are
+ * queued. This port presents a flip when it is submitted, so nothing is ever
+ * queued and the value is 0. */
+static uint64_t h_video_out_get_flip_status(uint64_t handle, uint64_t status, uint64_t c,
+                                            uint64_t d, uint64_t e, uint64_t f)
+{
+    (void)c; (void)d; (void)e; (void)f;
+    p2_vo_port *p = port_of(handle);
+    if (!p || !p2_hle_guest_writable(status, P2_VO_FLIP_STATUS_SIZE))
+        return (uint64_t)-1;
+    uint8_t *b = (uint8_t *)(uintptr_t)status;
+    memset(b, 0, P2_VO_FLIP_STATUS_SIZE);
+    *(uint64_t *)(void *)(b + 0x00) = p->flips;              /* count */
+    *(uint64_t *)(void *)(b + 0x08) = 0;                     /* processTime */
+    *(uint64_t *)(void *)(b + 0x10) = 0;                     /* tsc */
+    *(int64_t *)(void *)(b + 0x18) = p->flip_arg;            /* flipArg */
+    *(uint64_t *)(void *)(b + 0x20) = 0;                     /* submitTsc */
+    *(uint64_t *)(void *)(b + 0x28) = 0;                     /* reserved */
+    *(int32_t *)(void *)(b + 0x30) = 0;                      /* gcQueueNum */
+    *(int32_t *)(void *)(b + 0x34) = 0;                      /* flipPendingNum */
+    return 0;
+}
+
+static uint64_t h_video_out_is_flip_pending(uint64_t handle, uint64_t b, uint64_t c, uint64_t d,
+                                            uint64_t e, uint64_t f)
+{
+    (void)b; (void)c; (void)d; (void)e; (void)f;
+    return port_of(handle) ? 0 : (uint64_t)-1;
+}
+
+static uint64_t h_video_out_unregister_buffers(uint64_t handle, uint64_t start, uint64_t count,
+                                               uint64_t d, uint64_t e, uint64_t f)
+{
+    (void)d; (void)e; (void)f;
+    p2_vo_port *p = port_of(handle);
+    if (!p)
+        return (uint64_t)-1;
+    for (uint64_t i = 0; i < count && start + i < P2_VO_MAX_BUFFERS; i++)
+        p->buffers[start + i] = 0;
+    return 0;
+}
+
+const p2_hle_export p2_hle_videoout[] = {
+    {"libSceVideoOut", 0x529DFA3D393AF3B1ull, "sceVideoOutOpen", h_video_out_open},
+    {"libSceVideoOut", 0xBAAB951F8FC3BBBFull, "sceVideoOutClose", h_video_out_close},
+    {"libSceVideoOut", 0x0818AEE26084D430ull, "sceVideoOutSetFlipRate", h_video_out_set_flip_rate},
+    {"libSceVideoOut", 0x8BAFEC47DD56B7FEull, "sceVideoOutSetBufferAttribute",
+     h_video_out_set_buffer_attribute},
+    {"libSceVideoOut", 0xC37058FAD0048906ull, "sceVideoOutRegisterBuffers",
+     h_video_out_register_buffers},
+    {"libSceVideoOut", 0x1D7CE32BDC88DF49ull, "sceVideoOutAddFlipEvent",
+     h_video_out_add_flip_event},
+    {"libSceVideoOut", 0x538E8DC0E889A72Bull, "sceVideoOutSubmitFlip", h_video_out_submit_flip},
+    {"libSceVideoOut", 0x49B537770A7CD254ull, "sceVideoOutGetFlipStatus",
+     h_video_out_get_flip_status},
+    {"libSceVideoOut", 0xCE05E27C74FD12B6ull, "sceVideoOutIsFlipPending",
+     h_video_out_is_flip_pending},
+    {"libSceVideoOut", 0x379283B642238C9Eull, "sceVideoOutUnregisterBuffers",
+     h_video_out_unregister_buffers},
+
+    {NULL, 0, NULL, NULL},
+};

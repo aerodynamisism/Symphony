@@ -1,0 +1,48 @@
+# Build output
+build/
+out/
+bin/
+*.o
+*.a
+*.so
+*.dll
+*.exe
+
+# Reference checkouts (read-only upstreams, fetched for comparison; never committed)
+third_party/refs/
+
+# Port state
+user/
+logs/
+*.log
+*.ini
+imgui.ini
+shader_cache/
+
+# The user's own game dump and derived data (never committed)
+CUSA00743/
+DLC/
+addcont/
+*.rsb
+*.prx
+*.bin
+*.elf
+*.sfo
+!patches/*.xml
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Local tool state
+.freebuff/
+*.bak

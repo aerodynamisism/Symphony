@@ -1,0 +1,343 @@
+/* Implemented PS4 exports.
+ *
+ * A guest import reaches `p2_import_call()` with the six integer argument
+ * registers intact; that function resolves the import to a library and a NID
+ * from the game's own tables, looks the pair up here, and calls the handler with
+ * those arguments in order. Nothing is emulated: the handler is ordinary C that
+ * the game's own code called, the way Wine implements a Win32 API.
+ *
+ * A NID is the canonical form every public database prints (big-endian hex of
+ * the eight hash bytes), not the little-endian word the table stores; the loader
+ * normalises it so a table entry can be copied straight out of ps4libdoc.
+ */
+#ifndef P2_RUNTIME_MODULES_H
+#define P2_RUNTIME_MODULES_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+typedef uint64_t (*p2_hle_fn)(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
+                              uint64_t a6);
+
+typedef struct {
+    const char *library; /* as the image names it: "libc", "libkernel", ... */
+    uint64_t nid;        /* canonical NID */
+    const char *name;    /* the real export name, for the trace and the docs */
+    p2_hle_fn fn;
+} p2_hle_export;
+
+/* An export whose value comes back in a floating-point register.
+ *
+ * SysV returns a double or float in xmm0 and a two-double struct in xmm0/xmm1;
+ * the integer return path cannot carry that, so these live in their own table
+ * that the dispatcher consults after the integer one misses. The handler gets
+ * the same six integer arguments plus the guest's xmm0..xmm3 (the argument side,
+ * where a double argument arrives), and returns raw bits for the result side: the
+ * dispatcher moves them into xmm0/xmm1 unchanged, in registers, so nothing about
+ * the integer trampoline changes. */
+typedef struct {
+    uint64_t f0; /* xmm0 bits */
+    uint64_t f1; /* xmm1 bits */
+} p2_fp_bits;
+
+/* The guest's floating-point argument registers at the import site. SysV passes a
+ * double in xmm0 independently of rdi..r9, so an export such as `_Sin` can only be
+ * served if they are read before the handler runs. */
+typedef struct {
+    uint64_t xmm[4];
+} p2_hle_fp_args;
+
+typedef p2_fp_bits (*p2_hle_fp_fn)(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
+                                   uint64_t a6, const p2_hle_fp_args *regs);
+
+typedef struct {
+    const char *library;
+    uint64_t nid;
+    const char *name;
+    p2_hle_fp_fn fn;
+} p2_hle_fp_export;
+
+/* An export that is a *data object*, not a function.
+ *
+ * A GOT slot for such an import must hold the object's address, so the guest can
+ * read through it (see p2_dynlib_apply_data_slots). `object` is the address the
+ * slot receives; what lives there is the export's own data. Serving this class as
+ * a call stub is what handed the guest stub bytes to dereference (2026-12-06). */
+typedef struct {
+    const char *library;
+    uint64_t nid;
+    const char *name;
+    const void *object;
+} p2_hle_data_export;
+
+/* Answers 1 and stores the object's address when the export is implemented. */
+int p2_hle_lookup_data(const char *library, uint64_t nid, uint64_t *address);
+
+/* NULL when the export is not implemented yet: the caller then answers 0 and
+ * says so, which is how docs/MODULES.md's "unknown" status stays honest. */
+const p2_hle_export *p2_hle_lookup(const char *library, uint64_t nid);
+
+/* libSceAjm: the batch API the guest's audio jobs go through (see libajm.c). */
+extern const p2_hle_export p2_hle_ajm[];
+void p2_ajm_stats(unsigned long *jobs, unsigned long *rejected);
+const p2_hle_fp_export *p2_hle_lookup_fp(const char *library, uint64_t nid);
+
+/* The composition's atlas-cache rule (libgnmdriver.c): re-decode an atlas that decoded to nothing
+ * only when its memory now holds bytes and at most once every three seconds. */
+int p2_compose_should_retry_empty_atlas(int has_bytes, double now_ms, double last_ms);
+
+/* The tables each module file provides; terminated by an entry with fn == NULL. */
+extern const p2_hle_export p2_hle_libc[];
+extern const p2_hle_export p2_hle_libkernel[];
+extern const p2_hle_export p2_hle_fios2[];
+extern const p2_hle_export p2_hle_videoout[];
+extern const p2_hle_export p2_hle_netctl[];
+extern const p2_hle_export p2_hle_libaudioout[];
+extern const p2_hle_export p2_hle_gnmdriver[];
+extern const p2_hle_export p2_hle_systemservice[];
+extern const p2_hle_export p2_hle_userservice[];
+extern const p2_hle_export p2_hle_pad[];
+extern const p2_hle_fp_export p2_hle_libc_fp[];
+extern const p2_hle_data_export p2_hle_libc_data[];
+/* The guest's C++ exception ABI (__cxa_*, _Unwind_Resume, the regex throw). */
+extern const p2_hle_export p2_hle_ehexcept[];
+/* The dialog libraries the frame tail uses (libcommondialog.c, libsavedatadialog.c):
+ * the common dialog is initialized once per run and the save-data dialog is polled by the
+ * async pump. Their shared state is declared in the module headers, not here. */
+extern const p2_hle_export p2_hle_commondialog[];
+extern const p2_hle_export p2_hle_savedatadialog[];
+/* The network-account state the engine polls every frame (libnpmanager.c) and the
+ * application's own content inventory, including add-on content (libappcontent.c). */
+extern const p2_hle_export p2_hle_npmanager[];
+extern const p2_hle_export p2_hle_appcontent[];
+/* libSceRtc: the console calendar clock (librtc.c). */
+extern const p2_hle_export p2_hle_rtc[];
+
+/* Registers the guest image's .eh_frame with the host unwinder, so a guest
+ * exception unwinds through guest frames (src/runtime/modules/ehexcept.c). */
+void p2_ehexcept_register(const void *eh_frame);
+void p2_ehexcept_report_termination(void);
+
+/* Points every CIE personality slot in the image's .eh_frame at the host's
+ * __gxx_personality_v0, without which the unwinder finds no guest handler. */
+void p2_ehexcept_fix_personalities(void *eh_frame, size_t available);
+
+/* Describes the emitted import trampoline with one CIE+FDE in `scratch`, so the
+ * unwinder can step from a guest exception out of the trampoline and back into
+ * the guest frame that called the import (src/runtime/modules/ehexcept.c). */
+/* The range of the loader's GOT thunks: `mov eax, tag ; jmp dispatcher` code the
+ * loader writes where a data import was left unbound. A data pointer inside it is
+ * a thunk address handed to the guest where an object address belongs, so the
+ * exception report marks such words instead of leaving them to be read as data. */
+void p2_ehexcept_set_thunk_range(uint64_t lo, uint64_t hi);
+
+void p2_ehexcept_register_trampoline(uint64_t code_start, uint64_t code_end, void *scratch,
+                                     size_t scratch_size);
+
+/* The guest's SceKernelEvent, 0x20 bytes: the struct a wait copies out and the
+ * struct a producer fills in (src/runtime/modules/libkernel.c). */
+typedef struct {
+    uint64_t ident;
+    int16_t filter;
+    uint16_t flags;
+    uint32_t fflags;
+    uint64_t data;
+    uint64_t udata;
+} p2_equeue_event;
+
+/* Queue subscription hook for the graphics layer (libSceGnmDriver). */
+int p2_equeue_subscribe(uint64_t handle, uint64_t ident);
+int p2_equeue_unsubscribe(uint64_t handle, uint64_t ident);
+int p2_equeue_subscribed(uint64_t handle, uint64_t ident);
+
+/* Delivers one completion to a queue, or to every queue whose sceGnmAddEqEvent
+ * subscription names `ident`. These are the only ways a wait is woken: the events
+ * are posted by the export that observed the guest's own action (a closed
+ * submission, a presented flip), never by a timer or a retry. */
+int p2_equeue_post(uint64_t handle, const p2_equeue_event *ev);
+
+/* The guest's own stack at an import site: the 0th word is its first stack
+ * argument (a PS4 export may take more than the six SysV registers carry, e.g.
+ * sceGnmSubmitAndFlipCommandBuffers). 0 when that word is not readable. */
+int p2_guest_stack_word(unsigned n, uint64_t *out);
+
+/* Presents a registered buffer on a port: the frame is written out, the completed
+ * flip is recorded in the status, and the flip event is delivered to every queue
+ * that registered for it. Called by sceVideoOutSubmitFlip and by the GNM submit
+ * that flips, so both paths complete a flip the same way. */
+int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg);
+
+/* Geometry of the registered scanout surface, for a GPU stage that writes into the
+ * memory the video port presents (P2_GPU_RASTER). Returns -1 when none is registered. */
+int p2_vo_surface(uint32_t *width, uint32_t *height, uint32_t *pitch);
+/* 1 once the graphics stage has composed a frame into a registered scanout buffer, so the
+ * frame dump only reports flips that follow a composition. */
+int p2_gpu_present_composed(void);
+unsigned long p2_gpu_present_seq(void);
+int p2_gpu_present_buffer(void);
+long p2_vo_dump_composition(int index, const uint8_t *source, uint32_t sw, uint32_t sh,
+                            uint32_t spitch, unsigned long draw_no);
+
+int p2_vo_buffer_address(int index, uint64_t *address);
+
+/* Totals the harness report prints: event-queue waits and how many of them a
+ * completion woke, and flips presented versus frames written out. */
+void p2_equeue_stats(unsigned long *waits, unsigned long *wakes);
+
+/* Host base of a direct-memory pool (0 = the 128 MiB pool the engine allocates
+ * first, 3 = the 2 GiB pool), so a GPU address can be resolved to guest bytes. */
+int p2_direct_pool_host(unsigned pool_index, uint64_t *base, uint64_t *len);
+/* Direct-memory bookkeeping for the GPU probes: allocation and mapping counts, the
+ * allocations whose block record found no slot, and the mapped/used totals. */
+void p2_direct_stats(unsigned long *allocs, unsigned long *maps,
+                     unsigned long *block_failures, uint64_t *mapped_total,
+                     uint64_t *used_total);
+
+/* Resolves a 32-bit GPU virtual address the guest submitted to the guest bytes it
+ * names, or NULL when no direct-memory pool the guest mapped covers it. */
+void *p2_direct_resolve(uint64_t gpu_addr, uint64_t len);
+
+/* The same lookup against the guest heap: the guest forms its GPU addresses by
+ * truncating CPU pointers to 32 bits, and this finds the live block behind one. */
+void *p2_heap_resolve_gpu(uint64_t gpu_addr, uint64_t len);
+
+/* Command buffers the guest submitted this run: how many were read out of guest
+ * memory and decoded, how many packets they carried, how many were draws, and how
+ * many could not be resolved to guest bytes at all. */
+void p2_gnm_stats(unsigned long *dcbs, unsigned long *packets, unsigned long *draws,
+                  unsigned long *unresolved);
+
+/* The type-3 opcodes the run's command buffers carried, highest count first. */
+unsigned p2_gnm_opcodes(unsigned *op, unsigned long *count, unsigned max);
+const char *p2_gnm_opcode_name(unsigned op);
+void p2_vo_stats(unsigned long *flips, unsigned long *dumps);
+void p2_kernel_sync_report(void);
+void p2_kernel_thread_report(void);
+unsigned long p2_vo_flips(void);
+
+/* Where a guest 32-bit address resolves: registered region, host base, size, offset. */
+int p2_direct_describe(uint32_t gpu32, uint64_t len, char *buf, size_t cap);
+unsigned p2_direct_region_count(void);
+int p2_direct_region_snapshot(unsigned i, uint32_t *gpu32, uint64_t *host, uint64_t *len, int *kind);
+int p2_direct_candidates(uint32_t gpu32, uint64_t len, uint64_t *hosts, int *kinds, int *ids, int cap);
+
+/* Which registered region holds a host range: the attribution of a resolved pointer (not of the
+ * 32-bit word) to the allocation the process actually mapped. */
+int p2_direct_describe_host(uintptr_t host, uint64_t len, char *buf, size_t cap);
+
+/* One direct-memory pool's placement: host base, reserve size, the extent the guest mapped out of
+ * it, and whether the base is the fixed placement or a kernel-chosen fallback. */
+int p2_direct_pool_info(unsigned i, uint64_t *host, uint64_t *reserve, uint64_t *mapped, int *fixed);
+
+/* Every guest-heap block that can produce one GPU word (base, size, the word it yields, the guest
+ * allocation site, whether it was released), so a word that names heap memory can be attributed to
+ * the allocation rather than to whichever mapping happens to answer first. */
+int p2_heap_candidates_gpu(uint64_t gpu_addr, uint64_t len, uint64_t *hosts, uint64_t *sizes,
+                           uint32_t *words, uint64_t *sites, int *freed, int cap);
+
+/* The guest's own draw count: a measurement point named in the guest's command stream. */
+unsigned long p2_gpu_draws(void);
+
+/* Packets decoded from the guest's command buffers so far, so a write can be named in stream space
+ * (the same coordinate as the draw count) instead of in wall clock. */
+unsigned long long p2_gpu_packets(void);
+
+/* Armed range write watch (src/boot/boot.c): makes [addr, addr+len) read-only and reports the first
+ * store into each page, so a write into a guest allocation can be named by instruction and import. */
+unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag);
+void p2_watch_write_range_stop(void);
+int p2_watch_write_stats(unsigned i, unsigned long long *stores, unsigned long long *min_off,
+                         unsigned long long *max_off, unsigned long long *first_off,
+                         unsigned long long *draw, unsigned long long *packet,
+                         unsigned long long *guest, unsigned long long *caller, char *imp,
+                         size_t cap);
+
+/* Milliseconds (CLOCK_MONOTONIC) at which the first flip was presented. */
+double p2_vo_first_flip_ms(void);
+unsigned p2_equeue_post_subscribed(uint64_t ident, int16_t filter, uint64_t data);
+
+/* Calls a guest function from inside an export with the calling guest thread's FS
+ * base installed, then restores the host's. Used where a PS4 function delivers a
+ * callback (libSceNetCtl's check-callback pump): the callee is guest code and
+ * expects its own TLS, exactly as at the import site. */
+uint64_t p2_hle_call_guest(uint64_t fn, uint64_t a1, uint64_t a2);
+/* Same, for a PS4 callback that takes four arguments (libSceNpManager's state
+ * callback is (userId, state, npId, userdata)). */
+uint64_t p2_hle_call_guest4(uint64_t fn, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4);
+
+/* Walks [lo,hi) in 8-byte steps and counts the words equal to `want`, writing at most `max` of the
+ * addresses that hold it. `read` supplies each word (the live probe goes through the guest-pointer
+ * guard; a test reads a plain buffer), so the scan is testable without a running guest. The loader
+ * applies RELA relocations to its copy of the image, so a table the file leaves zeroed can hold a
+ * real pointer at run time — this scan is how "what references this function" is answered there. */
+unsigned p2_scan_guest_words(uint64_t lo, uint64_t hi, uint64_t want,
+                             int (*read)(uint64_t, uint64_t *, void *), void *ctx,
+                             uint64_t *hits, unsigned max);
+
+unsigned p2_hle_export_count(void);
+void p2_hle_note_call(int implemented);
+
+/* The loaded image's guest range, so an export can tell a guest pointer from a
+ * register leftover. Set once, right after the image is loaded. */
+void p2_hle_set_guest_range(uint64_t lo, uint64_t hi);
+/* The range set above, so a diagnostic can name the image base without guessing. */
+void p2_hle_guest_range(uint64_t *lo, uint64_t *hi);
+/* The guest stack is its own mapping below the image (0x20000000 here), and the
+ * game passes its buffers all the time, so it has to count as guest memory too. */
+void p2_hle_set_stack_range(uint64_t lo, uint64_t hi);
+
+/* True when `addr` (for `len` bytes) could be a guest pointer: inside the image,
+ * or in the high half where this host's heap, the guest stack and the TCB live.
+ * A register leftover shows up as a small value such as 0x1002, and writing
+ * through it faults somewhere the guest never pointed at. */
+int p2_hle_guest_pointer(uint64_t addr, uint64_t len);
+
+/* Boot-time diagnostic (gated): arm the INT3 sample at the resource registry
+ * lookup and insert sites for one hit per site. */
+void p2_int3_install(void);
+void p2_int3_nullkey_rearm(void);
+
+/* True when the range is mapped writable. Needed before an export stores into a
+ * guest object: a page can be mapped and still be read-only (2026-12-04: a mutex
+ * object address inside a read-only mapping, where storing faulted). */
+int p2_hle_guest_writable(uint64_t addr, uint64_t len);
+void p2_hle_stats(unsigned *implemented_calls, unsigned *unimplemented_calls);
+
+/* The guest called exit()/abort()/_exit(): the harness stops the run, reports
+ * the status, and does not return into a process that asked to die. */
+void p2_runtime_request_exit(int status);
+int p2_runtime_exit_requested(void);
+int p2_runtime_exit_status(void);
+
+/* atexit()/__cxa_atexit(). Handlers are run newest-first by the harness. */
+int p2_runtime_atexit_register(void (*fn)(void *), void *arg);
+void p2_runtime_atexit_run(void);
+unsigned p2_runtime_atexit_count(void);
+
+/* The one heap behind malloc/calloc/realloc/free and operator new/delete.
+ * A block carries a 16-byte header so realloc and delete know its size, and the
+ * returned pointer is 16-byte aligned, which is what the PS4 allocator
+ * guarantees and what the game's classes assume. */
+void *p2_heap_alloc(size_t bytes, size_t align);
+void *p2_heap_realloc(void *p, size_t bytes);
+void p2_heap_free(void *p);
+size_t p2_heap_size(const void *p);
+
+#endif /* P2_RUNTIME_MODULES_H */
+
+/* The guest's printf-family argument view (System V x86-64): six integer/pointer
+ * registers, then the stack (not captured), and xmm0..7 for floating point with
+ * the vector count in `%al`. See src/runtime/printf.c and docs/MODULES.md. */
+typedef struct {
+    uint64_t gp[6];
+    uint64_t xmm[8];
+    unsigned gp_used;
+    unsigned xmm_used;
+    int fp_args;
+} p2_va;
+
+int p2_vformat(char *dst, size_t cap, const char *fmt, p2_va *va);
+int p2_format_snprintf(char *dst, size_t cap, const char *fmt, uint64_t a, uint64_t b, uint64_t c);
+/* sprintf: rdi is the buffer and rsi the format, so four integer registers of
+ * varargs follow (rdx, rcx, r8, r9). */
+int p2_format_sprintf(char *dst, const char *fmt, uint64_t a, uint64_t b, uint64_t c, uint64_t d);

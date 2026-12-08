@@ -1,0 +1,179 @@
+/* libSceNpManager: the PlayStation Network state the engine's per-frame pump polls.
+ *
+ * Measured (docs/BOOTLOG.md, 2026-12-09 (ks)): the app registers a state callback
+ * (`sceNpRegisterStateCallback`, NID 0x55F45298F9A3F10F, one call from guest
+ * 0x39dbfc), a plus-event callback (NID 0x1889880A787E6E80, one call from guest
+ * 0x39db99), a title id (NID 0x11CEB7CB9F65F6DC, guest 0x39db5d), and then polls
+ * **`sceNpCheckCallback` (NID 0xDD997C05E3D387D6) 22,990 times in 30 s** from guest
+ * 0x39eb75 — the same pump the app driver runs after the user-event poll. Every one
+ * of those exports was unimplemented, so each registration answered 0 (\"registered\")
+ * without storing anything and every poll answered 0 without delivering anything.
+ * That is the same class of defect as `sceSystemServiceGetStatus` in (dx): a success
+ * answer that leaves the guest's own state untouched, so the engine waits for a
+ * notification the port never sends.
+ *
+ * What is implemented here is the reference's own delivery model, not a new one
+ * (shadPS4 `np_manager.cpp`: `sceNpRegisterStateCallback` stores one legacy
+ * callback, a duplicate registration answers CALLBACK_ALREADY_REGISTERED, and
+ * `sceNpCheckCallback` is the single delivery path for queued state events, run on
+ * the game's own thread). The state this port can honestly report is **signed out**:
+ * there is no PSN session, no NP transport and no account on this machine, so the
+ * user's NP state is SignedOut (enum value 1) and the event carries no `OrbisNpId`
+ * (`has_np_id == 0` in the reference's pending event, i.e. a null pointer).
+ * A signed-out event is delivered once per registration, because that is the API's
+ * answer to \"what is this user's state\" — inventing SignedIn would give the engine a
+ * network identity that does not exist. `sceNpGetNpId`/`sceNpGetOnlineId` answer the
+ * reference's signed-out error for the same reason.
+ *
+ * Layouts and error codes are the reference's (np_types.h, np_error.h; GPL-2.0, read
+ * for behaviour, see docs/REFERENCES.md). The callback is guest code and runs with
+ * the calling guest thread's FS base through `p2_hle_call_guest4`, exactly as
+ * libSceNetCtl's check-callback pump does.
+ */
+#include "runtime/modules.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define P2_NP_OK 0ull
+#define P2_NP_ERROR_INVALID_ARGUMENT 0x80550003ull
+#define P2_NP_ERROR_SIGNED_OUT 0x80550006ull
+#define P2_NP_ERROR_CALLBACK_ALREADY_REGISTERED 0x80550008ull
+
+/* OrbisNpState (np_manager.h): NotSignedUp 0, SignedOut 1, SignedIn 2. */
+#define P2_NP_STATE_SIGNED_OUT 1u
+/* The one logged-in user, the id libSceUserService reports (libuserservice.c). */
+#define P2_NP_USER_ID 1
+#define P2_NP_USER_ID_INVALID (-1)
+
+/* OrbisNpId = OrbisNpOnlineId { char data[16]; s8 term; s8 dummy[3] } + opt[8] +
+ * reserved[8] = 36 bytes; OrbisNpOnlineId on its own is 20 (np_types.h). */
+#define P2_NP_ID_SIZE 36
+#define P2_NP_ONLINE_ID_SIZE 20
+
+typedef struct {
+    uint64_t fn;
+    uint64_t userdata;
+} p2_np_callback;
+
+static p2_np_callback g_state_callback;
+static p2_np_callback g_plus_callback;
+static int g_state_delivered;
+static int g_delivering;
+
+/* Deliver the signed-out state once. Re-entrancy matters: the callback is guest code
+ * and may call `sceNpCheckCallback` again from inside its own delivery. */
+static void np_deliver_state(void)
+{
+    if (!g_state_callback.fn || g_state_delivered || g_delivering)
+        return;
+    g_delivering = 1;
+    g_state_delivered = 1;
+    fprintf(stderr, "[hle] sceNpCheckCallback delivers SignedOut for user %d to 0x%llx\n",
+            P2_NP_USER_ID, (unsigned long long)g_state_callback.fn);
+    p2_hle_call_guest4(g_state_callback.fn, (uint64_t)P2_NP_USER_ID, P2_NP_STATE_SIGNED_OUT,
+                       0 /* no OrbisNpId for a signed-out event */, g_state_callback.userdata);
+    g_delivering = 0;
+}
+
+/* sceNpRegisterStateCallback(OrbisNpStateCallback callback, void *userdata), NID
+ * 0x55F45298F9A3F10F: one callback per process, and a second registration is the
+ * reference's CALLBACK_ALREADY_REGISTERED rather than a silent overwrite. */
+static uint64_t h_register_state_callback(uint64_t callback, uint64_t userdata, uint64_t c,
+                                          uint64_t d, uint64_t e, uint64_t f)
+{
+    (void)c; (void)d; (void)e; (void)f;
+    if (!callback)
+        return P2_NP_ERROR_INVALID_ARGUMENT;
+    if (g_state_callback.fn)
+        return P2_NP_ERROR_CALLBACK_ALREADY_REGISTERED;
+    g_state_callback.fn = callback;
+    g_state_callback.userdata = userdata;
+    g_state_delivered = 0;
+    fprintf(stderr, "[hle] sceNpRegisterStateCallback(0x%llx, 0x%llx)\n",
+            (unsigned long long)callback, (unsigned long long)userdata);
+    return P2_NP_OK;
+}
+
+/* sceNpRegisterPlusEventCallback(callback, userdata), NID 0x1889880A787E6E80: the
+ * plus (subscription) event queue. No subscription event exists on this port - the
+ * callback is stored and never invoked, which is the truthful model of a console
+ * whose user has no PS Plus entitlement change pending. */
+static uint64_t h_register_plus_event_callback(uint64_t callback, uint64_t userdata, uint64_t c,
+                                               uint64_t d, uint64_t e, uint64_t f)
+{
+    (void)c; (void)d; (void)e; (void)f;
+    if (!callback)
+        return P2_NP_ERROR_INVALID_ARGUMENT;
+    if (g_plus_callback.fn)
+        return P2_NP_ERROR_CALLBACK_ALREADY_REGISTERED;
+    g_plus_callback.fn = callback;
+    g_plus_callback.userdata = userdata;
+    return P2_NP_OK;
+}
+
+/* sceNpCheckCallback(void), NID 0xDD997C05E3D387D6: the app's poll and the API's
+ * single delivery point. This is the call the guest makes 766 times a second, and
+ * before this file existed it answered 0 without ever delivering anything. */
+static uint64_t h_check_callback(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
+                                 uint64_t a6)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    np_deliver_state();
+    return P2_NP_OK;
+}
+
+/* sceNpSetNpTitleId(const char *titleId, size_t size), NID 0x11CEB7CB9F65F6DC.
+ * The title id is the application's own (the platform reads it; guest code does
+ * not), so there is nothing for this runtime to change - it is accepted and the
+ * arguments are checked, which is what the API promises the caller. */
+static uint64_t h_set_np_title_id(uint64_t title_id, uint64_t size, uint64_t c, uint64_t d,
+                                  uint64_t e, uint64_t f)
+{
+    (void)c; (void)d; (void)e; (void)f;
+    if (!title_id || !size || !p2_hle_guest_pointer(title_id, size))
+        return P2_NP_ERROR_INVALID_ARGUMENT;
+    return P2_NP_OK;
+}
+
+/* sceNpGetNpId(OrbisUserServiceUserId userId, OrbisNpId *npId), NID
+ * 0xA7FA3BE029E83736. Without a PSN session there is no NpId to hand out, so this is
+ * the reference's SIGNED_OUT path and the caller's buffer is left untouched (the
+ * previous behaviour, 0 = success with an unwritten buffer, handed the guest
+ * whatever its stack held as an account handle). */
+static uint64_t h_get_np_id(uint64_t user_id, uint64_t np_id, uint64_t c, uint64_t d, uint64_t e,
+                            uint64_t f)
+{
+    (void)c; (void)d; (void)e; (void)f;
+    if ((int32_t)user_id == P2_NP_USER_ID_INVALID)
+        return P2_NP_ERROR_INVALID_ARGUMENT; /* FW 9.00+ behaviour, np_manager.cpp */
+    if (!np_id || !p2_hle_guest_writable(np_id, P2_NP_ID_SIZE))
+        return P2_NP_ERROR_INVALID_ARGUMENT;
+    return P2_NP_ERROR_SIGNED_OUT;
+}
+
+/* sceNpGetOnlineId(userId, OrbisNpOnlineId *onlineId), NID 0x5C39DC5D02095129: the
+ * same signed-out answer, for the same measured reason. */
+static uint64_t h_get_online_id(uint64_t user_id, uint64_t online_id, uint64_t c, uint64_t d,
+                                uint64_t e, uint64_t f)
+{
+    (void)c; (void)d; (void)e; (void)f;
+    if ((int32_t)user_id == P2_NP_USER_ID_INVALID)
+        return P2_NP_ERROR_INVALID_ARGUMENT;
+    if (!online_id || !p2_hle_guest_writable(online_id, P2_NP_ONLINE_ID_SIZE))
+        return P2_NP_ERROR_INVALID_ARGUMENT;
+    return P2_NP_ERROR_SIGNED_OUT;
+}
+
+const p2_hle_export p2_hle_npmanager[] = {
+    {"libSceNpManager", 0x55F45298F9A3F10Full, "sceNpRegisterStateCallback",
+     h_register_state_callback},
+    {"libSceNpManager", 0x1889880A787E6E80ull, "sceNpRegisterPlusEventCallback",
+     h_register_plus_event_callback},
+    {"libSceNpManager", 0xDD997C05E3D387D6ull, "sceNpCheckCallback", h_check_callback},
+    {"libSceNpManager", 0x11CEB7CB9F65F6DCull, "sceNpSetNpTitleId", h_set_np_title_id},
+    {"libSceNpManager", 0xA7FA3BE029E83736ull, "sceNpGetNpId", h_get_np_id},
+    {"libSceNpManager", 0x5C39DC5D02095129ull, "sceNpGetOnlineId", h_get_online_id},
+
+    {NULL, 0, NULL, NULL},
+};

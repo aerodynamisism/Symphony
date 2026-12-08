@@ -1,0 +1,142 @@
+diff --git a/src/video_core/buffer_cache/buffer_cache.cpp b/src/video_core/buffer_cache/buffer_cache.cpp
+index 4a741c9..f1f7039 100644
+--- a/src/video_core/buffer_cache/buffer_cache.cpp
++++ b/src/video_core/buffer_cache/buffer_cache.cpp
+@@ -75,10 +75,26 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
+       stream_buffer{instance, scheduler, MemoryType::Stream, STREAM_BUFFER_SIZE},
+       gds_buffer{instance, 0, GDS_BUFFER_SIZE, MemoryType::Stream, "GDS Buffer"},
+       memory_semaphore{instance} {
++    // maxBufferSize is the maintenance4 limit (VkPhysicalDeviceMaintenance4Properties), not a
++    // core VkPhysicalDeviceLimits member; without the extension the core 4 GiB cap applies.
++    const auto props2 = instance.GetPhysicalDevice().getProperties2<
++        vk::PhysicalDeviceProperties2, vk::PhysicalDeviceMaintenance4Properties>();
++    const u64 reported_max_buffer =
++        props2.get<vk::PhysicalDeviceMaintenance4Properties>().maxBufferSize;
++    const u64 max_buffer_size = reported_max_buffer != 0 ? reported_max_buffer : (u64{1} << 32);
++    while (arena_page_bits > MIN_ARENA_PAGE_BITS && (u64{2} << arena_page_bits) > max_buffer_size) {
++        --arena_page_bits;
++    }
++    arena_page_size = u64{1} << arena_page_bits;
++    num_arena_pages = u64{1} << (ADDRESS_SPACE_BITS - arena_page_bits);
++    if (arena_page_bits != MAX_ARENA_PAGE_BITS) {
++        LOG_INFO(Render_Vulkan, "Buffer arenas of {} MiB (driver buffer limit {} MiB)",
++                 arena_page_size >> 20, max_buffer_size >> 20);
++    }
+     const vk::BufferCreateInfo probe_ci = {
+         .flags =
+             vk::BufferCreateFlagBits::eSparseBinding | vk::BufferCreateFlagBits::eSparseResidency,
+-        .size = ARENA_PAGE_SIZE,
++        .size = arena_page_size,
+         .usage = SupportedUsage(instance, ARENA_USAGE),
+         .sharingMode = vk::SharingMode::eExclusive,
+     };
+@@ -91,17 +107,17 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
+     ASSERT_MSG(std::popcount(block_size) == 1, "Sparse block size {} is not a power of 2",
+                block_size);
+     block_shift = std::bit_width(block_size) - 1;
+-    blocks_per_arena_page = ARENA_PAGE_SIZE / block_size;
+-    blocks_per_arena_page_shift = ARENA_PAGE_BITS - block_shift;
++    blocks_per_arena_page = arena_page_size / block_size;
++    blocks_per_arena_page_shift = arena_page_bits - block_shift;
+     arena_memory_type_index =
+         FindMemoryType(instance.GetMemoryProperties(), vk::MemoryPropertyFlagBits::eDeviceLocal,
+                        reqs.memoryTypeBits)
+             .value();
+ 
+     const u64 bda_pagetable_size =
+-        (blocks_per_arena_page * NUM_ARENA_PAGES) * sizeof(vk::DeviceAddress);
++        (blocks_per_arena_page * num_arena_pages) * sizeof(vk::DeviceAddress);
+     fault_manager = std::make_unique<FaultManager>(instance, scheduler, *this, block_shift,
+-                                                   blocks_per_arena_page * NUM_ARENA_PAGES);
++                                                   blocks_per_arena_page * num_arena_pages);
+     bda_pagetable_buffer = std::make_unique<Buffer>(
+         instance, 0, bda_pagetable_size, MemoryType::DeviceLocal, "BDA Page Table Buffer");
+     runtime.FillBuffer(bda_pagetable_buffer.get(), 0u, bda_pagetable_size, 0u);
+@@ -320,7 +336,7 @@ void BufferCache::ReadEdgeImagePages(const Image& image) {
+ void BufferCache::SynchronizeDmaBuffers() {
+     fault_process_pending = true;
+     for (const auto& range : resident_ranges) {
+-        const u64 page = range.start >> (ARENA_PAGE_BITS - block_shift);
++        const u64 page = range.start >> (arena_page_bits - block_shift);
+         const VAddr device_addr = range.start << block_shift;
+         const u64 size = (range.end - range.start) << block_shift;
+         SynchronizeMemory(address_space[page], device_addr, size, false, false);
+@@ -341,7 +357,7 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
+             const u64 num_pages = last_page - first_page + 1;
+             const auto* new_arena =
+                 &arenas.emplace_back(instance, base_block << block_shift,
+-                                     num_pages << ARENA_PAGE_BITS, MemoryType::Sparse);
++                                     num_pages << arena_page_bits, MemoryType::Sparse);
+             address_space[first_page] = new_arena;
+             address_space[last_page] = new_arena;
+         }
+@@ -350,9 +366,9 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
+ 
+     LOG_WARNING(Render, "Migrating arena");
+ 
+-    const u64 first_addr = first_arena ? first_arena->cpu_addr : (first_page << ARENA_PAGE_BITS);
+-    const u64 first_size = first_arena ? first_arena->size_bytes : ARENA_PAGE_SIZE;
+-    const u64 last_size = last_arena ? last_arena->size_bytes : ARENA_PAGE_SIZE;
++    const u64 first_addr = first_arena ? first_arena->cpu_addr : (first_page << arena_page_bits);
++    const u64 first_size = first_arena ? first_arena->size_bytes : arena_page_size;
++    const u64 last_size = last_arena ? last_arena->size_bytes : arena_page_size;
+ 
+     const u64 base_block = first_addr >> block_shift;
+     const u64 total_size = first_size + last_size;
+@@ -370,12 +386,12 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
+         });
+     });
+ 
+-    u64 base_page = first_addr >> ARENA_PAGE_BITS;
+-    for (u32 page = 0; page < (first_size >> ARENA_PAGE_BITS); ++page) {
++    u64 base_page = first_addr >> arena_page_bits;
++    for (u32 page = 0; page < (first_size >> arena_page_bits); ++page) {
+         address_space[base_page + page] = new_arena;
+     }
+     base_page = last_page;
+-    for (u32 page = 0; page < (last_size >> ARENA_PAGE_BITS); ++page) {
++    for (u32 page = 0; page < (last_size >> arena_page_bits); ++page) {
+         address_space[base_page + page] = new_arena;
+     }
+     return new_arena;
+diff --git a/src/video_core/buffer_cache/buffer_cache.h b/src/video_core/buffer_cache/buffer_cache.h
+index a3ba3cb..e898df0 100644
+--- a/src/video_core/buffer_cache/buffer_cache.h
++++ b/src/video_core/buffer_cache/buffer_cache.h
+@@ -48,9 +48,14 @@ DECLARE_ENUM_FLAG_OPERATORS(ObtainBufferFlags)
+ 
+ class BufferCache {
+     static constexpr u64 ADDRESS_SPACE_BITS = 40;
+-    static constexpr u64 ARENA_PAGE_BITS = 32;
+-    static constexpr u64 ARENA_PAGE_SIZE = u64{1} << ARENA_PAGE_BITS;
+-    static constexpr u64 NUM_ARENA_PAGES = u64{1} << (ADDRESS_SPACE_BITS - ARENA_PAGE_BITS);
++    // Local change for software Vulkan, derived from resogun-recomp's host probe
++    // (third_party/refs/resogun-recomp/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp:67):
++    // an arena spans at most two pages, so the page shrinks until two of them fit the driver's
++    // buffer-size limit. A 4 GiB page is larger than lavapipe will create, and the renderer
++    // asserted with VK_ERROR_OUT_OF_DEVICE_MEMORY before it presented anything.
++    static constexpr u64 MAX_ARENA_PAGE_BITS = 32;
++    static constexpr u64 MIN_ARENA_PAGE_BITS = 30;
++    static constexpr u64 MAX_ARENA_PAGES = u64{1} << (ADDRESS_SPACE_BITS - MIN_ARENA_PAGE_BITS);
+     static constexpr u64 MIN_BLOCK_SIZE = 16_KB;
+     static constexpr u64 STREAM_THRESHOLD = 16_KB;
+ 
+@@ -169,7 +174,7 @@ private:
+     std::unique_ptr<Buffer> bda_pagetable_buffer;
+     bool fault_process_pending{};
+ 
+-    std::array<const Buffer*, NUM_ARENA_PAGES> address_space{};
++    std::array<const Buffer*, MAX_ARENA_PAGES> address_space{};
+     std::deque<Buffer> arenas;
+     std::vector<ArenaBinds> pending_binds;
+     Vulkan::Semaphore memory_semaphore;
+@@ -189,6 +194,9 @@ private:
+     u32 arena_memory_type_index{};
+     u32 block_size{};
+     u32 block_shift{};
++    u64 arena_page_bits{MAX_ARENA_PAGE_BITS};
++    u64 arena_page_size{};
++    u64 num_arena_pages{};
+     u32 blocks_per_arena_page{};
+     u32 blocks_per_arena_page_shift{};
+ };

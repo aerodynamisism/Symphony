@@ -1,0 +1,85 @@
+add_executable(test_loader test_loader.c)
+target_link_libraries(test_loader PRIVATE p2core)
+p2_warnings(test_loader)
+add_test(NAME loader COMMAND test_loader)
+
+# The import boundary: the generated trampoline, the export registry, the heap.
+add_executable(test_dispatch test_dispatch.c)
+target_link_libraries(test_dispatch PRIVATE p2core)
+p2_warnings(test_dispatch)
+add_test(NAME dispatch COMMAND test_dispatch)
+
+# The guest-facing formatter at the exact sizes the two 156-character resource
+# names need (the registration path formats "<name>|<id>" into 160 bytes).
+add_executable(test_format test_format.c)
+target_link_libraries(test_format PRIVATE p2core)
+p2_warnings(test_format)
+add_test(NAME format COMMAND test_format)
+
+# libScePad: the OrbisPadData layout and the keyboard map, at the byte level.
+add_executable(test_pad test_pad.c)
+target_link_libraries(test_pad PRIVATE p2core)
+p2_warnings(test_pad)
+add_test(NAME pad COMMAND test_pad)
+
+# libkernel's timed mutex: the timeout is a real deadline, and success means held.
+add_executable(test_pthread test_pthread.c)
+target_link_libraries(test_pthread PRIVATE p2core)
+p2_warnings(test_pthread)
+add_test(NAME pthread COMMAND test_pthread)
+
+# The guest's libstdc++ RTTI singletons and libc __dynamic_cast: the served vtables
+# are the address points typeid() uses, and a real cast through the export table works.
+add_executable(test_rtti test_rtti.cpp)
+target_link_libraries(test_rtti PRIVATE p2core)
+p2_warnings(test_rtti)
+add_test(NAME rtti COMMAND test_rtti)
+
+# libSceSaveDataDialog + libSceCommonDialog: the status model the frame tail polls.
+add_executable(test_savedatadialog test_savedatadialog.c)
+target_link_libraries(test_savedatadialog PRIVATE p2core)
+p2_warnings(test_savedatadialog)
+add_test(NAME savedatadialog COMMAND test_savedatadialog)
+
+# libSceNpManager's callback pump (register once, deliver once from the check poll,
+# signed-out answers without a PSN session) and libSceAppContent's add-on inventory,
+# read from a temporary DLC tree this test builds itself.
+add_executable(test_np test_np.c)
+target_link_libraries(test_np PRIVATE p2core)
+p2_warnings(test_np)
+add_test(NAME np COMMAND test_np)
+
+# The live-reference scan (P2_SCAN_FN): whole-word matching, the hit cap, and unreadable addresses.
+add_executable(test_scan test_scan.c)
+target_link_libraries(test_scan PRIVATE p2core)
+p2_warnings(test_scan)
+add_test(NAME scan COMMAND test_scan)
+
+# libSceAudioOut port lifetime: sceAudioOutClose releases the slot exactly once, a foreign or
+# already-closed handle is INVALID_PORT, and a reopened port gets the released id back.
+add_executable(test_audioout test_audioout.c)
+target_link_libraries(test_audioout PRIVATE p2core)
+p2_warnings(test_audioout)
+add_test(NAME audioout COMMAND test_audioout)
+
+# The composition's atlas-cache rule: an empty decode is retried only when the texture memory now
+# holds bytes, and no more than once every three seconds.
+add_executable(test_compose_cache test_compose_cache.c)
+target_link_libraries(test_compose_cache PRIVATE p2core)
+p2_warnings(test_compose_cache)
+add_test(NAME compose_cache COMMAND test_compose_cache)
+
+# libSceUserService's event queue: one Login event for the one user, consumed once,
+# with the 8-byte {event, userId} record the guest's polling loop reads.
+add_executable(test_user_event test_user_event.c)
+target_link_libraries(test_user_event PRIVATE p2core)
+p2_warnings(test_user_event)
+add_test(NAME user_event COMMAND test_user_event)
+
+# The exports added or re-bound in the 2026-12-08 audit: the signed/unsigned strconversions
+# at their two imported NIDs, the libm entry points, the RTC clock base, and the five GNM
+# NIDs that were registered one byte off and could never match the image's import.
+add_executable(test_libc_exports test_libc_exports.c)
+target_link_libraries(test_libc_exports PRIVATE p2core)
+p2_warnings(test_libc_exports)
+add_test(NAME libc_exports COMMAND test_libc_exports)

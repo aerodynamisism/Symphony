@@ -1,0 +1,38 @@
+GPU module provenance
+=====================
+
+Status: initial implementation (2026-12-07). Local implementation based on
+shadPS4's video core architecture, not direct vendoring yet.
+
+Source inspiration
+------------------
+shadPS4's video core (GPL-2.0), as bbport did:
+
+  https://github.com/shadps4-emu/shadPS4        src/video_core/*
+  https://github.com/deadinside28/bloodborne_pc  gpu/* (a rewritten derivative)
+
+Files in this implementation (all local, no upstream copies yet):
+- include/p2gpu.h           - C API interface (unchanged from skeleton)
+- p2gpu.cpp                 - Main entry point, Vulkan setup, C API
+- command_processor.hpp/cpp - PM4 packet decode, command processor state
+- gcn_decode.hpp/cpp        - GCN instruction decode, SPIR-V builder
+- shader_translator.hpp/cpp - GCN to SPIR-V translation
+- renderer.hpp/cpp          - Vulkan renderer, pipeline management
+- resources.hpp/cpp         - Texture/buffer/sampler management
+
+Local changes from shadPS4 architecture:
+1. Memory model: in-place GPU view of guest memory (bbport style) rather than
+   shadPS4's copy-and-sync model
+2. No emulator settings, upscalers, frame generation, video decode
+3. Simplified for 2D title: only triangle strips, no compute, no tessellation
+4. Shader translator targets only VS/PS stages used by Peggle 2
+5. Resource management keyed by GPU address for direct mapping
+
+Rules for future vendoring
+--------------------------
+1. Keep the original copyright and SPDX header untouched.
+2. Record every file taken, its upstream commit, and the local changes in this
+   file (or in a diff file next to it, as bbport does with vendor-changes.diff).
+3. Do not rename upstream types to look native; upstream names keep merges and
+   bug reports legible.
+4. A vendored file that no longer matches upstream must say how it differs.
