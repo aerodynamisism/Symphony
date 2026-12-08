@@ -682,7 +682,7 @@ Two sweeps, run with `python3 tools/ref_search.py`, for the pass that implemente
 
 The behaviour implemented is shadPS4's (`np_manager.cpp` register/duplicate/delivery contract, `app_content.cpp`
 list semantics and `OrbisAppContentAddcontInfo` layout, `app_content_error.h`, `np_error.h`), read for behaviour
-and reimplemented in this port's C runtime; the content itself is the user's own `DLC/` folder, read at run time.
+and reimplemented in this port's C runtime; the content itself is the user's own `Game/DLC/` folder, read at run time.
 The title gate is NOT COVERED by any checkout, as recorded above (kq/kr): no reference models PopCap's screen
 transition table.
 
@@ -903,3 +903,14 @@ The sweep now provisions itself. `python3 scripts/fetch_refs.py` clones the twen
 `third_party/refs/` is empty, never touching one that exists, and `tools/ref_search.py` calls it before it
 searches, so a fresh clone cannot report "NOT COVERED" because nothing was cloned. `ctest` case
 `pass_commit` fails when a pass has no recorded sweep section here.
+
+### 2026-12-08 (me) — add-on directory layout, after moving the dump to `Game/cusa`
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `addcont\|DLC` | peggle2recomp `tools/ps4_dlc/ps4pfs.py:13` (a PKG tool, not a mount); resogun-recomp `run.py:10` (`--dlc DIR` beside the save); shadPS4 `src/sdl_window.cpp:85` (`SDLCALL`, a substring, unrelated); vulkan-ps4 `tests/test_validation.c:2304` (`dlci`, a substring, unrelated) | EmuFive, OrbisGL, PopCapFramework, obliteration, oosdk_libraries, opengnm, opengnm-stack, uplift |
+
+What it says: no checkout defines the directory layout this port uses; resogun-recomp's `--dlc DIR` is
+the closest shape and is the same idea the runtime already implements (add-ons in a folder beside the
+save or the game). The two substring hits are noise and are listed so a later sweep does not read them as
+coverage. Nothing was vendored this pass.

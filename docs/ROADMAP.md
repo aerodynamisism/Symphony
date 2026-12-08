@@ -102,7 +102,7 @@ latency cannot be measured until a real pad read is on the frame path.
 ## M5 — Saves, dialogs, content — in progress (10)
 
 `libSceSaveData` and the save-data dialog writing PS4-format saves,
-`libSceAppContent` for the five add-ons in `DLC/`, the launcher (game folder,
+`libSceAppContent` for the five add-ons in `Game/DLC/`, the launcher (game folder,
 settings, controllers) and the `user/` layout.
 
 Exit (not met): progress survives a restart, and an add-on's content is visible

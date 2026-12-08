@@ -29,6 +29,8 @@ imgui.ini
 shader_cache/
 
 # The user's own game dump and derived data (never committed)
+# Game/cusa holds the dump, Game/DLC the add-ons: the layout the runtime expects.
+Game/
 CUSA00743/
 DLC/
 addcont/

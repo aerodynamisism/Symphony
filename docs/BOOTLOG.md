@@ -4032,3 +4032,45 @@ state 0, and the presented picture is the game's own black loading frame.
 
 **Next measurement.** Watch writes to `[gate+0x80]` in the gate-reading run to name its setter and
 whether it is ever cleared; that field is the root.
+
+## 2026-12-08 (me) — the dump lives at `Game/cusa`, the add-ons at `Game/DLC`, and the dashboard header is the wordmark
+
+**What changed.** Two owner requests, both measured:
+
+- **Layout.** The dump moved from `CUSA00743/` to **`Game/cusa/`**, and the add-ons from `DLC/` to
+  **`Game/DLC/`**, unchanged inside, so the add-on root the runtime computes (`<parent of the game
+  folder>/DLC/<TITLE_ID>`) is `Game/DLC/CUSA00743` without a special case. Everything that names the
+  old paths follows in the same change: `.gitignore` ignores `Game/`, and the examples and defaults in
+  `README.md`, `AGENTS.md`, `docs/GAME_FILES.md`, `docs/LEGAL.md`, `docs/ARCHITECTURE.md`,
+  `docs/TOOLING.md`, `docs/MODULES.md`, `docs/ROADMAP.md`, `docs/README.md`, `tools/gameinfo.py`,
+  `tools/import_audit.py`, `scripts/prepare.py`, `scripts/pass_commit.sh`, and the two probe defaults
+  (`scripts/headless_probe.sh --dump`, `scripts/reference_probe.sh`).
+- **Branding.** `scripts/progress_image.py` now draws `symphonybranding.png` in the dashboard header
+  instead of the title text: the wordmark is composited at 170 logical pixels high, the one-line
+  subtitle moves beside it, and the header rule, hero row, columns and footer shift down 56 pixels to
+  make room. A missing image falls back to the text title instead of failing the render.
+
+**Measured.** `python3 tools/gameinfo.py Game/cusa`: exit 0, `TITLE Peggle 2`, `TITLE_ID CUSA00743`,
+`APP_VER 01.00`. `P2_APPCONTENT=1 ./build/src/p2boot Game/cusa --timeout 20`: exit 0, **57.2 flips/s**,
+`5 add-on(s) installed under Game/DLC/CUSA00743`, count query 5, list 5. `scripts/headless_probe.sh
+--seconds 20 --frames 4` (default dump path, no `--dump`): **rc=0**, **56.5 flips/s**, 1,152 buffers,
+321,713 packets, 30,086 draws, 0 unresolvable, 314 exports, 4 frames. `python3 scripts/progress_image.py`:
+`3200x1800`, 948,649 bytes, 9 layers, overall 85.7 %. `ctest`: 14/14. `git status` does not list `Game/`:
+the 2.2 GiB dump is ignored.
+
+**Reference sweep.** `python3 tools/ref_search.py --max 1 'addcont|DLC'` over all 20 checkouts, recorded
+in `docs/BLOCKER-REFERENCES.md` (me): resogun-recomp's `--dlc DIR` is the closest shape and matches the
+layout already implemented; the other three hits are unrelated substrings. Nothing was vendored.
+
+**Reference comparison.** The emulator side still cannot start here (no Xvfb binary and no software
+Vulkan ICD), so the comparison runs on the captures on disk: `scripts/headless_probe.sh --seconds 20
+--frames 4` wrote four port frames and `python3 tools/frame_compare.py out/frames --against
+out/ref-peggle2/frames` measured **A = 4 frames, 0 coloured, median_colours 1, median_lit 0.0 %** against
+**B = 160 frames, 155 coloured, median_colours 1351, median_lit 100.0 %** (diff median_colours +1350,
+colour_ratio 0.001). The move did not change what is presented, which is the point of the check.
+
+**Stop.** Unchanged from (lz): `[gate+0x80]` keeps `+0x88` cleared and the front end stays in controller
+state 0.
+
+**Next measurement.** Watch writes to `[gate+0x80]` in the gate-reading run to name its setter and
+whether it is ever cleared; that field is the root.

@@ -47,6 +47,7 @@ except ImportError:  # pragma: no cover - the message is the point
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "docs" / "boot-progress.json"
 OUT = ROOT / "docs" / "boot-progress.png"
+BRAND = ROOT / "symphonybranding.png"
 
 SS = 2                      # draw at twice the size, then downscale
 OUT_W, OUT_H = 3200, 1800   # saved size, 16:9 horizontal
@@ -224,18 +225,28 @@ def render(data: dict) -> Image.Image:
     overall = data["overall"]
     value = float(overall["value"])
 
-    # ---- header -----------------------------------------------------------------
-    d.text((M, 40 * SS), data["title"], font=font(56, True), fill=TEXT)
-    d.text((M, 108 * SS), data["subtitle"], font=font(24), fill=MUTED)
+    # ---- header: the wordmark, then the one-line subtitle ----------------------
+    logo_h = 170 * SS
+    logo_w = 0
+    if BRAND.exists():
+        mark = Image.open(BRAND).convert("RGBA")
+        logo_w = int(round(logo_h * mark.width / mark.height))
+        mark = mark.resize((logo_w, logo_h), Image.LANCZOS)
+        img.paste(mark, (M, 20 * SS), mark)
+        d = ImageDraw.Draw(img)
+    else:
+        d.text((M, 48 * SS), data["title"], font=font(56, True), fill=TEXT)
+    d.text((M + logo_w + (34 * SS if logo_w else 0), 106 * SS), data["subtitle"],
+           font=font(24), fill=MUTED)
     right = OUT_W * SS - M
     up = f"UPDATED {data['updated']}"
     d.text((right, 52 * SS), up, font=font(21, True), fill=SKY_LIGHT, anchor="ra")
     d.text((right, 82 * SS), "SOURCE docs/boot-progress.json",
            font=font(19), fill=DIM, anchor="ra")
-    d.rectangle([M, 152 * SS, right, 154 * SS], fill=EDGE)
+    d.rectangle([M, 212 * SS, right, 214 * SS], fill=EDGE)
 
     # ---- hero: overall, gates, stop --------------------------------------------
-    hero_y, hero_h = 176 * SS, 264 * SS
+    hero_y, hero_h = 232 * SS, 254 * SS
     a = [M, hero_y, M + 980 * SS, hero_y + hero_h]
     b = [M + 1004 * SS, hero_y, M + 1800 * SS, hero_y + hero_h]
     c = [M + 1824 * SS, hero_y, right, hero_y + hero_h]
@@ -253,7 +264,7 @@ def render(data: dict) -> Image.Image:
     label(d, b[0] + 28 * SS, b[1] + 22 * SS, "gates")
     d.text((b[0] + 24 * SS, b[1] + 46 * SS), f"{gates['met']} / {gates['of']}",
            font=font(54, True), fill=AMBER if gates["met"] < gates["of"] else GREEN)
-    gy = b[1] + 116 * SS
+    gy = b[1] + 112 * SS
     for entry in gates["list"]:
         met = "(met)" in entry
         text = entry.replace(" (met)", "").replace("(met)", "").replace("(not met)", "")
@@ -263,14 +274,14 @@ def render(data: dict) -> Image.Image:
                   width=2 * SS)
         for i, line in enumerate(clipped(wrap(text, font(18), 690 * SS), 2)):
             d.text((b[0] + 54 * SS, gy + i * 22 * SS), line, font=font(18), fill=TEXT)
-        gy += 46 * SS
+        gy += 44 * SS
 
     label(d, c[0] + 28 * SS, c[1] + 22 * SS, "where it stops", AMBER)
     for i, line in enumerate(clipped(wrap(data["stop"], font(22), 1190 * SS), 6)):
         d.text((c[0] + 28 * SS, c[1] + 56 * SS + i * 31 * SS), line, font=font(22), fill=TEXT)
 
     # ---- left column: the project ---------------------------------------------
-    mid_y, mid_bottom = 464 * SS, 1452 * SS
+    mid_y, mid_bottom = 506 * SS, 1470 * SS
     left = [M, mid_y, M + 1064 * SS, mid_bottom]
     rounded(d, left, fill=CARD)
     lx, lw = left[0] + 28 * SS, left[2] - left[0] - 56 * SS
@@ -326,7 +337,7 @@ def render(data: dict) -> Image.Image:
         y += row_h
 
     # ---- footer: next measurement and verified --------------------------------
-    foot_y, foot_h = mid_bottom + 20 * SS, 216 * SS
+    foot_y, foot_h = mid_bottom + 16 * SS, 224 * SS
     nxt = [M, foot_y, M + 1536 * SS, foot_y + foot_h]
     ver = [M + 1560 * SS, foot_y, right, foot_y + foot_h]
     for box in (nxt, ver):

@@ -25,7 +25,7 @@ disagrees with the rows, and the PNG is never edited by hand.
 | File | Answers |
 | --- | --- |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | What the components are, how a frame gets to the screen, and why the port runs the code instead of translating it. |
-| [GAME_FILES.md](GAME_FILES.md) | What is inside `CUSA00743/`, measured, with the numbers. |
+| [GAME_FILES.md](GAME_FILES.md) | What is inside `Game/cusa/`, measured, with the numbers. |
 | [MODULES.md](MODULES.md) | Each PS4 library the executable names, what its exports must do, and the status of each. |
 | [GRAPHICS.md](GRAPHICS.md) | How GCN and PM4 translate to Vulkan, and what this game's draws need. |
 | [MEMORY.md](MEMORY.md) | Guest address space, the identity mapping, GPU-visible memory and readbacks. |

@@ -12,7 +12,7 @@
 #   * the message starts with "pass <id>: " so 'git log --grep pass<id>' finds
 #     it, which is exactly the check ctest pass_commit runs.
 #
-# The user's game dump (CUSA00743/, DLC/), the reference checkouts, build trees
+# The user's game dump (Game/), the reference checkouts, build trees
 # and derived output are ignored by .gitignore and are never committed here.
 set -euo pipefail
 

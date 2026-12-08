@@ -1,13 +1,17 @@
 # Game files
 
 Everything in this file was measured on the dump in this folder with
-`python3 tools/gameinfo.py CUSA00743`. Re-run it rather than trusting the
+`python3 tools/gameinfo.py Game/cusa`. Re-run it rather than trusting the
 numbers after a dump changes.
 
 ## Layout
 
+`Game/` holds the user's own data: the dump under `cusa/`, the add-ons under
+`DLC/`. The runtime takes the game folder as its argument, so the paths below
+are relative to that folder.
+
 ```text
-CUSA00743/
+Game/cusa/
 ├── eboot.bin                 13,600,101 bytes — SELF container around an ELF64
 ├── sce_discmap.plt            3,288,792 bytes
 ├── game_data/
@@ -19,7 +23,7 @@ CUSA00743/
 │   └── libSceFios2.prx       369,929 bytes
 ├── sce_sys/                  param.sfo, trophy/, digests, icons, playgo files
 └── (this folder)
-DLC/CUSA00743/                5 add-on folders, each with sce_sys/param.sfo
+Game/DLC/CUSA00743/           5 add-on folders, each with sce_sys/param.sfo
 ```
 
 Total game folder: ~2.2 GiB, of which 96% is `game_data/main.rsb`.
@@ -179,7 +183,7 @@ Consequences for the port:
 
 ## DLC
 
-`DLC/CUSA00743/` holds five add-on folders, each a normal add-on dump with its own
+`Game/DLC/CUSA00743/` holds five add-on folders, each a normal add-on dump with its own
 `sce_sys/param.sfo`:
 
 ```text

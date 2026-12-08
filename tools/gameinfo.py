@@ -7,8 +7,8 @@ keys are used: a dump produced by a decrypted-PKG tool already carries
 plaintext segments, which is what this tool expects.
 
 Usage:
-    python3 tools/gameinfo.py "CUSA00743"
-    python3 tools/gameinfo.py "CUSA00743" --json > docs/game_report.json
+    python3 tools/gameinfo.py "Game/cusa"
+    python3 tools/gameinfo.py "Game/cusa" --json > docs/game_report.json
 """
 
 from __future__ import annotations
@@ -200,7 +200,7 @@ def scan_rsb(path: Path) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("game_dir", type=Path, help="extracted game folder, e.g. CUSA00743")
+    ap.add_argument("game_dir", type=Path, help="extracted game folder, e.g. Game/cusa")
     ap.add_argument("--json", action="store_true", help="emit machine-readable output")
     args = ap.parse_args()
 
