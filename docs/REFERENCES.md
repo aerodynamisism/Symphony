@@ -23,7 +23,7 @@ the change in `gpu/VENDOR.txt` or next to the file.
 | --- | --- | --- | --- |
 | `shadPS4` | GPL-2.0 | PS4 emulator, C++ | HLE module behaviour (incl. `gnmdriver/`, `ajm/ajm_mp3.cpp`, `ajm_at9.h`) and, through bbport, the video core `gpu/` will be built from |
 | `bbport` (`bloodborne_pc`) | GPL-2.0 | PS4 → PC port of Bloodborne | The runtime model this project follows (`src/runtime_*.c`, pad, services) |
-| `Ryty` | GPL-3.0 | PS4/PS5 → native porting tool, C++ | Per-export implementations to adapt: `libSceSaveDataDialog/Export.cpp`, `libScePad/Export.cpp`, `libSceAudiodec/src/Codecs.cpp` |
+| `Ryty` | GPL-2.0 | PS4/PS5 → native porting tool, C++ | Per-export implementations to adapt: `libSceSaveDataDialog/Export.cpp`, `libScePad/Export.cpp`, `libSceAudiodec/src/Codecs.cpp` |
 | `GPCS4` | GPL-2.0 | PS4 emulator | Module registration and `sceGnm*` API shape (`Emulator/RegisterModules.cpp`, `SceModules/ScePad/`) |
 | `Kyty` | MIT | PS4/PS5 emulator, C++ | Dialog and audio emulation (`src/Dialog.cpp`, `src/Audio.cpp`) |
 | `fpPS4` | LGPL | PS4 emulator | Shader/audio tooling; no Pad/SaveData coverage |
