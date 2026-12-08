@@ -187,10 +187,15 @@ P2BJORNCUST01DLC   P2JIMMYCUST01DLC   P2JIMMYCUST02DLC
 PEGGLE02FAIRYDLC   PEGGLE02JIMMYDLC
 ```
 
-The runtime reports these through `libSceAppContent`/`libSceNpEntitlementAccess`
-the way shadPS4 does: unpacked add-on folders under `addcont/CUSA00743/<label>`
-next to the game folder. Nothing else is needed for the base game; DLC support is
-phase M5 in the roadmap.
+Each folder holds only `sce_sys/` (`param.sfo`, `icon0.png`, licence and digest
+files): 55 files and 2.6 MB in total, `CATEGORY ac`, and a `CONTENT_ID` whose tail
+is the folder name. There is no add-on payload here — the packs' levels are in the
+base `main.rsb` — so nothing has to be mounted for the platform side to work.
+
+The runtime reports the five folders through `libSceAppContent`, whose add-on list
+is read from `<parent of the game folder>/DLC/<TITLE_ID>/<label>/sce_sys/param.sfo`.
+The title id is the dump's own `TITLE_ID`, so the add-ons are found even when the
+game folder itself carries another name ((mb)).
 
 ## The RSB directory, as measured (2026-12-05 (q))
 

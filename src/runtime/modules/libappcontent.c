@@ -13,7 +13,10 @@
  *
  * The inventory is the user's own DLC folder, read at run time and never copied into
  * the repository (AGENTS.md, \"bring your own dump\"): `<parent of the game folder>/DLC/
- * <title id>/<entitlement label>/sce_sys/param.sfo`. On a PS4 that directory name is the
+ * <title id>/<entitlement label>/sce_sys/param.sfo`. The title id is the dump's own
+ * `TITLE_ID`, read from `<game>/sce_sys/param.sfo`; the folder name is only a fallback,
+ * because a user may keep the dump in a folder named after the game (\"Peggle 2\") rather
+ * than after its title id. On a PS4 that directory name is the
  * unified entitlement label the list reports, which is why the reference searches its
  * add-on paths for a folder whose `CONTENT_ID` tail matches the requested label
  * (shadPS4 app_content.cpp `sceAppContentAddcontMount`). A folder without
@@ -90,6 +93,7 @@ static int gate_on(void);
  * parameter error, which is what the reference answers when its PSF lookup finds
  * nothing (shadPS4 app_content.cpp). */
 #define P2_SFO_MAGIC 0x46535000u
+#define P2_SFO_FORMAT_STRING 0x0204u
 #define P2_SFO_FORMAT_INT32 0x0404u
 #define P2_SFO_MAX_BYTES 8192u
 
@@ -165,6 +169,65 @@ static int gate_on(void)
     return g && *g && *g != '0';
 }
 
+/* Looks `key` up and stores its UTF-8 string value (SFO format 0x0204). 1 when found
+ * and the value fits in `out`. */
+static int sfo_get_str(const char *key, char *out, size_t cap)
+{
+    sfo_load();
+    if (cap == 0 || g_sfo_size < 20 || rd32(g_sfo) != P2_SFO_MAGIC)
+        return 0;
+    uint32_t key_table = rd32(g_sfo + 8);
+    uint32_t data_table = rd32(g_sfo + 12);
+    uint32_t count = rd32(g_sfo + 16);
+    for (uint32_t i = 0; i < count; i++) {
+        size_t entry = 20 + (size_t)i * 16;
+        if (entry + 16 > g_sfo_size)
+            return 0;
+        uint16_t key_off = rd16(g_sfo + entry);
+        uint16_t format = rd16(g_sfo + entry + 2);
+        uint32_t length = rd32(g_sfo + entry + 4);
+        uint32_t data_off = rd32(g_sfo + entry + 12);
+        if ((size_t)key_table + key_off >= g_sfo_size)
+            continue;
+        const char *name = (const char *)(g_sfo + key_table + key_off);
+        size_t room = g_sfo_size - (size_t)key_table - key_off;
+        if (strlen(name) < room && strcmp(name, key) == 0) {
+            if (format != P2_SFO_FORMAT_STRING || length == 0 ||
+                (size_t)data_table + data_off + length > g_sfo_size)
+                return 0;
+            const char *value = (const char *)(g_sfo + data_table + data_off);
+            size_t n = 0;
+            while (n < length && value[n])
+                n++;
+            if (n >= cap)
+                n = cap - 1;
+            memcpy(out, value, n);
+            out[n] = '\0';
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The title id the add-on tree is filed under. The dump's own `TITLE_ID` is the
+ * authority; the folder name is used only when the file or the key is absent. */
+static int title_id(char *out, size_t cap)
+{
+    if (sfo_get_str("TITLE_ID", out, cap))
+        return 1;
+    const char *game = p2_runtime_game_dir();
+    if (!game || !*game || cap == 0)
+        return 0;
+    char dir[P2_PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s", game);
+    size_t n = strlen(dir);
+    while (n > 1 && dir[n - 1] == '/')
+        dir[--n] = 0;
+    const char *slash = strrchr(dir, '/');
+    snprintf(out, cap, "%s", slash ? slash + 1 : dir);
+    return out[0] != '\0';
+}
+
 /* The DLC root for the loaded game folder: a sibling of the game folder named DLC,
  * then the title id. Nothing is assumed about where the user keeps the dump. */
 static int addcont_root(char *out, size_t cap)
@@ -172,17 +235,19 @@ static int addcont_root(char *out, size_t cap)
     const char *game = p2_runtime_game_dir();
     if (!game || !*game)
         return 0;
+    char id[P2_AC_LABEL_SIZE];
+    if (!title_id(id, sizeof(id)))
+        return 0;
     char dir[P2_PATH_MAX];
     snprintf(dir, sizeof(dir), "%s", game);
     size_t n = strlen(dir);
     while (n > 1 && dir[n - 1] == '/')
         dir[--n] = 0;
     char *slash = strrchr(dir, '/');
-    const char *base = slash ? slash + 1 : dir;
     if (slash)
-        snprintf(out, cap, "%.*s/DLC/%s", (int)(slash - dir), dir, base);
+        snprintf(out, cap, "%.*s/DLC/%s", (int)(slash - dir), dir, id);
     else
-        snprintf(out, cap, "DLC/%s", base);
+        snprintf(out, cap, "DLC/%s", id);
     return 1;
 }
 

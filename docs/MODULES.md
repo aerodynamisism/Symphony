@@ -54,7 +54,7 @@ Fios2's mounts.
 | `libSceCommonDialog` | P2 | message and error dialogs | partial: `sceCommonDialogInitialize` implemented and unit-tested, (ko) |
 | `libSceMsgDialog` | P2 | "corrupt save" and similar | unknown |
 | `libSceErrorDialog` | P2 | fatal error path | unknown |
-| `libSceAppContent` + `libSceAppContentUtil` | P2 | enumerates installed add-ons (5 in `DLC/`) | planned (M5) |
+| `libSceAppContent` + `libSceAppContentUtil` | P2 | enumerates installed add-ons (5 in `DLC/`) | done: the three imported exports ((ks), (mb)) |
 | `libSceNpManager` | P2 | login state for online play | unknown |
 | `libSceNpScore` + `libSceNpScoreRanking` | P2 | leaderboards — network only, must fail cleanly | unknown |
 | `libSceNpTrophy` | P2 | trophies (`sce_sys/trophy/` present) | planned (M6) |
@@ -2020,7 +2020,7 @@ measured one (`P2_IMPORT_SUMMARY=1`, `P2_BREAK_GUEST`, `P2_APPCONTENT=1`).
 | `sceNpGetOnlineId` | 0x5C39DC5D02095129 | `0x3af4a0` | done | SIGNED_OUT, buffer untouched |
 | `sceAppContentInitialize` | 0x47D940F363AB68DB | `0x39b840` | done | writes the boot record's `attr` (u32 at +4) as 0; no other byte is written |
 | `sceAppContentAppParamGetInt` | 0xF7D6FCD88297A47E | `0x1765c9` (id **1**) | done | id 0 -> SKU_FLAG_FULL (3); ids 1..4 -> `USER_DEFINED_PARAM_n` from the app's own `sce_sys/param.sfo` (id 1 = 743 in this dump); absent id -> 0x80D90002 |
-| `sceAppContentGetAddcontInfoList` | 0xC6777C049CC0C669 | `0x5f6c27`, twice | done | count query (`list_num == 0`) and list fill from `<parent>/DLC/<title>/<label>/sce_sys/param.sfo`; 5 entries, status Installed (4); `service_label > 7` -> 0x80D90002; before initialize -> 0x80D90001 |
+| `sceAppContentGetAddcontInfoList` | 0xC6777C049CC0C669 | `0x5f6c27`, twice | done | count query (`list_num == 0`) and list fill from `<parent>/DLC/<title id>/<label>/sce_sys/param.sfo`, where the title id is `TITLE_ID` from the app's own `param.sfo` (game folder name only as fallback, (mb)); 5 entries, status Installed (4); `service_label > 7` -> 0x80D90002; before initialize -> 0x80D90001 |
 | `sceSystemServiceReceiveEvent` | 0xEB9E8B3104AB83A5 | `0x4039df90` (drain body) | done | empty queue -> NO_EVENT (0x80A10004) with the record unwritten; null/invalid record -> 0x80A10003 |
 
 Evidence and reasoning:
@@ -2040,7 +2040,13 @@ Evidence and reasoning:
   filed under label 0 and a query for another label honestly reports zero matches rather than relabelling them.
 - **`param.sfo` reader.** PSF v1.01: magic 0x46535000, key/data table offsets and entry count in the 20-byte
   header, 16-byte entries `{u16 key_off, u16 format, u32 length, u32 max_length, u32 data_off}`, all offsets
-  absolute from the file start; format 0x0404 is a little-endian int32. Only int32 keys are read.
+  absolute from the file start; format 0x0404 is a little-endian int32 and 0x0204 a UTF-8 string. Two keys are
+  read: the `USER_DEFINED_PARAM_n` values and `TITLE_ID`.
+- **Which title id files the add-ons ((mb)).** `DLC/<TITLE_ID>/` is the add-on root, and the id is the one in
+  the dump's `param.sfo`, not the game folder's name: the same binary given the dump through a directory named
+  `PeggleDump` still reports all five add-ons under `DLC/CUSA00743`. A dump that has no `TITLE_ID` key falls back
+  to the folder name. `tests/test_np.c` keeps the two names different so the fallback cannot silently become the
+  rule again.
 - **What was not changed.** The frame, the flip rate and the title gate are unaffected: the 40 s probe run still
   reports `gate=0`, `screen(module+0x30)=0`, `s68=0`, `phase=0`, and `scePadOpen` is still never called.
 - **Test.** `tests/test_np.c` (ctest `np`) drives both modules through `p2_hle_lookup`: registration and duplicate

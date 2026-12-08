@@ -9,10 +9,14 @@
  *     PSN session `sceNpGetNpId`/`sceNpGetOnlineId` answer SIGNED_OUT (0x80550006)
  *     and leave the caller's buffer untouched (shadPS4 np_manager.cpp / np_error.h).
  *   - App content: a boot record's attr is written zero once initialized; the SKU
- *     flag is FULL (3); `sceAppContentGetAddcontInfoList` answers the count query and
- *     fills a list of `OrbisAppContentAddcontInfo` (label[17]+pad[3], u32 status at
- *     +20) from the DLC folder beside the game folder, reporting each installed
+ *     flag is FULL (3); `sceAppContentAppParamGetInt(1)` answers the app's own
+ *     USER_DEFINED_PARAM_1; `sceAppContentGetAddcontInfoList` answers the count query
+ *     and fills a list of `OrbisAppContentAddcontInfo` (label[17]+pad[3], u32 status at
+ *     +20) from `DLC/<title id>/` beside the game folder, reporting each installed
  *     add-on as status 4 — and files nothing under a service label it was not found in.
+ *     The title id comes from the app's `sce_sys/param.sfo`, so the game folder here is
+ *     named `PeggleTest` while the add-ons sit under `DLC/CUSA12345`: a dump kept in a
+ *     folder named after the game still finds its content.
  *
  * The DLC tree is a temporary one this test builds and removes; the real dump is never
  * read (AGENTS.md: game data stays out of the repository and out of tests).
@@ -104,6 +108,64 @@ static int make_file(const char *path, const char *text)
     return 1;
 }
 
+static void put32(unsigned char *p, uint32_t v)
+{
+    p[0] = (unsigned char)(v & 0xff);
+    p[1] = (unsigned char)((v >> 8) & 0xff);
+    p[2] = (unsigned char)((v >> 16) & 0xff);
+    p[3] = (unsigned char)((v >> 24) & 0xff);
+}
+
+/* A minimal PSF/SFO with the two keys this runtime reads: `TITLE_ID` (string, 0x0204)
+ * and `USER_DEFINED_PARAM_1` (little-endian int32, 0x0404). Header 20 bytes, two
+ * 16-byte entries, key table at 52, data table 4-aligned after the keys. */
+static int make_sfo(const char *path, const char *title_id, int param1)
+{
+    static const char k1[] = "TITLE_ID";
+    static const char k2[] = "USER_DEFINED_PARAM_1";
+    unsigned char b[192];
+    size_t key_table = 20 + 2 * 16;
+    size_t key2 = key_table + sizeof(k1);
+    size_t data_table = (key2 + sizeof(k2) + 3u) & ~(size_t)3u;
+    size_t len1 = strlen(title_id) + 1;
+    size_t val2 = (data_table + len1 + 3u) & ~(size_t)3u;
+    size_t size = val2 + 4;
+    if (size > sizeof(b))
+        return 0;
+    memset(b, 0, sizeof(b));
+    put32(b + 0, 0x46535000u);            /* PSF magic */
+    put32(b + 4, 0x00000101u);            /* version 1.01 */
+    put32(b + 8, (uint32_t)key_table);
+    put32(b + 12, (uint32_t)data_table);
+    put32(b + 16, 2);                     /* entry count */
+    /* entry 0: TITLE_ID */
+    b[20] = 0;
+    b[21] = 0;
+    b[22] = 0x04; b[23] = 0x02;           /* format 0x0204, string */
+    put32(b + 24, (uint32_t)len1);
+    put32(b + 28, (uint32_t)len1);
+    put32(b + 32, 0);
+    /* entry 1: USER_DEFINED_PARAM_1 */
+    b[36] = (unsigned char)(sizeof(k1) & 0xff);
+    b[37] = (unsigned char)((sizeof(k1) >> 8) & 0xff);
+    b[38] = 0x04; b[39] = 0x04;           /* format 0x0404, int32 */
+    put32(b + 40, 4);
+    put32(b + 44, 4);
+    put32(b + 48, (uint32_t)(val2 - data_table));
+    memcpy(b + key_table, k1, sizeof(k1));
+    memcpy(b + key2, k2, sizeof(k2));
+    memcpy(b + data_table, title_id, len1);
+    put32(b + val2, (uint32_t)param1);
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        printf("cannot create %s: %s\n", path, strerror(errno));
+        return 0;
+    }
+    fwrite(b, 1, size, f);
+    fclose(f);
+    return 1;
+}
+
 int main(void)
 {
     /* ---- NP ------------------------------------------------------------- */
@@ -164,20 +226,25 @@ int main(void)
     /* ---- app content ---------------------------------------------------- */
     char root[256];
     snprintf(root, sizeof(root), "/tmp/p2-appcontent-%ld", (long)getpid());
-    char game[300], dlcroot[310], dlc[400], lab1[420], lab2[420], dlc1[440], dlc2[440],
-        plain[440], path[500];
+    char game[300], gamesys[310], dlcroot[310], dlc[400], lab1[420], lab2[420], dlc1[440],
+        dlc2[440], plain[440], path[500];
     snprintf(game, sizeof(game), "%s/PeggleTest", root);
+    snprintf(gamesys, sizeof(gamesys), "%s/sce_sys", game);
     snprintf(dlcroot, sizeof(dlcroot), "%s/DLC", root);
-    snprintf(dlc, sizeof(dlc), "%s/PeggleTest", dlcroot);
+    /* The folder name and the title id differ on purpose: the add-on tree is filed
+     * under the id from param.sfo, not under the game folder's name. */
+    snprintf(dlc, sizeof(dlc), "%s/CUSA12345", dlcroot);
     snprintf(lab1, sizeof(lab1), "%s/DLCLABEL00000001", dlc);
     snprintf(lab2, sizeof(lab2), "%s/DLCLABEL00000002", dlc);
     snprintf(dlc1, sizeof(dlc1), "%s/sce_sys", lab1);
     snprintf(dlc2, sizeof(dlc2), "%s/sce_sys", lab2);
     snprintf(plain, sizeof(plain), "%s/NOTANADDON", dlc);
     /* mkdir(2) is not recursive: parents before children. */
-    const char *dirs[] = {root, game, dlcroot, dlc, lab1, dlc1, lab2, dlc2, plain};
+    const char *dirs[] = {root, game, gamesys, dlcroot, dlc, lab1, dlc1, lab2, dlc2, plain};
     for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++)
         mkdir(dirs[i], 0777);
+    snprintf(path, sizeof(path), "%s/param.sfo", gamesys);
+    check(make_sfo(path, "CUSA12345", 743), "the application's param.sfo is written");
     snprintf(path, sizeof(path), "%s/param.sfo", dlc1);
     check(make_file(path, "test"), "the first add-on carries a param.sfo");
     snprintf(path, sizeof(path), "%s/param.sfo", dlc2);
@@ -208,6 +275,10 @@ int main(void)
                         0) == 0,
                   "the SKU flag is answered");
             check(value == 3, "the SKU flag is FULL");
+            check(call6("libSceAppContent", AC_PARAM_GET_INT, 1, (uint64_t)(uintptr_t)&value, 0,
+                        0) == 0,
+                  "USER_DEFINED_PARAM_1 is answered");
+            check(value == 743, "USER_DEFINED_PARAM_1 comes from the app's param.sfo");
             check(call6("libSceAppContent", AC_PARAM_GET_INT, 9, (uint64_t)(uintptr_t)&value, 0,
                         0) == AC_ERR_PARAMETER,
                   "an unknown app param is the parameter error");
@@ -255,6 +326,8 @@ int main(void)
     }
 
     /* Clean up this test's own DLC tree. */
+    snprintf(path, sizeof(path), "%s/param.sfo", gamesys);
+    unlink(path);
     snprintf(path, sizeof(path), "%s/param.sfo", dlc1);
     unlink(path);
     snprintf(path, sizeof(path), "%s/param.sfo", dlc2);

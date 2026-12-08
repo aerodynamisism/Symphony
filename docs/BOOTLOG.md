@@ -3913,3 +3913,41 @@ buffers, 315,606 packets, 29,265 draws, 0 unresolvable, 314 exports, inside the 
 
 **Next measurement.** Watch writes to `[gate+0x80]` in the gate-reading run to name its setter and
 whether it is ever cleared; that field is the root.
+
+## 2026-12-08 (mb) — the DLC inventory is keyed by the dump's own `TITLE_ID`, so a dump folder with any name finds its add-ons
+
+**What changed.** The add-on scan built its path as `DLC/<game folder name>`. A user who keeps the dump
+in a folder named after the game (`Peggle 2/`) would have the runtime scan `DLC/Peggle 2`, find nothing and
+report **zero** add-ons, while their own `DLC/CUSA00743/` sat beside it. The title id now comes from the
+dump itself — `TITLE_ID` in `<game>/sce_sys/param.sfo` (SFO string format `0x0204`) — and the folder name
+is kept only as the fallback for a dump without that key. `sfo_get_str()` reads it with the same bounds
+checks as the int32 reader.
+
+**Measured.** `P2_APPCONTENT=1 ./build/src/p2boot CUSA00743 --timeout 20`: exit 0, 21,018,506 calls
+served, 24 answered 0, 57.7 flips/s, `sceAppContentAppParamGetInt(1) -> USER_DEFINED_PARAM_1 = 743`,
+`5 add-on(s) installed under DLC/CUSA00743`, count query 5, list 5. The same binary given the dump through
+a folder named `PeggleDump` (a symlink to `CUSA00743`): exit 0, 59.2 flips/s, **5 add-on(s) under
+`DLC/CUSA00743`**, count 5, list 5 — the id came from `param.sfo`, not from the folder. That run served
+21,041,853 calls and answered 43 with 0 (24 in the plain run); the added calls are the same network
+pollers, and no export changed that could hide a fault.
+
+**What the DLC is.** Five real add-ons: `P2BJORNCUST01DLC` (Eerie Attire Costume Pack), `P2JIMMYCUST01DLC`
+(Doom and Bloom), `P2JIMMYCUST02DLC` (Shiver Me Timbers), `PEGGLE02FAIRYDLC` (Windy the Fairy Master Pack)
+and `PEGGLE02JIMMYDLC` (Jimmy Lightning Master Pack). Each folder holds only `sce_sys/` — 55 files, 2.6 MB
+in total, `CATEGORY ac`, and a `CONTENT_ID` whose tail is the folder name. There is no DLC payload to
+mount: the packs' levels are in the base `main.rsb`, and the game never imports
+`sceAppContentAddcontMount`, so the inventory is the whole platform contract this title uses.
+
+**Test.** `tests/test_np.c` now writes a real two-key SFO into the temporary game folder, files the
+add-ons under `DLC/CUSA12345` while the game folder is named `PeggleTest`, and pins
+`USER_DEFINED_PARAM_1 = 743`. `cmake --build build`: 0 warnings; `ctest`: 14/14.
+
+**Stop.** Unchanged from (lz): the front end stays in controller state 0, so the DLC menu cannot be
+reached. The platform side of DLC is complete for this title; the consumer is the title screen that does
+not build yet.
+
+**Reference sweep.** No blocker was worked; the (ks) sweep for `libSceAppContent` still stands (shadPS4
+`app_content.cpp`, Kyty `LibAppContent.cpp`, with the NID tables from ps4libdoc).
+
+**Next measurement.** Watch writes to `[gate+0x80]` in the gate-reading run to name its setter and
+whether it is ever cleared; that field is the root.
