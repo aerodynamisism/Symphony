@@ -949,3 +949,17 @@ reference: `0x408e5aa1` tests bit 1 of the byte at `+0x20` and `0x408e5aa7` requ
 The second sweep is the one behind this pass's measurement: the screen manager's per-frame update
 (`0x402ad300`), the pending-transition rule (`0x402ae7a0` is `return [pending+8] == 5`) and the controller's
 tick dispatch are guest-internal front-end code, so no checkout covers them and nothing was copied for them.
+
+### 2026-12-09 (mh) — the front-end router (`switch+0x1a8`) and its 0x20-byte slots
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `ScreenDriver` | shadPS4 `externals/mesa-kosmickrisp/externals/mesa/src/glx/glxclient.h:173` (`glXGetScreenDriver`), `g_glxglvnddispatchindices.h:53` (`DI_GetScreenDriver`) | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, uplift, vulkan-ps4 |
+| `screen table` | none | all 21 checkouts |
+| `PushScreen` | none | all 21 checkouts |
+
+What it says: no checkout models this title's front-end router. The two shadPS4 hits are the vendored Mesa
+GLX dispatch table and have nothing to do with a PS4 screen stack, so nothing was copied; the router is read
+from the image (`0x40806af0` builder, `0x40806f90` index read, `0x40806ccc`/`0x40807350` insertion, and the
+consumer gate `0x40807308`-`0x40807341`). The measurement itself — 8 empty slots at `router+0x30`, index
+`+0x78` 0 -> 1 — is in `docs/BOOTLOG.md` (mh).

@@ -4217,3 +4217,74 @@ the recorded band. `python3 scripts/progress_image.py`: rendered from the JSON.
 **Next measurement.** Name the producer of the type-1 update message that `0x40351370` dispatches to the tick
 `0x403514a0` — the only path that advances `[ctl+0x20]` — and measure why the controller receives it at most
 once per run while the screen manager it gates on updates every frame.
+
+## 2026-12-09 (mh) — the front-end router is read where it lives, and its eight slots are empty in every sample
+
+**What changed in the tree.** One read-only probe, no guest behaviour.
+`src/runtime/modules/libvideoout.c`: `app_state_probe` now reads the front-end router from the object that
+owns it instead of hunting a guest global. Measured identity: the switch object holds the router at
+`+0x1a8` (`0x402faaa3` calls the router builder `0x40806af0` with `rdi = this+0x1a8`), and the embedded
+first word reads the router vtable `0x40c2eb20` (`expects_vt=1` in every sample). The probe prints
+`[route] <tag> sw.router …` (vtable, `id(0x78)`, table `0x30`, count, cap `0x40`), one line per 0x20-byte
+slot of that table, the second vector at `+0x8/+0x10/+0x18` with its raw entry words, and the module's
+`+0x28`/`+0x30`. The old `[route] … router not located` line stays and still fails: it looks for an
+object reachable from the guest global window whose `+0x1a8` is `0x40c2eb20`, and this title embeds the
+router in a heap switch instead, so the locator has no anchor. Nothing else moved.
+
+**Measured, three runs (17 s, 18 s, 20 s, `P2_APP_STATE=1`, `P2_APP_STATE_MS` 8000/14000/15000).**
+
+* `router+0x30` holds **8 slots** of 0x20 bytes (`+0x38 - +0x30 = 0x100`, cap `+0x40` = base + 0x120) and
+  **all eight read zero** in `w0` and in every printed field, in every sample of every run. Slot 7 alone
+  carries two non-zero tail words in one build (`e50`, `e58`); its `w0` is 0, so the slot is unwritten.
+* `router+0x78` (the index the router's own method `0x40806f90` reads before indexing the table as
+  `[0x30] + id*0x20`) reads **0**, then **1** at the sample taken after ~13 s, and holds 1 to the end.
+* The second vector (`+0x8/+0x10/+0x18`) reads begin 0, end 0, cap a live heap pointer in every sample.
+* `module+0x30`: 0 at the first sample of one run, a live heap pointer in the samples after that, so the
+  front-end handler's type-1 arm does run on this build. `module+0x28` reads the service map.
+
+What is read from the disassembly is only the consumer side: `0x40806f90` reads `[0x30] + id*0x20` and
+hands the slot to `0x408070e0`; `0x40806af0` clears that table (`this->[0x18] = this->[0x10]`, then frees
+each slot's `+0x8` pointer over 0x20-byte strides) and `0x40807350` is the only inserter, called from
+`0x40806ccc`. Who calls `0x40806af0` with `esi = 8` is `0x402faa9e`; **no call site of the insertion path
+is on a measured path in these runs**, which is why the slots read zero.
+
+**A second reading withdrawn.** The `[app] … deferred=N` line counts the vector whose begin/end sit at
+`driver+0x140/+0x148`, and this pass read its consumer: `0x4039ec60` drains it at `0x4039f0a8` only when
+bit `0x40` of `driver+0x1e4` is set, and clears that bit with `andb $0xbf` after the import at
+`0x40915640` (stub index 211, `libSceSaveDataDialog`) returns 3. Bits `0x1`/`0x2` of the same byte gate
+the error-dialog and message-dialog arms (`0x40915560` = stub 197 `libSceErrorDialog`,
+`0x40915580` = stub 199 `libSceMsgDialog`). So the three entries that never leave that vector are
+**dialog listeners waiting for a dialog that is never opened**, not the controller attach blocked by a
+queue nobody drains. (kf)/(kd) did not read this consumer; nothing in this entry changes those
+measurements of the controller itself.
+
+**Exact stop.** Timeout at the requested budget; the run does not stop on its own. Exit 0 in every run,
+no fault, 23 imports answered 0 (the network set), 315 exports.
+
+**What differs from the previous entry.** (mg) ended with "the missing step is the controller being
+ticked". This pass does not move that step; it replaces the unlocated router with a measured one and
+records that the router's own slot table is empty while its index advances 0 -> 1, so the next pass has
+work to name rather than a locator to fix.
+
+**Regressions.** `cmake --build build`: warning-clean, exit 0. `ctest --test-dir build -E pass_commit`:
+**14/14**. `scripts/headless_probe.sh --seconds 20`: **57.6 flips/s**, 646 buffers, 157,036 packets,
+12,384 draws, **0 unresolvable**, 315 exports. The frame-dump run (`--frames 8`) reads 52.1 flips/s,
+which is the dump cost, and `tools/frame_compare.py` reports the port at `coloured=0,
+median_colours=1, median_lit=0.0%` against the reference's `coloured=159, median_colours=191,
+median_lit=100.0%`: the picture is unchanged, as expected for a probe-only pass.
+
+**Reference sweep (this pass).** `python3 tools/ref_search.py 'ScreenDriver'`: only shadPS4's vendored
+Mesa hits (`glXGetScreenDriver`, `DI_GetScreenDriver`), and **NOT COVERED** by the other 20 checkouts.
+`'screen table'` and `'PushScreen'`: **NOT COVERED** by all 21. So the router is read from the image.
+Recorded in `docs/BLOCKER-REFERENCES.md` (mh).
+
+**Reference comparison.** `scripts/reference_probe.sh --seconds 80 --name peggle2` (unattended, rc=0):
+reference `frames=160 coloured=159 best_colours=742 median_colours=191 median_lit=100.0%`. Port, same
+measure: `frames=8 coloured=0 best_colours=1 median_colours=1 median_lit=0.0%`, DIFF
+`median_colours +190 (B-A) colour_ratio 0.005 median_lit +100.0 pp`. The reference still renders; the
+port still presents cleared frames only.
+
+**Next measurement.** Name the writer of the router's 0x20-byte slots: `0x40807350` (the only inserter,
+called from `0x40806ccc`) has no measured entry in these runs while `router+0x78` advances 0 -> 1, so
+the pass that works this blocker measures which loader path is supposed to fill slot 0 and why it is
+skipped.

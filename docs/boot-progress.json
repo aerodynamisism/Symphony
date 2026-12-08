@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-08 (mg)",
+ "updated": "2026-12-08 (mh)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -21,15 +21,33 @@
   "title": "Peggle 2, PlayStation 4 build CUSA00743, running on a PC",
   "summary": "Symphony runs the game's own x86-64 code unchanged and supplies the two layers a PC does not have: the PS4 operating system as a small C runtime, and the PS4 GPU as a GNM-to-Vulkan translation layer. Nothing from the game, from Sony or from the firmware is in the repository; you bring your own decrypted dump.",
   "facts": [
-   ["Model", "Run the game's own code; replace the OS and the GPU. No CPU emulation, no recompiler."],
-   ["Runtime", "314 exports served: libc, libkernel, Fios, VideoOut, GnmDriver, AudioOut, Ajm, dialogs, AppContent."],
-   ["Targets", "60 fps at 1080p on the floor hardware, and every shader compiled before the loading screen ends."],
-   ["Floor hardware", "A Vulkan 1.2 GPU with 6 GB of VRAM and 5 GB of system RAM, at 1080p60."],
-   ["Licence", "GPL-2.0, because the design derives from GPL-2.0 projects; the vendored ATRAC9 decoder stays MIT."],
-   ["Repository", "github.com/aerodynamisism/Symphony . docs/README.md indexes the design notes and the run record."]
+   [
+    "Model",
+    "Run the game's own code; replace the OS and the GPU. No CPU emulation, no recompiler."
+   ],
+   [
+    "Runtime",
+    "314 exports served: libc, libkernel, Fios, VideoOut, GnmDriver, AudioOut, Ajm, dialogs, AppContent."
+   ],
+   [
+    "Targets",
+    "60 fps at 1080p on the floor hardware, and every shader compiled before the loading screen ends."
+   ],
+   [
+    "Floor hardware",
+    "A Vulkan 1.2 GPU with 6 GB of VRAM and 5 GB of system RAM, at 1080p60."
+   ],
+   [
+    "Licence",
+    "GPL-2.0, because the design derives from GPL-2.0 projects; the vendored ATRAC9 decoder stays MIT."
+   ],
+   [
+    "Repository",
+    "github.com/aerodynamisism/Symphony . docs/README.md indexes the design notes and the run record."
+   ]
   ]
  },
- "stop": "(mg) The screen manager behind [ctl+0x60] works as designed: its per-frame update 0x402ad300 writes +0x88 every frame, and the byte reads 0 in exactly the 3 one-second samples where a transition was pending at +0x80 (1 in the other 9). The controller's tick 0x403514a0 and both state bodies (0x40351c0d, 0x40351d60) were entered 0 times in a 16 s run, and the gate site once in 20 s with a transition pending, so the missing step is the controller being ticked, not the ready byte.",
+ "stop": "(mh) The front-end router is now read where it lives (`switch+0x1a8`, vtable 0x40c2eb20): its 0x20-byte slot table at +0x30 holds 8 slots and all 8 read zero in every sample of three runs, while its index at +0x78 moves 0 -> 1 after ~13 s. `0x40806f90` indexes that table as [0x30]+id*0x20 and `0x40807350` (called only from `0x40806ccc`) is the only inserter, so no screen slot is ever filled. The controller's phase stays 0 and the app switch stays in state 1.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -86,11 +104,10 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Name the producer of the type-1 update message that 0x40351370 dispatches to the tick 0x403514a0, the only path that advances [ctl+0x20], and measure why the controller receives it at most once per run while the manager it gates on updates every frame.",
+ "next_measurement": "Name the writer of the router's 0x20-byte slots: `0x40807350` (the only inserter, called from `0x40806ccc`) has no measured entry while `router+0x78` advances 0 -> 1, so measure which loader path should fill slot 0 and why it is skipped.",
  "verified": [
-  "(ld) reference: 154/160 frames coloured, 1353 median colours, 100% lit",
-  "(mf) dump at Game/CUSA00743: 5 add-ons found, 55.7 flips/s, frame diff unchanged",
-  "(mg) sceKernelVirtualQuery -> type 0, is_direct, is_committed; 315 exports, 23 answered 0, 58.8 flips/s"
+  "(mg) sceKernelVirtualQuery -> type 0, is_direct, is_committed; 315 exports, 23 answered 0, 58.8 flips/s",
+  "(mh) router at switch+0x1a8 vt=0x40c2eb20: 8 slots at +0x30 all zero, id 0 -> 1; 57.6 flips/s, 0 unresolvable"
  ],
  "phases": [
   {

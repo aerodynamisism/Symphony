@@ -17,11 +17,11 @@ State legend: **done**, **in progress**, **queued**.
   (ma): 57.8 flips/s, 1,140 buffers, 0 unresolvable packets, 0 warnings,
   `ctest` 14/14.
 - The presented frame is the game's own black loading frame. The title controller
-  never leaves state 0, so the title screen is never built.
-- Current stop: `+0x88` is a ready-flag whose first guard `0x402ad53f` clears it
-  while `[gate+0x80]` is non-null, and that pending hold is the root field (lz).
-- Next measurement: watch writes to `[gate+0x80]` in the gate-reading run to name
-  its setter and whether it is ever cleared (lz).
+  never reaches phase 1, so the title screen is never built.
+- Current stop (mh): the front-end router (`switch+0x1a8`, vtable `0x40c2eb20`) has 8
+  empty 0x20-byte slots at `+0x30` in every sample while its index `+0x78` moves 0 -> 1;
+  the insertion path `0x40806ccc` -> `0x40807350` is never entered.
+- Next measurement: name the writer of those slots and why slot 0 is never filled (mh).
 - GPU composition executes (jc), but no Vulkan draw exists and `gpu/` is not
   linked into `p2boot`, so every frame comes from the runtime's software stages.
 

@@ -19,8 +19,8 @@ the game makes, reads the game's assets and presents a flip buffer at about 58 f
 close to the 60 fps floor. The
 front end then stops in its own code before it builds the title screen, so the presented
 picture is the game's own black loading frame. The stall is measured, not guessed: the
-title controller never leaves state 0 because the flag it polls is cleared by the pending
-hold at `[gate+0x80]`.
+front-end router never has a filled screen slot, so the title controller never reaches its
+first phase.
 
 The dashboard below is the measured state. `docs/boot-progress.json` holds the data, and
 `scripts/progress_image.py` renders `docs/boot-progress.png` from it; the renderer refuses
@@ -42,14 +42,15 @@ an overall figure that disagrees with the rows.
 playability figure. **Gates met: 1 of 3** — the entry runs the game's own code; the present
 path is healthy at the required rate; playing a level at 1:1 is not met.
 
-**Where it stops.** (mg) The screen manager behind `[ctl+0x60]` works as designed: its per-frame update
-`0x402ad300` writes `+0x88` every frame, and the byte reads 0 in exactly the 3 one-second samples where a
-transition was pending at `+0x80` (1 in the other 9). The controller's tick `0x403514a0` and both state
-bodies (`0x40351c0d`, `0x40351d60`) were entered 0 times in a 16 s run, and the gate site once in 20 s
-with a transition pending, so the missing step is the controller being ticked, not the ready byte.
+**Where it stops.** (mh) The front-end router is now read where it lives, at `switch+0x1a8`
+(vtable `0x40c2eb20`). Its 0x20-byte slot table at `+0x30` holds 8 slots, and all 8 read zero in every
+sample of three runs, while its index at `+0x78` moves 0 -> 1 after about 13 s. `0x40806f90` indexes that
+table as `[0x30] + id*0x20`, and `0x40807350` (called only from `0x40806ccc`) is its only inserter, so no
+screen slot is ever filled. The title controller's phase stays 0 and the app switch stays in state 1.
 
-**Next measurement.** Name the producer of the type-1 update message that `0x40351370` dispatches to the
-tick `0x403514a0`, and why that message reaches the controller at most once per run.
+**Next measurement.** Name the writer of the router's 0x20-byte slots: the insertion path has no measured
+entry while `router+0x78` advances 0 -> 1, so measure which loader path should fill slot 0 and why it is
+skipped.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

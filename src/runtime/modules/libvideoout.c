@@ -1308,6 +1308,96 @@ static void app_state_probe(const char *tag)
             unsigned sw_mode = 0;
             memcpy(&m, (const void *)(uintptr_t)(sw_obj + 0x80), sizeof(m));
             memcpy(&sw_mode, (const void *)(uintptr_t)(sw_obj + 0x220), sizeof(sw_mode));
+            /* The front-end router is not behind a global pointer: it is embedded in the switch
+             * at `+0x1a8`. Measured: `0x402faaa3` calls the router's builder `0x40806af0` with
+             * `rdi = this+0x1a8` and `esi = 8`, the embedded first word reads the router vtable
+             * `0x40c2eb20`, and `0x40806f90` consumes it as `table = router->[0x30]`, stride 0x20,
+             * indexed by `router->[0x78]`; `0x408072d0` shows a screen only when the entry's
+             * `+0x18 || +0x8` is non-zero. The `[route]` locator elsewhere in this function looks
+             * for the router through a global that does not exist on this title, so the table is
+             * read here from the object that really owns it. Read-only. */
+            if (p2_hle_guest_pointer(sw_obj + 0x1a8, 0x80)) {
+                const uint64_t router = sw_obj + 0x1a8;
+                const unsigned char *rb = (const unsigned char *)(uintptr_t)router;
+                uint64_t rvt = 0, rbase = 0, rend = 0, rcap = 0;
+                unsigned rid = 0;
+                memcpy(&rvt, rb, 8);
+                memcpy(&rbase, rb + 0x30, 8);
+                memcpy(&rend, rb + 0x38, 8);
+                memcpy(&rcap, rb + 0x40, 8);
+                memcpy(&rid, rb + 0x78, sizeof(rid));
+                unsigned rn = 0;
+                if (rend > rbase && p2_hle_guest_pointer(rbase, 0x20))
+                    rn = (unsigned)((rend - rbase) / 0x20u);
+                fprintf(stderr,
+                        "[route] %s sw.router 0x%llx vt=0x%llx id(0x78)=%u table(0x30)=0x%llx "
+                        "n=%u cap(0x40)=0x%llx expects_vt=%d\n",
+                        tag, (unsigned long long)router, (unsigned long long)rvt, rid,
+                        (unsigned long long)rbase, rn, (unsigned long long)rcap,
+                        rvt == 0x40c2eb20ull);
+                for (unsigned i = 0; i < rn && i < 8; i++) {
+                    const uint64_t e = rbase + (uint64_t)i * 0x20u;
+                    if (!p2_hle_guest_pointer(e, 0x20))
+                        break;
+                    uint64_t w0 = 0, f8 = 0, f18 = 0, f48 = 0, f50 = 0, f58 = 0;
+                    memcpy(&w0, (const void *)(uintptr_t)e, sizeof(w0));
+                    memcpy(&f8, (const void *)(uintptr_t)(e + 0x08), sizeof(f8));
+                    memcpy(&f18, (const void *)(uintptr_t)(e + 0x18), sizeof(f18));
+                    memcpy(&f48, (const void *)(uintptr_t)(e + 0x48), sizeof(f48));
+                    memcpy(&f50, (const void *)(uintptr_t)(e + 0x50), sizeof(f50));
+                    memcpy(&f58, (const void *)(uintptr_t)(e + 0x58), sizeof(f58));
+                    fprintf(stderr,
+                            "[route] %s entry[%u] 0x%llx w0=0x%llx e8=0x%llx e18=0x%llx "
+                            "e48=0x%llx e50=0x%llx e58=0x%llx show_gate=%d\n",
+                            tag, i, (unsigned long long)e, (unsigned long long)w0,
+                            (unsigned long long)f8, (unsigned long long)f18,
+                            (unsigned long long)f48, (unsigned long long)f50,
+                            (unsigned long long)f58, (f18 != 0 || f8 != 0));
+                }
+                uint64_t mf30 = 0, mf28 = 0;
+                if (m && p2_hle_guest_pointer(m + 0x28, 0x10)) {
+                    memcpy(&mf28, (const void *)(uintptr_t)(m + 0x28), sizeof(mf28));
+                    memcpy(&mf30, (const void *)(uintptr_t)(m + 0x30), sizeof(mf30));
+                }
+                fprintf(stderr, "[route] %s module(0x80)=0x%llx m+0x28=0x%llx m+0x30=0x%llx\n",
+                        tag, (unsigned long long)m, (unsigned long long)mf28,
+                        (unsigned long long)mf30);
+                /* A second vector in the same object: begin/end/cap at `+0x8/+0x10/+0x18`
+                 * (`0x40806af0` writes `this->[0x18] = this->[0x10]` after clearing the 0x20-byte
+                 * slots). Its element type is not measured, so the eight qwords of each entry are
+                 * printed as they are rather than interpreted. */
+                uint64_t sbase = 0, send = 0, scap = 0;
+                memcpy(&sbase, rb + 0x08, 8);
+                memcpy(&send, rb + 0x10, 8);
+                memcpy(&scap, rb + 0x18, 8);
+                unsigned sn = 0;
+                if (send > sbase && p2_hle_guest_pointer(sbase, 0x80))
+                    sn = (unsigned)((send - sbase) / 0x80u);
+                fprintf(stderr,
+                        "[route] %s vec08 base=0x%llx n=%u cap(0x18)=0x%llx id=%u\n",
+                        tag, (unsigned long long)sbase, sn, (unsigned long long)scap, rid);
+                for (unsigned i = 0; i < sn && i < 8; i++) {
+                    const uint64_t e = sbase + (uint64_t)i * 0x80u;
+                    if (!p2_hle_guest_pointer(e, 0x80))
+                        break;
+                    uint64_t f0 = 0, f8 = 0, f18 = 0, f28 = 0, f38 = 0, f48 = 0, f58 = 0;
+                    memcpy(&f0, (const void *)(uintptr_t)e, sizeof(f0));
+                    memcpy(&f8, (const void *)(uintptr_t)(e + 0x08), sizeof(f8));
+                    memcpy(&f18, (const void *)(uintptr_t)(e + 0x18), sizeof(f18));
+                    memcpy(&f28, (const void *)(uintptr_t)(e + 0x28), sizeof(f28));
+                    memcpy(&f38, (const void *)(uintptr_t)(e + 0x38), sizeof(f38));
+                    memcpy(&f48, (const void *)(uintptr_t)(e + 0x48), sizeof(f48));
+                    memcpy(&f58, (const void *)(uintptr_t)(e + 0x58), sizeof(f58));
+                    fprintf(stderr,
+                            "[route] %s v08[%u] 0x%llx w0=0x%llx e8=0x%llx e18=0x%llx "
+                            "e28=0x%llx e38=0x%llx e48=0x%llx e58=0x%llx show_gate=%d\n",
+                            tag, i, (unsigned long long)e, (unsigned long long)f0,
+                            (unsigned long long)f8, (unsigned long long)f18,
+                            (unsigned long long)f28, (unsigned long long)f38,
+                            (unsigned long long)f48, (unsigned long long)f58,
+                            (f18 != 0 || f8 != 0));
+                }
+            }
             /* Case 1 of `0x403000a0` (state 1) needs `[this+0x88]->[0x1c] == 1`; case 0 returns
              * state 1 when the gate is true, so this pair is what decides whether the front end
              * moves on. Both are plain reads. */
