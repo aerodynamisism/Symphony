@@ -33,7 +33,7 @@ cd "$ROOT" || exit 2
 
 SECONDS_BUDGET=20
 NAME="headless"
-DUMP="Game/cusa"
+DUMP="Game/CUSA00743"
 MIN_FLIPS=50
 MIN_DRAWS=1000
 AUDIO=0

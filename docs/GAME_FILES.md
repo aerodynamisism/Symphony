@@ -1,7 +1,7 @@
 # Game files
 
 Everything in this file was measured on the dump in this folder with
-`python3 tools/gameinfo.py Game/cusa`. Re-run it rather than trusting the
+`python3 tools/gameinfo.py Game/CUSA00743`. Re-run it rather than trusting the
 numbers after a dump changes.
 
 ## Layout
@@ -11,7 +11,7 @@ numbers after a dump changes.
 are relative to that folder.
 
 ```text
-Game/cusa/
+Game/CUSA00743/
 ├── eboot.bin                 13,600,101 bytes — SELF container around an ELF64
 ├── sce_discmap.plt            3,288,792 bytes
 ├── game_data/

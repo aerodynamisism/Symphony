@@ -49,11 +49,11 @@ one observed call at a time.
 ```text
                  offline (scripts/)                    at run time (src/, gpu/)
  ┌──────────────────────────────────────┐   ┌──────────────────────────────────────┐
- │ Game/cusa/eboot.bin (SELF + ELF64)   │   │ p2probe: map image, jump to entry    │
+ │ Game/CUSA00743/eboot.bin (SELF + ELF64)   │   │ p2probe: map image, jump to entry    │
  │   prepare.py ──► out/game_image.bin  │   │   loader/  SELF, program headers     │
  │              └─► out/image.json      │   │   runtime/ HLE modules (C)           │
- │ Game/cusa/game_data/main.rsb (2.15G) │──►│     /app0 ──► game folder            │
- │ Game/cusa/sce_sys/param.sfo          │   │   gpu/     PM4 + GCN ──► Vulkan      │
+ │ Game/CUSA00743/game_data/main.rsb (2.15G) │──►│     /app0 ──► game folder            │
+ │ Game/CUSA00743/sce_sys/param.sfo          │   │   gpu/     PM4 + GCN ──► Vulkan      │
  │ patches/*.xml ──► patched image      │   │   launcher: settings, game folder    │
  └──────────────────────────────────────┘   └──────────────────────────────────────┘
 ```

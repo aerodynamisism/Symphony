@@ -5,7 +5,7 @@ Symphony (Peggle 2 Ps4 Recomp) — Peggle 2 for PS4, `CUSA00743`. Read [README.m
 
 ## Ground rules
 
-- **Bring your own dump.** `Game/cusa/` (the dump) and `Game/DLC/` (the add-ons) are the user's own
+- **Bring your own dump.** `Game/CUSA00743/` (the dump) and `Game/DLC/` (the add-ons) are the user's own
   game data. Never commit them, never copy bytes out of them into the repository (no `eboot.bin`,
   no `main.rsb`, no extracted textures, no disassembly dumps checked in), and never write tooling
   that downloads or decrypts game content.
@@ -87,9 +87,9 @@ Run what the change touches; do not run the whole world every time.
 cmake --build build                     # must stay warning-clean (-Wall -Wextra)
 ctest --test-dir build --output-on-failure   # includes pass_commit (needs the pass commit)
 scripts/pass_commit.sh <id> "<summary>"  # one commit per pass; refuses without the BOOTLOG entry
-python3 tools/gameinfo.py Game/cusa      # must still parse a real dump
-python3 scripts/prepare.py Game/cusa     # image step, writes out/
-./build/src/p2boot Game/cusa --timeout 4 # boot harness; record the run in docs/BOOTLOG.md
+python3 tools/gameinfo.py Game/CUSA00743      # must still parse a real dump
+python3 scripts/prepare.py Game/CUSA00743     # image step, writes out/
+./build/src/p2boot Game/CUSA00743 --timeout 4 # boot harness; record the run in docs/BOOTLOG.md
 python3 scripts/progress_image.py       # re-render docs/boot-progress.png from the JSON
 ```
 

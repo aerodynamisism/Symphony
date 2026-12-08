@@ -1151,7 +1151,7 @@ engine's literal-escape path at `0x82bed0` was skipped, and `error_escape(2)` ab
 
 ### `_ZNSt13_Regex_traitsIwE6_NamesE` — `done`
 
-Measured from the user's own `Game/cusa/sce_module/libc.prx`: export symbol 703 (NID record
+Measured from the user's own `Game/CUSA00743/sce_module/libc.prx`: export symbol 703 (NID record
 `xsRN6gUx-DE#C#A`), `STT_OBJECT`, `st_size` 8, `st_value` `0xb81d8`; the RELA at that offset is
 `R_X86_64_64` against symbol 956 (`STT_OBJECT`, 256 bytes, `0xb80d0`). The object is therefore a pointer to
 16 records of `{ const wchar_t *name; uint32_t len; uint16_t mask; uint16_t pad }`, names supplied to the

@@ -177,9 +177,9 @@ offered to `compose_try`, which executes the guest's own full-surface copy as a 
 destination is a registered scanout buffer or a surface the present copy samples.
 
 ```bash
-./build/src/p2boot Game/cusa --timeout 120                       # composition on, counted
-P2_GPU_COMPOSE_BUDGET_MS=200 ./build/src/p2boot Game/cusa --timeout 60   # more per second
-P2_GPU_COMPOSE=0 ./build/src/p2boot Game/cusa --timeout 60       # instrument-only behaviour
+./build/src/p2boot Game/CUSA00743 --timeout 120                       # composition on, counted
+P2_GPU_COMPOSE_BUDGET_MS=200 ./build/src/p2boot Game/CUSA00743 --timeout 60   # more per second
+P2_GPU_COMPOSE=0 ./build/src/p2boot Game/CUSA00743 --timeout 60       # instrument-only behaviour
 ```
 
 It prints two kinds of line, both bounded: the first six draws' gate inputs
@@ -205,7 +205,7 @@ Display2DThin, and the variant holding content is kept and printed. BC3 (`data_f
 `8_8_8_8` (10) are covered.
 
 ```bash
-P2_GPU_COMPOSE_OFFSCREEN=1 ./build/src/p2boot Game/cusa --timeout 60   # follow offscreen targets too
+P2_GPU_COMPOSE_OFFSCREEN=1 ./build/src/p2boot Game/CUSA00743 --timeout 60   # follow offscreen targets too
 ```
 
 Offscreen targets are off by default because following every one of them costs the presenting path
@@ -225,10 +225,10 @@ each refusal is reported once:
 Three switches were added for that question, all off by default:
 
 ```bash
-P2_IMPORT_TRACE=ScePad ./build/src/p2boot Game/cusa --timeout 5    # every import of that library
-P2_IMPORT_SUMMARY=1 ./build/src/p2boot Game/cusa --timeout 20      # which exports answered 0, by count
-P2_PAD_SCRIPT="3000:4000,3400:0" ./build/src/p2boot Game/cusa --timeout 20   # scripted buttons
-P2_RSB_TRACE=1 ./build/src/p2boot Game/cusa --timeout 25           # every read on main.rsb
+P2_IMPORT_TRACE=ScePad ./build/src/p2boot Game/CUSA00743 --timeout 5    # every import of that library
+P2_IMPORT_SUMMARY=1 ./build/src/p2boot Game/CUSA00743 --timeout 20      # which exports answered 0, by count
+P2_PAD_SCRIPT="3000:4000,3400:0" ./build/src/p2boot Game/CUSA00743 --timeout 20   # scripted buttons
+P2_RSB_TRACE=1 ./build/src/p2boot Game/CUSA00743 --timeout 25           # every read on main.rsb
 ```
 
 - `P2_IMPORT_TRACE=<substring>` prints `[import] <lib> <nid> (<nid text>) implemented|MISSING` for every
@@ -255,7 +255,7 @@ through the dump's own SELF entry table and disassemble it at its mapped address
 python3 - <<'PY'
 import sys, pathlib
 sys.path.insert(0, 'tools'); import gameinfo as g
-eboot = pathlib.Path('Game/cusa/eboot.bin')
+eboot = pathlib.Path('Game/CUSA00743/eboot.bin')
 si, off = g.read_self(eboot); elf = g.read_elf(eboot, off)
 seg = g.segment_sources(si, elf)[0]
 data = eboot.read_bytes()
@@ -273,7 +273,7 @@ the first 400 ms and foreground afterwards, so the guest takes the same 1 -> 3 -
 console produces behind its splash.
 
 ```bash
-P2_GPU_STATE_TOGGLE=150 ./build/src/p2boot Game/cusa --timeout 45   # alternate the byte, to prove the callback fires
+P2_GPU_STATE_TOGGLE=150 ./build/src/p2boot Game/CUSA00743 --timeout 45   # alternate the byte, to prove the callback fires
 ```
 
 The first six `GetStatus` reads are logged (`[hle] sceSystemServiceGetStatus #N -> +5=… (… ms)`).
@@ -284,8 +284,8 @@ Peggle 2 loads everything from `/app0/game_data/main.rsb` (2,313,433,088 bytes).
 visible from the runtime side without patching guest code:
 
 ```bash
-P2_TRACE_LOADER=1 ./build/src/p2boot Game/cusa --timeout 40   # the 400 import calls after the first sceFiosFHOpen
-P2_FIOS_TOTAL=1   ./build/src/p2boot Game/cusa --timeout 60   # cumulative bytes the guest has read
+P2_TRACE_LOADER=1 ./build/src/p2boot Game/CUSA00743 --timeout 40   # the 400 import calls after the first sceFiosFHOpen
+P2_FIOS_TOTAL=1   ./build/src/p2boot Game/CUSA00743 --timeout 60   # cumulative bytes the guest has read
 ```
 
 `P2_TRACE_LOADER` arms on the first `libSceFios2.sceFiosFHOpen*` call and then prints every following
@@ -316,8 +316,8 @@ Compare that line before drawing any conclusion from texture or atlas counter.
 Two probes answer "why did this thread stop?" without patching guest code:
 
 ```bash
-P2_SYNC_TRACE=1 ./build/src/p2boot Game/cusa --timeout 40        # first wait and signal per condition variable
-P2_THREAD_TRACE=<host tid> ./build/src/p2boot Game/cusa --timeout 40   # every import call made by one thread
+P2_SYNC_TRACE=1 ./build/src/p2boot Game/CUSA00743 --timeout 40        # first wait and signal per condition variable
+P2_THREAD_TRACE=<host tid> ./build/src/p2boot Game/CUSA00743 --timeout 40   # every import call made by one thread
 ```
 
 `P2_SYNC_TRACE` prints each condition variable's first wait and first signal with the guest caller and
@@ -340,8 +340,8 @@ The guest runs natively, so a thread parked in guest code shows up in the harnes
 frame and no address that means anything. Two probes close that gap:
 
 ```bash
-P2_PROFILE=1 ./build/src/p2boot Game/cusa --timeout 40          # 5 ms SIGPROF sampling, RIP -> guest address
-P2_WATCH_NID=0xC4FE397889ED122B,0x2A5FD36EB0D4F583 ./build/src/p2boot Game/cusa --timeout 40
+P2_PROFILE=1 ./build/src/p2boot Game/CUSA00743 --timeout 40          # 5 ms SIGPROF sampling, RIP -> guest address
+P2_WATCH_NID=0xC4FE397889ED122B,0x2A5FD36EB0D4F583 ./build/src/p2boot Game/CUSA00743 --timeout 40
 ```
 
 `P2_PROFILE` samples with `ITIMER_PROF`/`SIGPROF`, maps RIP back into the guest image and prints the hottest
@@ -383,7 +383,7 @@ cadence — that cadence is exactly how a 322,140,160-byte load had been recorde
 past 288 MB, which names the loader function that issued the last read instead of inferring it:
 
 ```bash
-P2_FIOS_READ_BT=1 P2_FIOS_TOTAL=1 ./build/src/p2boot Game/cusa --timeout 24
+P2_FIOS_READ_BT=1 P2_FIOS_TOTAL=1 ./build/src/p2boot Game/CUSA00743 --timeout 24
 # [fios] bt read #486 at 0x1331f000 byte(s), rbp 0x7f1884541b60:
 # [fios]   frame 1 rbp ... return 0x4069bed8      <- the synchronous read worker
 # [fios]   frame 3 rbp ... return 0x4069f5c9      <- the thread that also cond-waits at 0x69f5eb

@@ -54,21 +54,23 @@ OUT_W, OUT_H = 3200, 1800   # saved size, 16:9 horizontal
 W, H = OUT_W * SS, OUT_H * SS
 M = 64 * SS
 
-# Sky blue on deep navy.
-BG_TOP = (9, 20, 34)
-BG_BOTTOM = (13, 38, 62)
-CARD = (15, 35, 58)
-CARD_ALT = (18, 41, 67)
-EDGE = (38, 76, 112)
-TRACK = (26, 53, 84)
-TEXT = (232, 244, 255)
-MUTED = (156, 192, 219)
-DIM = (108, 145, 176)
-SKY = (56, 189, 248)
-SKY_LIGHT = (125, 211, 252)
-GREEN = (74, 222, 128)
-AMBER = (251, 191, 36)
-GREY = (112, 138, 160)
+# The wordmark's own colours (sampled from symphonybranding.png): red #db3c2a, blue #2973b1,
+# pale blue #8ec1dc and white. The fills below are those hues lifted for contrast on the
+# dark navy, so the dashboard reads as the same brand without copying the image's shading.
+BG_TOP = (8, 17, 31)
+BG_BOTTOM = (13, 36, 60)
+CARD = (15, 33, 54)
+CARD_ALT = (18, 41, 66)
+EDGE = (42, 86, 124)
+TRACK = (24, 48, 77)
+TEXT = (247, 251, 255)
+MUTED = (169, 199, 222)
+DIM = (127, 163, 197)
+BLUE = (74, 155, 214)
+BLUE_PALE = (142, 193, 220)
+WHITE_TONE = (237, 246, 255)
+RED = (228, 73, 58)
+GREY = (110, 140, 162)
 
 FONT_DIRS = ("/usr/share/fonts/liberation",
              "/usr/share/fonts/TTF",
@@ -100,12 +102,13 @@ def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
 
 
 def tone(value: float) -> tuple[int, int, int]:
+    """The wordmark's three colours carry the state: white done, blue in progress, red open."""
     if value >= 95:
-        return GREEN
+        return WHITE_TONE
     if value >= 40:
-        return SKY
+        return BLUE
     if value > 0:
-        return AMBER
+        return RED
     return GREY
 
 
@@ -196,7 +199,7 @@ def rounded(draw: ImageDraw.ImageDraw, box, fill=CARD, edge=EDGE, radius=16, wid
     draw.rounded_rectangle(box, radius=radius * SS, fill=fill, outline=edge, width=width * SS)
 
 
-def label(draw: ImageDraw.ImageDraw, x: int, y: int, text: str, colour=SKY) -> None:
+def label(draw: ImageDraw.ImageDraw, x: int, y: int, text: str, colour=BLUE) -> None:
     draw.text((x, y), text.upper(), font=font(19, True), fill=colour)
 
 
@@ -240,7 +243,7 @@ def render(data: dict) -> Image.Image:
            font=font(24), fill=MUTED)
     right = OUT_W * SS - M
     up = f"UPDATED {data['updated']}"
-    d.text((right, 52 * SS), up, font=font(21, True), fill=SKY_LIGHT, anchor="ra")
+    d.text((right, 52 * SS), up, font=font(21, True), fill=BLUE_PALE, anchor="ra")
     d.text((right, 82 * SS), "SOURCE docs/boot-progress.json",
            font=font(19), fill=DIM, anchor="ra")
     d.rectangle([M, 212 * SS, right, 214 * SS], fill=EDGE)
@@ -255,7 +258,7 @@ def render(data: dict) -> Image.Image:
 
     label(d, a[0] + 28 * SS, a[1] + 22 * SS, "overall layer coverage")
     d.text((a[0] + 24 * SS, a[1] + 52 * SS), f"{value:.1f}%", font=font(112, True),
-           fill=SKY)
+           fill=BLUE)
     note = overall["note"]
     for i, line in enumerate(clipped(wrap(note, font(19), 900 * SS), 2)):
         d.text((a[0] + 30 * SS, a[1] + 190 * SS + i * 26 * SS), line, font=font(19), fill=DIM)
@@ -263,20 +266,20 @@ def render(data: dict) -> Image.Image:
     gates = data["gates"]
     label(d, b[0] + 28 * SS, b[1] + 22 * SS, "gates")
     d.text((b[0] + 24 * SS, b[1] + 46 * SS), f"{gates['met']} / {gates['of']}",
-           font=font(54, True), fill=AMBER if gates["met"] < gates["of"] else GREEN)
+           font=font(54, True), fill=RED if gates["met"] < gates["of"] else WHITE_TONE)
     gy = b[1] + 112 * SS
     for entry in gates["list"]:
         met = "(met)" in entry
         text = entry.replace(" (met)", "").replace("(met)", "").replace("(not met)", "")
         text = text.replace("(not met)", "").strip()
         d.ellipse([b[0] + 30 * SS, gy + 6 * SS, b[0] + 42 * SS, gy + 18 * SS],
-                  fill=GREEN if met else TRACK, outline=GREEN if met else DIM,
+                  fill=WHITE_TONE if met else TRACK, outline=WHITE_TONE if met else DIM,
                   width=2 * SS)
         for i, line in enumerate(clipped(wrap(text, font(18), 690 * SS), 2)):
             d.text((b[0] + 54 * SS, gy + i * 22 * SS), line, font=font(18), fill=TEXT)
         gy += 44 * SS
 
-    label(d, c[0] + 28 * SS, c[1] + 22 * SS, "where it stops", AMBER)
+    label(d, c[0] + 28 * SS, c[1] + 22 * SS, "where it stops", RED)
     for i, line in enumerate(clipped(wrap(data["stop"], font(22), 1190 * SS), 6)):
         d.text((c[0] + 28 * SS, c[1] + 56 * SS + i * 31 * SS), line, font=font(22), fill=TEXT)
 
@@ -296,18 +299,18 @@ def render(data: dict) -> Image.Image:
     d.rectangle([lx, text_y, lx + lw, text_y + SS], fill=EDGE)
     text_y += 18 * SS
     for name, body in data["project"]["facts"]:
-        d.text((lx, text_y), name.upper(), font=font(18, True), fill=SKY)
+        d.text((lx, text_y), name.upper(), font=font(18, True), fill=BLUE)
         text_y += 24 * SS
         for i, line in enumerate(clipped(wrap(body, font(21), lw), 2)):
             d.text((lx, text_y + i * 25 * SS), line, font=font(21), fill=TEXT)
         text_y += 52 * SS
     d.rectangle([lx, text_y, lx + lw, text_y + SS], fill=EDGE)
     text_y += 16 * SS
-    d.text((lx, text_y), "MILESTONES", font=font(18, True), fill=SKY)
+    d.text((lx, text_y), "MILESTONES", font=font(18, True), fill=BLUE)
     text_y += 26 * SS
     for phase in data["phases"]:
         state = str(phase["state"]).upper()
-        colour = GREEN if state == "DONE" else (AMBER if "PROGRESS" in state else GREY)
+        colour = WHITE_TONE if state == "DONE" else (RED if "PROGRESS" in state else GREY)
         d.text((lx, text_y), phase["name"], font=font(20), fill=TEXT)
         d.text((lx + lw, text_y), f"{state} . {phase['value']}%", font=font(19, True),
                fill=colour, anchor="ra")
@@ -315,7 +318,7 @@ def render(data: dict) -> Image.Image:
 
     # ---- right column: one row per layer --------------------------------------
     right_box = [M + 1096 * SS, mid_y, right, mid_bottom]
-    d.text((right_box[0] + 4 * SS, mid_y + 4 * SS), "LAYERS", font=font(19, True), fill=SKY)
+    d.text((right_box[0] + 4 * SS, mid_y + 4 * SS), "LAYERS", font=font(19, True), fill=BLUE)
     d.text((right_box[2] - 4 * SS, mid_y + 4 * SS), "VALUE, NOT PLAYABILITY",
            font=font(17), fill=DIM, anchor="ra")
     row_x = right_box[0]
@@ -345,7 +348,7 @@ def render(data: dict) -> Image.Image:
     label(d, nxt[0] + 28 * SS, nxt[1] + 20 * SS, "next measurement")
     for i, line in enumerate(clipped(wrap(data["next_measurement"], font(24), 1450 * SS), 3)):
         d.text((nxt[0] + 28 * SS, nxt[1] + 56 * SS + i * 33 * SS), line, font=font(24), fill=TEXT)
-    label(d, ver[0] + 28 * SS, ver[1] + 20 * SS, "verified", GREEN)
+    label(d, ver[0] + 28 * SS, ver[1] + 20 * SS, "verified", WHITE_TONE)
     for i, line in enumerate(data["verified"]):
         d.text((ver[0] + 28 * SS, ver[1] + 56 * SS + i * 31 * SS), "- " + line,
                font=font(21), fill=TEXT)
@@ -355,7 +358,7 @@ def render(data: dict) -> Image.Image:
            f"GENERATED {stamp} . scripts/progress_image.py . EVERY FIGURE COMES FROM "
            "docs/boot-progress.json AND THE RUN RECORDED IN docs/BOOTLOG.md",
            font=font(17), fill=DIM)
-    d.text((right, OUT_H * SS - 54 * SS), "green = done . sky = in progress . amber = open",
+    d.text((right, OUT_H * SS - 54 * SS), "white = done . blue = in progress . red = open",
            font=font(17), fill=DIM, anchor="ra")
     return img
 

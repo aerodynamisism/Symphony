@@ -12,7 +12,7 @@ This repository contains no game content and no Sony content:
   is the user's step, with their own copy (see `docs/GAME_FILES.md` for what the
   port expects to find).
 
-`Game/` (the dump under `Game/cusa/` and the add-ons under `Game/DLC/`), `addcont/`, `out/`, `user/`
+`Game/` (the dump under `Game/CUSA00743/` and the add-ons under `Game/DLC/`), `addcont/`, `out/`, `user/`
 are ignored by git for exactly
 this reason. `.gitignore` is not a suggestion: attaching a dump to an issue helps
 nobody and endangers the project.

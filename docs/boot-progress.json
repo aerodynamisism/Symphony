@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-08 (me)",
+ "updated": "2026-12-08 (mf)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -90,7 +90,7 @@
  "verified": [
   "(ld) reference: 154/160 frames coloured, 1353 median colours, 100% lit",
   "(ld) DIFF: median_colours +1352, colour_ratio 0.001, median_lit +100 pp",
-  "(me) dump at Game/cusa: 5 add-ons found, 56.5 flips/s, frame diff unchanged"
+  "(mf) dump at Game/CUSA00743: 5 add-ons found, 55.7 flips/s, frame diff unchanged"
  ],
  "phases": [
   {

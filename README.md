@@ -56,7 +56,7 @@ The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 - Vulkan headers. They are optional for the scaffold build and required for `gpu/`.
 - Pillow, for the dashboard script only (`scripts/progress_image.py`). The build, the tests
   and every other script need the Python standard library alone.
-- Your own decrypted copy of *Peggle 2* for PS4 (`CUSA00743`), at `Game/cusa/`. The tools
+- Your own decrypted copy of *Peggle 2* for PS4 (`CUSA00743`), at `Game/CUSA00743/`. The tools
   read it; the repository never contains it.
 
 ## Build
@@ -69,13 +69,13 @@ ctest --test-dir build --output-on-failure   # 14 cases, including the pass-comm
 
 ## Run
 
-Put your dump at `Game/cusa/` and your add-ons at `Game/DLC/CUSA00743/`, then:
+Put your dump at `Game/CUSA00743/` and your add-ons at `Game/DLC/CUSA00743/`, then:
 
 ```bash
-python3 tools/gameinfo.py Game/cusa          # inspect the dump
-python3 scripts/prepare.py Game/cusa         # write out/game_image.bin and out/image.json
-./build/src/p2probe Game/cusa                # check the dump end to end
-./build/src/p2boot Game/cusa --timeout 20    # map the image and run the game's code
+python3 tools/gameinfo.py Game/CUSA00743          # inspect the dump
+python3 scripts/prepare.py Game/CUSA00743         # write out/game_image.bin and out/image.json
+./build/src/p2probe Game/CUSA00743                # check the dump end to end
+./build/src/p2boot Game/CUSA00743 --timeout 20    # map the image and run the game's code
 ```
 
 `p2boot` prints what it measured: the stop, the export census, the calls it served, and the
@@ -136,7 +136,7 @@ disagree, so the picture cannot drift from the numbers.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — components, data flow, and the decisions
   behind them.
-- [docs/GAME_FILES.md](docs/GAME_FILES.md) — what is inside `Game/cusa/`, measured.
+- [docs/GAME_FILES.md](docs/GAME_FILES.md) — what is inside `Game/CUSA00743/`, measured.
 - [docs/MODULES.md](docs/MODULES.md) — each PS4 library the executable names, and its status.
 - [docs/ROADMAP.md](docs/ROADMAP.md) — phases M0–M6 with exit criteria.
 - [docs/BOOTLOG.md](docs/BOOTLOG.md) — what each run did, with numbers.

@@ -41,7 +41,7 @@ cd "$ROOT" || exit 2
 
 SECONDS_BUDGET=90
 NAME="reference"
-GAME="$ROOT/Game/cusa"
+GAME="$ROOT/Game/CUSA00743"
 SHADPS4_BIN="${SHADPS4_BIN:-}"
 DISPLAY_ARG=""
 ICD_ARG=""

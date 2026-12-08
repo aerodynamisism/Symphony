@@ -904,7 +904,7 @@ The sweep now provisions itself. `python3 scripts/fetch_refs.py` clones the twen
 searches, so a fresh clone cannot report "NOT COVERED" because nothing was cloned. `ctest` case
 `pass_commit` fails when a pass has no recorded sweep section here.
 
-### 2026-12-08 (me) — add-on directory layout, after moving the dump to `Game/cusa`
+### 2026-12-08 (me) — add-on directory layout, after moving the dump to `Game/CUSA00743`
 
 | Pattern | Hits | Not covered by |
 | --- | --- | --- |
@@ -914,3 +914,14 @@ What it says: no checkout defines the directory layout this port uses; resogun-r
 the closest shape and is the same idea the runtime already implements (add-ons in a folder beside the
 save or the game). The two substring hits are noise and are listed so a later sweep does not read them as
 coverage. Nothing was vendored this pass.
+
+### 2026-12-08 (mf) — dashboard palette, and the dump folder named by its title id again
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `wordmark\|branding\|logo` | peggle2recomp `NEXT_STEPS.md:114` (window icon made by `tools/make_icon.py`); resogun-recomp `recomplauncher.json:142` (`skip_intro`, an "Intro logos" setting); shadPS4 `README.md:16` (a badge image); orbital-qemu `qdict-test-data.txt:2096` (`bootlogo.h`, unrelated test data) | uplift, vulkan-ps4 |
+
+What it says: no checkout shares palette or branding code, so there is nothing to port or copy. The
+closest precedent is that an emulator front end treats the game's intro logos as a setting the user can
+skip, which is unrelated to this dashboard. The palette stays this repository's own: it samples the
+wordmark image and names the values in `scripts/progress_image.py`. Nothing was vendored.

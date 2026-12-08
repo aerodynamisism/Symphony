@@ -175,7 +175,7 @@ def libdoc_names(refs: pathlib.Path) -> dict[int, str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("dump", type=pathlib.Path, help="the dump folder, e.g. Game/cusa")
+    ap.add_argument("dump", type=pathlib.Path, help="the dump folder, e.g. Game/CUSA00743")
     ap.add_argument("--eboot", default="eboot.bin", help="executable inside the dump")
     ap.add_argument("--modules", type=pathlib.Path, default=pathlib.Path("src/runtime/modules"))
     ap.add_argument("--refs", type=pathlib.Path, default=pathlib.Path("third_party/refs"))

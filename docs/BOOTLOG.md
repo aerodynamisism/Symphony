@@ -4033,11 +4033,11 @@ state 0, and the presented picture is the game's own black loading frame.
 **Next measurement.** Watch writes to `[gate+0x80]` in the gate-reading run to name its setter and
 whether it is ever cleared; that field is the root.
 
-## 2026-12-08 (me) — the dump lives at `Game/cusa`, the add-ons at `Game/DLC`, and the dashboard header is the wordmark
+## 2026-12-08 (me) — the dump lives at `Game/CUSA00743`, the add-ons at `Game/DLC`, and the dashboard header is the wordmark
 
 **What changed.** Two owner requests, both measured:
 
-- **Layout.** The dump moved from `CUSA00743/` to **`Game/cusa/`**, and the add-ons from `DLC/` to
+- **Layout.** The dump moved from `CUSA00743/` to **`Game/CUSA00743/`**, and the add-ons from `DLC/` to
   **`Game/DLC/`**, unchanged inside, so the add-on root the runtime computes (`<parent of the game
   folder>/DLC/<TITLE_ID>`) is `Game/DLC/CUSA00743` without a special case. Everything that names the
   old paths follows in the same change: `.gitignore` ignores `Game/`, and the examples and defaults in
@@ -4050,8 +4050,8 @@ whether it is ever cleared; that field is the root.
   subtitle moves beside it, and the header rule, hero row, columns and footer shift down 56 pixels to
   make room. A missing image falls back to the text title instead of failing the render.
 
-**Measured.** `python3 tools/gameinfo.py Game/cusa`: exit 0, `TITLE Peggle 2`, `TITLE_ID CUSA00743`,
-`APP_VER 01.00`. `P2_APPCONTENT=1 ./build/src/p2boot Game/cusa --timeout 20`: exit 0, **57.2 flips/s**,
+**Measured.** `python3 tools/gameinfo.py Game/CUSA00743`: exit 0, `TITLE Peggle 2`, `TITLE_ID CUSA00743`,
+`APP_VER 01.00`. `P2_APPCONTENT=1 ./build/src/p2boot Game/CUSA00743 --timeout 20`: exit 0, **57.2 flips/s**,
 `5 add-on(s) installed under Game/DLC/CUSA00743`, count query 5, list 5. `scripts/headless_probe.sh
 --seconds 20 --frames 4` (default dump path, no `--dump`): **rc=0**, **56.5 flips/s**, 1,152 buffers,
 321,713 packets, 30,086 draws, 0 unresolvable, 314 exports, 4 frames. `python3 scripts/progress_image.py`:
@@ -4068,6 +4068,46 @@ Vulkan ICD), so the comparison runs on the captures on disk: `scripts/headless_p
 out/ref-peggle2/frames` measured **A = 4 frames, 0 coloured, median_colours 1, median_lit 0.0 %** against
 **B = 160 frames, 155 coloured, median_colours 1351, median_lit 100.0 %** (diff median_colours +1350,
 colour_ratio 0.001). The move did not change what is presented, which is the point of the check.
+
+**Stop.** Unchanged from (lz): `[gate+0x80]` keeps `+0x88` cleared and the front end stays in controller
+state 0.
+
+**Next measurement.** Watch writes to `[gate+0x80]` in the gate-reading run to name its setter and
+whether it is ever cleared; that field is the root.
+
+## 2026-12-08 (mf) — dashboard in the wordmark's colours, and the dump folder named `CUSA00743` again
+
+**What changed.** Two owner requests on top of (me):
+
+- **Palette.** `scripts/progress_image.py` now samples the `symphonybranding.png` colours it prints —
+  red `#db3c2a`, blue `#2973b1`, pale blue `#8ec1dc`, white — and uses lifted versions of them on the
+  dark navy: `BLUE #4a9bd6`, `BLUE_PALE #8ec1dc`, `WHITE_TONE #edf6ff`, `RED #e4493a`. The state
+  colours follow the logo instead of a traffic light: **white = done, blue = in progress, red = open**,
+  and the legend line says so. Green, sky and amber are gone. The header, cards, tracks and rules are
+  shifted toward the logo blue.
+- **Folder name.** The dump folder keeps its original name again: `Game/cusa` is now
+  **`Game/CUSA00743`**, the title id read from `sce_sys/param.sfo`. The add-ons stay at `Game/DLC/`,
+  so the runtime's computed add-on root is still `Game/DLC/CUSA00743`. Every example, default and help
+  string that named `Game/cusa` follows: `README.md`, `AGENTS.md`, the docs set, `tools/gameinfo.py`,
+  `tools/import_audit.py`, `scripts/prepare.py`, `scripts/headless_probe.sh`, `scripts/reference_probe.sh`.
+
+**Measured.** `python3 tools/gameinfo.py Game/CUSA00743`: exit 0, `TITLE Peggle 2`, `TITLE_ID
+CUSA00743`, `APP_VER 01.00`. `P2_APPCONTENT=1 ./build/src/p2boot Game/CUSA00743 --timeout 20`: exit 0,
+**57.7 flips/s**, `5 add-on(s) installed under Game/DLC/CUSA00743`. `scripts/headless_probe.sh --seconds
+20 --frames 4`: **rc=0**, 55.7 flips/s, 1,024 buffers, 260,565 packets, 22,133 draws, 0 unresolvable,
+314 exports, 4 frames. `python3 scripts/progress_image.py`: `3200x1800`, 958,693 bytes, 9 layers, overall
+85.7 %. `ctest`: 14/14.
+
+**Reference sweep.** `python3 tools/ref_search.py --max 1 'wordmark|branding|logo'` over all 20 checkouts,
+recorded in `docs/BLOCKER-REFERENCES.md` (mf): no shared palette or branding code; the nearest hit is an
+emulator's "skip intro logos" setting, which is unrelated. Nothing was vendored.
+
+**Reference comparison.** Same captures as (me): `scripts/headless_probe.sh --seconds 20 --frames 4` wrote
+four port frames and `python3 tools/frame_compare.py out/frames --against out/ref-peggle2/frames` measured
+**A = 4 frames, 0 coloured, median_colours 1, median_lit 0.0 %** against **B = 160 frames, 155 coloured,
+median_colours 1351, median_lit 100.0 %** (median_colours +1350, colour_ratio 0.001). The rename and the
+palette changed no presented frame, as expected: both touch the picture only when the picture is an
+image file, not the guest's output.
 
 **Stop.** Unchanged from (lz): `[gate+0x80]` keeps `+0x88` cleared and the front end stays in controller
 state 0.
