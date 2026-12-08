@@ -4273,7 +4273,7 @@ which is the dump cost, and `tools/frame_compare.py` reports the port at `colour
 median_colours=1, median_lit=0.0%` against the reference's `coloured=159, median_colours=191,
 median_lit=100.0%`: the picture is unchanged, as expected for a probe-only pass.
 
-**Reference sweep (this pass).** `python3 tools/ref_search.py 'ScreenDriver'`: only shadPS4's vendored
+**Reference sweep.** `python3 tools/ref_search.py 'ScreenDriver'`: only shadPS4's vendored
 Mesa hits (`glXGetScreenDriver`, `DI_GetScreenDriver`), and **NOT COVERED** by the other 20 checkouts.
 `'screen table'` and `'PushScreen'`: **NOT COVERED** by all 21. So the router is read from the image.
 Recorded in `docs/BLOCKER-REFERENCES.md` (mh).
