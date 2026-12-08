@@ -44,7 +44,13 @@ def newest_entry() -> tuple[str, str]:
 
 
 def section(text: str, title: str) -> str:
-    m = re.search(r"\*\*" + re.escape(title) + r"\*\*(.*?)(?=\n\*\*|\n#{2,3} |\Z)",
+    """The body of a `**Title.**` paragraph that starts its own line.
+
+    The anchor matters: an entry may *describe* these paragraphs (this script's
+    rule is quoted in the (md) entry) and a bare substring match would grade that
+    description instead of the record.
+    """
+    m = re.search(r"(?m)^\*\*" + re.escape(title) + r"\*\*(.*?)(?=\n\*\*|\n#{2,3} |\Z)",
                   text, re.S)
     return m.group(1).strip() if m else ""
 
