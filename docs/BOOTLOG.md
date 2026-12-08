@@ -4114,3 +4114,106 @@ state 0.
 
 **Next measurement.** Watch writes to `[gate+0x80]` in the gate-reading run to name its setter and
 whether it is ever cleared; that field is the root.
+
+## 2026-12-08 (mg) — `sceKernelVirtualQuery` answered from the port's own memory model; the controller is not ticked at all
+
+**What changed.** Two things: one export the guest actually calls, and the instrument that re-read the
+front-end gate.
+
+1. **`sceKernelVirtualQuery` (`0xAD58D1BC72745FA7`) is implemented** in `src/runtime/modules/libkernel.c`.
+   The engine's own memory manager calls it once per run from guest `0x8e5a98` (the pointer it describes is
+   its object's `+0x20`, `flags` 0, `infoSize` `0x48`) and then **refuses the pointer** unless the answer
+   says `is_direct` (bit 1 of the byte at `+0x20`, tested at `0x408e5aa1`) and memory type 0 (the int at
+   `+0x1c`, tested at `0x408e5aa7`). Before this pass the export was not registered at all: the call
+   answered 0 with the guest's 72-byte stack struct untouched, so the guest validated whatever bytes were
+   in its own frame. The layout and answering rules are shadPS4's (`memory.h:55`, `memory/kernel.cpp:436`) —
+   `start`/`end`/`offset`/protection/type/flag-byte/name, `0x80020002` (EACCES) for an unmapped address.
+   The region model behind it is this port's, because this runtime has no virtual memory map: a direct-memory
+   pool answers with the guest's own allocation bounds and `is_direct|is_committed`; any other mapped guest
+   memory answers as one committed page with `is_flexible|is_committed`; anything else is EACCES.
+
+2. **The front-end gate was re-measured with two new read-only instruments.** `P2_SM=1` reads the screen
+   manager behind `[ctl+0x60]` at the controller's state-0 gate site (pending `+0x80`, ready `+0x88`,
+   current `+0x90`, timer `+0x48`, and the pending transition's class and readiness slot) and arms the
+   object write watch over `+0x80..+0x98`; the once-a-second app-state sample now also prints that manager,
+   so its fields are visible for a whole run. The write-watch report line prints the store's offset from the
+   watched object. Everything is read-only and off by default.
+
+**Measured effect of (1).** The guest's call is now answered with the truth, and the two fields it checks
+pass:
+
+```
+[hle] sceKernelVirtualQuery(0x6000075dfd00, flags 0x0) -> 0x0
+      (start 0x600000000000 end 0x600008000000 type 0 flags 0x12)
+```
+
+`flags 0x12` is `is_direct|is_committed`, type 0 is write-back onion: exactly what `0x408e5aa1`/`0x408e5aa7`
+require, and the address is inside the type-0 pool the engine allocated (`0x6000075dfd00` lies in
+`0x600000000000..0x600008000000`). Export count **314 -> 315**; calls answered 0 **24 -> 23** (the 23 left
+are the network/SSL/HTTP/NP set itemised in (lp), unchanged).
+
+**Measured effect of (2) — the (lz) root is superseded.** The screen manager's per-frame update is
+`0x402ad300`: it clears `+0x88` when `+0x80` is non-null (`0x402ad53f`), and clears `+0x80` once the pending
+transition reports ready — `0x402ae7a0` is literally `return *(int *)(pending+8) == 5`. The write watch over
+`+0x80..+0x98` recorded **16 stores, every one at `+0x8` of the watched span (`+0x88`), every one from
+`0x402ad5fa`** — the clear arm — and **no store to `+0x80` in that window**. One 22 s run sampled once a
+second (12 samples, `P2_APP_STATE=1 P2_APP_STATE_MS=8000`):
+
+| field | measured |
+| --- | --- |
+| `[ctl+0x60]+0x88` (ready) | **1 in 9 samples**, 0 in 3 |
+| `[ctl+0x60]+0x80` (pending) | 0 in the same 9, non-null in exactly the 3 where ready is 0 |
+| `[ctl+0x60]+0x90` (current screen) | a live object; equals the pending pointer while one is pending |
+| `switch+0x220` (front-end mode) | 0 in 8 samples, 1 in 4 |
+
+So the manager works as designed and **the ready byte is 1 whenever no transition is pending**; the pending
+hold is a normal transition, not a stuck field, and the earlier reading "(lz) that pending hold is the root
+field" is withdrawn.
+
+**Where the controller actually is.** Three address-precise breakpoints were armed in one 16 s run and all
+three armed byte-for-byte (`original byte 0x55`, `0xe8`, `0x55`): the tick `0x403514a0`, the state-0 gate
+`0x40351c0d`, and the state-2 body `0x40351d60`. **None was entered.** In a 20 s run the gate site is
+reached once (that is the `P2_SM` sample above, and at that instant a transition *was* pending). The
+controller's message entry `0x40351370` dispatches `msg+8 == 1` to that tick, so the controller's whole state
+machine runs at most a handful of times per run while the manager it gates on updates every frame. That is
+the measured step, and it is upstream of both the ready byte and the screen registration.
+
+**Exact stop.** Timeout at the requested budget as before; the run does not stop on its own. Two runs:
+`--timeout 20` with `P2_IMPORT_SUMMARY=1` — exit 0, **315 exports, 21,050,824 calls served, 23 answered 0**,
+**57.4 flips/s**; `--timeout 16` with three breakpoints — exit 0, no break hit, no fault. The presented
+buffers are still the guest's own black clears (the draw stream is unchanged: two pixel programs, both
+`T# 0` fills into the scene target, measured in (lnn)).
+
+**What differs from the previous entry.** The 23 answered-0 calls are the same set; one export that the
+guest calls on its own startup path now answers with a real description instead of leaving its struct
+untouched, and the front-end gate's root field is re-measured and (lz) is withdrawn in favour of "the
+controller is not ticked".
+
+**Instruments (read-only, off by default).** `P2_SM=1` with `P2_BREAK_GUEST=0x351c0d`; the screen-manager
+line in `P2_APP_STATE=1`; the write-watch offset in the `[gate] write ...` line. No guest state is written
+and no guest function is called from the host.
+
+**Reference sweep.** `python3 tools/ref_search.py 'VirtualQuery'` and `'OrbisVirtualQueryInfo'`, recorded in
+`docs/BLOCKER-REFERENCES.md` (mg): shadPS4 covers the export completely (`memory.h:55`, `memory.cpp:144`,
+`src/core/memory/kernel.cpp:436`), ChonkyStation4 and Ryty name the type without the field offsets, fpPS4 has
+the name, and 9 checkouts report NOT COVERED. The implementation is derived from shadPS4's layout and answer
+rules; the region model is this port's own. The front-end routines this pass measured (`0x402ad300`,
+`0x402ae7a0`) are covered by no checkout, so nothing was copied for them.
+
+**Reference comparison.** `scripts/reference_probe.sh --seconds 80 --name peggle2` (unattended, rc=0):
+reference `frames=160 coloured=159 best_colours=743 median_colours=686 median_lit=100.0%`. Port, same
+measure, `scripts/headless_probe.sh --seconds 60 --frames 8` then `tools/frame_compare.py out/frames
+--against out/ref-peggle2/frames`: port `frames=8 coloured=0 best_colours=1 median_colours=1
+median_lit=0.0%`, DIFF `median_colours +685 (B-A) colour_ratio 0.001 median_lit +100.0 pp`. The port still
+presents only cleared frames; **no texel is claimed and the picture did not change this pass**.
+
+**Verification.** `cmake --build build` from a fresh configure: **0 warnings**. `ctest --test-dir build -E
+pass_commit`: **100% passed out of 14**, including the new `virtualquery` case (the 72-byte layout at the
+offsets the guest reads, EACCES for an unmapped address, EINVAL for a short `infoSize`, and that ordinary
+mapped memory is reported as flexible and *not* direct). `scripts/headless_probe.sh --seconds 60 --frames 8`:
+**58.8 flips/s**, 5,882 buffers, 2,571,458 packets, 322,222 draws, **0 unresolvable**, exports 315 — inside
+the recorded band. `python3 scripts/progress_image.py`: rendered from the JSON.
+
+**Next measurement.** Name the producer of the type-1 update message that `0x40351370` dispatches to the tick
+`0x403514a0` — the only path that advances `[ctl+0x20]` — and measure why the controller receives it at most
+once per run while the screen manager it gates on updates every frame.

@@ -31,9 +31,9 @@ an overall figure that disagrees with the rows.
 | SELF / ELF loading | 100% | SELF container, 10 program headers, 2 PT_LOADs copied; nothing guessed. | none measured |
 | Container layout | 100% | Base file = guest + 0x67f0 in `eboot.bin`; each PT_LOAD by its own SELF entry. | none measured |
 | Placement + relocations | 100% | Loaded at bias `0x40000000`; 25,596 RELA applied; STT_OBJECT slots get their object. | none measured |
-| Import plumbing | 99% | 314 exports, no wrong NID. | 228 imports unbound; 24 answered-0 calls, all network |
+| Import plumbing | 99% | 315 exports, no wrong NID. | 227 imports unbound; 23 answered-0 calls, all network |
 | Entry contract | 100% | Params block, 8 MiB guest stack with a 64 KiB TLS pad, exit callback; the import ABI carries the guest's rsp and stack arguments. | none measured |
-| HLE runtime (libc, libkernel) | 100% | 314 exports; 21.07 M calls served, 24 answered 0. | the 24 left are network initialisers |
+| HLE runtime (libc, libkernel) | 100% | 315 exports; 21.05 M calls served, 23 answered 0. | the 23 left are network initialisers |
 | Syscall layer | 10% | seccomp trap armed; ENOSYS answered and logged with arguments. | 0 Orbis syscalls reached yet |
 | GPU (GNM to Vulkan) | 80% | Compose measured: 2,073,600 pixels written to the flip buffer. | input is clears only; no Vulkan draw; `gpu/` unlinked |
 | Audio, input, save, profile | 82% | NP state callback and 5 add-ons; dialogs; ATRAC9 163,842 frames decoded. | MP3 undecoded; `scePadOpen` never called |
@@ -42,9 +42,14 @@ an overall figure that disagrees with the rows.
 playability figure. **Gates met: 1 of 3** — the entry runs the game's own code; the present
 path is healthy at the required rate; playing a level at 1:1 is not met.
 
-**Where it stops.** (lz) +0x88 is a ready-flag whose first guard 0x402ad53f clears it while [gate+0x80] is non-null; that pending hold is the root field. Tick still reads 0.
+**Where it stops.** (mg) The screen manager behind `[ctl+0x60]` works as designed: its per-frame update
+`0x402ad300` writes `+0x88` every frame, and the byte reads 0 in exactly the 3 one-second samples where a
+transition was pending at `+0x80` (1 in the other 9). The controller's tick `0x403514a0` and both state
+bodies (`0x40351c0d`, `0x40351d60`) were entered 0 times in a 16 s run, and the gate site once in 20 s
+with a transition pending, so the missing step is the controller being ticked, not the ready byte.
 
-**Next measurement.** Watch writes to [gate+0x80] in the gate-reading run to name its setter and whether it is ever cleared; that field is the root.
+**Next measurement.** Name the producer of the type-1 update message that `0x40351370` dispatches to the
+tick `0x403514a0`, and why that message reaches the controller at most once per run.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 
@@ -98,7 +103,7 @@ diagnostic variables.
 | Area | State |
 | --- | --- |
 | Loading and relocations | The game's image loads at its link addresses with all 25,596 relocations applied. |
-| System calls | 314 exports served; every remaining answered-0 call belongs to network or platform initialisers. |
+| System calls | 315 exports served; every remaining answered-0 call belongs to network or platform initialisers. |
 | Assets | The game opens `main.rsb` and loads its title-screen resource groups through its own threads. |
 | Frame path | The flip buffer is presented at about 58 flips/s; the picture is the game's own black loading frame. |
 | GPU | The composition is measured, but `gpu/` is not linked into the boot path and no Vulkan draw runs. |

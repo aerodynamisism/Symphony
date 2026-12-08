@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-08 (mf)",
+ "updated": "2026-12-08 (mg)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -29,7 +29,7 @@
    ["Repository", "github.com/aerodynamisism/Symphony . docs/README.md indexes the design notes and the run record."]
   ]
  },
- "stop": "(lz) +0x88 is a ready-flag whose first guard 0x402ad53f clears it while [gate+0x80] is non-null; that pending hold is the root field. Tick still reads 0.",
+ "stop": "(mg) The screen manager behind [ctl+0x60] works as designed: its per-frame update 0x402ad300 writes +0x88 every frame, and the byte reads 0 in exactly the 3 one-second samples where a transition was pending at +0x80 (1 in the other 9). The controller's tick 0x403514a0 and both state bodies (0x40351c0d, 0x40351d60) were entered 0 times in a 16 s run, and the gate site once in 20 s with a transition pending, so the missing step is the controller being ticked, not the ready byte.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -52,8 +52,8 @@
   {
    "name": "Import plumbing",
    "value": 99,
-   "detail": "(lno) 314 exports, no wrong NID",
-   "gap": "228 imports unbound; 24 answered-0 calls, all network"
+   "detail": "(mg) 315 exports, no wrong NID",
+   "gap": "227 imports unbound; 23 answered-0 calls, all network"
   },
   {
    "name": "Entry contract",
@@ -64,8 +64,8 @@
   {
    "name": "HLE runtime (libc, libkernel)",
    "value": 100,
-   "detail": "(lno) 314 exports; 21.07 M served, 24 answered 0",
-   "gap": "the 24 left are network initialisers; recvfrom needs sockets"
+   "detail": "(mg) 315 exports; 21.05 M served, 23 answered 0",
+   "gap": "the 23 left are network initialisers; recvfrom needs sockets"
   },
   {
    "name": "Syscall layer",
@@ -86,11 +86,11 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Watch writes to [gate+0x80] in the gate-reading run to name its setter and whether it is ever cleared; that field is the root.",
+ "next_measurement": "Name the producer of the type-1 update message that 0x40351370 dispatches to the tick 0x403514a0, the only path that advances [ctl+0x20], and measure why the controller receives it at most once per run while the manager it gates on updates every frame.",
  "verified": [
   "(ld) reference: 154/160 frames coloured, 1353 median colours, 100% lit",
-  "(ld) DIFF: median_colours +1352, colour_ratio 0.001, median_lit +100 pp",
-  "(mf) dump at Game/CUSA00743: 5 add-ons found, 55.7 flips/s, frame diff unchanged"
+  "(mf) dump at Game/CUSA00743: 5 add-ons found, 55.7 flips/s, frame diff unchanged",
+  "(mg) sceKernelVirtualQuery -> type 0, is_direct, is_committed; 315 exports, 23 answered 0, 58.8 flips/s"
  ],
  "phases": [
   {

@@ -427,6 +427,13 @@ static uint64_t h_usleep(uint64_t usec, uint64_t b, uint64_t c, uint64_t d, uint
 #define P2_DIRECT_ALIGN_MIN 0x4000ull
 #define P2_DIRECT_TYPES 8u
 #define P2_KERNEL_ERROR_ENOMEM 0x8002000Cull
+/* The Orbis error codes this section returns, in the same 0x8002_xxxx family as the
+ * ENOMEM above (error number in the low bits).
+ * EACCES is what sceKernelVirtualQuery answers for an address that is not mapped, which
+ * is the reference implementation's own answer (shadPS4 memory/kernel.cpp:442). */
+#define P2_KERNEL_ERROR_EACCES 0x80020002ull
+#define P2_KERNEL_ERROR_EFAULT 0x8002000Eull
+#define P2_KERNEL_ERROR_EINVAL 0x80020016ull
 
 typedef struct {
     uint8_t *base;
@@ -1006,6 +1013,134 @@ static uint64_t h_map_direct_memory(uint64_t addr_out, uint64_t len, uint64_t pr
     return 0;
 }
 
+
+/* sceKernelVirtualQuery(const void *addr, int32_t flags, OrbisVirtualQueryInfo *info,
+ *                       size_t infoSize) -> 0 or an error.
+ *
+ * The engine's own memory manager calls this once per run (guest 0x8e5a98, with the pointer
+ * to describe taken from its own object at +0x20, flags 0 and infoSize 0x48) and then
+ * refuses the pointer unless the answer says two things: bit 1 of the flag byte at +0x20
+ * (`is_direct`, checked at 0x408e5aa1) and memory type 0 at +0x1c (0x408e5aa7). Before this
+ * export existed the call was not registered at all, so it answered 0 with the 72-byte stack
+ * struct untouched and the guest validated whatever bytes happened to be there.
+ *
+ * Layout and field meaning are shadPS4's OrbisVirtualQueryInfo (memory.h:55, 72 bytes with a
+ * static_assert, GPL-2.0; docs/REFERENCES.md) and the answering rules follow its
+ * MemoryManager::VirtualQuery (memory/kernel.cpp:436): the entry that contains the address,
+ * zeroed, with `start`/`end` clamped to the allocation, `name`, protection, memory type, and
+ * the flag bits. What is local is the region model behind it, because this port has no virtual
+ * memory map: it has direct-memory pools (one reservation per memory type, `g_direct_pool`),
+ * the loaded image inside the guest arena, and a host heap for everything else. So:
+ *
+ *  - an address inside a direct-memory pool answers `is_direct` and `is_committed`, with the
+ *    pool's own memory type and, when the guest allocated a block that contains the address,
+ *    that block's bounds (that is the `sceKernelAllocateDirectMemory` record);
+ *  - any other mapped guest memory answers `is_flexible` and `is_committed`, with type 0, over
+ *    the one 4 KiB page that holds the address, because a page is exactly what this runtime
+ *    knows is committed (module.c's own `page_is_mapped` test);
+ *  - an unmapped address answers EACCES, as the reference does.
+ * `flags` bit 0 ("report the next entry when the address is not mapped") is not modelled: the
+ * runtime has no ordered map to step through, and the guest passes 0.
+ */
+#define P2_VQ_SIZE 0x48u
+#define P2_VQ_OFF_START 0x00u
+#define P2_VQ_OFF_END 0x08u
+#define P2_VQ_OFF_OFFSET 0x10u
+#define P2_VQ_OFF_PROT 0x18u
+#define P2_VQ_OFF_MTYPE 0x1cu
+#define P2_VQ_OFF_FLAGS 0x20u
+#define P2_VQ_OFF_NAME 0x28u
+/* The flag byte's bits, in the reference's declaration order (memory.h:61). */
+#define P2_VQ_FLEXIBLE 0x01u
+#define P2_VQ_DIRECT 0x02u
+#define P2_VQ_STACK 0x04u
+#define P2_VQ_POOLED 0x08u
+#define P2_VQ_COMMITTED 0x10u
+/* ORBIS_KERNEL_PROT_CPU_READ|CPU_WRITE|GPU_READ|GPU_WRITE: every region this runtime maps is
+ * readable and writable from both sides. */
+#define P2_VQ_PROT_RW 0x0fu
+
+static void vq_put(uint8_t *out, unsigned off, uint64_t value, unsigned width)
+{
+    memcpy(out + off, &value, width);
+}
+
+uint64_t p2_kernel_describe_region(uint64_t addr, uint8_t *out)
+{
+    memset(out, 0, P2_VQ_SIZE);
+    if (!addr)
+        return P2_KERNEL_ERROR_EACCES;
+    /* Direct memory first: it is the only region whose type the guest can depend on, and the
+     * engine's check asks for exactly that (is_direct + type 0). */
+    pthread_mutex_lock(&g_direct_lock);
+    for (unsigned t = 0; t < P2_DIRECT_TYPES; t++) {
+        p2_direct_pool *pool = &g_direct_pool[t];
+        uint64_t base = (uint64_t)(uintptr_t)pool->base;
+        if (!base || !pool->mapped)
+            continue;
+        if (addr < base || addr >= base + pool->mapped)
+            continue;
+        uint64_t start = base;
+        uint64_t end = base + pool->mapped;
+        for (unsigned i = 0; i < P2_DIRECT_BLOCKS; i++) {
+            if (!g_direct_blocks[i].used || g_direct_blocks[i].type != t)
+                continue;
+            uint64_t bs = base + g_direct_blocks[i].offset;
+            uint64_t be = bs + g_direct_blocks[i].length;
+            if (addr < bs || addr >= be)
+                continue;
+            start = bs;
+            end = be;
+            break;
+        }
+        pthread_mutex_unlock(&g_direct_lock);
+        vq_put(out, P2_VQ_OFF_START, start, 8);
+        vq_put(out, P2_VQ_OFF_END, end, 8);
+        /* `offset` is the physical (direct-memory) address of `start`; this port's direct
+         * memory *is* the reservation, so the two coincide, as they do in the reference. */
+        vq_put(out, P2_VQ_OFF_OFFSET, start, 8);
+        vq_put(out, P2_VQ_OFF_PROT, P2_VQ_PROT_RW, 4);
+        vq_put(out, P2_VQ_OFF_MTYPE, t, 4);
+        vq_put(out, P2_VQ_OFF_FLAGS, P2_VQ_DIRECT | P2_VQ_COMMITTED, 1);
+        return 0;
+    }
+    pthread_mutex_unlock(&g_direct_lock);
+    if (!p2_hle_guest_pointer(addr, 1))
+        return P2_KERNEL_ERROR_EACCES;
+    /* Mapped guest memory that is not a direct-memory pool: the image, the guest heap, a
+     * thread stack. The runtime commits it page by page through the host, so the extent it
+     * can honestly describe is the page that holds the address. */
+    const uint64_t page = addr & ~(uint64_t)0xfffu;
+    vq_put(out, P2_VQ_OFF_START, page, 8);
+    vq_put(out, P2_VQ_OFF_END, page + 0x1000ull, 8);
+    vq_put(out, P2_VQ_OFF_PROT, P2_VQ_PROT_RW, 4);
+    vq_put(out, P2_VQ_OFF_MTYPE, 0, 4); /* ORBIS_KERNEL_WB_ONION, the reference's default */
+    vq_put(out, P2_VQ_OFF_FLAGS, P2_VQ_FLEXIBLE | P2_VQ_COMMITTED, 1);
+    return 0;
+}
+
+static uint64_t h_virtual_query(uint64_t addr, uint64_t flags, uint64_t info, uint64_t info_size,
+                                uint64_t a5, uint64_t a6)
+{
+    (void)a5; (void)a6;
+    if (!info || info_size < (uint64_t)P2_VQ_SIZE || !p2_hle_guest_writable(info, P2_VQ_SIZE))
+        return P2_KERNEL_ERROR_EINVAL;
+    uint64_t rc = p2_kernel_describe_region(addr, (uint8_t *)(uintptr_t)info);
+    if (g_direct_reports++ < P2_DIRECT_REPORT_CAP) {
+        uint64_t start = 0, end = 0;
+        unsigned mtype = 0, vflags = 0;
+        memcpy(&start, (const void *)(uintptr_t)(info + P2_VQ_OFF_START), 8);
+        memcpy(&end, (const void *)(uintptr_t)(info + P2_VQ_OFF_END), 8);
+        memcpy(&mtype, (const void *)(uintptr_t)(info + P2_VQ_OFF_MTYPE), 4);
+        memcpy(&vflags, (const void *)(uintptr_t)(info + P2_VQ_OFF_FLAGS), 1);
+        fprintf(stderr,
+                "[hle] sceKernelVirtualQuery(0x%llx, flags 0x%llx) -> 0x%llx "
+                "(start 0x%llx end 0x%llx type %u flags 0x%x)\n",
+                (unsigned long long)addr, (unsigned long long)flags, (unsigned long long)rc,
+                (unsigned long long)start, (unsigned long long)end, mtype, vflags);
+    }
+    return rc;
+}
 
 /* ---- condition variables ------------------------------------------------- */
 /*
@@ -3212,6 +3347,9 @@ const p2_hle_export p2_hle_libkernel[] = {
     {"libkernel", 0xA4EF7A4F0CCE9B91ull, "sceKernelGetDirectMemorySize", h_get_direct_memory_size},
     {"libkernel", 0xAD35F0EB9C662C80ull, "sceKernelAllocateDirectMemory", h_allocate_direct_memory},
     {"libkernel", 0x2FF4372C48C86E00ull, "sceKernelMapDirectMemory", h_map_direct_memory},
+    /* The engine's memory manager validates its own pointer with this once per run
+     * (guest 0x8e5a98); behaviour recorded in docs/MODULES.md. */
+    {"libkernel", 0xAD58D1BC72745FA7ull, "sceKernelVirtualQuery", h_virtual_query},
 
     /* libScePosix exports the POSIX pthread entry points under their own names;
      * the game's own heap uses them (guest 0x3ae431 locks 0x88(%heap) around every

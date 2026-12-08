@@ -301,6 +301,13 @@ void p2_int3_nullkey_rearm(void);
  * guest object: a page can be mapped and still be read-only (2026-12-04: a mutex
  * object address inside a read-only mapping, where storing faulted). */
 int p2_hle_guest_writable(uint64_t addr, uint64_t len);
+
+/* Fills a 0x48-byte OrbisVirtualQueryInfo (shadPS4 layout, docs/MODULES.md) for the region
+ * that contains `addr`, from this runtime's own memory model: direct-memory pools with the
+ * guest's own allocation bounds, then any other mapped guest memory as one committed page.
+ * Returns 0, or 0x80020002 (EACCES) when the address is not mapped. Exposed for
+ * tests/test_virtualquery.c, which checks the layout and the pool/type rules without a boot. */
+uint64_t p2_kernel_describe_region(uint64_t addr, uint8_t *out);
 void p2_hle_stats(unsigned *implemented_calls, unsigned *unimplemented_calls);
 
 /* The guest called exit()/abort()/_exit(): the harness stops the run, reports

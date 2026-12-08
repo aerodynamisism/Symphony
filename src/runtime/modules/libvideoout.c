@@ -1807,6 +1807,38 @@ static void app_state_probe(const char *tag)
                     tag, (unsigned long long)sw_obj, sw_mode, (unsigned long long)m,
                     (unsigned long long)ctl, ctl_phase, ctl_inner, (unsigned long long)ctl60,
                     ctl_ready, (unsigned long long)ctl38, ctl_flag38);
+            /* The screen manager behind ctl+0x60, sampled once a second as plain memory.
+             * 0x402ad300 is its per-frame update: it clears +0x88 (the ready byte the controller's
+             * state-0 gate reads) whenever +0x80 is non-null, and it clears +0x80 only when the
+             * pending transition reports ready -- `0x402ae7a0` is literally `return [pending+8] == 5`.
+             * So the pending transition's state byte and the timer it waits on (+0x40, state 3 waits for
+             * that timer's completion flag) decide whether the front end can leave state 0. Read-only. */
+            if (ctl60 && p2_hle_guest_pointer(ctl60, 0x98)) {
+                const unsigned char *smb = (const unsigned char *)(uintptr_t)ctl60;
+                uint64_t pend = 0, cur = 0, tr = 0;
+                long pstate = -1, tflag = -1;
+                float telapsed = 0.0f, tdur = 0.0f;
+                memcpy(&pend, smb + 0x80, 8);
+                memcpy(&cur, smb + 0x90, 8);
+                if (pend && p2_hle_guest_pointer(pend, 0x48)) {
+                    const unsigned char *pb = (const unsigned char *)(uintptr_t)pend;
+                    memcpy(&pstate, pb + 0x8, 4);
+                    memcpy(&tr, pb + 0x40, 8);
+                    if (tr && p2_hle_guest_pointer(tr, 0x14)) {
+                        const unsigned char *tb = (const unsigned char *)(uintptr_t)tr;
+                        tflag = tb[0x8];
+                        memcpy(&telapsed, tb + 0xc, 4);
+                        memcpy(&tdur, tb + 0x10, 4);
+                    }
+                }
+                fprintf(stderr,
+                        "[gate] %s screen mgr 0x%llx pending(0x80)=0x%llx pstate(0x8)=%ld "
+                        "cur(0x90)=0x%llx same=%d timer(0x40)=0x%llx tflag=%ld elapsed=%.3f "
+                        "dur=%.3f\n",
+                        tag, (unsigned long long)ctl60, (unsigned long long)pend, pstate,
+                        (unsigned long long)cur, pend == cur, (unsigned long long)tr, tflag,
+                        (double)telapsed, (double)tdur);
+            }
             gate_report(tag, "switch+0x80", m, p);
         }
     }

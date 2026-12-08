@@ -84,6 +84,14 @@ target_link_libraries(test_libc_exports PRIVATE p2core)
 p2_warnings(test_libc_exports)
 add_test(NAME libc_exports COMMAND test_libc_exports)
 
+# libkernel's sceKernelVirtualQuery: the 72-byte OrbisVirtualQueryInfo layout at the offsets
+# the guest itself reads (is_direct at +0x20 bit 1, memory type at +0x1c), the error answers,
+# and that ordinary mapped memory is reported as flexible and NOT as direct.
+add_executable(test_virtualquery test_virtualquery.c)
+target_link_libraries(test_virtualquery PRIVATE p2core)
+p2_warnings(test_virtualquery)
+add_test(NAME virtualquery COMMAND test_virtualquery)
+
 # AGENTS.md "Every pass" items 7 and 8: every pass ends with one commit whose
 # message is "pass <id>: <summary>", and its docs/BOOTLOG.md entry records both
 # the reference sweep (with a docs/BLOCKER-REFERENCES.md section) and what the

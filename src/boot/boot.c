@@ -2885,6 +2885,55 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
             p2_watch_write_obj((uintptr_t)(rdi + 0x88), 1);
             write_str("[gate] write watch armed on [ctl+0x60]+0x88 at that live address\n");
         }
+        /* P2_SM=1: at the same state-0 gate site, read the whole screen manager that owns the
+         * byte (+0x88 ready, +0x80 pending transition, +0x90 current screen, +0x48 timer) and the
+         * pending transition's own class and readiness slot. 0x402ad535 clears +0x88 whenever
+         * +0x80 is non-null, so the pending transition is what keeps the controller in state 0;
+         * this line names it. Read-only: nothing is written to guest memory and no guest code is
+         * called. The breakpoint is one shot, so the line prints once per run and the write watch
+         * above (or below) carries the change history. */
+        if (getenv("P2_SM") &&
+            (g_brk[i].host - (uintptr_t)g_image->base) == 0x351c0d && rdi) {
+            const uint64_t mgr = rdi;
+            uint64_t pending = 0, cur = 0, timer = 0, tflag = 0, telapsed = 0, tdur = 0;
+            uint64_t pvt = 0, ready = 0, pprev = 0, pnext = 0, curvt = 0;
+            p2_read_qword(mgr + 0x80, &pending);
+            p2_read_qword(mgr + 0x90, &cur);
+            p2_read_qword(mgr + 0x48, &timer);
+            if (timer) {
+                p2_read_qword(timer + 0x8, &tflag);
+                p2_read_qword(timer + 0xc, &telapsed);
+                p2_read_qword(timer + 0x10, &tdur);
+            }
+            if (pending) {
+                p2_read_qword(pending, &pvt);
+                p2_read_qword(pending + 0x28, &pprev);
+                p2_read_qword(pending + 0x30, &pnext);
+                if (pvt)
+                    p2_read_qword(pvt + 0x50, &ready);
+            }
+            if (cur)
+                p2_read_qword(cur, &curvt);
+            const uint64_t base = (uint64_t)(uintptr_t)g_image->base;
+            unsigned long long pvti = pvt && pvt >= base ? pvt - base : 0;
+            unsigned long long rdyi = ready && ready >= base ? ready - base : 0;
+            unsigned long long cvti = curvt && curvt >= base ? curvt - base : 0;
+            snprintf(line, sizeof(line),
+                     "[sm] mgr=0x%llx pending+0x80=0x%llx cur+0x90=0x%llx timer+0x48=0x%llx "
+                     "tflag=0x%llx telapsed=0x%llx tdur=0x%llx | pending vt=0x%llx (img 0x%llx) "
+                     "ready[vt+0x50]=0x%llx (img 0x%llx) prev=0x%llx next=0x%llx | cur vt=0x%llx (img 0x%llx)\n",
+                     (unsigned long long)mgr, (unsigned long long)pending, (unsigned long long)cur,
+                     (unsigned long long)timer, (unsigned long long)tflag,
+                     (unsigned long long)telapsed, (unsigned long long)tdur,
+                     (unsigned long long)pvt, pvti, (unsigned long long)ready, rdyi,
+                     (unsigned long long)pprev, (unsigned long long)pnext,
+                     (unsigned long long)curvt, cvti);
+            write_str(line);
+            /* The pending pointer and the ready byte both decide the gate, so the watch covers the
+             * manager span that holds them (+0x80 pending through +0x98), and every report prints
+             * its offset from the object it watched. */
+            p2_watch_write_obj((uintptr_t)(mgr + 0x80), 0x18);
+        }
         /* P2_GATE_WATCH=1: at the membership compare (guest 0x2ad5f2, cmp 0x60(%r15),%rbx) record the walker's
          * own registers and both compared objects, so the reason the landed element differs from the selector is
          * data rather than inference. Read-only. */
@@ -3221,8 +3270,11 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
             g_watch_reports++;
             const char *act = p2_guest_active_import();
             snprintf(line, sizeof(line),
-                     "[gate] write 0x%llx by thread %ld at rip 0x%llx (guest 0x%llx)%s%s\n",
-                     (unsigned long long)(uintptr_t)si->si_addr, (long)syscall(SYS_gettid), ip, guest,
+                     "[gate] write 0x%llx (+0x%llx of the watched object) by thread %ld at rip "
+                     "0x%llx (guest 0x%llx)%s%s\n",
+                     (unsigned long long)(uintptr_t)si->si_addr,
+                     g_watch_obj_lo ? (unsigned long long)(wa - g_watch_obj_lo) : 0ull,
+                     (long)syscall(SYS_gettid), ip, guest,
                      act[0] ? " during " : "", act[0] ? act : "");
             write_str(line);
         }

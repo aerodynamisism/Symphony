@@ -925,3 +925,27 @@ What it says: no checkout shares palette or branding code, so there is nothing t
 closest precedent is that an emulator front end treats the game's intro logos as a setting the user can
 skip, which is unrelated to this dashboard. The palette stays this repository's own: it samples the
 wordmark image and names the values in `scripts/progress_image.py`. Nothing was vendored.
+
+### 2026-12-08 (mg) — `sceKernelVirtualQuery`, and the screen manager's own fields re-swept
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `VirtualQuery` | shadPS4 `src/core/libraries/kernel/memory.h:55` (`struct OrbisVirtualQueryInfo`), `memory.cpp:144` (the export), `src/core/memory/kernel.cpp:436` (`MemoryManager::VirtualQuery`, the answer rules); ChonkyStation4 `OS/Libraries/Kernel/Kernel.hpp:68,272` (struct and signature only); Ryty `core/libs/SceTypes.hpp:132` (`VirtualQueryInfo`); fpPS4 `tools/ps4libdoc/known_names.txt:32086` (the name) | EmuFive, OrbisGL, liborbis, obliteration, oosdk_libraries, opengnm-stack, orbital-qemu, uplift, vulkan-ps4 |
+| `OrbisVirtualQueryInfo` | shadPS4 `src/core/libraries/kernel/memory.h:55` (the 72-byte layout with its `static_assert`), `src/core/libraries/vr_tracker/vr_tracker.cpp:111` (a caller) | every other checkout, including ChonkyStation4 and Ryty, which name the type but not the field offsets |
+
+What it says: the export is covered by shadPS4 as a *complete* implementation, so (mg) implemented it from
+that reference rather than inventing a shape — the struct layout, the `is_flexible`/`is_direct`/`is_stack`/
+`is_pooled`/`is_committed` bit order and the EACCES answer for an unmapped address all come from
+`memory.h:55` and `memory/kernel.cpp:436`. What is this port's own is the region model behind it (direct
+pools with the guest's allocation bounds, one committed page for anything else), because this runtime has no
+virtual memory map to walk. The guest's own use of the answer was read from the image, not from a
+reference: `0x408e5aa1` tests bit 1 of the byte at `+0x20` and `0x408e5aa7` requires type 0 at `+0x1c`.
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `0x402ad300\|screen manager update` | — | all 20 checkouts (the routine is this title's own front end) |
+| `is_flexible\|is_committed` | shadPS4 `src/core/memory/kernel.cpp:494-497` | the other 19 |
+
+The second sweep is the one behind this pass's measurement: the screen manager's per-frame update
+(`0x402ad300`), the pending-transition rule (`0x402ae7a0` is `return [pending+8] == 5`) and the controller's
+tick dispatch are guest-internal front-end code, so no checkout covers them and nothing was copied for them.
