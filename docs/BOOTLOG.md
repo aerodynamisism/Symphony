@@ -3911,5 +3911,5 @@ buffers, 315,606 packets, 29,265 draws, 0 unresolvable, 314 exports, inside the 
 **Reference sweep.** No blocker was worked this pass, so no reference checkout was consulted; the
 (lz) sweep and its NOT COVERED rows still stand.
 
-**Next measurement.** Watch writes to `[gate+0x80]` in the run that reads the gate (`P2_GATE_WATCH` on
-`gate+0x80`, 8 bytes) to name the setter and whether it is ever cleared; that field, not `+0x88`, is the root.
+**Next measurement.** Watch writes to `[gate+0x80]` in the gate-reading run to name its setter and
+whether it is ever cleared; that field is the root.
