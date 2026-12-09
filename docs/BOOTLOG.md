@@ -5371,3 +5371,76 @@ best_colours=742 median_colours=191 median_lit=100.0%`.
 (`gpu/shadps4/video_core/texture_cache/`) and compare block for block with this port's `xf_texel` for
 a 4096-wide BC3 surface: 483,119 non-zero bytes that decode to zero colour is a layout disagreement,
 and it is the only thing left between the sampled texture and the frame.
+
+## 2026-12-09 (mw) — the sampled resources decoded from the guest's own T# words: two BC3 atlases, 4096x4096 and 2048x2048, tile 13 = Thin1DThin; their bytes are present but no candidate block walk yields image structure, so the missing producer is the upload, not the decode
+
+**The T# words, from the guest's own descriptors.** The atlas probe prints the four words it decodes:
+
+```
+[atlas] T# 01e61380 02500000 03ffcfff 94d00fac -> base 0x1e6138000
+[atlas] T# 01e71380 02500000 01ffc7ff 94d00fac -> base 0x1e7138000
+```
+
+Field for field through `xf_image_decode`: BASE_256B `0x1e61380` / `0x1e71380`, DATA_FORMAT 37 (BC3),
+NUM_FORMAT from `02500000`, WIDTH-1/HEIGHT-1 in word 2 — **4096x4096** (16 MB) and **2048x2048**
+(4 MB, which matches the 4194304-byte range the resolver reports) — and TILING_INDEX 13 in word 3.
+`amdgpu/tiling.h:94` (vendored shadPS4, resogun-recomp) names 13 **`Thin1DThin`**. So the earlier
+"data_format 37 is BC3, 4096 square, tile 13/10" was right for the first atlas and wrong on the
+second's width: the two atlases differ in size, and a walk using 4096 for both walks off the surface.
+
+**The byte comparison.** `P2_GPU_MEM_DUMP=1e6138000,1e7138000` over 1 MiB each:
+
+```
+0xe6138000 -> 483119 of 1048576 byte(s) non-zero; first bytes
+              0000000000000000 00000000aaaaaaaa (repeating 16-byte groups)
+0xe7138000 -> 650934 of 1048576 byte(s) non-zero; first bytes
+              0000000000000000 ffffffffaaaaaaaa (repeating)
+```
+
+The 2048x2048 dump has 27,750 distinct dwords in 1 MiB, including the repeated block
+`f6004992 e4899502 ffffffff 00000000`. Four block walks were scored on that dump by the mean
+difference between horizontally adjacent 4x4 texel blocks (a real image scores small, noise scores
+large):
+
+```
+linear      280.6      thin2d_16   355.9
+thin1d_4x4  171.9      thin1d_row  271.7
+```
+
+Every walk is at noise level, and a linear decode of the first 256x256 texels returns `(0,0,0)`. The
+bytes are present, but they are not coherent BC3 artwork under any layout the guest's own T# allows:
+the atlas has not been uploaded with image content at the moment these draws sample it. Our decode is
+therefore not proven wrong; the **upload** is the producer that has not run.
+
+**What was added.** A decode contract the suite pins: `p2_texel_sample` exposes the sampler, and
+`tests/test_compose_quad.c` now checks a BC3 block that carries a colour decodes to it
+(`0xff,0xff` → >0.9 on all channels) and a zero block decodes to black. Two cases, as asked: one
+non-black source, one black.
+
+**Measured, default path, no `P2_GPU_*` variables.** 60 s: **exit 0**, **48.8 flips/s**,
+**44,154,690** calls, 347 exports, **5650 answered 0**. `headless_probe.sh --seconds 20`: **OK**,
+51.8 flips/s, 910 buffers, 219,559 packets, 17,390 draws, 0 unresolvable, 347 exports. Capture at
+flips 70..73: `frames=4 coloured=0 best_colours=1 median_colours=1 median_lit=0.0%`.
+
+**Cost.** 49.1 (mv) -> **48.8 flips/s**, inside the run-to-run spread (49.1-51.8 across four runs this
+pass). Time still goes to the 2,074,080-pixel full-screen fill.
+
+**Tests.** `ctest --test-dir build -E pass_commit`: 17/17 including the two new decode cases. Build
+warning-clean, 0 unresolvable exports.
+
+**Reference sweep.** `python3 tools/ref_search.py 'Thin1DThin'`: resogun-recomp
+`gpu/shadps4/video_core/amdgpu/tiling.h:94` and `texture_cache/tile.h`; NOT COVERED by EmuFive,
+OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm-stack,
+peggle2recomp, resogun-recomp's own gpu/ (it is the vendored one), uplift, vulkan-ps4. Nothing copied:
+the enum value and the macro-tile table name the mode; no detile implementation exists in that
+checkout to copy.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot drive a reference emulator on this
+machine (no Vulkan device for the shadPS4 build), so the comparison is the reference frame set:
+`python3 tools/frame_compare.py /tmp/mw2 --against out/ref-peggle2/frames` gives `frames=4 coloured=0
+best_colours=1 median_colours=1 median_lit=0.0%` against `frames=160 coloured=159 best_colours=742
+median_colours=191 median_lit=100.0%`.
+
+**Next measurement.** Trace the upload of `0x1e7138000`: dump that address at several flip counts and
+find the first flip at which its contents change from the filler pattern (`0xaaaaaaaa` groups) to
+structured data; the call that runs just before it is the producer that is missing now.

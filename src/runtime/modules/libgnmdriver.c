@@ -374,6 +374,10 @@ static const uint8_t *xf_resolve(uint64_t addr, uint64_t len);
 static uint64_t xf_map_tag(void);
 static int xf_texel(unsigned dfmt, unsigned tile, const uint8_t *surf, unsigned w, unsigned h,
                     int x, int y, float out[4]);
+/* The decode contract, reachable from a test: a BC3 texel of a black block must read black and a
+ * texel of a white block must read white, so the stage cannot silently lose the sampled colour. */
+int p2_texel_sample(unsigned dfmt, unsigned tile, const uint8_t *surf, unsigned w, unsigned h,
+                    int x, int y, float out[4]);
 static size_t xf_surface_offset(unsigned tile, unsigned pitch_px, unsigned x, unsigned y);
 static unsigned long g_copy_packets;
 static unsigned long g_copy_named_watch;
@@ -3273,6 +3277,12 @@ static size_t xf_surface_offset_e(unsigned tile, unsigned elems_per_row, unsigne
     off += (size_t)(((y % side) / mside) * (side / mside) + ((x % side) / mside)) * 256u;
     off += (size_t)(((y % mside) * mside) + (x % mside)) * elem_bytes;
     return off;
+}
+
+int p2_texel_sample(unsigned dfmt, unsigned tile, const uint8_t *surf, unsigned w, unsigned h,
+                    int x, int y, float out[4])
+{
+    return xf_texel(dfmt, tile, surf, w, h, x, y, out);
 }
 
 /* 4-byte texels: the colour-store path's view of the same decode. */

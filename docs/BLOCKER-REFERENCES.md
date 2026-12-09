@@ -1130,3 +1130,12 @@ registry and the copy test are this port's own code.
 
 Copied: nothing this pass. The local `resogun-recomp` checkout carries vendored shadPS4 texture-cache
 code and is the reference the next pass reads for the 4096-wide BC3 block walk.
+
+### 2026-12-09 (mw) — the 1D-thin tiling mode
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `Thin1DThin` | resogun-recomp `gpu/shadps4/video_core/amdgpu/tiling.h:94` (the enum value), `texture_cache/tile.h` (the macro-tile table) | EmuFive, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm-stack, peggle2recomp, uplift, vulkan-ps4 |
+
+Copied: nothing. The checkout names the tiling mode this port's T# decode reports (13); it has no
+detile routine to copy, so the walk itself remains this port's own code.

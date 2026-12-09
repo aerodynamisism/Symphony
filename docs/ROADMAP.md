@@ -21,12 +21,13 @@ State legend: **done**, **in progress**, **queued**.
   `ctl+0x70` and presented from flip 47 to flip 552 (about eight seconds), and
   `loaded(0x6ee)` reaches 1. A baseline build of (mn) shows the same, so the older
   record was stale when it was written, not changed by this pass.
-- Current stop (mv): both colour readings are decided from guest bytes. The draws' colour word is
-  `0x000000ff`, opaque black under 8_8_8_8 and under 10_10_10_2, so the vertex colour is not the
-  picture. The draws do sample the BC3 atlases at `0x01e61380` (49,154 of 150,000 draws) and
-  `0x01e71380` (75,091), but the 4096x4096 BC3 decode finds no colour in them, so the frame is black.
-- Next measurement (mv): decode the 4096-wide BC3 atlas with resogun-recomp's vendored shadPS4
-  texture-cache tile code and compare block for block with this port's `xf_texel`. The Vulkan route
+- Current stop (mw): the sampled resources are decoded from the guest's own T# words — BC3,
+  `4096x4096` and `2048x2048`, tile 13 = `Thin1DThin`. Their bytes are present, but four candidate
+  block walks all score at noise level and a linear decode of the first 256x256 texels is `(0,0,0)`, so
+  the atlases hold no image content yet: the producer that has not run is the upload.
+- Next measurement (mw): dump `0x1e7138000` at several flip counts and find the first flip where its
+  filler pattern becomes structured data; the call just before it is the missing producer. The Vulkan
+  route (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.
   (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.
   passes; the reference field is (204,0,1), i.e. `3f4ccccd` in the constant. The Vulkan
   route (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.

@@ -16,6 +16,8 @@ int p2_compose_copy_kind(int quad_covers_target, int have_uv, float u0, float v0
                          float v1);
 int p2_vport_sane(float xs, float xo, float ys, float yo, unsigned tw, unsigned th);
 int p2_target_was_written(const void *p);
+int p2_texel_sample(unsigned dfmt, unsigned tile, const uint8_t *surf, unsigned w, unsigned h,
+                    int x, int y, float out[4]);
 void p2_target_note(const void *p);
 int p2_compose_quad_covers(const float *x, const float *y, unsigned n, unsigned w, unsigned h);
 
@@ -103,6 +105,19 @@ int main(void)
         CHECK(p2_target_was_written(&surface_dummy) == 0);
         p2_target_note(&surface_dummy);
         CHECK(p2_target_was_written(&surface_dummy) == 1);
+    }
+
+    {
+        /* The sampled-texture contract (2026-12-09 (mw)): a BC3 block that carries a colour must
+         * decode to it, and a block of zeros must decode to black. Without both cases the stage
+         * could lose every sampled colour and still look green. */
+        static uint8_t white[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0x00, 0x00, 0, 0, 0, 0};
+        static uint8_t black[16] = {0};
+        float t[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        CHECK(p2_texel_sample(37, 0, white, 4, 4, 0, 0, t) == 1);
+        CHECK(t[0] > 0.9f && t[1] > 0.9f && t[2] > 0.9f);
+        CHECK(p2_texel_sample(37, 0, black, 4, 4, 0, 0, t) == 1);
+        CHECK(t[0] == 0.0f && t[1] == 0.0f && t[2] == 0.0f);
     }
 
     printf("compose_quad: all checks passed\n");

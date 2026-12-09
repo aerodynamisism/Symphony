@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (mv)",
+ "updated": "2026-12-09 (mw)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(mv) Both colour readings are decided from guest bytes: the draws' colour word is 0x000000ff, opaque black under 8_8_8_8 and under 10_10_10_2, so the vertex colour is not the picture. The draws do sample the BC3 atlases at 0x01e61380 (49,154 of 150,000 draws) and 0x01e71380 (75,091), but the 4096x4096 BC3 decode finds no colour in them, so the frame is still black.",
+ "stop": "(mw) The sampled resources are decoded from the guest's own T# words: BC3, 4096x4096 and 2048x2048, tile 13 = Thin1DThin. Their bytes are present but four candidate block walks all score at noise level, so the atlases hold no image content yet: the producer that has not run is the upload, not our decode.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "(mv) the draws sample BC3 atlases 0x01e61380/0x01e71380 in 124,245 of 150,000 draws and their colour word is 0x000000ff; default 60 s at 49.1 flips/s, 5731 answered 0",
-   "gap": "the atlas holds 483,119 non-zero bytes but decodes to 0 non-black samples in tilings 13, 0 and 10; the block walk loses the colour; no Vulkan draw; gpu/ unlinked"
+   "detail": "(mw) T# decode: BC3, 4096x4096 and 2048x2048, tile 13 Thin1DThin; a BC3 decode contract (white and black blocks) is now a ctest case; default 60 s at 48.8 flips/s, 5650 answered 0",
+   "gap": "both atlases decode to noise under every candidate walk (linear 280.6, thin2d 355.9, thin1d 171.9), so their content is not uploaded yet; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,10 +104,10 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Decode the 4096-wide BC3 atlas with resogun-recomp's vendored shadPS4 texture-cache tile code and compare block for block with this port's xf_texel.",
+ "next_measurement": "Dump 0x1e7138000 at several flip counts and find the first flip where its filler pattern becomes structured data; the call just before it is the missing producer.",
  "verified": [
   "(mv) colour word is 0x000000ff and 124,245/150,000 draws sample the BC3 atlases; decode yields 0 colour; 0/4 coloured",
-  "(mv) colour word 0x000000ff and 124,245/150,000 draws sample the BC3 atlases; decode yields 0 colour; 0/4 coloured",
+  "(mw) T# words give BC3 4096² and 2048², tile 13 Thin1DThin; four walks at noise level; 0/4 coloured",
   "(mo) front end starts: screen shown flips 47-552, loaded 0 then 1 also in a (mn) baseline; error-dialog loop fixed"
  ],
  "phases": [
