@@ -48,15 +48,15 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (ae).** The state-2 controller is a 0x58-byte object (vtable `0x40c2f830`) built by
-`0x402f6570` and stored once at `parent+0x98`. It is built with `+0x18 = 0`, it is given an owner later,
-and then no guest instruction calls its activation entry `0x402f61a0`: the parent's activate, its five
-async jobs and the job body all run (breakpoints fire) and none of them touch `+0x98`, and no global in
-the image's data range holds the controller pointer.
+**Where it stops (af).** Measured with `P2_BREAK_GUEST=0x2f61a0,0x2f62d0,0x2f6360` over a 30 s run that
+sits in state 2 for 9 samples: **zero** guest hits. The controller's two "become active" entries
+(`0x4033e5d0` slot 0x30, `0x402f61a0` slot 0x18) are never called, and its `+0x10` owner is non-zero, so
+either call would succeed. Guest threads are not the gap (19 create calls, all listed ALIVE with real
+entries), and the message bus is walked (the type-5 message reaches the parent).
 
-**Next measurement.** Check whether `switch+0x90` is the wrong parent instance: read the parent's name
-string (`0x40963984`, assigned at `0x402f6619`) and its `+0x70..+0x98` fields, and count how many times
-`0x402f6570` runs in a session.
+**Next measurement.** Find a class that owns a `+0x98` member and inits it (`call *0x30` right after the
+store, the pattern the switch uses at `0x402fa84c`) and compare that owner with `0x402f6570`: the call it
+makes and this container does not is the missing step.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

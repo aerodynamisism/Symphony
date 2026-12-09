@@ -1600,3 +1600,17 @@ Copied: nothing.
 reference behaviour.
 
 Copied: nothing.
+
+### 2026-12-09 (af) - component member init
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `member init call` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, shadPS4, uplift, vulkan-ps4 |
+| `slot 0x30 init` | none that model this engine's `+0x18` byte | same 16 checkouts |
+
+**What the references say.** The component init/activate split is guest code in this title.
+
+**What that means for the port.** The next step is a guest-code comparison of two owner classes, not a
+reference behaviour.
+
+Copied: nothing.

@@ -7170,3 +7170,56 @@ do it. **Next measurement:** disassemble the parent's `+0x70..+0x98` region and 
 `0x40963984` (`0x402f6619: call 0x40764970`), and check whether the parent is the wrong instance - a
 second parent built later would own a second controller, and the switch's `+0x90` would point at the
 first.
+
+## 2026-12-09 (af) - executed-RIP proof: no guest instruction reaches the controller's init or activation
+
+**One 30 s run with the pad script, three guest breakpoints, zero hits.** Command:
+`P2_PAD_SCRIPT="7000:2000,7300:0,9000:4000,..." P2_APP_STATE=1 P2_APP_STATE_MS=1500 P2_DRV_GATE=1
+P2_BREAK_GUEST=0x2f61a0,0x2f62d0,0x2f6360 p2boot Game/CUSA00743 --timeout 30`, exit 0. The state
+samples are 8 at 0, 3 at 1, 9 at 2. `[trace] break hit` count is **0**: neither the controller's
+activation entry `0x402f61a0`, nor its type-5 handler `0x402f62d0`, nor the load starter `0x402f6360`
+executes at any point of the run.
+
+**The object at that moment, whole.** `[chdump] child=0x56056a4465b0: 00=0x40c2f830 08=0x40c2f8b0
+10=0x56056a5cba50 18=0x0 20=0 28=0 30=0 38=0 40=0x7 48=0x56056a82ee80 50=0x0`, and `[ch] … +0x18=0
++0x10=0x56056a5cba50 +0x50=0 +0x6c=0 parent+0x48=0`.
+
+**Guest threads are not the gap.** 19 `scePthreadCreate` calls start real host threads, and
+`p2_kernel_thread_report` lists them ALIVE with their entries and contexts (`AK::IOThread 0x4069f5a0`,
+`AK::BankManager 0x406b9390`, `AK::LibAudioOut 0x407022a0`, `AK::EventManager 0x40701670`,
+`CheckCallbackThread 0x4039def0`, `BinkAsy1..4 0x40907670`, `DecompressionThreadProc 0x404b9a60`,
+`HttpTransactionThread 0x405f2340`, `0x406403a0`). So the engine's workers run; "a guest thread the
+port never schedules" is excluded by this measurement.
+
+**The message bus is walked.** `0x40729240` fires and the type-5 message reaches the parent, so
+"a global tick or listener list the port never walks" is excluded.
+
+**No HLE import lies on the path.** Between the message and the controller the only call is a guest
+vtable dispatch (`0x402f717a` reads slot 0x10, `0x402f718e` calls slot 0x28); no import is called
+there. So "a specific HLE stub" is excluded as the mechanism.
+
+**What the two gates actually are.** The base class offers two entries that set the active byte:
+`0x4033e5d0` (slot 0x30, init: `cmpb $0x0,0x18(%rbx); jne end; cmpq $0x0,0x10(%rbx); je end; …`) and
+`0x402f61a0` (slot 0x18, activate: `if (+0x10 != 0) { vt[0x58](); +0x18 = 1; }`). The controller's
+`+0x10` is non-zero (`0x56056a5cba50`), so either call would succeed. Neither is ever made.
+
+**Wall, stated with executed-code evidence.** The controller is built by `0x402f6570`, stored once at
+`parent+0x98`, given an owner before any probe can observe it, and then no guest instruction the run
+executes calls either of its two "become active" entries; the parent reads `+0x98` only in the forwarder
+that needs the object already active. The missing mechanism is guest-side: the member-init call
+(`call *0x30`) that the switch performs on its own members at `0x402fa84c` is never performed on this
+controller.
+
+**Frames.** No capture this pass. The last measured capture is still flips 260-262, three 1920x1080 PNGs
+of one colour each, (0,0,0). I did not open an image this pass.
+
+**Reference sweep.** `python3 tools/ref_search.py "member init call"` and `"slot 0x30 init"` find no
+engine component model for this title. NOT COVERED: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-peggle2recomp, shadPS4, uplift, vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** run; no rendering changed.
+
+**Next measurement.** Find a class that owns a `+0x98` member and inits it (`call *0x30` right after the
+store, the pattern the switch uses at `0x402fa84c`), and compare that owner with `0x402f6570`: the
+difference between the two constructors is the call this container is missing.
