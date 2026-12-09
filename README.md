@@ -48,21 +48,16 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (ax).** The port now signs in. `src/runtime/modules/libnpmanager.c` models one
-local user that is **signed in** and has an identity (`sceNpGetNpId`/`sceNpGetOnlineId` from the host
-account's name, the reference layouts), plus the request API the profile refresh drives
-(`sceNpCreateRequest`, `sceNpCheckNpAvailability`, `sceNpDeleteRequest`, parental control, plus).
-Measured on a run with **no environment variable at all**: `sceNpCheckCallback` delivers state 2 to
-the guest's own callback `0x4039de50` (registered at `0x4039dbf7`), the per-user apply `0x403aef20`
-stores `OrbisProfileData+0xbc = 2`, and the creation body's continue point `0x2f7dd1` is reached with
-`[prof] bc=2 c5=1 gate=1` - the front-end gate opens through the guest's normal path, not a lever.
-
-The front end is still not installed, and the run names why. The object exists (`[swst]`:
-`sw+0x90` with vtable `0x40c2f8f0`), but `module+0x30` never holds it: the install is the message
-handler `0x402f7130`'s type-1 path (`0x402f71a3` -> `0x402f7810`), and no type-1 message carrying a
-front-end screen was observed in state 2. Two earlier labels are withdrawn: `0x402f7be0` is the
-`Store_Timeout` screen, and the `+0x48 == 5` branch is an **error-screen chooser**
-(`MpError_NeedPatch`, `MpError_LiveDown`, `Error_AgeGate`), whose bit-0 case is the good path.
+**Where it stops (ay).** The port signs in, and the guest's own registration reaches NP state 2
+(`[hle] ... delivers state 2`, `[prof] bc=2 gate=1`). The front end is still not installed, and the
+run now names the exact step. The app's own state machine (`0x403000a0`, switch on `app+0x220`)
+pushes a screen at **state 4** (`0x4034aae0(switch->[0x98], name)`), and it enters state 4 from
+state 2 when `MainMenuStateController+0x48 == 3`. Measured over 40 s: app states 0/1/2/5 are reached
+and state 4 is not; the controller's internal state is **3** in all 94 samples, which runs its
+profile job every frame (`+0x48` cycles 5 -> 0 -> 1 -> 4), so `+0x48 = 3` is never written and
+`controller+0x20` (the screen slot) stays 0. The only screen builder `0x402f7be0` is reachable only
+from the three error branches of the `+0x48 == 5` chooser, so a healthy profile builds no screen at
+all; breakpoints on it got zero hits.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

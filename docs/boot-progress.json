@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(ax) The port signs in: plain run, no environment variable, logs [hle] sceNpCheckCallback delivers state 2 for user 1 to 0x4039de50, [prof] bc=2 c5=1 gate=1, and 52.8 flips/s with 17,313 draws. The front end is still not installed: the object exists (sw+0x90 vt 0x40c2f8f0) but module+0x30 stays 0, because the install is the message handler 0x402f7130's type-1 path and no type-1 message carried a front-end screen.",
+ "stop": "(ay) The app's state machine (0x403000a0) pushes the front-end screen at app state 4 via 0x4034aae0(switch->[0x98], name), entered from state 2 only when MainMenuStateController+0x48 == 3. Measured: controller+0x6c is 3 in all 94 samples, so its profile job runs every frame and +0x48 cycles 5/0/1/4; controller+0x20 stays 0 and the only builder 0x402f7be0 got zero hits.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,11 +104,11 @@
    "gap": "the front-end screen is still not created: the NP state the runtime delivers (SignedOut, 1) is the value 0x403aef20 tests, and only SignedIn (2) sets OrbisProfileData+0xbc, so the gate stays shut by default; with P2_NP_STATE=2 the gate opens and the parent then waits on OrbisProfileData vt[0xc0] without calling the screen allocation (av); no Vulkan draw"
   }
  ],
- "next_measurement": "Break at the message handler 0x402f71a3 and at 0x402f7810 and log the message type and [msg+0x8] for every dispatch, so the message the front end waits for is named with its values.",
+ "next_measurement": "Walk the list at controller+0x58 in [swst] (head, [node+8] next, [node+0x20] state, [node+0x30] flag and its vtable) and watch the node's +0x20, so the state 3 -> 1 writer is named.",
  "verified": [
-  "(ax) plain run, no env var: [hle] delivers state 2 to the guest's 0x4039de50; 0x2f7dd1 hit, [prof] bc=2 gate=1",
-  "(ax) identity + request API served and unit-tested (NpId/OnlineId layouts, availability, create/delete); ctest 18/18",
-  "(ax) module+0x30 never holds the front end: [drvgate] holder(0x30)=0x0 while [swst] sw+0x90 vt=0x40c2f8f0"
+  "(ay) RTTI names from the live image: 0x40c2f8f0 MainMenuStateController, 0x40c28880 InitScene, 0x40c2ef80 InitStateController",
+  "(ay) the screen push is app state 4 (0x4034aae0(switch->[0x98], name)); app states 0/1/2/5 measured, 4 never",
+  "(ay) controller+0x6c = 3 in all 94 samples and controller+0x20 = 0; builder 0x402f7be0 zero hits at four breakpoints"
  ],
  "phases": [
   {

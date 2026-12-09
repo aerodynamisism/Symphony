@@ -19,6 +19,13 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
+- Current stop (ay): the front-end screen is pushed by the app's own state machine at **app state 4**
+  (`0x4034aae0(switch->[0x98], name)`, body `0x4030015c`), which state 2 enters only when
+  `MainMenuStateController+0x48 == 3`. The measured controller internal state (`controller+0x6c`, from
+  `[node+0x20]` of the list at `controller+0x58`) is **3** in all 94 samples, so its case 3 runs the
+  profile job every frame and `+0x48` cycles 5 -> 0 -> 1 -> 4; `+0x48 = 3` is only ever written at
+  `0x402f7426` (internal state 1). The screen slot `controller+0x20` stays 0 and the only builder
+  `0x402f7be0` (three call sites, all error branches) got zero hits.
 - Current stop (ax): the port signs in, so a plain run reaches state 2 through the guest's own
   registration (`[hle] ... delivers state 2`, `[prof] bc=2 c5=1 gate=1`), but the front end is still
   not installed: the object exists (`[swst] sw+0x90 vt=0x40c2f8f0`) and `module+0x30` stays 0

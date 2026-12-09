@@ -2207,8 +2207,7 @@ static void app_state_probe(const char *tag)
                 uint64_t mgr = 0, eobj = 0, cur = 0, cvt = 0, mvt = 0;
                 memcpy(&mgr, d + 0x30, sizeof(mgr));
                 memcpy(&eobj, d + 0x28, sizeof(eobj));
-                /* [np]: the signed-in path without any breakpoint, so a plain run shows it.
-                 * `app+0x900` owns the GameProfile, which the selection gate reaches through
+                /* [np]: the signed-in path without any breakpoint, so a plain run shows it.                 * `app+0x900` owns the GameProfile, which the selection gate reaches through
                  * `vt[0x70]()`; the profile data is its `+0x58`, and the two fields below are
                  * the ones the gate and the waiting parent read. `module+0x30` and its vtable
                  * say whether a screen is installed and which class it is (the intro video is
@@ -2290,6 +2289,67 @@ static void app_state_probe(const char *tag)
                             (unsigned long long)mgr, (unsigned long long)m30vt);
                 }
                 unsigned e88 = 0;
+                /* P2_VTNAME=<hex,hex,...>: the RTTI name of each vtable, read from the live
+                 * image (`[vt-8]` is its type_info, `[type_info+8]` its name string). The
+                 * earlier `P2_DUMP_VT` runs only when its own present-path block is reached;
+                 * this one is driven by the once-a-second gate probe, so it answers for any
+                 * vtable an object read named. Read-only, and it prints once.
+                 * P2_MEM=<hex:len,...>: raw qwords of any live address, so a vtable's slots
+                 * or a message object's fields can be read without a debugger. */
+                {
+                    static int vt_done = 0;
+                    const char *vn = getenv("P2_VTNAME");
+                    const char *mm = getenv("P2_MEM");
+                    if (!vt_done && ((vn && *vn) || (mm && *mm))) {
+                        vt_done = 1;
+                        if (vn && *vn) {
+                            char buf[512];
+                            snprintf(buf, sizeof(buf), "%s", vn);
+                            for (char *tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
+                                uint64_t vt = strtoull(tok, NULL, 16), ti = 0, name = 0;
+                                if (!p2_hle_guest_pointer(vt - 8, 8))
+                                    continue;
+                                memcpy(&ti, (const void *)(uintptr_t)(vt - 8), sizeof(ti));
+                                if (ti > 0x40000000 && ti < 0x41550000 &&
+                                    p2_hle_guest_pointer(ti + 8, 8))
+                                    memcpy(&name, (const void *)(uintptr_t)(ti + 8), sizeof(name));
+                                char text[97] = {0};
+                                if (name > 0x40000000 && name < 0x41550000 &&
+                                    p2_hle_guest_pointer(name, 96)) {
+                                    memcpy(text, (const void *)(uintptr_t)name, 96);
+                                    for (int k = 0; k < 96; k++)
+                                        if ((unsigned char)text[k] < 0x20 ||
+                                            (unsigned char)text[k] > 0x7e)
+                                            text[k] = 0;
+                                }
+                                fprintf(stderr, "[vtname] 0x%llx ti=0x%llx name=%s\n",
+                                        (unsigned long long)vt, (unsigned long long)ti, text);
+                            }
+                        }
+                        if (mm && *mm) {
+                            char buf[512];
+                            snprintf(buf, sizeof(buf), "%s", mm);
+                            for (char *tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
+                                char *colon = strchr(tok, ':');
+                                unsigned len = 0x40;
+                                if (colon) {
+                                    *colon = 0;
+                                    len = (unsigned)strtoul(colon + 1, NULL, 0);
+                                }
+                                uint64_t addr = strtoull(tok, NULL, 16);
+                                if (!p2_hle_guest_pointer(addr, len))
+                                    continue;
+                                fprintf(stderr, "[mem] 0x%llx:", (unsigned long long)addr);
+                                for (unsigned k = 0; k < len / 8; k++) {
+                                    uint64_t q = 0;
+                                    memcpy(&q, (const void *)(uintptr_t)(addr + 8u * k), 8);
+                                    fprintf(stderr, " %02x=0x%llx", k * 8u, (unsigned long long)q);
+                                }
+                                fprintf(stderr, "\n");
+                            }
+                        }
+                    }
+                }
                 if (eobj > 0x10000 && p2_hle_guest_pointer(eobj + 0x88, 1))
                     e88 = ((const unsigned char *)(uintptr_t)eobj)[0x88];
                 if (mgr > 0x10000 && p2_hle_guest_pointer(mgr + 8, 8)) {
@@ -2379,6 +2439,18 @@ static void app_state_probe(const char *tag)
                         memcpy(&f48, (const void *)(uintptr_t)(o90 + 0x48), 4);
                     /* State 2 (`0x40300108`) reads `switch->[0x90]+0x48` and moves on at 2 or 7,
                      * so the class of that object is what the next wait depends on. */
+                    /* `0x402f7be0` (the only screen builder) stores its `new 0x198` result at
+                     * `controller+0x20` and then calls the new object's `vt[0x18]` to activate it,
+                     * so `+0x20` is the front-end screen slot and its vtable names the class. The
+                     * controller also copies the app state into `+0x6c` every update. */
+                    uint64_t o90_20 = 0, o90_20vt = 0, o90_6c = 0;
+                    if (o90 > 0x10000 && p2_hle_guest_pointer(o90 + 0x20, 8)) {
+                        memcpy(&o90_20, (const void *)(uintptr_t)(o90 + 0x20), sizeof(o90_20));
+                        if (o90_20 > 0x10000 && p2_hle_guest_pointer(o90_20, 8))
+                            memcpy(&o90_20vt, (const void *)(uintptr_t)o90_20, sizeof(o90_20vt));
+                    }
+                    if (o90 > 0x10000 && p2_hle_guest_pointer(o90 + 0x6c, 4))
+                        memcpy(&o90_6c, (const void *)(uintptr_t)(o90 + 0x6c), 4);
                     uint64_t o90vt = 0, o90_40 = 0, o90_50 = 0;
                     if (o90 > 0x10000 && p2_hle_guest_pointer(o90, 8))
                         memcpy(&o90vt, (const void *)(uintptr_t)o90, sizeof(o90vt));
@@ -2779,12 +2851,14 @@ static void app_state_probe(const char *tag)
                             "[swst] %s state=%u sw+0x88=0x%llx(+0x1c=%d) sw+0x90=0x%llx(+0x48=%d) "
                             "sw+0xb0=0x%llx(+0x118=%d +0x19=%d) sw+0xa8=0x%llx(+0x19=%d) "
                             "sw+0x98=0x%llx sw+0x10=0x%llx o90vt=0x%llx o90+0x40=0x%llx o90+0x50=0x%llx "
-                            "mode(+0x88->0x68)=0x%llx m0=%u\n",
+                            "mode(+0x88->0x68)=0x%llx m0=%u o90+0x20=0x%llx o20vt=0x%llx o90+0x6c=0x%llx\n",
                             tag, appst, (unsigned long long)o88, f1c, (unsigned long long)o90, f48,
                             (unsigned long long)ob0, f118, f19b0, (unsigned long long)oa8, f19a8,
                             (unsigned long long)o98, (unsigned long long)o10,
                             (unsigned long long)o90vt, (unsigned long long)o90_40,
-                            (unsigned long long)o90_50, (unsigned long long)o88m, o88m0);
+                            (unsigned long long)o90_50, (unsigned long long)o88m, o88m0,
+                            (unsigned long long)o90_20, (unsigned long long)o90_20vt,
+                            (unsigned long long)o90_6c);
                 }
                 fprintf(stderr,
                         "[drvgate] %s state(sw+0x220)=%u switch 0x%llx module(sw+0x80) 0x%llx b3c=%u "

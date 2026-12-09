@@ -1721,3 +1721,18 @@ the identity from the host account, so `sceNpGetOnlineId` and `sceNpCheckNpAvail
 each other and with `sceUserServiceGetUserName`. Copied: nothing (layout and error codes only).
 
 Copied: nothing.
+
+### 2026-12-09 (ay) - the front-end state machine and the screen push
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `MainMenuStateController` | none | all 20 checkouts, including peggle2recomp and shadPS4 |
+| `Store_Timeout` | none | all 20 checkouts |
+| `screen push by name` | none | all 20 checkouts |
+
+**What the references say.** Nothing: the pattern is this title's own front-end code. The dispatch
+model was compared against the title's own queue instead (`0x40806aa0` / `0x40806af0`, callback at
+`entry+0x88`, payload at `entry+0x60`).
+
+**What that means for the port.** The remaining work is guest-code analysis of the controller's
+internal state, not a reference behaviour. Copied: nothing.

@@ -7630,3 +7630,85 @@ never submitted: the install is the message handler `0x402f7130`'s type-1 path
 **Next measurement.** Break at the message handler `0x402f71a3` and at `0x402f7810` and log the
 message type and `[msg+0x8]` for every dispatch, so the exact message the front end is waiting for is
 named with its values instead of inferred from the sub-state.
+
+## 2026-12-09 (ay) - the screen push is app state 4, the controller is stuck in its profile job, and the classes are named
+
+**What was changed.** Read-only instrumentation only; no guest-path behaviour changed.
+
+- `P2_VTNAME=<hex,hex,...>` prints the RTTI name of each live vtable (`[vt-8]` type_info,
+  `[type_info+8]` name). `P2_MEM=<hex:len,...>` prints raw qwords of any live address. Both run from
+  the once-a-second gate probe, because the older `P2_DUMP_VT=...` block is inside a present-path
+  condition this run never reaches (three attempts printed nothing).
+- `[swst]` now also prints the controller's screen slot `+0x20` with that object's vtable, and the
+  app-state copy it keeps at `+0x6c`.
+
+**The classes, read from the live image.** `[vtname]` in run `ay-disp`: `0x40c2f8f0` is
+`MainMenuStateController`, `0x40c28880` is `InitScene`, `0x40c2ef80` is `InitStateController`,
+`0x40c1f630` is `GameProfile`, `0x40c2d850` is `NewButtonDevice`. So the object at `switch+0x90` is
+the **main-menu state controller** (not a screen), and `module+0x30` held an `InitScene` (the intro
+scene) and nothing else. The earlier entries' phrase "the front-end screen object (vt 0x40c2f8f0)"
+names the controller; the screen is a different object, created by `0x402f7be0`.
+
+**The dispatch question, settled.** The message entry `0x402f7130` is a listener bound into a queue
+entry: `0x40806ad3` is `call *0x88(entry)` with `rdi` = the bound listener and `rsi` = the message.
+Breaking there and at `0x402f7130` in run `ay-disp` (30 s) gives **one** dispatch:
+`msg.type=0x5 msg10=0x0 msg18=0x0`, receiver `rdi.vt=0x40c2f8f0` (`MainMenuStateController`),
+`rdi68=0x300000003`, `rdi60=6`, `rdi88=0x17`. The type-1 handler `0x402f7810` (the branch at
+`0x402f71a3`, which releases `controller+0x20`) was **never hit**. So the queue works and the
+controller receives exactly one message of type 5 in thirty seconds; no message carries a screen.
+
+**Where a screen really comes from.** `0x402f7be0` is the only builder: it does `new 0x198`
+(`0x402f7c0d`), runs the constructor `0x402e92e0`, stores the object at **`controller+0x20`**
+(`0x402f7c1d`), sets `+0xf4 = 1`, copies a string into `+0xb0` and jumps through the new object's
+`vt[0x18]` to activate it (`0x402f7c96`). Its call sites are exactly three, all inside the
+`+0x48 == 5` chooser: `0x402f7561`, `0x402f7622` (bit 5 -> `MpError_LiveDown`), `0x402f76c8`
+(neither bit -> `Error_AgeGate`). With our signed-in profile, `+0xb0` bit 0 is set, the chooser takes
+`0x402f7672` (`+0x48 = 1`) and **builds no screen**. Measured: breakpoints at `0x2f7be0`,
+`0x2f7c1d`, `0x2f7c2b` and `0x2f7c96` got **zero hits in 30 s**, and `controller+0x20` was `0x0` in
+all 94 `[swst]` samples of run `ay-slot`.
+
+**The app state machine, decoded and measured.** `0x403000a0` switches on `app+0x220`
+(8 cases, table at `0x40300220`):
+
+| state | body | returns |
+| --- | --- | --- |
+| 0 | `0x402ece70(switch->[0x80])` (the update gate) | 1 |
+| 1 | needs `[sw+0x88]+0x1c == 1`, then `0x40352660()` | `2*al + 2` |
+| 2 | `ecx = controller->[0x48]`: 7->1, 2 -> clears `[sw+0xb0]+0x19` and returns 3, **3->4**, 1->5, 6->6, else stays | as shown |
+| 3 | `[sw+0xb0]+0x118 == 0x12` | 2 |
+| 4 | service `0x40c303b8`: if its byte is set, **`0x4034aae0(switch->[0x98], service+8)` pushes a screen by name**, then formats `0x4096472e` | 5 |
+| 5 | waits for `[sw+0x98]+0x19` | 2 |
+| 6, 7 | wait for `[sw+0xa8]+0x19`, `[sw+0xc0]+0x19` | 2 |
+
+So the front-end screen is **pushed at app state 4**, and app state 4 is entered from state 2 when
+`MainMenuStateController+0x48 == 3`. Measured app states over 40 s (`ay-slot`): 0 (9 samples), 1 (6),
+2 (13), 5 (1) - the app does reach 2 and briefly 5, and never 4.
+
+**The controller's own state, and why 3 is the frontier.** The controller's update `0x402f7330`
+copies its **internal state** into `+0x6c` and switches on it (`0x402f73e8`): 0 -> `+0x48 = 2`
+(`0x402f7408`), 1 -> `+0x48 = 3` (`0x402f7426`, the only path to the screen push), 3 -> runs the
+profile job `0x402f7d80` (`0x402f7441`), 4 -> `+0x48 = 6`, -1 -> `+0x48 = 7`. Measured:
+`controller+0x6c = 3` in **all 94 samples**, so case 3 runs the profile job every frame, the job sets
+`+0x48 = 4` (`0x402f7e43`), the completion lambda sets 5 (`0x402f7bd0`), the chooser takes 1, and the
+cycle repeats - which is the 5 -> 0 -> 1 -> 4 cycle the (ax) pass recorded, now with its cause: the
+internal state never leaves 3.
+
+**Reference sweep.** `python3 tools/ref_search.py MainMenuStateController`, `Store_Timeout` and
+`screen push by name` return **NOT COVERED by all 20 checkouts** (including peggle2recomp and
+shadPS4). The title's front-end state machine is its own code; nothing to copy.
+
+**Reference comparison.** `python3 scripts/reference_probe.sh` was not run (no reference behaviour in
+question) and `python3 tools/frame_compare.py` was not run (no rendering changed). The dispatch
+model was compared against the title's own queue (`0x40806aa0`/`0x40806af0`) instead.
+
+**Exact stop.** A plain run reaches app state 2 with a signed-in profile, and app state 2 will push
+the front-end screen as soon as `MainMenuStateController+0x48 == 3`. That value is written only at
+`0x402f7426`, the controller's internal-state 1. The measured internal state is **3**
+(`controller+0x6c = 0x3`, read as `[node+0x20]` from the list at `controller+0x58`) in every one of
+94 samples, so the controller is inside its profile job for the whole run and the push never
+happens. `controller+0x20` (the screen slot) stays 0 and the builder `0x402f7be0` is never called.
+
+**Next measurement.** Walk the child list at `controller+0x58` in the `[swst]` probe (head node,
+`[node+8]` next, `[node+0x20]` state, `[node+0x30]` flag object and its vtable) and add a write watch
+on the node's `+0x20`, so the state 3 -> 1 transition and its writer are named with values instead of
+inferred from `+0x6c`.

@@ -2792,3 +2792,12 @@ keep a request table and `sceNpCheckNpAvailability` resolves an online id to the
 `[hle] sceNpCheckCallback delivers state 2 for user 1 to 0x4039de50`, `[prof] bc=2 c5=1 gate=1`,
 `module+0x30` still 0 (docs/BOOTLOG.md (ax)). `tests/test_np.c` covers the identity, the request
 lifecycle and the lever.
+
+**Follow-up (ay).** The front-end object's class names are now measured, not inferred:
+`switch+0x90` is a `MainMenuStateController` (vtable `0x40c2f8f0`), `module+0x30` holds an `InitScene`
+(`0x40c28880`), and the boot controller is `InitStateController` (`0x40c2ef80`); `P2_VTNAME` prints
+those names from the live image. The app state machine `0x403000a0` pushes a screen at state 4 with
+`0x4034aae0(switch->[0x98], name)` and reaches state 4 from state 2 only when the controller's
+`+0x48 == 3`. The controller's own internal state is 3 in every sample, so it runs its profile job
+`0x402f7d80` each frame and `+0x48` stays in the 5/0/1/4 cycle. `P2_VTNAME` and `P2_MEM` were added
+for this (read-only); `[swst]` prints `controller+0x20` and `+0x6c` (docs/BOOTLOG.md (ay)).
