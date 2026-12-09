@@ -48,6 +48,8 @@ uint64_t p2_unit_byte_address(uint32_t unit)
     return (uint64_t)(uint32_t)((uint64_t)unit << 8);
 }
 
+int p2_compose_route(uint32_t tex_base, uint32_t color_base, int covers, int have_uv, float u0,
+                     float v0, float u1, float v1);
 int p2_same_surface(uint32_t tex_base, uint32_t color_base);
 int p2_tint_times_sample(float out[4], const float sample[4], const float tint[4]);
 
@@ -5514,6 +5516,20 @@ int p2_same_surface(uint32_t tex_base, uint32_t color_base)
     return tex_base == color_base;
 }
 
+/* The route a whole-surface draw takes, in one place so a test pins it: 1 is the identity copy, 2 is
+ * the sampler, 0 is a fill. It is an identity copy only when the draw samples the surface it renders
+ * into (T# base against CB_COLOR0_BASE, the guest's own words); every other full-coverage draw is a
+ * blit through the sampler with its own tint (measured (my)/(mz)/(nd): the composite chain is exactly
+ * these full-surface blits, 0x1f88900 <- 0x1f9bf80 and back). */
+int p2_compose_route(uint32_t tex_base, uint32_t color_base, int covers, int have_uv, float u0,
+                     float v0, float u1, float v1)
+{
+    const int kind = p2_compose_copy_kind(covers, have_uv, u0, v0, u1, v1);
+    if (kind == 1 && !p2_same_surface(tex_base, color_base))
+        return 2;
+    return kind;
+}
+
 /* The surfaces this stage has executed a draw into, by host address. The guest's own clears write
  * (0,0,0), which is indistinguishable from untouched memory by a byte probe, so the only honest
  * record that a surface was written is the write itself. */
@@ -5761,14 +5777,41 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
         if (quad_prepare(nverts, &qq, mm, w, h) && quad_attributes(&qq, nverts, NULL))
             covers = p2_compose_quad_covers(qq.x, qq.y, qq.n, w, h);
     }
-    int kind = p2_compose_copy_kind(covers, have_uv, qu0, qv0, qu1, qv1);
-    /* A whole-surface copy is an identity copy only when the draw samples the surface it renders
-     * into: the guest's own words, T# base against CB_COLOR0_BASE. Every other draw is a blit
-     * through the sampler and must keep its tint multiply (measured (my)/(mz): the draws that
-     * sample the uploaded atlases cover the target with UV 0..1, so they took the memcpy branch
-     * and never reached the textured stage). */
-    if (kind == 1 && !p2_same_surface((uint32_t)im.base_field, (uint32_t)cb))
-        kind = 2;
+    const int kind = p2_compose_route((uint32_t)im.base_field, (uint32_t)cb, covers, have_uv, qu0,
+                                      qv0, qu1, qv1);
+    if (getenv("P2_GPU_UI_TRACE")) {
+        /* Ring of the last writes to the surfaces in the present chain, so the present copy can say
+         * which draw last wrote the buffer it reads (measured (ne)). */
+        static struct { unsigned long draw; uint32_t cb, src; int kind; } ring[32];
+        static unsigned nring;
+        const uint32_t cbw0 = (uint32_t)cb;
+        if (cbw0 == 0x01f9bf80u || cbw0 == 0x01f88900u || cbw0 == 0x01fc7680u) {
+            ring[nring % 32u].draw = draw_no;
+            ring[nring % 32u].cb = cbw0;
+            ring[nring % 32u].src = (uint32_t)im.base_field;
+            ring[nring % 32u].kind = kind;
+            nring++;
+        }
+        if (cbw0 == 0x01fc7680u && nring) {
+            static unsigned told_present;
+            if (told_present++ < 4u) {
+                fprintf(stderr, "[ui] present chain before draw #%lu:\n", draw_no);
+                for (unsigned i = (nring > 8u ? nring - 8u : 0u); i < nring; i++)
+                    fprintf(stderr, "        #%lu cb 0x%08x <- T# 0x%08x kind %d\n",
+                            ring[i % 32u].draw, ring[i % 32u].cb, ring[i % 32u].src,
+                            ring[i % 32u].kind);
+            }
+        }
+        const uint32_t cbw = (uint32_t)cb;
+        static unsigned told_chain;
+        if ((cbw == 0x01f9bf80u || cbw == 0x01f88900u || cbw == 0x01fc7680u) &&
+            told_chain++ < 60u && draw_no > 39500ul && draw_no < 41000ul)
+            fprintf(stderr,
+                    "[ui] #%lu: cb 0x%08x <- T# 0x%08x kind %d covers %d uv %d dfmt %u %ux%u "
+                    "quad (%.1f,%.1f)-(%.1f,%.1f)\n",
+                    draw_no, cbw, (unsigned)(uint32_t)im.base_field, kind, covers, have_uv, dfmt,
+                    im.width, im.height, qu0, qv0, qu1, qv1);
+    }
     if (getenv("P2_GPU_UI_TRACE") && (uint32_t)cb == 0x01f9bf80u) {
         static unsigned told_comp;
         if (told_comp++ < 20u) {

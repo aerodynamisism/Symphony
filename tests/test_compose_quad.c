@@ -17,6 +17,8 @@ int p2_compose_copy_kind(int quad_covers_target, int have_uv, float u0, float v0
                          float v1);
 int p2_vport_sane(float xs, float xo, float ys, float yo, unsigned tw, unsigned th);
 int p2_target_was_written(const void *p);
+int p2_compose_route(uint32_t tex_base, uint32_t color_base, int covers, int have_uv, float u0,
+                     float v0, float u1, float v1);
 int p2_unit_has_aperture(uint32_t unit);
 uint64_t p2_unit_byte_address(uint32_t unit);
 int p2_same_surface(uint32_t tex_base, uint32_t color_base);
@@ -170,6 +172,17 @@ int main(void)
         CHECK(p2_unit_has_aperture(0x01fc7680u) == 1);
         CHECK(p2_unit_byte_address(0x01fc7680u) == 0xfc768000ull);
         CHECK(p2_unit_has_aperture(0x0abcdefu) == 0);
+    }
+
+    {
+        /* Layer and coverage discrimination (pass ne): the composite chain is two full-surface blits,
+         * 0x1f88900 <- 0x1f9bf80 and back. Neither may take the identity copy, or the layer that
+         * supplies the colour is replaced by a stale surface. */
+        CHECK(p2_compose_route(0x1f9bf80u, 0x1f9bf80u, 1, 1, 0.0f, 0.0f, 1.0f, 1.0f) == 1);
+        CHECK(p2_compose_route(0x1f9bf80u, 0x1f88900u, 1, 1, 0.0f, 0.0f, 1.0f, 1.0f) == 2);
+        CHECK(p2_compose_route(0x1f88900u, 0x1f9bf80u, 1, 1, 0.0f, 0.0f, 1.0f, 1.0f) == 2);
+        CHECK(p2_compose_route(0x1e61380u, 0x1f9bf80u, 1, 1, 0.0f, 0.0f, 1.0f, 1.0f) == 2);
+        CHECK(p2_compose_route(0x0u, 0x1f9bf80u, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f) == 0);
     }
 
     printf("compose_quad: all checks passed\n");

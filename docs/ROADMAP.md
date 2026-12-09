@@ -21,11 +21,12 @@ State legend: **done**, **in progress**, **queued**.
   `ctl+0x70` and presented from flip 47 to flip 552 (about eight seconds), and
   `loaded(0x6ee)` reaches 1. A baseline build of (mn) shows the same, so the older
   record was stale when it was written, not changed by this pass.
-- Current stop (nd): the atlas layer already writes colour into the composite surface (`quad_exec`
-  measured 98,177 non-black pixels, tint `1 1 1 1`). The layer after it samples the scene surface
-  `0x1f88900`, which nothing fills, so it paints black over the atlas layer before the present copy.
-- Next measurement (nd): find the draw that should fill the scene surface `0x1f88900` and route it
-  through the same sampler stage; the atlas layer already lands colour in the composite.
+- Current stop (ne): `0x1f88900` is not a scene target but the other half of a full-surface copy
+  ping-pong with `0x1f9bf80`; the atlas layer writes colour and the copies then restore a stale surface.
+  The route decision is one function, `p2_compose_route`, pinned by a ctest case on the chain itself.
+- Next measurement (ne): read the present-chain ring trace, which names the last writes to
+  `0x1f9bf80`, `0x1f88900` and `0x1fc7680` before each present copy, and fix that write order or aliasing.
+  The Vulkan route (`gpu/`) remains the future 60 fps path.
   The Vulkan route (`gpu/`) remains the future 60 fps path.
   The Vulkan route (`gpu/`) remains the future 60 fps path.
   an empty page, so the address form is the next thing to settle.

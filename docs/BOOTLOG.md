@@ -5889,3 +5889,53 @@ device for the shadPS4 build); the comparison is the reference frame set above.
 **Next measurement.** Find which draw is supposed to fill `0x1f88900` (the scene surface the second
 composite layer samples) and route it through the same sampler stage: the atlas layer already writes
 colour into `0x1f9bf80`, so filling that one surface should put the picture on the flip buffer.
+
+## 2026-12-09 (ne) — 0x1f88900 is not a scene target: it is the other half of a full-surface copy ping-pong with 0x1f9bf80. The atlas layer writes colour and the copy chain then restores a stale surface; the route decision is now one function and is pinned by a test
+
+**Baseline first, on this tree at `52b7699`.** `./build/src/p2boot Game/CUSA00743 --timeout 60`: exit 0,
+**47.3 flips/s**, **22,479,858** calls, 347 exports, 6 answered 0.
+
+```
+[ui] #2062: cb 0x01f88900 <- T# 0x01f9bf80 kind 2 covers 1 uv 1 dfmt 10 1920x1080 quad (0.0,0.0)-(1.0,1.0)
+[ui] #3948: cb 0x01f9bf80 <- T# 0x01f88900 kind 2 covers 1 uv 1 dfmt 10 1920x1080 quad (0.0,0.0)-(1.0,1.0)
+[ui] #5681: cb 0x01f88900 <- T# 0x1f9bf80 ...
+[ui] #9526: cb 0x1f9bf80 <- T# 0x1f88900 ...
+```
+
+So `0x1f88900` is **not** a scene render target and nothing renders into it: it is written only by a
+copy of `0x1f9bf80`, and `0x1f9bf80` is in turn written by a copy of `0x1f88900`. The chain the guest
+issues is a ping-pong of two full-surface blits, both `kind 2` (sampler), both `dfmt 10`, 1920x1080,
+UV `(0,0)-(1,1)`. This corrects the (nd) reading that the second layer was a black scene fill.
+
+**What that means for the colour.** The atlas layer writes 98,177 non-black pixels into `0x1f9bf80`
+(measured (nd)). The ping-pong then assigns each surface from the other, so whichever copy runs after
+the atlas pass carries the value the other surface had at that moment. The present copy still reads
+0 non-black, which means the surface it reads was last written from a stale (black) partner.
+
+**Change in the tree.** The route decision — identity copy only when the draw samples its own target,
+otherwise the sampler — is now one exported function, `p2_compose_route()`, used by `compose_try`,
+and a new ctest case pins the exact chain: `0x1f88900 <- 0x1f9bf80` and `0x1f9bf80 <- 0x1f88900`
+both route to the sampler (2), the same-surface case routes to the identity copy (1), and a draw with
+no UV routes to the fill (0). A ring trace behind `P2_GPU_UI_TRACE` now records the last writes to the
+three surfaces of the present chain and prints them at the present copy, so the next pass names the
+stale write without another round of guessing.
+
+**Measured after, same command.** 60 s: **exit 0**, **47.8 flips/s**, **22,571,404** calls, 347
+exports, 6 answered 0. Where the time goes: the full-screen fill, the cached atlas decode, and the two
+copies per frame; 47.3 -> 47.8 is inside this host's spread and no extra work runs with the variable
+unset. Capture at flips 70..73: `frames=4 coloured=0 best_colours=1 median_colours=1 median_lit=0.0%`
+against `frames=160 coloured=159 best_colours=742 median_colours=191 median_lit=100.0%`.
+
+**Tests.** `ctest --test-dir build -E pass_commit`: 17/17 including the new route case, the aperture
+case, the copy-versus-sample case and the tint-times-sample case with a non-black sample. Build
+warning-clean, 0 unresolvable exports. The GPU row stays at 80 %: no coloured capture exists.
+
+**Reference sweep.** `python3 tools/ref_search.py 'ping-pong composite copy chain'`: NOT COVERED by all
+19 checkouts.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot drive a reference emulator here (no Vulkan
+device for the shadPS4 build); the comparison is the reference frame set above.
+
+**Next measurement.** Run with `P2_GPU_UI_TRACE=1` for 60 s and read the printed present chain: it names
+the last writes to `0x1f9bf80`, `0x1f88900` and `0x1fc7680` before each present copy, which identifies
+the write that restores black. Then fix that mechanism (order or surface aliasing), not the decode.

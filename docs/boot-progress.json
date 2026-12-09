@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (nd)",
+ "updated": "2026-12-09 (ne)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(nd) The atlas layer already writes colour: quad_exec writes 98,177 non-black pixels into 0x1f9bf80 with tint 1 1 1 1. The next layer, which samples the scene surface 0x1f88900 that nothing fills, paints black over it, so the present copy reads 0 non-black.",
+ "stop": "(ne) 0x1f88900 is not a scene target: it is the other half of a full-surface copy ping-pong with 0x1f9bf80. The atlas layer writes 98,177 non-black pixels, then the copies restore a stale surface, so the present copy still reads 0 non-black.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "(nd) atlas layer measured writing 98,177 non-black pixels into 0x1f9bf80 (tint 1 1 1 1); flips 47.3 baseline and 47.3 after, 6 answered 0",
-   "gap": "the scene surface 0x1f88900 is never filled, so its layer paints black over the atlas layer before the present copy; no Vulkan draw; gpu/ unlinked"
+   "detail": "(ne) composite chain traced as two full-surface blits; route decision now one function pinned by ctest; flips 47.3 baseline and 47.8 after, 6 answered 0",
+   "gap": "the copy ping-pong restores a stale surface after the atlas layer writes colour, so the present copy reads 0 non-black; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,10 +104,10 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Find the draw that should fill the scene surface 0x1f88900 and route it through the same sampler stage; the atlas layer already lands colour in the composite.",
+ "next_measurement": "Read the present-chain ring trace: it names the last writes to 0x1f9bf80, 0x1f88900 and 0x1fc7680 before each present copy, which identifies the write that restores black.",
  "verified": [
   "(mv) colour word is 0x000000ff and 124,245/150,000 draws sample the BC3 atlases; decode yields 0 colour; 0/4 coloured",
-  "(nd) atlas layer writes colour into the composite; scene layer overwrites it; frame 0/4",
+  "(ne) composite chain is a copy ping-pong, not a scene fill; route pinned; frame 0/4",
   "(mo) front end starts: screen shown flips 47-552, loaded 0 then 1 also in a (mn) baseline; error-dialog loop fixed"
  ],
  "phases": [

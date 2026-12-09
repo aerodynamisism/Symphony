@@ -1201,3 +1201,11 @@ masked value names the pool page that holds the atlas.
 | `layer overwrite composite surface` | none | all 19 checkouts |
 
 Copied: nothing. The layer order is the guest's own draw order, read from its command stream.
+
+### 2026-12-09 (ne) — composite ping-pong order
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `ping-pong composite copy chain` | none | all 19 checkouts |
+
+Copied: nothing. The chain is read from the guest's own draw stream.
