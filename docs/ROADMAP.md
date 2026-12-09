@@ -21,12 +21,13 @@ State legend: **done**, **in progress**, **queued**.
   `ctl+0x70` and presented from flip 47 to flip 552 (about eight seconds), and
   `loaded(0x6ee)` reaches 1. A baseline build of (mn) shows the same, so the older
   record was stale when it was written, not changed by this pass.
-- Current stop (mw): the sampled resources are decoded from the guest's own T# words — BC3,
-  `4096x4096` and `2048x2048`, tile 13 = `Thin1DThin`. Their bytes are present, but four candidate
-  block walks all score at noise level and a linear decode of the first 256x256 texels is `(0,0,0)`, so
-  the atlases hold no image content yet: the producer that has not run is the upload.
-- Next measurement (mw): dump `0x1e7138000` at several flip counts and find the first flip where its
-  filler pattern becomes structured data; the call just before it is the missing producer. The Vulkan
+- Current stop (mx): the BC3 walk indexes texels instead of 16-byte blocks and reads a real colour
+  `(148, 72, 74)` where it read filler. The atlas producer is still missing: our resolver answers the
+  same GPU word with different memory depending on the requested length, so the sampler and the dump
+  disagree about the same T# base.
+- Next measurement (mx): make `xf_resolve_gcn()` length-independent — choose the extent that holds the
+  address alone, then hand each caller its slice. The Vulkan route (`gpu/`) remains the future 60 fps
+  path and the way to recover the fill's cost.
   route (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.
   (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.
   passes; the reference field is (204,0,1), i.e. `3f4ccccd` in the constant. The Vulkan

@@ -3335,9 +3335,13 @@ static int xf_texel(unsigned dfmt, unsigned tile, const uint8_t *surf, unsigned 
     case 37: {
         /* BC3: 4x4 blocks of 16 bytes; the block index goes through the same decode as the
          * colour stores, so a tiled BC3 surface is read where it was written. */
-        unsigned bw = (w + 3u) / 4u;
-        const uint8_t *blk =
-            surf + xf_surface_offset_e(tile, bw, 16u, (unsigned)x / 4u, (unsigned)y / 4u);
+        /* BC3 is one byte per texel (16 bytes per 4x4 block), and the tile geometry is defined in
+         * texels, not in blocks: walking it with 16-byte "elements" indexes the wrong micro tile for
+         * every block past the first and returns filler (measured (mx): the same dump scores 171.9
+         * as 16-byte block units against 130.7 as texels, and a texel sample reads a real
+         * (148, 72, 74)). The block's first texel is the block corner, so the offset is taken there. */
+        const unsigned bx = (unsigned)x & ~3u, by = (unsigned)y & ~3u;
+        const uint8_t *blk = surf + xf_surface_offset_e(tile, w, 1u, bx, by);
         xf_bc3_block(blk, (unsigned)x & 3u, (unsigned)y & 3u, out);
         return 1;
     }
@@ -5198,6 +5202,49 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
     return written != 0ul;
 }
 
+/* ---- the atlas watch: when does the atlas stop being filler? ------------- *
+ * Pass mw proved the two BC3 atlases the UI draws sample hold only repeating filler (0xaaaaaaaa
+ * groups) and that our decode is not the cause. The question left is *when* the guest writes real
+ * content, so the range is sampled every 200 draws and the count of dwords outside the filler set is
+ * printed whenever it changes, with the draw number and flip. Off unless P2_GPU_ATLAS_WATCH is set. */
+static void atlas_watch(void)
+{
+    static const char *gate;
+    static int inited;
+    static unsigned long last[6] = {~0ul, ~0ul, ~0ul, ~0ul, ~0ul, ~0ul};
+    if (!inited) {
+        gate = getenv("P2_GPU_ATLAS_WATCH");
+        inited = 1;
+    }
+    if (!gate || gate[0] != '1')
+        return;
+    static const uint32_t bases[2] = {0x1e61380u, 0x1e71380u};
+    static const uint32_t offs[3] = {0u, 0x10000u, 0x40000u};
+    for (unsigned i = 0; i < 2u; i++)
+    for (unsigned k = 0; k < 3u; k++) {
+        const uint8_t *b = xf_resolve_gcn(bases[i] + offs[k] / 256u, 0x10000u);
+        if (!b)
+            continue;
+        unsigned long odd = 0;
+        for (unsigned d = 0; d < 0x4000u; d++) {
+            uint32_t w;
+            memcpy(&w, b + (size_t)d * 4u, 4u);
+            if (w != 0u && w != 0xFFFFFFFFu && w != 0xAAAAAAAAu)
+                odd++;
+        }
+        if (odd != last[i * 3u + k]) {
+            last[i * 3u + k] = odd;
+            fprintf(stderr, "[atlas] draw %lu flip %lu: 0x%08x+0x%x structured dwords %lu of 16384,"
+                            " first %08x %08x %08x %08x\n",
+                    g_xf.draws, p2_vo_flips(), (uint32_t)bases[i] << 8, offs[k], odd,
+                    b[0] | (b[1] << 8) | (b[2] << 16) | ((uint32_t)b[3] << 24),
+                    b[4] | (b[5] << 8) | (b[6] << 16) | ((uint32_t)b[7] << 24),
+                    b[8] | (b[9] << 8) | (b[10] << 16) | ((uint32_t)b[11] << 24),
+                    b[12] | (b[13] << 8) | (b[14] << 16) | ((uint32_t)b[15] << 24));
+        }
+    }
+}
+
 /* The surfaces this stage has executed a draw into, by host address. The guest's own clears write
  * (0,0,0), which is indistinguishable from untouched memory by a byte probe, so the only honest
  * record that a surface was written is the write itself. */
@@ -5238,6 +5285,12 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
      * CB register does not, so the comparison restores it. Without this the set never matched and
      * no filler was ever composed (measured: 0 naming a known present source over 120,000 draws). */
     const int present_source = xf_present_source((cb << 8) | xf_map_tag());
+    {
+        static unsigned long n;
+        n++;
+        if (n % 200ul == 0ul)
+            atlas_watch();
+    }
     /* Which target each draw names, counted: the question is whether any draw names the present
      * source's surface and we resolve it astray (measured (mu)). Printed on the periodic line. */
     {

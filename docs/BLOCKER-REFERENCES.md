@@ -1139,3 +1139,12 @@ code and is the reference the next pass reads for the 4096-wide BC3 block walk.
 
 Copied: nothing. The checkout names the tiling mode this port's T# decode reports (13); it has no
 detile routine to copy, so the walk itself remains this port's own code.
+
+### 2026-12-09 (mx) — compressed tile strides
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `image tile stride` | none | all 19 checkouts |
+
+Copied: nothing. The corrected walk derives from the BC3 layout (one byte per texel, 16 bytes per 4x4
+block) and the existing macro-tile geometry, not from a reference implementation.

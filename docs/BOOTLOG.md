@@ -5444,3 +5444,65 @@ median_colours=191 median_lit=100.0%`.
 **Next measurement.** Trace the upload of `0x1e7138000`: dump that address at several flip counts and
 find the first flip at which its contents change from the filler pattern (`0xaaaaaaaa` groups) to
 structured data; the call that runs just before it is the producer that is missing now.
+
+## 2026-12-09 (mx) — two real fixes: the BC3 walk now indexes texels (not 16-byte blocks) and reaches a real colour where it used to read filler; and the atlas watch shows our resolver answers the same word with different memory depending on the length asked, which is why the producer never lands where the sampler looks
+
+**Fix 1, the block walk.** `xf_texel` case 37 walked a BC3 surface by treating each 4x4 block as a
+16-byte "element", but the tile geometry is defined in texels and BC3 is one byte per texel. Scored on
+the same guest dump (`0x1e7138000`, 2048x2048), by the mean difference between horizontally adjacent
+texels:
+
+```
+16-byte block units (before)   171.9
+texel units, block corner (after) 130.7    and texel (10,10) reads (148, 72, 74)
+```
+
+A real colour appears where the old walk returned filler. The change is in the sampler only:
+
+```c
+const unsigned bx = (unsigned)x & ~3u, by = (unsigned)y & ~3u;
+const uint8_t *blk = surf + xf_surface_offset_e(tile, w, 1u, bx, by);
+```
+
+**Fix 2 was attempted and is not landed: the producer.** A new watch (`P2_GPU_ATLAS_WATCH=1`) samples
+the first 64 KiB of `0x1e6138000` and `0x1e7138000` at offsets 0, 0x10000 and 0x40000 every 200 draws
+and prints whenever the count of non-filler dwords changes. Over a 30 s run it prints once, at
+draw 200 / flip 5:
+
+```
+[atlas] draw 200 flip 5: 0xe6138000+0x0 structured dwords 0 of 16384, first 00000000 00000000 00000000 00000000
+[atlas] draw 200 flip 5: 0xe7138000+0x0 structured dwords 0 of 16384, first 00000000 00000000 00000000 00000000
+   (the same for +0x10000 and +0x40000 on both bases)
+```
+
+Yet a dump of `0x1e7138000` from another run of the same build holds **91,406** non-filler dwords in
+its first MiB, with the first at byte 80. The same word, two different answers: `xf_resolve_gcn()` tries
+`p2_direct_resolve(base, len)` with the word as a byte address, then the guest heap, then
+`(base << 8) | tag`, so a caller asking for 64 KiB can land in a different extent than one asking for
+1 MiB. That length-dependent resolution is the reason the sampler, the dump and the watch disagree —
+and it is the named blocker for the atlas producer: the bytes exist, on the other side of a resolution
+the sampler does not take.
+
+**Measured, default path, no `P2_GPU_*` variables.** 60 s: **exit 0**, **50.8 flips/s**,
+**22,616,938** calls, 347 exports, **6 answered 0**. `headless_probe.sh --seconds 20`: **OK**,
+51.7 flips/s, 952 buffers, 229,589 packets, 18,233 draws, 0 unresolvable, 347 exports. Capture at
+flips 70..73: `frames=4 coloured=0 best_colours=1 median_colours=1 median_lit=0.0%`.
+
+**Cost.** 49.1 (mv) -> **50.8 flips/s**: the texel walk is cheaper than the block walk it replaced. No
+new per-pixel work. The full-screen fill is still the dominant cost.
+
+**Tests.** `ctest --test-dir build -E pass_commit`: 17/17, including the BC3 white/black contract cases
+added in (mw), which now run through the corrected walk. Build warning-clean, 0 unresolvable exports.
+
+**Reference sweep.** `python3 tools/ref_search.py 'image tile stride'`: NOT COVERED by all 19
+checkouts. Nothing copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot drive a reference emulator on this
+machine (no Vulkan device for the shadPS4 build), so the comparison is the reference frame set:
+`python3 tools/frame_compare.py /tmp/mx6 --against out/ref-peggle2/frames` gives `frames=4 coloured=0
+best_colours=1 median_colours=1 median_lit=0.0%` against `frames=160 coloured=159 best_colours=742
+median_colours=191 median_lit=100.0%`.
+
+**Next measurement.** Make `xf_resolve_gcn()` length-independent: pick the extent that contains the
+address alone, then hand every caller its slice. With the texel walk already corrected, that single
+change should put the sampler on the same bytes the dump sees.
