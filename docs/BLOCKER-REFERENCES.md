@@ -1148,3 +1148,12 @@ detile routine to copy, so the walk itself remains this port's own code.
 
 Copied: nothing. The corrected walk derives from the BC3 layout (one byte per texel, 16 bytes per 4x4
 block) and the existing macro-tile geometry, not from a reference implementation.
+
+### 2026-12-09 (my) — address resolution extents
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `resolve extent` | none | all 19 checkouts |
+
+Copied: nothing. The one-extent-per-word resolver is this port's own change, derived from the measured
+divergence between two internal resolvers rather than from a reference.

@@ -466,6 +466,32 @@ static const uint8_t *xf_resolve_gcn_ex(uint32_t base, uint64_t len, const char 
     return p;
 }
 
+/* One answer per word, whatever length the caller asks for (measured (mx): a 64 KiB caller and a
+ * 1 MiB caller on the same T# base landed in different extents, so the sampler read zeros while the
+ * dump read 91,406 non-filler dwords). The extent is chosen from the address alone; the requested
+ * length only clamps how much of that one answer the caller may use. */
+static const uint8_t *xf_resolve_gcn_sized(uint32_t base, uint64_t *bytes, const char **how)
+{
+    const uint8_t *p = xf_resolve_gcn_ex(base, 1u, how);
+    if (!p)
+        return NULL;
+    uint64_t want = bytes ? *bytes : 1ull;
+    if (want == 0ull)
+        want = 1ull;
+    while (want > 1ull && xf_resolve_gcn_ex(base, want, NULL) != p)
+        want >>= 1;
+    if (bytes)
+        *bytes = want;
+    return p;
+}
+
+const void *p2_resolve_word(uint32_t word, uint64_t len);
+const void *p2_resolve_word(uint32_t word, uint64_t len)
+{
+    uint64_t n = len;
+    return (const void *)xf_resolve_gcn_sized(word, &n, NULL);
+}
+
 static const uint8_t *xf_watch_footprint_base(uint32_t word, uint64_t bytes, const char **how)
 {
     if (!g_watch_fp.tried || g_watch_fp.word != word || g_watch_fp.bytes != bytes) {
@@ -1440,16 +1466,13 @@ static uint64_t xf_map_tag(void)
  * that already resolves as a byte address is not a unit. */
 static const uint8_t *xf_resolve_gcn(uint32_t base, uint64_t len)
 {
-    const uint8_t *p = xf_resolve(base, len);
-    if (p)
-        return p;
-    uint64_t tag = xf_map_tag();
-    if (tag) {
-        p = xf_resolve(((uint64_t)base << 8) | tag, len);
-        if (p)
-            return p;
-    }
-    return xf_resolve((uint64_t)base << 8, len);
+    /* One resolver for every caller: the extent comes from the address alone, so the sampler, the
+     * texture inventory, the dumps and the watch all see the same bytes for the same word. Before
+     * this, the sampler had its own order (xf_resolve first) and the inventory another
+     * (xf_resolve_gcn_ex), and on the atlas T# base they landed in different extents (measured (mx):
+     * 64 KiB read zeros, 1 MiB read 91,406 non-filler dwords). */
+    uint64_t n = len;
+    return xf_resolve_gcn_sized(base, &n, NULL);
 }
 
 static void xf_print_dwords(const uint8_t *p, unsigned n, const char *what)
@@ -5154,7 +5177,8 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
     /* The first draws that sample the uploaded texture, which is where the picture's colour can
      * come from (measured (mv): 49,154 of 150,000 draws sample 0x01e61380). */
     static unsigned told_pic;
-    const int pic = textured && (uint32_t)im->base_field == 0x01e61380u && told_pic++ < 3u;
+    const int pic = textured && ((uint32_t)im->base_field == 0x01e61380u ||
+                               (uint32_t)im->base_field == 0x01e71380u) && told_pic++ < 4u;
     if (told <= 2u || (textured && told_tex++ < 2u) || pic) {
         fprintf(stderr, "[quad] draw #%lu: matrix", draw_no);
         for (unsigned k = 0; k < 16u; k++)

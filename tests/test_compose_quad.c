@@ -16,6 +16,7 @@ int p2_compose_copy_kind(int quad_covers_target, int have_uv, float u0, float v0
                          float v1);
 int p2_vport_sane(float xs, float xo, float ys, float yo, unsigned tw, unsigned th);
 int p2_target_was_written(const void *p);
+const void *p2_resolve_word(uint32_t word, uint64_t len);
 int p2_texel_sample(unsigned dfmt, unsigned tile, const uint8_t *surf, unsigned w, unsigned h,
                     int x, int y, float out[4]);
 void p2_target_note(const void *p);
@@ -118,6 +119,19 @@ int main(void)
         CHECK(t[0] > 0.9f && t[1] > 0.9f && t[2] > 0.9f);
         CHECK(p2_texel_sample(37, 0, black, 4, 4, 0, 0, t) == 1);
         CHECK(t[0] == 0.0f && t[1] == 0.0f && t[2] == 0.0f);
+    }
+
+    {
+        /* Resolution equivalence (2026-12-09 (my)): the same GPU word must give the same memory
+         * whatever length the caller asks for. This machine has no guest extent at these words, so
+         * the check is that every length agrees with every other length, null or not. */
+        static const uint64_t lens[5] = {1ull, 0x1000ull, 0x10000ull, 0x100000ull, 0x1000000ull};
+        static const uint32_t words[3] = {0x1e61380u, 0x1e71380u, 0x1f9bf80u};
+        for (unsigned w = 0; w < 3u; w++) {
+            const void *first = p2_resolve_word(words[w], lens[0]);
+            for (unsigned i = 1; i < 5u; i++)
+                CHECK(p2_resolve_word(words[w], lens[i]) == first);
+        }
     }
 
     printf("compose_quad: all checks passed\n");

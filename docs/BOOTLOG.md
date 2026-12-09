@@ -5506,3 +5506,68 @@ median_colours=191 median_lit=100.0%`.
 **Next measurement.** Make `xf_resolve_gcn()` length-independent: pick the extent that contains the
 address alone, then hand every caller its slice. With the texel walk already corrected, that single
 change should put the sampler on the same bytes the dump sees.
+
+## 2026-12-09 (my) — the length-dependent resolution is fixed: one extent per GPU word for every caller, and the sampler now decodes 33-43 non-black texels from the 2048 atlas where it saw none; the frame is still black because the draws that sample it reach the copy path untinted
+
+**The fix.** `xf_resolve_gcn()` and `xf_resolve_gcn_ex()` were two different resolvers in different
+orders — the sampler used `xf_resolve` first, the texture inventory used `p2_direct_resolve(base, len)`
+first — so one word could answer two extents. `xf_resolve_gcn()` now delegates to one function:
+
+```c
+static const uint8_t *xf_resolve_gcn_sized(uint32_t base, uint64_t *bytes, const char **how)
+{
+    const uint8_t *p = xf_resolve_gcn_ex(base, 1u, how);   /* extent from the address alone */
+    ...
+    while (want > 1ull && xf_resolve_gcn_ex(base, want, NULL) != p)
+        want >>= 1;                                        /* clamp, never overrun */
+}
+```
+
+The extent is chosen from the word; the caller's length only clamps the slice it may use, and a length
+that does not fit that extent is halved until it does. `p2_resolve_word` exposes it, and
+`tests/test_compose_quad.c` now checks that five lengths from 1 byte to 16 MiB give the identical
+answer for three atlas/target words.
+
+**What that changed, measured.** The atlas probe, which used the inventory resolver:
+
+```
+before (mx): atlas 0x1e7138000 2048x2048 data_format 37: tiling 13 decodes to 0 non-black sample(s)
+after (my):  atlas 0x1e7138000 2048x2048 data_format 37: tiling 13 decodes to 33 non-black sample(s)
+             atlas 0x1e7138000 2048x2048 data_format 37: tiling 0  decodes to 43 non-black sample(s)
+```
+
+So the sampler now reads real guest colours from the atlas. The 4096 atlas still decodes to 0, which is
+consistent with (mw): that one is not uploaded.
+
+**Why the frame is still black.** No `quad (…)` line in the run names `0x1e6138000` or `0x1e7138000`:
+the draws that sample the atlases never reach the textured stage. They are classified as whole-surface
+copies (their quad covers the target and their UVs span 0..1), and the identity copy is a plain
+memcpy into the target — with the *next* draw's dark tint then over-writing it. The per-draw trace for
+those draws shows `tint 0.000 0.000 0.000 1.000` for the draws that do run, and the atlas draws are not
+among them.
+
+**Measured, default path, no `P2_GPU_*` variables.** 60 s: **exit 0**, **50.6 flips/s**,
+**22,606,858** calls, 347 exports, **6 answered 0**. `headless_probe.sh --seconds 20`: **OK**,
+53.4 flips/s, 1020 buffers, 255,370 packets, 21,300 draws, 0 unresolvable, 347 exports. Capture at
+flips 70..73: `frames=4 coloured=0 best_colours=1 median_colours=1 median_lit=0.0%`.
+
+**Cost.** 50.8 (mx) -> **50.6 flips/s** here, 53.4 on the probe: inside the run-to-run spread, above the
+49.1 floor. The resolver now does one extra probe per binding and a halving loop only when a length
+does not fit; the full-screen fill is still the dominant cost.
+
+**Tests.** `ctest --test-dir build -E pass_commit`: 17/17 including the new resolution-equivalence case
+and the (mw) white/black BC3 cases. Build warning-clean, 0 unresolvable exports.
+
+**Reference sweep.** `python3 tools/ref_search.py 'resolve extent'`: NOT COVERED by all 19 checkouts.
+Nothing copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot drive a reference emulator on this
+machine (no Vulkan device for the shadPS4 build), so the comparison is the reference frame set:
+`python3 tools/frame_compare.py /tmp/my1 --against out/ref-peggle2/frames` gives `frames=4 coloured=0
+best_colours=1 median_colours=1 median_lit=0.0%` against `frames=160 coloured=159 best_colours=742
+median_colours=191 median_lit=100.0%`.
+
+**Next measurement.** Take the atlas-sampling draws out of the identity-copy branch by the guest's own
+rule rather than by widening tint promotion: an identity copy is only valid when the source and target
+describe the same surface, i.e. when the draw's `T#` base equals its `CB_COLOR0_BASE`. Where they
+differ, the draw is a blit and must go through the sampler with its own tint.

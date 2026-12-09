@@ -21,12 +21,13 @@ State legend: **done**, **in progress**, **queued**.
   `ctl+0x70` and presented from flip 47 to flip 552 (about eight seconds), and
   `loaded(0x6ee)` reaches 1. A baseline build of (mn) shows the same, so the older
   record was stale when it was written, not changed by this pass.
-- Current stop (mx): the BC3 walk indexes texels instead of 16-byte blocks and reads a real colour
-  `(148, 72, 74)` where it read filler. The atlas producer is still missing: our resolver answers the
-  same GPU word with different memory depending on the requested length, so the sampler and the dump
-  disagree about the same T# base.
-- Next measurement (mx): make `xf_resolve_gcn()` length-independent — choose the extent that holds the
-  address alone, then hand each caller its slice. The Vulkan route (`gpu/`) remains the future 60 fps
+- Current stop (my): one resolver answers every caller — the extent comes from the GPU word alone and the
+  requested length only clamps the slice — so the sampler now decodes `33-43` non-black texels from the
+  2048 atlas where it saw none. The frame is still black because the draws that sample the atlas are
+  classified as whole-surface copies and never reach the textured stage.
+- Next measurement (my): make the identity copy require that the draw's `T#` base equals its
+  `CB_COLOR0_BASE`; where they differ the draw is a blit and goes through the sampler with its own tint.
+  The Vulkan route (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.
   path and the way to recover the fill's cost.
   route (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.
   (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.
