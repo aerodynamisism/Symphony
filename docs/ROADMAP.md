@@ -18,11 +18,12 @@ State legend: **done**, **in progress**, **queued**.
   `ctest` 14/14.
 - The presented frame is the game's own black loading frame. The title controller
   never reaches phase 1, so the title screen is never built.
-- Current stop (mk): the controller's messenger works (types 2 and 0x23 arrive) and its
-  state-2 body plus builder run, but the builder exits at its first gate: the loading
-  model at `[ctl+0x68]` has state 0 and its type-0x17 handler never runs. No type-0xe
-  producer runs either, so the missing link is the type-0x17 sender.
-- Next measurement: find the type-0x17 sender and its gate, with `P2_CODE_COUNT` over
+- Current stop (ml): the controller's message entry does not forward to the loading model
+  at `[ctl+0x68]`, and all four type-0x17 sender sites are vtable-only and never run (0
+  hits each in 42 s). Direct memory, Fios and NP sign-in were tested and are clean. The
+  missing link is the model's owner, not a producer.
+- Next measurement: read `0x40336760`, `0x403367e0`, the key `0x40c303a8` and `[ctl+0x10]`
+  to name the model's owner, then watch its caller over a 45 s run (ml).
   45 s runs (mk).
   message goes (mj).
 - GPU composition executes (jc), but no Vulkan draw exists and `gpu/` is not

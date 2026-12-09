@@ -42,15 +42,15 @@ an overall figure that disagrees with the rows.
 playability figure. **Gates met: 1 of 3** — the entry runs the game's own code; the present
 path is healthy at the required rate; playing a level at 1:1 is not met.
 
-**Where it stops.** (mk) The front end runs further than the message list suggests. The title controller's
-messenger accepts messages (it was seen taking types 2 and 0x23 from the controller), and the controller's
-state-2 body and its child-screen builder both run. The builder exits at its first gate: the state of the
-loading model at `[ctl+0x68]` is 0, and the type-0x17 message that would advance it never arrives. No type-0xe
-producer runs either (0 hits for four of the sixteen sites), because the child screen that would call them is
-never built. The title screen is therefore still not drawn: 0 coloured frames against the reference's 159.
+**Where it stops.** (ml) The front end runs further than the message list suggests. The title controller's
+messenger accepts messages (it takes types 2 and 0x23), its state-2 body and child-screen builder run, and its
+builder exits at its first gate because the loading model at `[ctl+0x68]` stays in state 0. That model is not in
+the controller's message forwarding list, and none of the four type-0x17 sender sites in the image is reached
+(0 hits in 42 s runs each). Direct memory, Fios and NP sign-in were tested and are not the cause. The title
+screen is still not drawn: 0 coloured frames against the reference's 159.
 
-**Next measurement.** Find the sender of the type-0x17 message to the loading model, and read what its own
-gate depends on, with `P2_CODE_COUNT` over 45 s runs.
+**Next measurement.** Find the owner of the loading model: read the helpers `0x40336760` and `0x403367e0`, the
+map key `0x40c303a8` and `[ctl+0x10]`, then watch that object's caller over a 45 s run.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

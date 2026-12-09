@@ -4508,3 +4508,73 @@ own, so the next step is read from the image, not from a reference.
 **Next measurement.** Find the sender of the type-0x17 message to the model: scan the image for `movl $0x17`
 into a message type field, then measure each site in a 45 s run, and read what its gate depends on. The model's
 own reset `0x403353b0` and its state getter `0x40335a60` are the fixed points for a run that should unblock it.
+
+## 2026-12-09 (ml) — none of the four type-0x17 senders runs, and the controller does not forward to the model; direct memory and Fios are clean
+
+**Measurement only; no runtime fix landed and the title screen is still not drawn.** (mk) named "find the
+type-0x17 sender" as the next step; this pass found the senders and measured them.
+
+**The senders.** A scan for a type-0x17 store into a message type field finds exactly four sites in the image:
+
+| site | shape | direct callers | hits in a 42 s run |
+| --- | --- | --- | --- |
+| `0x40338157` | stack message, payload `esi/edx/ecx`, dispatches through `0x40337020` | none (vtable slot) | **0** |
+| `0x403381c6` | same, after `this-0x60` to the base sub-object | none (vtable slot) | **0** |
+| `0x403041c3` | allocates a 0x20-byte message, posts with `0x4080b2b0(this+0x1a0, msg)` or `vtable[0x28]` | none (vtable slot) | **0** |
+| `0x403042bd` | same, gate byte read from `[this+0x60]+0x19` | none (vtable slot) | **0** |
+
+`0x40337020`, the dispatcher the first pair calls, also has no caller other than those two wrappers. The live
+slot scan puts `0x40338140` at `0x40c342e0`, `0x403381b0` at `0x40c34380` and the model's handler `0x403353d0` at
+`0x40c33ff8` — the last of those is the slot immediately before `0x40c34000`, so the model's handler closes one
+table and the senders belong to the next class.
+
+**The model is not in the controller's forwarding list.** The controller's message entry `0x40351370` reads as
+follows (this is the full shape, read from the listing this pass):
+
+```
+type 1     and msg[+0x10]==0 -> 0x403514a0(this)          (tick)
+type 0x12                    -> [ctl+0x28]=msg[+0x20], [ctl+0x30]=1
+type 0xe                     -> [ctl+0x28]=msg[+0x18], [ctl+0x30]=0
+type 0x1f  and msg[+0x10]==0 -> msg[+0x10]=1, map lookup 0x402df5d0([ctl+0x10], 0x40c303a8), 0x403367e0
+type 0x1c  and msg[+0x10]==0 -> same lookup, 0x40336760
+type 5     and msg[+0x10]==0 -> 0x403518c0(this, msg)
+then, for every type: +0x70 (child), +0x78 (child), +0x80 (child), +0x48 (messenger), +0x58 (hub)
+```
+
+The loading model is at `[ctl+0x68]` (= `ctl+0xe0`) and is **not** one of those five targets. So a type-0x17
+message addressed to the controller would be forwarded to the messenger, which rejects any type other than 0xe,
+and the model's `0x403353d0` would still not see it. The model has its own owner, and that owner is the missing
+link, not the controller.
+
+**Three suspects were tested and cleared by runs.**
+
+- *Direct memory*: `sceKernelAllocateDirectMemory` and `sceKernelMapDirectMemory` both answer success in this run
+  — `(0x0..0x80000000, 0x8000000, align 0x200000, type 0) -> offset 0x0` mapped at `0x600000000000`, and
+  `(0x0..0x80000000, 0x7d000000, align 0x200000, type 3) -> offset 0x0` mapped at `0x600180000000`. The guest
+  reads offset 0 back for both, which is correct. No error path is taken.
+- *Filesystem*: `P2_FIOS_LOG=1` over 16 s shows `sceFiosInitialize`, one `sceFiosFileGetSizeSync` and one
+  `sceFiosFHOpen` for `/app0/game_data/main.rsb`, and nothing else. No request fails and none is left pending.
+- *NP sign-in*: `sceNpCheckCallback` delivers `SignedOut` for user 1 as documented; the app does not stop at that
+  event (the pad opens and frames keep flipping after it).
+
+**What this changes.** (mk) treated the type-0x17 message as something a controller-side producer should send.
+Measured: no site produces it anywhere in the image, and the controller would not pass it to the model even if
+one did. The next target is the object that owns the model — the one whose vtable slot calls `0x403353d0` — not
+the producer list.
+
+**Reference comparison.** Frame set from the 20 s probe, against the reference recorded in (mj):
+`tools/frame_compare.py out/frames --against out/ref-peggle2/frames` gives port `frames=8 coloured=0
+best_colours=1 median_colours=1 median_lit=0.0%`; reference `frames=160 coloured=159 best_colours=742
+median_colours=191 median_lit=100.0%`. The title screen is still not drawn: 0 coloured frames against 159.
+
+**Regressions.** `cmake --build build`: warning-clean. `ctest --test-dir build -E pass_commit`: **14/14**.
+`scripts/headless_probe.sh --seconds 20`: 53.2 flips/s, 0 unresolvable, 315 exports.
+
+**Reference sweep.** `python3 tools/ref_search.py 'FrontEnd'`: one hit, shadPS4 `CMakeLists.txt:1127`
+(`src/shader_recompiler/frontend/translate/export.cpp`), a shader-translation file that has nothing to do with the
+guest's front-end flow; NOT COVERED by 11 checkouts. `'loading progress callback'`: NOT COVERED by all 21. No
+checkout models this title's front-end loading object graph, so the next step is read from the image.
+
+**Next measurement.** Find the owner of the model: read the two helpers the controller's `0x1c`/`0x1f` handlers
+use (`0x40336760`, `0x403367e0`) and the map key `0x40c303a8`, and follow `[ctl+0x10]` to the object that holds
+the model; then watch that object's vtable slot at `0x40c33ff8`-relative caller with `P2_CODE_COUNT` over 45 s.

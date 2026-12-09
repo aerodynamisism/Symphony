@@ -997,3 +997,12 @@ The `Mailbox` hits are unrelated present-mode enums. Nothing was copied.
 
 What it says: no checkout models the front end's loading-state object or its message numbering, so the
 type-0x17 sender can only be read from this title's image. Nothing was copied.
+
+### 2026-12-09 (ml) — the front-end loading object graph and its message (#2)
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `FrontEnd` | shadPS4 `CMakeLists.txt:1127` -> `src/shader_recompiler/frontend/translate/export.cpp` (shader translation, unrelated) | EmuFive, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift, vulkan-ps4 |
+| `loading progress callback` | none | all 21 checkouts |
+
+What it says: no checkout models the guest's front-end loading object or its message flow. Nothing was copied.
