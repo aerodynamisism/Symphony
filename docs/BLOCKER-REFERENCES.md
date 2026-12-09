@@ -1774,3 +1774,19 @@ that dispatches `0x4033e6c0`, not a reference behaviour. Copied: nothing.
 **What the references say.** Nothing: the controller list and its dispatch are this title's own code.
 **What that means for the port.** The next step is the engine's update list, not a reference behaviour.
 Copied: nothing.
+
+### 2026-12-09 (bc) - the app's listener loop and the screen request
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `additional per-frame message` | none | all 20 checkouts |
+| `controller listener list` | none | all 20 checkouts |
+| `screen transition request` | none | all 20 checkouts |
+
+**What the references say.** Nothing for the framework itself. One reference does settle an open
+question: `ChonkyStation4/.../SceUserService/SceUserService.cpp:97` delivers one `Login` event and then
+`SCE_USER_SERVICE_ERROR_NO_EVENT`, exactly as `src/runtime/modules/libuserservice.c` does. The
+one-event queue is therefore not a port defect, and re-arming it would be a behaviour change no
+reference supports.
+**What that means for the port.** The remaining gap is the writer of the screen request on the front-end
+controller, not a reference behaviour. Copied: nothing.

@@ -2819,3 +2819,15 @@ is dumped by `P2_MEM`. Slot `0x18` is the one-shot start latch `0x4033e6c0`, slo
 `0x402fa700`, and slot `0x60` is the per-frame update `0x402fb020`, which reads the app state at
 `+0x220` and calls the state handler from the step table at `+0x1b8`. Measured: the update slot is never
 called, while the engine's NP poll runs each frame (docs/BOOTLOG.md (bb)).
+
+**Follow-up (bc).** The `MainController` vtable `0x40c2fd70` is now fully mapped: `0x58` = start
+`0x402fa700`, `0x60` = per-frame step runner `0x402fb020` (never called), `0x68` = message callback
+`0x402fb300`, which dispatches on `[msg+8]` (0xd -> `0x402fb450`, 5 -> app manager `0x402ff200`,
+4 -> manager transition `0x402ff2f0`, 1 -> `0x402ff380`, then `0x402ff450`). The controller is a
+listener in the app's event list at `[app+0x118]` (stride 0x30, callback at entry `+0x28`), so it is
+called once per `sceUserServiceGetEvent` event. The front-end screen push is `0x403353d0`: it reads the
+request on `[controller+0x90]` (2 = push `[+0x18]`, 1 = pop `[+0x10]`), stops `[+0x50]`, installs
+`0x88`/`0x80` and starts the new screen with `vt[0x18]`, gated by `app->[0xae1]` and
+`app->[0xad8]->vt[0xf0]` in {0,6}. The screen factory is `0x402f8c30(manager, msgType)` (`new 0x1c8`,
+ctor `0x402e92e0`, vt `0x40c2fba0`). New optional lever: `P2_IMPORT_STATS=1` prints the 80 busiest
+imports at shutdown.

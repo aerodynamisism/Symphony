@@ -19,6 +19,13 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
+- Current stop (bc): the frame pump runs (~330 Hz, measured from import counts), so the logic layer is
+  alive. The front end is message-driven: `MainController` (vt `0x40c2fd70`) is a listener in
+  `[app+0x118]`, and its slot `0x68` callback `0x402fb300` runs once per `sceUserServiceGetEvent` event.
+  One `Login` event is raised, so two messages (5, 4) arrive; neither is a screen request, so the push
+  path `0x403353d0` (request at `[controller+0x90]`, gate `app->[0xae1]` + `app->[0xad8]->vt[0xf0]` in
+  {0,6}) never fires and the step runner slot `0x60` `0x402fb020` is never dispatched. The screen
+  factory is `0x402f8c30(manager, msgType)`.
 - Current stop (bb): `MainController` (vt `0x40c2fd70`) is named by `P2_VTNAME` and its vtable is
   dumped: slot `0x18` = one-shot start latch `0x4033e6c0`, slot `0x58` = start `0x402fa700`, slot `0x60`
   = per-frame update `0x402fb020` (reads app state `+0x220` and dispatches the state handler). Measured:

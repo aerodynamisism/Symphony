@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(bb) MainController (vt 0x40c2fd70) is started once at boot by design; its per-frame update is slot 0x60 = 0x402fb020, and that slot is never called (0 hits in 15 s) while the flow runner and state machine run once and the NP poll runs every frame. So +0x48 never becomes 3, app state 4 never pushes the screen, and module+0x30/controller+0x20 stay 0.",
+ "stop": "(bc) The app frame pump runs ~330/s (sceUserServiceGetEvent 6,565 in 20 s), so the logic layer is alive. The front end is message-driven: MainController (vt 0x40c2fd70) is a listener in [app+0x118] and its slot 0x68 callback 0x402fb300 runs once per user-service event. Only two messages (types 5 and 4) arrive, and neither is a screen request. The step runner 0x402fb020 (slot 0x60) is never called; the push path 0x403353d0 and the screen factory 0x402f8c30 are named.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,11 +104,11 @@
    "gap": "the front-end screen is still not created: the NP state the runtime delivers (SignedOut, 1) is the value 0x403aef20 tests, and only SignedIn (2) sets OrbisProfileData+0xbc, so the gate stays shut by default; with P2_NP_STATE=2 the gate opens and the parent then waits on OrbisProfileData vt[0xc0] without calling the screen allocation (av); no Vulkan draw"
   }
  ],
- "next_measurement": "Find the list the engine walks for per-frame updates (the one reaching the NP driver 0x40c3a460 slot 5) and log once a second whether MainController is in it and at which slot; the missing registration is the next fix.",
+ "next_measurement": "Log every message at 0x402fb300 as {type, payload, handler} plus the listener count at [app+0x118] for one run, then find the writer of the screen request at [controller+0x90] and what on hardware raises it.",
  "verified": [
-  "(bb) MainController vtable 0x40c2fd70 dumped: slot 0x18 start latch, 0x58 start, 0x60 per-frame update 0x402fb020",
-  "(bb) 0x402fb020 (the update) got 0 hits in 15 s; 0x408072d0 and 0x403000a0 each ran once",
-  "(bb) the start 0x4033e6c0 is reached from the boot path 0x19b141 <- 0x36454f, so one-shot start is by design"
+  "(bc) P2_IMPORT_STATS counts: sceUserServiceGetEvent 6,565 / sceNpCheckCallback 6,564 in 20 s, so the pump runs ~330Hz",
+  "(bc) P2_CODE_COUNT: 0x402ffd30 and 0x402ffb40 run 2 times in 15 s, 0x402fb020 runs 0 times",
+  "(bc) 0x402fb300 is MainController slot 0x68, the message callback, reached from the listener loop at 0x39eb55"
  ],
  "phases": [
   {

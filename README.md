@@ -48,14 +48,15 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (bb).** The port signs in and the guest reaches NP state 2. The front-end screen is
-not installed. `MainController` (vtable `0x40c2fd70`) is created, attached and started at boot through
-the guest entry path, and its start is a one-shot latch by design (`0x4033e6c0`). The class's
-**per-frame update is slot `0x60` = `0x402fb020`**, which reads the app state at `+0x220` and calls the
-state handler from the step table. Measured: that slot is **never called** (0 hits in 15 s), while the
-flow runner and the state machine each run once and the engine's NP poll keeps running every frame. So
-`+0x48` never becomes 3, app state 4 never pushes the screen, `module+0x30`/`controller+0x20` stay 0 and
-the builder `0x402f7be0` never runs.
+**Where it stops (bc).** The port signs in, the engine boots, and the guest's frame pump runs
+about 330 times a second (`sceUserServiceGetEvent` 6,565 calls in 20 s). The front end is not installed.
+The reason is now measured and is not a dead loop: the app's `MainController` (vtable `0x40c2fd70`) is a
+listener in the app's event list at `[app+0x118]`, and its message callback slot `0x68`
+(`0x402fb300`) is called **once per user-service event**. This port raises one `Login` event, so the run
+delivers two messages (types 5 and 4). Neither carries a screen request, so the front-end controller's
+sub-state machine never runs, `+0x48` never becomes 3, app state 4 is never requested,
+`0x4034aae0` never pushes `switch+0x98`, and `module+0x30`/`controller+0x20` stay 0. The per-frame step
+runner `0x402fb020` (`MainController` slot `0x60`) gets zero calls in a run.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

@@ -7898,3 +7898,68 @@ poll runs every frame. The screen is therefore not installed this pass and no st
 **Next measurement.** Find the list the engine walks for per-frame updates (the one that reaches the NP
 driver `0x40c3a460` slot 5 `0x4039ea30`) and log, once a second, whether `MainController` is in it and
 with which slot index; the registration that is missing is the next fix.
+
+## 2026-12-09 (bc) - the frame pump is alive; the front end waits on a message, not on a tick
+
+**What (bb) got wrong, and the measurement that corrects it.** (bb) said the guest's logic layer runs
+once. That was read from breakpoint lines, and `P2_BREAK_GUEST` reports only the **first** hit: it
+cannot count. The per-import counter settles it. With `P2_IMPORT_STATS=1` (new lever, see below) over
+20 s at 52.5 flips/s: `sceUserServiceGetEvent` **6,565**, `sceSystemServiceGetStatus` **6,564**,
+`sceNpCheckCallback` **6,564**, `sceKernelGetProcessTime` **16,189**, `sceGnmSetPsShader` 2,414,
+`sceGnmSubmitAndFlipCommandBuffers` 348. The app's frame pump `0x4039ea30` therefore runs ~330 times a
+second. It is the app manager and the app's *step table* that run rarely, not the pump.
+
+**Counting properly.** `P2_CODE_COUNT=<offset>` (repeatable fetch probe; the offset is relative to the
+image base, e.g. `2fb020` for `0x402fb020`) with `P2_CODE_COUNT_PEEK_OFF` gives a real rate:
+`0x402ffd30` (the manager's message pump) **2 hits in 15 s**, `0x402ffb40` (the manager's per-frame
+drive) **2 hits**, `0x402fb020` (the `MainController` step runner) **0 hits**. The two hits are one
+message of type 5 and one of type 4.
+
+**Why exactly two.** `0x4039d8b0` is the app run loop; it calls the app update `0x4039ea30`, which pops
+one `sceUserServiceGetEvent` event, and when the event is not "queue empty" it walks the listener list at
+`[app+0x118]` (stride 0x30, callback in the entry at `+0x28`). The `MainController` is registered in that
+list: a `P2_BREAK_STACK` at `0x402fb300` shows `0x39eb55` <- `0x39d92b` <- `0x19b14d` <- `0x36454f`, i.e.
+inside that loop. So the controller receives **one message per user-service event**, and this port raises
+exactly one such event.
+
+**The class is now fully mapped.** `0x402fb300` is `MainController` vtable slot `0x68`, the message
+callback, and it dispatches on `[msg+8]`: `0xd` -> `0x402fb450`, `5` -> app manager `0x402ff200`,
+`4` -> manager transition `0x402ff2f0`, `1` -> `0x402ff380`, and always `0x402ff450`. Slot `0x58` is
+the start `0x402fa700`, slot `0x60` is the per-frame step runner `0x402fb020`, which is never called.
+
+**The screen push path is now named end to end.** `0x403353d0` is the front-end controller's message
+handler; after its own message work it handles a screen request held on the switch object at
+`[controller+0x90]`: `[switch+0]` 2 = push with `[switch+0x18]`, 1 = pop with `[switch+0x10]`; it stops
+`[controller+0x50]`, calls `0x403371e0`/`0x403371d0` on `[controller+0x88]`/`[controller+0x80]`, stores
+the new screen at `+0x50` and starts it through `vt[0x18]`. Its gate is `app->[0xae1]` plus
+`app->[0xad8]->vt[0xf0]()` returning 0 or 6. The screen factory is `0x402f8c30(manager, msgType)`:
+`new 0x1c8`, ctor `0x402e92e0`, vtable `0x40c2fba0`, attach `0x4033e5d0`, type at `+0x19c`, `+0xf4=1`,
+then push into the manager's list at `+0x28`. Both were measured live: the screen manager reports
+`pending(0x80) == cur(0x90)` with `pstate` 3, i.e. a screen exists and no change is queued.
+
+**Exact unmet condition.** The front end is built by a message, not by a tick: `0x402fb300` receives one
+message per user-service event, the port raises one `Login` event, and the run therefore sees two
+messages (types 5 and 4). Neither carries a screen request, so `[controller+0x90]` never holds 2, `+0x48`
+never becomes 3, app state 4 is never requested, `0x4034aae0` never pushes, and `0x402f7be0` never runs.
+The value that would change it is a further `sceUserServiceGetEvent` event (or the dispatch of
+`MainController` slot `0x60`), and this pass did not supply one: re-arming the login event would be a
+behaviour change with no console evidence, so it was not done.
+
+**New lever (optional, not required by any path).** `P2_IMPORT_STATS=1` counts every import by index and
+prints the 80 busiest at shutdown. It is how the pump rate above was obtained; it changes no return value.
+
+**Reference sweep.** `python3 tools/ref_search.py` for `additional per-frame message`, `controller
+listener list` and `screen transition request` returns **NOT COVERED by all 20 checkouts**; the listener
+loop and the screen request are this title's own framework. The one reference hit used this pass is
+`ChonkyStation4/.../SceUserService.cpp:97`, which confirms our `sceUserServiceGetEvent` contract
+(`Login` once, then `SCE_USER_SERVICE_ERROR_NO_EVENT`) is right, so the one-event queue is not a port
+defect.
+
+**Reference comparison.** `python3 scripts/reference_probe.sh` was not run (no reference behaviour in
+question) and `python3 tools/frame_compare.py` was not run (no rendering changed). Compared with (bb):
+the missing-call result stands for `0x402fb020`, but the reason is now measured to be a message-driven
+front end with one message source, not a dead logic layer.
+
+**Next measurement.** Count the listeners at `[app+0x118]` and log each message as `{type, payload,
+handler}` at `0x402fb300` for one run, then find who on hardware posts the screen-request message (the
+controller's `+0x90` request writer) and what raises it.

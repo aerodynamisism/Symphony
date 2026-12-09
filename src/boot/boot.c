@@ -286,6 +286,33 @@ static void p2_profile_start(void)
 
 static int g_import_log_budget = 40;
 static int g_imports_seen;
+static int g_ip_stats_on;
+static unsigned long long g_ip_stats_counts[8192];
+static const char *g_ip_stats_names[8192];
+static void p2_import_stats_dump(void)
+{
+    int i, n = 0;
+    unsigned long long total = 0;
+    for (i = 0; i < 8192; i++) {
+        if (g_ip_stats_counts[i]) {
+            total += g_ip_stats_counts[i];
+            n++;
+        }
+    }
+    fprintf(stderr, "[istats] %d imports called, %llu calls total\n", n, total);
+    for (int shown = 0; shown < 80; shown++) {
+        int best = -1;
+        for (i = 0; i < 8192; i++)
+            if (g_ip_stats_counts[i] && (best < 0 || g_ip_stats_counts[i] > g_ip_stats_counts[best]))
+                best = i;
+        if (best < 0)
+            break;
+        fprintf(stderr, "[istats] %-34s idx=%4d calls=%llu\n",
+                g_ip_stats_names[best] ? g_ip_stats_names[best] : "(nid-only)", best,
+                g_ip_stats_counts[best]);
+        g_ip_stats_counts[best] = 0;
+    }
+}
 static int g_last_import_index = -1;
 /* The export whose handler is running right now, so a fault inside the HLE names
  * the import that was called (g_last_import_index alone can be one call behind
@@ -3682,6 +3709,8 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
         }
         report_hle_stats();
         report_import_tails();
+        if (g_ip_stats_on)
+            p2_import_stats_dump();
         p2_audio_out_shutdown();
         p2_pad_summary();
         write_str("       all threads now:\n");
@@ -4977,6 +5006,15 @@ P2_NO_STACK_PROTECTOR p2_dispatch_result p2_import_call(uint32_t index, uint64_t
         }
     }
 
+    /* P2_IMPORT_STATS=1 counts every import call by index and prints the busiest ones at exit, so
+     * the call rate of a per-frame import is read from one run instead of a breakpoint per
+     * function. Diagnostic only: nothing in the guest path depends on it. */
+    if (g_ip_stats_on && index < 8192) {
+        g_ip_stats_counts[index]++;
+        if (!g_ip_stats_names[index] && exp)
+            g_ip_stats_names[index] = exp->name;
+    }
+
     /* P2_THREAD_TRACE=<host tid>: every import call made by one thread, bounded. The thread that
      * reads the resource bundle is identified by P2_FIOS_TOTAL, and this is how its calls after the
      * last read are read back — a blockading wait shows up as the last call it made (or as no call at
@@ -5507,6 +5545,14 @@ void p2_boot_run(p2_image *img, int timeout_seconds)
     const char *log_budget = getenv("P2_IMPORT_LOG");
     if (log_budget)
         g_import_log_budget = atoi(log_budget);
+
+    {
+        const char *stats = getenv("P2_IMPORT_STATS");
+        if (stats && stats[0] && stats[0] != '0') {
+            g_ip_stats_on = 1;
+            atexit(p2_import_stats_dump);
+        }
+    }
 
     const char *dump = getenv("P2_DUMP");
     if (dump) {
