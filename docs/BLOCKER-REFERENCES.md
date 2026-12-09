@@ -1557,3 +1557,18 @@ Copied: nothing.
 dispatcher's own code, not a reference behaviour.
 
 Copied: nothing.
+
+### 2026-12-09 (ac) - component activation
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `component activate` | none that model this engine's `+0x18` active byte | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, shadPS4, uplift, vulkan-ps4 |
+| `0x68 message handler` | none | same 16 checkouts |
+
+**What the references say.** No reference implements the engine's own component activation; it is guest
+code in this title.
+
+**What that means for the port.** The next step is a guest-code trace of the activation cascade, not a
+reference behaviour.
+
+Copied: nothing.

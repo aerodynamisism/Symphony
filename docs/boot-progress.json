@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(ab) The state-2 controller (switch->[0x90], Store_Timeout branch) starts its screen load only on a message of type 5 with +0x10 == 0 (0x402f62d0 -> 0x402f6360). No such message arrives, so +0x50 stays 0 and +0x48 only ever receives the timeout's 0 at 0x402f6b03; state 2 never sees 2 or 7.",
+ "stop": "(ac) The screen-flow controller at switch->[0x90]+0x98 is built but never activated: its +0x18 byte reads 0, so the parent (0x402f7130) skips the forward at 0x402f717f even though the type-5 message arrives (guest breakpoint, msg.type=0x5). Activation entry 0x402f61a0 never runs.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,7 +104,7 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "Find who posts messages to these handlers - the poster of the type-5 message 0x402f62d0 waits for - starting from that handler's slot in vtable 0x40c2f8f0 and the dispatcher that would call the flow object's 0x40351370.",
+ "next_measurement": "Find the cascade that activates a screen's components - the caller that must invoke the screen-flow controller's slot 0x18 (0x402f61a0) - and show why it does not run for this screen.",
  "verified": [
   "(pp) one DCB holds 35-36 draws and one CCB holds 0: the run's 143,337 draws are 2,950 submissions",
   "(pp) draws #92..#99 change exactly one word each: ctx102, the vertex cursor, step 6",

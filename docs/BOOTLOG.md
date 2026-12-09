@@ -7008,3 +7008,61 @@ Nothing in the reachable guest code posts it in 34 s, so `+0x50` stays 0 and sta
 timeout. **Next measurement:** find who posts messages to these handlers - the poster of the type-5
 message - starting from `0x402f62d0`'s vtable slot in `0x40c2f8f0` and the same dispatcher that would
 call the flow object's `0x40351370`.
+
+## 2026-12-09 (ac) - the type-5 message does arrive, and the parent drops it on an inactive child
+
+**The message is posted. A guest breakpoint catches it.** `P2_BREAK_GUEST=0x2f7130` (the parent's
+vtable slot `0x68`) fires once with `msg.type=0x5 msg10=0x0`, `rdi=0x556a307f6e80` whose vtable is
+`0x40c2f8f0`, and `ret=0x40806ada`. So the front-end does post the type-5 message, it reaches
+`switch->[0x90]`, and the earlier reading "no such message has arrived" was wrong: it arrives, and it is
+dropped one frame of code later.
+
+**The engine's notify helper is `0x40729240`.** It walks the intrusive list at `this+0x98`
+(`rbx = *(rdi+0x98)`, then `rbx = *rbx`), takes `node+8` as the receiver and calls
+`receiver->vt[0x68](receiver, msg)` with the message pointer passed through untouched. It was hit once
+with `msg.type=0`.
+
+**The parent forwards, but only to active children.** `0x402f7130` sends the same message to
+`+0x28->vt[0x28]`, `+0x30->vt[0x28]`, then:
+
+```
+0x402f7170: mov 0x98(%r13),%rdi     ; the screen-flow controller
+0x402f7177: mov (%rdi),%rax
+0x402f717a: call *0x10(%rax)        ; +0x18 byte, "active"
+0x402f717f: je 0x402f7191           ; inactive -> the forward is skipped
+0x402f718b: mov %r14,%rsi
+0x402f718e: call *0x28(%rax)        ; only an active child gets the message
+```
+
+**The controller is inactive, so that jump is taken.** A new probe prints the object at `parent+0x98`
+whenever it changes: `[ch] present child=0x55ed043585b0 +0x18=0 +0x10=0x55ed044dda50 +0x50=0 +0x6c=0
+parent+0x48=0` for the whole run. Its activation entry is `0x402f61a0`:
+`if (+0x10 != 0) { vt[0x58](); *(u8*)(this+0x18) = 1; }`, and `P2_BREAK_GUEST=0x2f61a0` never fires.
+
+**Downstream, nothing runs.** In the same run `P2_BREAK_GUEST=0x2f62d0` (the child's type-5 handler) and
+`0x2f6360` (the only function that stores `+0x50 = 2`) never fire. `[ch]` confirms `+0x50 = 0` and
+`+0x6c = 0` throughout.
+
+**Where the child pointer lives.** A page-by-page scan of +-64 MB around the object finds exactly one
+stored copy of the child pointer, at `parent+0x98`; the parent itself is stored in five places. So only
+the parent can reach the child, and only through the `+0x18` test above.
+
+**The parent's own activate.** `0x402f6990` builds `+0x38` (`0x402f69d0`), `+0x30` (`0x402f69ee`,
+constructor `0x403055e0`) and `+0x28` (`0x402f6a1e`), then posts five async jobs through `0x402f6bd0`
+(bodies at `0x403630d0`, one flag byte and a `0x130` task each) and writes `parent+0x48 = 0` on the
+timeout branch at `0x402f6b03`.
+
+**Frames.** No capture this pass. The last measured capture is still flips 260-262, three 1920x1080 PNGs
+of a single colour each, (0,0,0). I did not open an image this pass.
+
+**Reference sweep.** `python3 tools/ref_search.py "component activate"` and `"0x68 message handler"`
+find nothing that models this engine's component activation. NOT COVERED: ChonkyStation4, EmuFive,
+GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm,
+opengnm-stack, orbital-peggle2recomp, shadPS4, uplift, vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** run; no rendering changed.
+
+**Stop.** The wall is one `je` at `0x402f717f`: the screen-flow controller at `switch->[0x90]+0x98` is
+constructed but never activated, so the parent discards every message. **Next measurement:** find the
+caller that must invoke that object's slot `0x18` (`0x402f61a0`) - the cascade that activates a screen's
+components - and show why it does not run for this screen.

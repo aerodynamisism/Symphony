@@ -48,14 +48,14 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (ab).** The state-2 controller (`switch->[0x90]`, `Store_Timeout` branch) starts its
-screen load only on a message of type 5 with `+0x10 == 0` (`0x402f62d0` -> `0x402f6360`). No such
-message arrives, so `+0x50` stays 0 and the only `+0x48` value produced is the timeout's 0
-(`0x402f6b03`). State 2 therefore never sees 2 or 7.
+**Where it stops (ac).** The type-5 message *is* posted: a guest breakpoint on the parent's slot `0x68`
+(`0x402f7130`) catches `msg.type=0x5` with the parent as `rdi`. The parent then tests the screen-flow
+controller's active byte and jumps over the forward: `0x402f717a: call *0x10(%rax)`; `0x402f717f: je`.
+Measured, that byte is 0 (`[ch] child +0x18=0`), and the controller's activation entry `0x402f61a0`
+never runs.
 
-**Next measurement.** Find who posts messages to these handlers - the poster of the type-5 message that
-`0x402f62d0` waits for - starting from that handler's slot in vtable `0x40c2f8f0` and the dispatcher
-that would call the flow object's `0x40351370`.
+**Next measurement.** Find the cascade that activates a screen's components - the caller that must
+invoke the screen-flow controller's slot `0x18` (`0x402f61a0`) - and show why it does not run.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

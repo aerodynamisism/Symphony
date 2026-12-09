@@ -378,6 +378,15 @@ that consecutive draws change nothing was that probe's blind spot, not the guest
 quads are the full target. So the port receives the per-draw state and the geometry it selects is one quad: the
 sprite rectangles are absent from the stream, and the reason is the update gate below.
 
+### The state-2 controller is never activated (2026-12-09 (ac))
+
+`switch->[0x90]` is the parent of the screen-flow controller, which sits at `parent+0x98` (vtable
+`0x40c2f830`, slot `0x68` = `0x402f62d0`). The parent's slot `0x68` (`0x402f7130`) receives the
+type-5 message - a guest breakpoint proves it, `msg.type=0x5` - then forwards it to `+0x28`, `+0x30`
+and to `+0x98` only when the child's active byte `+0x18` is non-zero (`0x402f717a: call *0x10(%rax)`,
+`0x402f717f: je 0x402f7191`). That byte measures 0, the child's activation entry `0x402f61a0` never
+runs, and the load store `movl $0x2,0x50` at `0x402f6498` therefore never happens.
+
 ### The state-2 controller waits for a message (2026-12-09 (ab))
 
 `switch->[0x90]` (vtable `0x40c2f8f0`, name string `Store_Timeout` at `0x40963a9c`) runs a message

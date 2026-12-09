@@ -2324,6 +2324,166 @@ static void app_state_probe(const char *tag)
                      * at `+0x50`, so the field the handler tests is either misread here or
                      * written by code that has not run. Watching the whole object names every
                      * writer with its rip instead of guessing the offset. */
+                    /* `switch+0x90` is the *parent* of the screen-flow controller: its `+0x48` is
+                     * the status int that state 2 reads, and the controller that owns the load
+                     * state sits at `parent+0x98` (`0x402f6686: mov %rbx,0x98(%r15)`). The
+                     * constructor of that controller stores the parent back at `+0x48` and 0 at
+                     * `+0x50`, and its message handler `0x402f62d0` is a vtable slot of it. Print
+                     * the child, its vtable and the slot index of that handler once, so the
+                     * dispatcher can be found by the slot instead of by guesswork. */
+                    if (o90 > 0x10000 && p2_hle_guest_pointer(o90 + 0x98, 8)) {
+                        static int o90ch_done;
+                        if (!o90ch_done) {
+                            uint64_t ch = 0;
+                            memcpy(&ch, (const void *)(uintptr_t)(o90 + 0x98), 8);
+                            if (ch > 0x10000 && p2_hle_guest_pointer(ch, 0xa8)) {
+                                o90ch_done = 1;
+                                uint64_t cvt = 0;
+                                memcpy(&cvt, (const void *)(uintptr_t)ch, 8);
+                                fprintf(stderr,
+                                        "[o90ch] parent=0x%llx child=0x%llx childvt=0x%llx slots:",
+                                        (unsigned long long)o90, (unsigned long long)ch,
+                                        (unsigned long long)cvt);
+                                if (cvt > 0x40000000 && p2_hle_guest_pointer(cvt, 0xa0)) {
+                                    const uint64_t *s = (const uint64_t *)(uintptr_t)cvt;
+                                    for (unsigned i = 0; i < 0xa0 / 8; i++)
+                                        fprintf(stderr, " %02x=0x%llx%s", i * 8u,
+                                                (unsigned long long)s[i],
+                                                s[i] == 0x402f62d0ull ? "<MSG>" : "");
+                                }
+                                fprintf(stderr, "\n");
+                                /* The load starter `0x402f6360` has one direct caller, the
+                                 * message handler. If it is also a vtable slot, some other
+                                 * dispatch reaches it, and that slot is the real entry. The
+                                 * same scan names every vtable that lists the handler. */
+                                fprintf(stderr, "[o90scan]");
+                                for (uint64_t a = 0x40c00000ull; a < 0x41550000ull; a += 8) {
+                                    uint64_t v = 0;
+                                    if (!p2_hle_guest_pointer(a, 8))
+                                        continue;
+                                    memcpy(&v, (const void *)(uintptr_t)a, 8);
+                                    if (v == 0x402f6360ull)
+                                        fprintf(stderr, " start@0x%llx", (unsigned long long)a);
+                                    else if (v == 0x402f62d0ull)
+                                        fprintf(stderr, " handler@0x%llx", (unsigned long long)a);
+                                }
+                                fprintf(stderr, "\n");
+                            }
+                        }
+                    }
+                    /* P2_WATCH_SCREEN=9: the screen-flow controller the parent keeps at
+                     * `parent+0x98`. Its message handler is vtable slot 0x68 and only a type-5
+                     * message starts its load, so if this object's fields move at all the
+                     * dispatcher runs and only type 5 is missing; if they never move, no
+                     * message reaches the object at all. */
+                    /* P2_WATCH_SCREEN=10: find every place the guest stores the pointer to the
+                     * screen-flow controller (the object whose vtable slot 0x68 is the type-5
+                     * handler). Only a dispatcher that holds that pointer can post to it, so the
+                     * sites that hold it are the subscription records. The scan walks the pages
+                     * around the object once, page by page, and only reads pages the guest map
+                     * validates. */
+                    if (gate_watch == 10 && o90 > 0x10000 &&
+                        p2_hle_guest_pointer(o90 + 0x98, 8)) {
+                        static int scan10_done;
+                        uint64_t ch10 = 0;
+                        memcpy(&ch10, (const void *)(uintptr_t)(o90 + 0x98), 8);
+                        if (!scan10_done && ch10 > 0x10000) {
+                            scan10_done = 1;
+                            /* Also find where the parent itself is stored: a listener list keeps
+                             * the receiver pointer in its node, so one hit per registration. */
+                            {
+                                unsigned long long p0 = (o90 & ~0xfffffull) - 0x4000000ull;
+                                unsigned long long p1 = (o90 & ~0xfffffull) + 0x4000000ull;
+                                unsigned pn = 0;
+                                fprintf(stderr, "[o90find] parent=0x%llx:",
+                                        (unsigned long long)o90);
+                                for (unsigned long long pg = p0; pg < p1 && pn < 12;
+                                     pg += 0x1000) {
+                                    if (!p2_hle_guest_pointer(pg, 0x1000))
+                                        continue;
+                                    const uint64_t *q = (const uint64_t *)(uintptr_t)pg;
+                                    for (unsigned i = 0; i < 0x1000 / 8; i++)
+                                        if (q[i] == o90) {
+                                            fprintf(stderr, " 0x%llx",
+                                                    (unsigned long long)(pg + i * 8));
+                                            if (++pn >= 12)
+                                                break;
+                                        }
+                                }
+                                if (!pn)
+                                    fprintf(stderr, " none");
+                                fprintf(stderr, "\n");
+                                uint64_t pvt = 0;
+                                memcpy(&pvt, (const void *)(uintptr_t)o90, 8);
+                                fprintf(stderr, "[o90vt2] 0x%llx slots:",
+                                        (unsigned long long)pvt);
+                                if (pvt > 0x40000000 && p2_hle_guest_pointer(pvt, 0x100)) {
+                                    const uint64_t *s = (const uint64_t *)(uintptr_t)pvt;
+                                    for (unsigned i = 0; i < 0x100 / 8; i++)
+                                        fprintf(stderr, " %02x=0x%llx", i * 8u,
+                                                (unsigned long long)s[i]);
+                                }
+                                fprintf(stderr, "\n");
+                            }
+                            unsigned long long lo = (ch10 & ~0xfffffull) - 0x4000000ull;
+                            unsigned long long hi = (ch10 & ~0xfffffull) + 0x4000000ull;
+                            unsigned found = 0;
+                            fprintf(stderr, "[o90find] child=0x%llx scanning 0x%llx..0x%llx:",
+                                    (unsigned long long)ch10, lo, hi);
+                            for (unsigned long long page = lo; page < hi && found < 12;
+                                 page += 0x1000) {
+                                if (!p2_hle_guest_pointer(page, 0x1000))
+                                    continue;
+                                const uint64_t *q = (const uint64_t *)(uintptr_t)page;
+                                for (unsigned i = 0; i < 0x1000 / 8; i++)
+                                    if (q[i] == ch10) {
+                                        fprintf(stderr, " 0x%llx",
+                                                (unsigned long long)(page + i * 8));
+                                        if (++found >= 12)
+                                            break;
+                                    }
+                            }
+                            if (!found)
+                                fprintf(stderr, " none");
+                            fprintf(stderr, "\n");
+                        }
+                    }
+                    /* The base class gates message delivery on its `+0x18` byte: slot 0x10
+                     * (`0x4033e6b0`) returns that byte, and slot 0x28 (`0x4033e720`) forwards
+                     * the message to slot 0x68 only when it is non-zero. The parent's forwarder
+                     * (`0x402f7130`) also tests the child's slot 0x10 before forwarding. So the
+                     * child's own `+0x18` and load state `+0x50` decide whether the type-5
+                     * message ever reaches `0x402f62d0`. */
+                    if (o90 > 0x10000 && p2_hle_guest_pointer(o90 + 0x98, 8)) {
+                        uint64_t ch2 = 0;
+                        memcpy(&ch2, (const void *)(uintptr_t)(o90 + 0x98), 8);
+                        if (ch2 > 0x10000 && p2_hle_guest_pointer(ch2 + 0x6c, 4)) {
+                            static uint64_t ch2_prev;
+                            int c50 = 0, c6c = 0;
+                            unsigned long long c10 = 0;
+                            const unsigned char *cb = (const unsigned char *)(uintptr_t)ch2;
+                            memcpy(&c50, (const void *)(uintptr_t)(ch2 + 0x50), 4);
+                            memcpy(&c6c, (const void *)(uintptr_t)(ch2 + 0x6c), 4);
+                            memcpy(&c10, (const void *)(uintptr_t)(ch2 + 0x10), 8);
+                            uint64_t sig = ch2 ^ ((uint64_t)c50 << 32) ^ (uint64_t)cb[0x18];
+                            if (sig != ch2_prev) {
+                                ch2_prev = sig;
+                                fprintf(stderr,
+                                        "[ch] %s child=0x%llx +0x18=%d +0x10=0x%llx +0x50=%d"
+                                        " +0x6c=%d parent+0x48=%d\n",
+                                        tag, (unsigned long long)ch2, (int)cb[0x18], c10, c50,
+                                        c6c, f48);
+                            }
+                        }
+                    }
+                    if (gate_watch == 9 && o90 > 0x10000 &&
+                        p2_hle_guest_pointer(o90 + 0x98, 8)) {
+                        uint64_t ch = 0;
+                        memcpy(&ch, (const void *)(uintptr_t)(o90 + 0x98), 8);
+                        if (ch > 0x10000 && !(ch >= 0x40000000ull && ch < 0x41550000ull) &&
+                            p2_hle_guest_pointer(ch, 0x100))
+                            p2_watch_write_obj((uintptr_t)ch, 0x100);
+                    }
                     if (gate_watch == 8 && o90 > 0x10000 &&
                         !(o90 >= 0x40000000ull && o90 < 0x41550000ull) &&
                         p2_hle_guest_pointer(o90, 0x100))

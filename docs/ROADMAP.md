@@ -19,10 +19,10 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
-- Current stop (ab): the state-2 controller starts its load only on a message of type 5 with
-  `+0x10 == 0` (`0x402f62d0` -> `0x402f6360`, which would set `+0x50 = 2`). No such message arrives, so
-  `+0x50` stays 0 and `+0x48` only ever receives the timeout's 0 at `0x402f6b03`. Next: find the poster
-  of that message.
+- Current stop (ac): the type-5 message reaches the parent (`0x402f7130`, `msg.type=0x5`), but the
+  parent forwards to `+0x98` only when that child's active byte `+0x18` is non-zero
+  (`0x402f717a: call *0x10`; `0x402f717f: je`). Measured 0, and the activation entry `0x402f61a0` never
+  runs. Next: find the activation cascade for a screen's components.
 - Measured in (ng): the atlas draws are full-screen quads in the guest's own vertex data
   (`(0,0)` to `(1920,1080)`, UV `0..1`), the viewport registers read 0 at those draws, and
   the pixel user data holds no rectangle. The port draws what the guest submitted, so the
