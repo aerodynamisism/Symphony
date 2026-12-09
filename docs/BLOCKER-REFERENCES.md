@@ -1790,3 +1790,17 @@ one-event queue is therefore not a port defect, and re-arming it would be a beha
 reference supports.
 **What that means for the port.** The remaining gap is the writer of the screen request on the front-end
 controller, not a reference behaviour. Copied: nothing.
+
+### 2026-12-09 (bd) - the per-frame dispatch of MainController slot 0x60
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `OrbisGraphicsDriver` | none (dump strings only) | all 20 checkouts |
+| `SexyAppBase UpdateFrames` | none | all 20 checkouts |
+| `MainController update slot` | none | all 20 checkouts |
+
+**What the references say.** Nothing: the engine is PopCap's `Sexy` framework with a title-specific
+Orbis graphics driver, and no checkout vendors it. The one usable fact this pass is the class name
+`N4Sexy19OrbisGraphicsDriverE` read live from `0x40c3a9d0`, which is a measurement, not a reference.
+**What that means for the port.** The missing dispatch is inside the title's own low-loaded module, so
+the next step is disassembling that module rather than consulting a reference. Copied: nothing.

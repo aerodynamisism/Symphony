@@ -2831,3 +2831,12 @@ request on `[controller+0x90]` (2 = push `[+0x18]`, 1 = pop `[+0x10]`), stops `[
 `app->[0xad8]->vt[0xf0]` in {0,6}. The screen factory is `0x402f8c30(manager, msgType)` (`new 0x1c8`,
 ctor `0x402e92e0`, vt `0x40c2fba0`). New optional lever: `P2_IMPORT_STATS=1` prints the 80 busiest
 imports at shutdown.
+
+**Follow-up (bd).** The object that holds `0x402ff200`, `0x402ff2f0`, `0x402ffb40` and `0x402ffd30` is the
+`MainController` itself: the vtable read at a pump hit is `0x40c2fd70`. The game frame path
+`0x4039e800` (called from `0x4039e310` inside the app pump) calls slot `0x60` of `[app+0x10]`, whose
+vtable is `0x40c3a9d0` = `N4Sexy19OrbisGraphicsDriverE` (`Sexy::OrbisGraphicsDriver`, `60=0x403a1da0`,
+`70=0x403a1dc0`). So the engine is PopCap's `Sexy` framework with an Orbis graphics driver, and the
+`MainController` is a game-side state object. Slot `0x60` of the controller (`0x402fb020`) has no caller
+in the loadable image. `P2_CODE_COUNT` can end a run when the probed page's first byte is fetched
+(recorded in `docs/ENVIRONMENT.md`).

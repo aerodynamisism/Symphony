@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(bc) The app frame pump runs ~330/s (sceUserServiceGetEvent 6,565 in 20 s), so the logic layer is alive. The front end is message-driven: MainController (vt 0x40c2fd70) is a listener in [app+0x118] and its slot 0x68 callback 0x402fb300 runs once per user-service event. Only two messages (types 5 and 4) arrive, and neither is a screen request. The step runner 0x402fb020 (slot 0x60) is never called; the push path 0x403353d0 and the screen factory 0x402f8c30 are named.",
+ "stop": "(bd) The MainController (vt 0x40c2fd70) is the app manager itself: pump 0x402ffd30, drive 0x402ffb40, transition 0x402ff2f0 all run on that vtable. The measured frame path 0x4039e800 calls slot 0x60 of [app+0x10] = Sexy::OrbisGraphicsDriver (vt 0x40c3a9d0), not the controller. Slot 0x60 of the controller (0x402fb020) has no caller in the loadable image; the dispatch is in the low-loaded module (boot path 0x19b141) that out/disasm does not cover.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,11 +104,11 @@
    "gap": "the front-end screen is still not created: the NP state the runtime delivers (SignedOut, 1) is the value 0x403aef20 tests, and only SignedIn (2) sets OrbisProfileData+0xbc, so the gate stays shut by default; with P2_NP_STATE=2 the gate opens and the parent then waits on OrbisProfileData vt[0xc0] without calling the screen allocation (av); no Vulkan draw"
   }
  ],
- "next_measurement": "Log every message at 0x402fb300 as {type, payload, handler} plus the listener count at [app+0x118] for one run, then find the writer of the screen request at [controller+0x90] and what on hardware raises it.",
+ "next_measurement": "Dump the low module with P2_DUMP, disassemble it with objdump, and grep it for call *0x60 on the object the app hands to the main loop; that site is the per-frame dispatch of MainController slot 0x60.",
  "verified": [
-  "(bc) P2_IMPORT_STATS counts: sceUserServiceGetEvent 6,565 / sceNpCheckCallback 6,564 in 20 s, so the pump runs ~330Hz",
-  "(bc) P2_CODE_COUNT: 0x402ffd30 and 0x402ffb40 run 2 times in 15 s, 0x402fb020 runs 0 times",
-  "(bc) 0x402fb300 is MainController slot 0x68, the message callback, reached from the listener loop at 0x39eb55"
+  "(bd) code counts: 0x4039ea30 1378, 0x403a1dc0 179, 0x403353d0 0, 0x402f8c30 0, 0x402fb020 0 in 15 s",
+  "(bd) [rdi] at 0x402ffd30 is 0x40c2fd70: the pump and drive are MainController methods",
+  "(bd) 0x4039e847 calls slot 0x60 of vt 0x40c3a9d0 = Sexy::OrbisGraphicsDriver, not the controller"
  ],
  "phases": [
   {

@@ -7963,3 +7963,51 @@ front end with one message source, not a dead logic layer.
 **Next measurement.** Count the listeners at `[app+0x118]` and log each message as `{type, payload,
 handler}` at `0x402fb300` for one run, then find who on hardware posts the screen-request message (the
 controller's `+0x90` request writer) and what raises it.
+
+## 2026-12-09 (bd) - the MainController is the app manager; the frame path calls the graphics driver
+
+**What was measured, per function, with the repeatable fetch probe** (15 s runs, 52 flips/s, all healthy):
+`0x4039ea30` (app service pump) **1,378** hits; `0x403a1dc0` (render frame) **179** hits;
+`0x403353d0` (front-end controller `onMessage`) **0** hits; `0x402f8c30` (screen factory) **0** hits;
+`0x402fb020` **0** hits (re-measured this pass, plain run, 48.3 flips/s, 22,177 draws).
+
+**The object graph collapsed to one class.** At a `0x402ffd30` hit, `P2_CODE_COUNT_PEEK=1` reads
+`[rdi]` = **`0x40c2fd70`**, the `MainController` vtable. So `0x402ff200` (message entry),
+`0x402ff2f0` (transition commit), `0x402ffb40` (drive) and `0x402ffd30` (message pump) are all
+**methods of the `MainController` itself**, the same object whose slot `0x60` is `0x402fb020` and whose
+slot `0x68` is the message callback `0x402fb300`. The two messages are self-delivered: the
+`MainController` is a listener of the app object at `[app+0x118]`, and its own callback re-enters its
+own pump.
+
+**The per-frame path does not touch it.** `0x4039e847`, inside the app's frame function
+`0x4039e800` (reached `0x4039e69e` <- `0x4039eab9` <- `0x4039d92b` <- `0x19b14d` <- `0x36454f`), does
+`call *0x60` on `[app+0x10]`. A `P2_BREAK_GUEST=0x4039e847` hit carries `rax=0x40c3a9d0`, and
+`P2_MEM=40c3a9d0:0x80` plus `P2_VTNAME=40c3a9d0` name that class **`N4Sexy19OrbisGraphicsDriverE`**
+(`Sexy::OrbisGraphicsDriver`, slots `60=0x403a1da0`, `70=0x403a1dc0`). So the frame path calls the
+**graphics driver's** slot `0x60`, not the `MainController`'s. The engine is PopCap's `Sexy` framework
+with an Orbis graphics driver, and the `MainController` is a game-side state object beside it.
+
+**Tool caveat recorded.** `P2_CODE_COUNT` ends the run outright when the probed page's **first byte** is
+fetched: two runs this pass died with `SIGSEGV at 0x402fb000` and `SIGSEGV at 0x4039d000`
+(`permission denied`). Rates are only valid for pages whose start is not executed; `P2_BREAK_GUEST`
+remains the safe "did it run" check. This is written into `docs/ENVIRONMENT.md`.
+
+**Exact unmet condition.** Nothing in the loadable image (`0x40000000` upward) calls slot `0x60` of a
+`MainController`; the only live word holding `0x402fb020` is its own vtable slot. The caller therefore
+lives in the low-loaded module that carries the boot path (`0x19b141`, `0x364510`), which
+`tools/disasm_range.py` cannot disassemble because `out/disasm/` holds only `load0`. Until that module
+is dumped and read, the call site is not named, and this pass does not install the screen.
+
+**Reference sweep.** `python3 tools/ref_search.py` for `OrbisGraphicsDriver`, `SexyAppBase UpdateFrames`
+and `MainController update slot` returns **NOT COVERED by all 20 checkouts** for the controller call
+site; `OrbisGraphicsDriver` matches only this title's own strings in the dump, not code. The framework
+is PopCap's `Sexy`, which no checkout vendors.
+
+**Reference comparison.** `python3 scripts/reference_probe.sh` was not run (no reference behaviour in
+question) and `python3 tools/frame_compare.py` was not run (no rendering changed). Compared with (bc):
+the manager/pump/drive are now known to be the `MainController`'s own methods, and the frame path is
+proven to call `Sexy::OrbisGraphicsDriver` instead, so the missing caller is outside the loadable image.
+
+**Next measurement.** Dump the low module with `P2_DUMP=<base>:<len>`, disassemble it with
+`objdump -D -b binary -m i386:x86-64`, and grep it for `call *0x60` on the object the app hands to the
+main loop; that site is the dispatch that must run every frame.
