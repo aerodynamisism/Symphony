@@ -29,6 +29,8 @@ int p2_texel_sample(unsigned dfmt, unsigned tile, const uint8_t *surf, unsigned 
                     int x, int y, float out[4]);
 void p2_target_note(const void *p);
 int p2_compose_quad_covers(const float *x, const float *y, unsigned n, unsigned w, unsigned h);
+unsigned p2_prim_quad_count(unsigned prim, unsigned nverts);
+unsigned p2_prim_quad_start(unsigned prim, unsigned k);
 
 #define CHECK(c)                                                                   \
     do {                                                                           \
@@ -41,6 +43,29 @@ int p2_compose_quad_covers(const float *x, const float *y, unsigned n, unsigned 
 #define IDENTITY 1
 #define QUAD 2
 #define NONE 0
+
+/* A draw's vertices divide into quads by its primitive type. The title screen's atlas draws carry 6
+ * and 12 vertices (measured (ni)); whether their strips are batches of small quads or one quad plus
+ * something else is the open question, and these two functions are the arithmetic side of it. */
+static int test_prim_quad_split(void)
+{
+    /* a triangle strip of 6 vertices holds 2 quads at a stride of two */
+    CHECK(p2_prim_quad_count(3u, 6u) == 2u);
+    CHECK(p2_prim_quad_start(3u, 0u) == 0u);
+    CHECK(p2_prim_quad_start(3u, 1u) == 2u);
+    /* a 12-vertex strip holds 5 */
+    CHECK(p2_prim_quad_count(3u, 12u) == 5u);
+    CHECK(p2_prim_quad_start(3u, 4u) == 8u);
+    /* a triangle list of 8 vertices holds 2 quads at a stride of four */
+    CHECK(p2_prim_quad_count(2u, 8u) == 2u);
+    CHECK(p2_prim_quad_start(2u, 1u) == 4u);
+    /* a fan counts like a strip */
+    CHECK(p2_prim_quad_count(4u, 6u) == 2u);
+    /* fewer than four vertices is no quad at all */
+    CHECK(p2_prim_quad_count(3u, 3u) == 0u);
+    CHECK(p2_prim_quad_count(2u, 3u) == 0u);
+    return 0;
+}
 
 int main(void)
 {
@@ -205,6 +230,9 @@ int main(void)
         CHECK(p2_compose_route(0x1e61380u, 0x1f9bf80u, 1, 1, 0.0f, 0.0f, 1.0f, 1.0f) == 2);
         CHECK(p2_compose_route(0x0u, 0x1f9bf80u, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f) == 0);
     }
+
+    if (test_prim_quad_split() != 0)
+        return 1;
 
     printf("compose_quad: all checks passed\n");
     return 0;

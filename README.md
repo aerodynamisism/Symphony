@@ -51,7 +51,14 @@ of 8x8-block tiles in Morton order, and with that walk the guest's 16 MB atlas d
 art. What is left is placement: each sprite is drawn at its atlas position instead of its screen position, the
 background fill is black, and a white region covers the lower right.
 
-**Next measurement.** (ng, nh) The placement question is now measured from three sides. Every atlas draw the
+**Input works (ni).** The guest opens the pad and polls it 855 times in 25 s, and a held Cross reaches it and
+changes the frame in 1,159,592 of 2,073,600 pixels. The overlay draws are batched strips (6 and 12 vertices);
+drawing all of their quads made the picture worse, so the port still draws one quad per draw.
+
+**Next measurement.** (ni) Print the primitive type and the first 12 vertices with their UV attribute for one
+6-vertex atlas draw: the strip's own vertex order decides whether the batch can be drawn at all.
+
+**Placement, measured.** (ng, nh) The placement question is now measured from three sides. Every atlas draw the
 port executes is a full-screen quad in the guest's *own* vertex data (`(0,0)` to `(1920,1080)`, UV `0..1`); the
 viewport registers read 0 at those draws; the pixel program's user data holds no rectangle; and the vertex
 program's only constant is the projection (`1/960`, `-1/540`, translate `-1, 1`), which it loads with

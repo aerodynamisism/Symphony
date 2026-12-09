@@ -26,6 +26,9 @@ State legend: **done**, **in progress**, **queued**.
   (`(0,0)` to `(1920,1080)`, UV `0..1`), the viewport registers read 0 at those draws, and
   the pixel user data holds no rectangle. The port draws what the guest submitted, so the
   sprite rectangle must come from the vertex program's own constants.
+- Measured in (ni): the pad works and the guest polls it (855 reads in 25 s); a held Cross reaches the
+  guest and changes the frame in 1,159,592 of 2,073,600 pixels. The overlay draws are batched strips of
+  6 and 12 vertices; drawing all their quads made the picture worse, so one quad per draw stays.
 - Measured in (ng): the audio path is clean. A 60 s ALSA run wrote 59.973 s of audio with
   0 underruns and 0 failed writes, and the captured stream has no gap after its 21.4 s
   lead-in, so the choppiness heard on the host is not an underrun.
@@ -34,9 +37,9 @@ State legend: **done**, **in progress**, **queued**.
   the dumped program loads that matrix and multiplies the position by it. The quad
   rectangles over 40 s are 70 at `(0,0)-(1,1)`, 47 at `(0,0)-(1920,1080)` and 1 at
   `(0,0)-(14400,4556)`, so the guest's frame is the atlas page drawn and copied full-target.
-- Next measurement (nh): print the attribute table's per-attribute offset, stride and format
-  for a unit-quad draw and compare it with the buffer it points at; the rectangle has to come
-  from the vertex fetch.
+- Next measurement (ni): print the primitive type and the first 12 vertices with their UV
+  attribute for one 6-vertex atlas draw; the strip's own vertex order decides whether the batch
+  can be drawn at all.
 - The Vulkan route (`gpu/`) remains the future 60 fps path: no Vulkan draw runs and
   `gpu/` is not linked into `p2boot`.
 

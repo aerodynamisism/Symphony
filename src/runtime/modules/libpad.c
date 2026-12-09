@@ -99,7 +99,37 @@ static struct {
     uint32_t gp_buttons;
     p2_pad_axis gp_lx, gp_ly, gp_rx, gp_ry;
     int gp_lt, gp_rt; /* SDL3 trigger axes, 0..32767 */
+    /* Read accounting: whether the guest polls the pad at all, and whether what it reads ever
+     * changes, is the difference between "input works" and "the guest never asks". */
+    unsigned long reads;
+    unsigned long mask_changes;
+    uint32_t last_mask;
 } g_pad = {.lock = PTHREAD_MUTEX_INITIALIZER};
+
+/* Called from the runner's exit paths beside p2_audio_out_shutdown(): the guest's read count and
+ * the number of times the button mask changed are printed once, so a run either shows a guest that
+ * polls the pad or one that does not. */
+void p2_pad_summary(void)
+{
+    pthread_mutex_lock(&g_pad.lock);
+    unsigned long reads = g_pad.reads;
+    unsigned long changes = g_pad.mask_changes;
+    uint32_t mask = g_pad.last_mask;
+    int connected = g_pad.connected;
+    int gamepad = g_pad.gamepad;
+    char name[128];
+    snprintf(name, sizeof name, "%s", g_pad.gamepad_name);
+    int opened = g_pad.opened[0] || g_pad.opened[1] || g_pad.opened[2] || g_pad.opened[3];
+    pthread_mutex_unlock(&g_pad.lock);
+    if (!g_pad.init_done && !reads)
+        return;
+    fprintf(stderr,
+            "[hle] libScePad: %lu read(s), %lu button-mask change(s), last mask 0x%04x, handle %s, "
+            "device %s%s%s\n",
+            reads, changes, mask & 0xFFFFu, opened ? "open" : "none",
+            gamepad ? name : "keyboard", connected ? "" : " (disconnected)",
+            gamepad ? "" : "");
+}
 
 /* A trigger reads as pressed once it is a quarter of the way in: the analogue
  * byte keeps the whole travel, the button bit only needs to mean "pulled". */
@@ -176,6 +206,21 @@ static int handle_is_open(uint64_t handle)
 
 /* Builds the guest's OrbisPadData view from the current key state. Called with
  * the lock held. */
+/* `P2_PAD_TEST_PRESS=<hex mask>` holds the given buttons down for the whole run. It exists so a run
+ * can answer one question the platform cannot ask from a script: does the guest react to a press at
+ * all? It is a test input, not a controller; a run that uses it says so in docs/BOOTLOG.md. */
+static uint32_t p2_pad_test_mask(void)
+{
+    static uint32_t mask;
+    static int read_done;
+    if (!read_done) {
+        const char *e = getenv("P2_PAD_TEST_PRESS");
+        mask = (e && *e) ? (uint32_t)strtoul(e, NULL, 16) : 0u;
+        read_done = 1;
+    }
+    return mask;
+}
+
 void p2_pad_build_data(uint8_t *data, uint64_t now_us)
 {
     memset(data, 0, P2_PAD_DATA_SIZE);
@@ -184,6 +229,7 @@ void p2_pad_build_data(uint8_t *data, uint64_t now_us)
     for (size_t i = 0; i < sizeof(kKeyButtons) / sizeof(kKeyButtons[0]); i++)
         if (kKeyButtons[i].button && k[kKeyButtons[i].slot])
             buttons |= kKeyButtons[i].button;
+    buttons |= p2_pad_test_mask();
     data[P2_PAD_OFF_BUTTONS + 0] = (uint8_t)(buttons & 0xffu);
     data[P2_PAD_OFF_BUTTONS + 1] = (uint8_t)((buttons >> 8) & 0xffu);
     data[P2_PAD_OFF_BUTTONS + 2] = (uint8_t)((buttons >> 16) & 0xffu);
@@ -669,17 +715,21 @@ static uint64_t h_pad_read_state(uint64_t handle, uint64_t data, uint64_t c, uin
      * mask after them. A run whose guest never polls the pad is told apart from one that polls
      * and ignores the result by this line alone. */
     if (ok) {
-        static unsigned long reads, shown;
-        static uint32_t last_mask;
+        static unsigned shown;
         uint32_t mask;
         memcpy(&mask, (const void *)(uintptr_t)data, sizeof(mask));
-        reads++;
-        if (reads <= 3ul || (mask != last_mask && shown < 12u)) {
+        pthread_mutex_lock(&g_pad.lock);
+        unsigned long reads = ++g_pad.reads;
+        if (mask != g_pad.last_mask) {
+            g_pad.mask_changes++;
+            g_pad.last_mask = mask;
+        }
+        pthread_mutex_unlock(&g_pad.lock);
+        if (reads <= 3ul || (mask != g_pad.last_mask && shown < 12u)) {
             shown++;
             fprintf(stderr, "[hle] libScePad: guest read #%lu, buttons 0x%04x\n", reads,
                     mask & 0xFFFFu);
         }
-        last_mask = mask;
     }
     return ok ? 0 : P2_PAD_ERROR_INVALID_HANDLE;
 }

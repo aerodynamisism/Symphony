@@ -47,6 +47,10 @@ line lists the ones in effect.
 | `P2_PEEK_SCAN` | hex start:hex qwords:hex want | done | at the first `P2_CODE_COUNT` hit, report every qword in the range equal to `want`; pointers live in relocated tables the file shows as zeros, so this is how a virtual slot for a known address is found (docs/BOOTLOG.md (ki)) |
 | `P2_GPU_SURFACE_DUMP` | 0/1 | done | write the raw bytes of the surfaces a layout question is about: the composite surface the present copy samples (`out/surface-<word>.rgbx`, once past flip 900), the decoded atlas (`out/atlas-<word>-<w>x<h>.rgba`) and the guest's own bytes for it (`out/atlas-raw-<word>.bin`). The PS4 tile order was found with these dumps (docs/BOOTLOG.md (nf)) |
 | `P2_GPU_FENCE` | 0/1/2 | done | perform the memory writes the pipeline names (`IT_EVENT_WRITE_EOP/EOS`, `IT_WRITE_DATA`) at retire: 1 = store, 2 = report the destination and value only; off by default (docs/MODULES.md) |
+| `P2_GPU_UI_TRACE` | 0/1 | done | print the compose chain: every write into the present chain's surfaces, the quad/UV rectangle, the tint, the viewport, the vertex buffer's own vertices and UVs, the vertex program's user data and matrices (docs/BOOTLOG.md (ng), (nh), (ni)) |
+| `P2_GPU_UI_TRACE_AFTER` | n | done | start `P2_GPU_UI_TRACE` at draw `n`; the loading phase alone fills the trace's line caps, so the title-screen frames can only be read with it (`P2_GPU_UI_TRACE_AFTER=30000`) (2026-12-09 (ni)) |
+| `P2_PAD_TEST_PRESS` | hex mask | done | hold the given pad buttons down for the whole run, to ask whether the guest reacts to a press at all (`P2_PAD_TEST_PRESS=4000` is Cross). A test input, not a controller; a run that uses it says so (docs/BOOTLOG.md (ni)) |
+| `P2_PAD_DUMP` | 0/1 | done | print the pad bytes the guest would read, once a second; the run's exit line always reports the read count and the last button mask (docs/BOOTLOG.md (ni)) |
 | `P2_DMEM_MB` | integer | planned | direct-memory budget past the game's own |
 | `P2_CAPTURE` | path.ppm | planned | dump the next presented frame |
 | `P2_VK_VALIDATION` | 0/1 | planned | enable Vulkan validation layers when present |

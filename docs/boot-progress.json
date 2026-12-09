@@ -1,11 +1,11 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (nh)",
+ "updated": "2026-12-09 (ni)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
-  "value": 86.56,
+  "value": 86.78,
   "approx": false
  },
  "gates": {
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(nh) The flip buffer carries the guest's own art: 4 of 4 captured frames coloured, 1,745 colours, 51.7% lit, at 50.1 flips/s. The guest's own draws are full-target quads and full-surface copies, and the vertex program's only constant is the projection, so the sprite rectangle is not in the draw state the port reads. The audio path is clean: 59.973 s written in 60 s, 0 underruns.",
+ "stop": "(ni) The pad works: the guest opens it and polls it 855 times in 25 s, and a held Cross reaches it and changes the frame. The overlay draws are batched strips (6 and 12 vertices); drawing all their quads made the picture worse, so one quad per draw stays. A null vertex fetch that a garbage index count could reach is fixed.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -99,12 +99,12 @@
   },
   {
    "name": "Audio, input, save, profile",
-   "value": 82,
-   "detail": "(ng) ATRAC9 163,842 frames decoded; 60 s ALSA run wrote 59.973 s of audio, 0 underruns, 0 failed writes; the captured stream has no gap after its 21.4 s lead-in. (ks) NP state callback + 5 add-ons; (ko) dialogs.",
-   "gap": "MP3 undecoded; scePadOpen never called"
+   "value": 84,
+   "detail": "(ni) the pad is live and the guest polls it: scePadOpen -> handle 1, 855 reads in 25 s, a held Cross reaches the guest and changes the frame; ATRAC9 163,842 frames decoded, 59.973 s of audio written in 60 s with 0 underruns.",
+   "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "Print the attribute table's per-attribute offset, stride and format for a unit-quad draw and compare it with the buffer it points at: the vertex program's only constant is the projection, so the rectangle has to come from the vertex fetch.",
+ "next_measurement": "Print the primitive type and the first 12 vertices with their UV attribute for one 6-vertex atlas draw: the strip's own vertex order decides whether the batch can be drawn at all.",
  "verified": [
   "(mv) colour word is 0x000000ff and 124,245/150,000 draws sample the BC3 atlases; decode yields 0 colour; 0/4 coloured",
   "(nf) presented draws execute; 4/4 frames coloured, 1,745 colours, 51.7% lit at 50.1 flips/s; PS4 BC3 Morton tile walk pinned by ctest",

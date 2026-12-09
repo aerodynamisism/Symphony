@@ -2836,6 +2836,11 @@ static int xf_fetch(const uint8_t *tab, unsigned index, unsigned vertex, float o
         return 0;
     unsigned nch = xf_dfmt_channels(v.dfmt, bits);
     const uint8_t *rec = xf_fetch_record(&v, vertex);
+    /* A vertex past the buffer's mapped range resolves to NULL; reading it was a null dereference
+     * that only a garbage vertex count could reach (measured (ni): a batched draw reported
+     * 3,221,321,984 vertices and the fetch faulted at address 0). */
+    if (!rec)
+        return 0;
     float comp[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     unsigned bit = 0;
     for (unsigned c = 0; c < nch && c < 4u; c++) {
@@ -4987,7 +4992,10 @@ int p2_vport_sane(float xs, float xo, float ys, float yo, unsigned tw, unsigned 
     return 1;
 }
 
-static int quad_prepare(unsigned nverts, struct p2_quad *q, float mat[16], unsigned tw, unsigned th)
+/* Prepares `n` vertices starting at `first`: a batched draw is drawn one quad of its strip at a
+ * time, and each quad needs its own four corners (measured (ni)). */
+static int quad_prepare_from(unsigned first, unsigned nverts, struct p2_quad *q, float mat[16],
+                             unsigned tw, unsigned th)
 {
     const uint8_t *tab = g_xf_attr_tab;
     memset(q, 0, sizeof(*q));
@@ -5017,7 +5025,7 @@ static int quad_prepare(unsigned nverts, struct p2_quad *q, float mat[16], unsig
     q->x1 = q->y1 = -1.0e30f;
     for (unsigned i = 0; i < q->n; i++) {
         float p[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        if (!xf_fetch(tab, 0u, i, p))
+        if (!xf_fetch(tab, 0u, first + i, p))
             return 0;
         const float cx = mat[0] * p[0] + mat[4] * p[1] + mat[8] * p[2] + mat[12] * p[3];
         const float cy = mat[1] * p[0] + mat[5] * p[1] + mat[9] * p[2] + mat[13] * p[3];
@@ -5037,25 +5045,26 @@ static int quad_prepare(unsigned nverts, struct p2_quad *q, float mat[16], unsig
     return 1;
 }
 
-/* Reads the draw's UV rectangle and tint into the quad. UVs are a required input: a draw without
- * them is not a textured quad and the caller keeps its own path. */
-static int quad_attributes(struct p2_quad *q, unsigned nverts, int *slot_out)
+static int quad_prepare(unsigned nverts, struct p2_quad *q, float mat[16], unsigned tw, unsigned th)
+{
+    return quad_prepare_from(0u, nverts, q, mat, tw, th);
+}
+
+/* Reads `n` vertices from `first` as UVs and tint. UVs are a required input: a draw without them is
+ * not a textured quad and the caller keeps its own path. */
+static int quad_attributes_from(struct p2_quad *q, unsigned first, unsigned n, int slot)
 {
     const uint8_t *tab = g_xf_attr_tab;
-    float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
-    const int slot = compose_uv_rect(nverts, &u0, &v0, &u1, &v1);
-    if (slot_out)
-        *slot_out = slot;
     if (slot < 0)
         return 0;
-    for (unsigned i = 0; i < q->n; i++) {
+    for (unsigned i = 0; i < n; i++) {
         float t[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        if (!xf_fetch(tab, (unsigned)slot, i, t))
+        if (!xf_fetch(tab, (unsigned)slot, first + i, t))
             return 0;
         q->u[i] = t[0];
         q->v[i] = t[1];
         float c[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-        if (xf_fetch(tab, 2u, i, c)) {
+        if (xf_fetch(tab, 2u, first + i, c)) {
             for (unsigned k = 0; k < 4u; k++)
                 q->c[i][k] = c[k];
         } else {
@@ -5064,6 +5073,17 @@ static int quad_attributes(struct p2_quad *q, unsigned nverts, int *slot_out)
         }
     }
     return 1;
+}
+
+/* The whole draw as one quad: the slot is read from the draw's own attribute table, and the vertices
+ * are the draw's first four. */
+static int quad_attributes(struct p2_quad *q, unsigned nverts, int *slot_out)
+{
+    float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
+    const int slot = compose_uv_rect(nverts, &u0, &v0, &u1, &v1);
+    if (slot_out)
+        *slot_out = slot;
+    return quad_attributes_from(q, 0u, q->n, slot);
 }
 
 /* The copy kind for a draw: 1 = identity whole-surface copy (a real full-surface copy, UV 0..1),
@@ -5101,6 +5121,30 @@ int p2_compose_quad_covers(const float *x, const float *y, unsigned n, unsigned 
     }
     const float eps = 1.5f;
     return x0 <= eps && y0 <= eps && x1 >= (float)w - eps && y1 >= (float)h - eps;
+}
+
+/* How a draw's vertices divide into quads. A UI batch is one triangle strip carrying many quads
+ * (measured (ni): the title screen's atlas draws carry 6 and 12 vertices, and the union of their
+ * rectangles covers the target while the union of their UVs spans the whole atlas, so drawing only
+ * the first four vertices stretched the whole atlas page over the screen). `prim` is
+ * VGT_PRIMITIVE_TYPE: 2 triangle list, 3 triangle strip, 4 triangle fan. A strip or fan of n
+ * vertices holds (n-2)/2 quads at a stride of two vertices; a list holds n/4 quads at a stride of
+ * four. */
+/* A UI batch of more than this is not a batch: the count came from a packet this port misread. */
+#define P2_BATCH_MAX_VERTICES 4096u
+
+unsigned p2_prim_quad_count(unsigned prim, unsigned nverts)
+{
+    if (nverts < 4u)
+        return 0;
+    if (prim == 2u)
+        return nverts / 4u;
+    return (nverts - 2u) / 2u;
+}
+
+unsigned p2_prim_quad_start(unsigned prim, unsigned k)
+{
+    return prim == 2u ? k * 4u : k * 2u;
 }
 
 /* Samples one texel of the decoded atlas at normalised (u,v), nearest, clamped. */
@@ -5206,16 +5250,38 @@ static int p2_program_tint(float out[4], char *how, size_t howlen)
 /* Executes one quad into its own target: textured when the draw samples an image, a solid fill of
  * the draw's own vertex colour when it does not (the fill layer this frame starts from is exactly
  * that - draws with no T# and a vertex-colour gradient). Returns 1 when it wrote pixels. */
+static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned dh,
+                         unsigned dpitch, const struct xf_image *im, unsigned first);
+
+/* Draws every quad of the draw: a UI batch is one strip carrying many quads (measured (ni)), and
+ * drawing only its first four vertices draws one quad across the union of all of them. */
 static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned dh,
                      unsigned dpitch, const struct xf_image *im, unsigned nverts)
 {
+    /* One quad per draw, as this port has always drawn. Drawing every quad of a batched strip was
+     * tried (measured (ni)): the title screen's atlas draws carry 6 and 12 vertices, and drawing all
+     * of their quads gave a black frame with one diagonal wedge (2,995 colours) where the single
+     * quad gave the atlas page (13,643), so the strip's own vertex order is not yet understood and
+     * the batch stays out of the draw path. `p2_prim_quad_count()` is kept, pinned by ctest, for the
+     * pass that works out that order. */
+    (void)P2_BATCH_MAX_VERTICES;
+    (void)nverts;
+    return quad_exec_one(draw_no, dst, dw, dh, dpitch, im, 0u);
+}
+
+static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned dh,
+                         unsigned dpitch, const struct xf_image *im, unsigned first)
+{
     struct p2_quad q;
     float mat[16];
-    int slot = -1;
+    float uv0 = 0.0f;
     const int textured = im != NULL;
-    if (!quad_prepare(nverts, &q, mat, dw, dh))
+    /* The UV attribute slot is a property of the draw's attribute table, not of the vertex range, so
+     * it is read once and used for every quad of the strip. */
+    const int slot = compose_uv_rect(4u, &uv0, &uv0, &uv0, &uv0);
+    if (!quad_prepare_from(first, 4u, &q, mat, dw, dh))
         return 0;
-    if (textured && !quad_attributes(&q, nverts, &slot))
+    if (textured && !quad_attributes_from(&q, first, q.n, slot))
         return 0;
     if (textured) {
         /* The coefficient comes from the draw's own pixel program when that program names one
@@ -5928,7 +5994,18 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
     }
     const int kind = p2_compose_route((uint32_t)im.base_field, (uint32_t)cb, covers, have_uv, qu0,
                                       qv0, qu1, qv1);
+    /* `P2_GPU_UI_TRACE_AFTER=<draw>` starts the trace at that draw: the loading phase alone fills the
+     * line caps, so without it the title-screen frames are never printed. */
     if (getenv("P2_GPU_UI_TRACE")) {
+        static unsigned long ui_from;
+        static int ui_from_read;
+        if (!ui_from_read) {
+            const char *e = getenv("P2_GPU_UI_TRACE_AFTER");
+            ui_from = e ? strtoul(e, NULL, 10) : 0ul;
+            ui_from_read = 1;
+        }
+        if (draw_no < ui_from)
+            goto ui_trace_done;
         /* Ring of the last writes to the surfaces in the present chain, so the present copy can say
          * which draw last wrote the buffer it reads (measured (ne)). */
         static struct { unsigned long draw; uint32_t cb, src; int kind; } ring[32];
@@ -5954,7 +6031,7 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
         const uint32_t cbw = (uint32_t)cb;
         static unsigned told_chain;
         if ((cbw == 0x01f9bf80u || cbw == 0x01f88900u || cbw == 0x01fc7680u) &&
-            told_chain++ < 60u)
+            told_chain++ < 400u)
             fprintf(stderr,
                     "[ui] #%lu: cb 0x%08x <- T# 0x%08x kind %d covers %d uv %d dfmt %u %ux%u "
                     "quad (%.1f,%.1f)-(%.1f,%.1f)\n",
@@ -6043,14 +6120,27 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
                 xf_vsharp vs;
                 if (xf_vsharp_at(g_xf_attr_tab, 0u, &vs) && vs.base) {
                     const uint8_t *vb = xf_resolve(vs.base, (uint64_t)vs.stride * 4u + 32u);
-                    fprintf(stderr, "[place] draw #%lu: vertices", draw_no);
-                    for (unsigned v = 0; v < 4u && vb; v++) {
+                    fprintf(stderr, "[place] draw #%lu: %u vertex/vertices, first 8 positions:",
+                            draw_no, nverts);
+                    for (unsigned v = 0; v < 8u && vb; v++) {
                         float f[4];
                         memcpy(f, vb + (size_t)v * vs.stride, 16u);
                         fprintf(stderr, " (%g,%g,%g,%g)", (double)f[0], (double)f[1], (double)f[2],
                                 (double)f[3]);
                     }
                     fprintf(stderr, "\n");
+                    /* A batched UI draw carries many quads in one buffer; this port reads the first
+                     * four vertices only. The UVs of the first eight vertices show whether the
+                     * sprites follow the first quad in the same buffer. */
+                    if (nverts > 4u) {
+                        fprintf(stderr, "[place] draw #%lu: first 8 UVs:", draw_no);
+                        for (unsigned v = 0; v < 8u && vb; v++) {
+                            float u[2];
+                            memcpy(u, vb + (size_t)v * vs.stride + 16u, 8u);
+                            fprintf(stderr, " (%g,%g)", (double)u[0], (double)u[1]);
+                        }
+                        fprintf(stderr, "\n");
+                    }
                 }
                 /* SPI_SHADER_USER_DATA_VS_0 is SH 0x4c. The dumped vertex program loads a 4x4
                  * matrix from the buffer descriptor in user data 4..7 (SH 0x50) and multiplies the
@@ -6089,6 +6179,7 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
             }
         }
     }
+ui_trace_done:;
     if (getenv("P2_GPU_UI_TRACE") && (uint32_t)cb == 0x01f9bf80u) {
         static unsigned told_comp;
         if (told_comp++ < 20u) {

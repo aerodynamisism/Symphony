@@ -6,6 +6,7 @@
 #include "loader/self.h"
 #include "runtime/modules.h"
 #include "runtime/modules/libaudioout.h"
+#include "runtime/modules/libpad.h"
 #include "runtime/runtime.h"
 
 #include <errno.h>
@@ -3509,6 +3510,7 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
         report_hle_stats();
         report_import_tails();
         p2_audio_out_shutdown();
+        p2_pad_summary();
         write_str("       all threads now:\n");
         sample_all_threads();
         /* The harness ends the run here. Returning from the handler let main
@@ -3737,6 +3739,7 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
     }
     report_hle_stats();
     p2_audio_out_shutdown();
+        p2_pad_summary();
 
     fs_set(host);
     _exit(128 + sig);
@@ -5117,6 +5120,7 @@ static void guest_exit(void)
             g_imports_seen, g_syscalls_seen);
     report_hle_stats();
     p2_audio_out_shutdown();
+        p2_pad_summary();
     p2_runtime_atexit_run();
     _exit(0);
 }
@@ -5446,6 +5450,7 @@ void p2_boot_run(p2_image *img, int timeout_seconds)
                 p2_runtime_exit_status(), g_imports_seen, g_syscalls_seen);
         report_hle_stats();
         p2_audio_out_shutdown();
+        p2_pad_summary();
         p2_runtime_atexit_run();
         _exit(0);
     }

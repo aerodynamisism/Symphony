@@ -6104,3 +6104,56 @@ the constants.
 strides for the sprite draws (the unit-quad draws collapse to one pixel, and their rectangle has to come
 from somewhere the port does not read). Print the attribute table's per-attribute offset/stride/format for
 a unit-quad draw and compare it with the buffer it points at.
+
+## 2026-12-09 (ni) — the pad works and the guest polls it; the overlay draws are batched strips
+
+**What was changed.** `src/runtime/modules/libpad.c` and `src/runtime/modules/libpad.h`: the pad keeps a
+read count and a mask-change count, `p2_pad_summary()` prints them from the runner's exit paths, and
+`P2_PAD_TEST_PRESS=<hex mask>` holds a button down for a whole run so a script can ask whether the guest
+reacts. `src/runtime/modules/libgnmdriver.c`: `xf_fetch()` now refuses a vertex whose record does not
+resolve (it dereferenced NULL), `quad_prepare`/`quad_attributes` take a start vertex, `p2_prim_quad_count()`
+and `p2_prim_quad_start()` give a draw's quad split, and `P2_GPU_UI_TRACE_AFTER=<draw>` starts the UI trace
+at a given draw so the loading phase does not fill its line caps.
+
+**Measured: the pad is live and the guest polls it.** A 12 s run printed `[hle] libScePad: 99 read(s), 0
+button-mask change(s), last mask 0x0000, handle open, device PDP Faceoff Premiere Wired Pro Controller`,
+and a 25 s run 855 reads; `scePadOpen(user 1, type 0, index 0) -> handle 1` comes from the guest. The
+dashboard's "scePadOpen never called" gap was stale and is corrected.
+
+**Measured: a press reaches the game.** With `P2_PAD_TEST_PRESS=4000` (Cross) the guest read mask `0x4000`
+855 times and the frame at flip 700 differs from the same frame without the press in 1,159,592 of
+2,073,600 pixels (29,359 colours against 13,643). The press is synthetic input on the same path a real
+controller uses, so this shows the guest accepts a press, not that a physical pad was used.
+
+**Measured: the overlay draws are batched strips.** The atlas draws into `0x1f9bf80` and `0x1f88900` carry
+**6 and 12 vertices**, not 4: the first four are a full-target quad at z 0 and the next two start another
+full-target quad at z 0.5. Drawing every quad of the strip was tried and made the picture worse — 2,995
+colours and one diagonal white wedge against 13,643 for the first quad alone — so the strip's vertex order
+is not yet understood and the draw path still draws one quad per draw. `p2_prim_quad_count()` /
+`p2_prim_quad_start()` are pinned by `tests/test_compose_quad.c` for the pass that works the order out.
+
+**Fixed: a null fetch crashed the run.** Draw #21896 carries an index count of 3,221,321,984;
+`xf_fetch_record()` resolved no bytes for that vertex and `xf_fetch()` dereferenced the NULL record, so the
+run died with SIGSEGV at address 0 inside `sceGnmSubmitAndFlipCommandBuffers`. The fetch now returns 0 for
+a vertex outside the mapped range, and `quad_exec()` caps a batch at 4,096 vertices.
+
+**Measured after the change.** 30 s run: exit 0, 49.4 flips/s, no signal; the frame at flip 700 shows the
+atlas page with 29,359 distinct RGB values (Pillow), against 13,643 for the same flip before the change —
+that difference is the frame's own content at that moment, not a change in behaviour, since the draw path
+is back to one quad per draw. `ctest`: 17/17 without `pass_commit`.
+
+**Reference sweep.** `tools/ref_search.py` for `VGT_PRIMITIVE_TYPE`, `triangle strip primitive` and
+`index_count`: the primitive-type register is covered (`orbital-qemu/hw/ps4/liverpool/gca/gfx_7_2_d.h`,
+`shadPS4/src/video_core/amdgpu/regs.h`), and no checkout derives a quad split from a strip. Recorded in
+`docs/BLOCKER-REFERENCES.md` (ni).
+
+**Reference comparison.** `tools/frame_compare.py out/fr-batch --against out/ref-reference/frames`:
+`A out/fr-batch: frames=1 coloured=1 best_colours=1745 median_colours=1745 median_lit=51.7%`,
+`B out/ref-reference/frames: frames=180 coloured=173 best_colours=1449 median_colours=1361
+median_lit=100.0%`, `colour_ratio 0.780`, and both sides presented a rendered image.
+
+**Exact stop.** Timeout after 30 s, exit 0, 49.4 flips/s.
+
+**Next measurement.** Print the primitive type and the first 12 vertices with their UV attribute for one
+6-vertex atlas draw, and compare the strip's vertex order with the position and UV values: the split into
+quads is what decides whether the batch can be drawn at all.

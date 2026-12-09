@@ -1265,3 +1265,18 @@ the descriptor this port already reads. `shadPS4`'s decoder names `S_BUFFER_LOAD
 constants, and the measurement in (nh) agrees: the only constant is the projection.
 
 Copied: nothing.
+
+### 2026-12-09 (ni) — a draw's primitive type and its vertex count
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `VGT_PRIMITIVE_TYPE` | `Ryty/core/libs/prx/libSceAgc/Shader/include/ShaderConstants.hpp:19` (`0x242u`), `ChonkyStation4/GCN/RegisterOffsets.hpp:7082`, `bbport/tools/re/pm4_scan_names.py:71`, `Kyty/source/emulator/src/Graphics/Graphics.cpp:1154` | — |
+| `quad split from a triangle strip` | none | all 19 checkouts |
+
+**What the references say.** `VGT_PRIMITIVE_TYPE` is the UCONFIG register `0x242`, which is the word this
+port reads for the split. No checkout turns a strip's vertex count into quads: shadPS4, GPCS4 and Kyty all
+hand the strip to the GPU and let it rasterize, so there is no reference answer for where one quad ends and
+the next begins.
+
+**What that means for the port.** The split has to be read from the guest's own vertex order, which is the
+next measurement in (ni). Copied: nothing.

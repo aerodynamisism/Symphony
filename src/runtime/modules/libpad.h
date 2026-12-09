@@ -51,6 +51,12 @@
  * Exposed for tests/test_pad.c, which drives the key table directly. */
 void p2_pad_build_data(uint8_t *data, uint64_t now_us);
 
+/* Prints, once, from the runner's exit path: how many pad reads the guest made,
+ * how often the button mask changed, the last mask, and which host device is
+ * behind it. The read count is what separates a guest that polls the pad from
+ * one that never asks. */
+void p2_pad_summary(void);
+
 /* The key slots the reader thread fills; tests set them to simulate keys. */
 enum {
     P2_K_UP, P2_K_DOWN, P2_K_LEFT, P2_K_RIGHT,

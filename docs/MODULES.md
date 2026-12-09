@@ -756,6 +756,14 @@ names already share.
 **`scePthreadSetaffinity`** (`bt3CTBKmGyI`): accepted, returns 0. A host thread cannot be pinned to the
 guest's CPU ids.
 
+**The guest polls the pad (2026-12-09 (ni)).** The pad is not merely open: a 25 s run reports
+`855 read(s), 0 button-mask change(s), last mask 0x0000, handle open, device PDP Faceoff Premiere Wired
+Pro Controller`, and the eight exports this library serves cover every pad import the guest makes. A held Cross,
+supplied with `P2_PAD_TEST_PRESS=4000` on the same path a controller uses, reaches the guest (mask `0x4000`
+on every read) and changes the presented frame in 1,159,592 of 2,073,600 pixels — so the read path,
+the mapping table and the guest's own handling of a press are all observed, not assumed. The dashboard's
+"scePadOpen never called" gap was stale and is corrected.
+
 ## libScePad (2026-12-05 (ay)) — the pad is the host keyboard
 
 The game imports eight exports (stubs 314-321), all now implemented in
