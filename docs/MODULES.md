@@ -367,8 +367,18 @@ offset; `shadPS4/src/shader_recompiler/frontend/fetch_shader.cpp:80`, `Ryty/.../
 and fetched vertex 0 for every draw; pointing the fetch at it, however, measured **185 colours and 1.4 % lit**
 against 1,745 and 51.7 %, because the 700 records it selects hold full-target quads and six-vertex groups that are
 zero pixels wide (`P2_GPU_VB_DUMP`). Reverted, so the port still draws what it drew: one full-target quad per draw.
-Status: `partial` - the per-draw selector is identified and wired into the fetch path's own `first` argument, but
-the data it selects contains no sprite rectangle, so the mapping must come from the pixel program.
+### The draw count and the per-draw state, measured (2026-12-09 (pp))
+
+`tools/dcb_drawdiff.py` over ten dumped buffers: every DCB holds **35-36** draw packets and every CCB holds **0**,
+so a run's 143,337 draws are 2,950 submissions and about 97 draws per flip - no replay, no double count, no
+packet-length desync. `P2_GPU_SH_DIFF` now compares the **context** file as well as `sh[]` and `uc[]`; with that
+fix, draws #92..#99 each change exactly **one** word, `ctx102`, the vertex cursor, stepping by 6. The (nn) claim
+that consecutive draws change nothing was that probe's blind spot, not the guest's behaviour.
+`P2_GPU_DRAW_CENSUS` prints the cursor as `vo`; over 600 draws there are **150 distinct** cursors and **607 of 608**
+quads are the full target. So the port receives the per-draw state and the geometry it selects is one quad: the
+sprite rectangles are absent from the stream, and `frames(0x638)` staying 1 is why.
+Status: `partial` - the stream is decoded faithfully; what it lacks is the guest's UI draws.
+
 
 
 

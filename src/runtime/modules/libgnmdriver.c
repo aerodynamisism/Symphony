@@ -6062,14 +6062,15 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
             fprintf(stderr,
                     "[census] #%lu: cb 0x%08x <- T# 0x%08x %ux%u dfmt %u verts %u prim %u "
                     "quad (%.1f,%.1f)-(%.1f,%.1f) %s uv %d (%.3f,%.3f)-(%.3f,%.3f) "
-                    "pos 0x%llx/%u vs %08x %08x %08x %08x k %08x %08x %08x %08x "
+                    "pos 0x%llx/%u vo 0x%x vs %08x %08x %08x %08x k %08x %08x %08x %08x "
                     "m %g %g %g %g\n",
                     draw_no, (uint32_t)cb, have_src ? (uint32_t)cim.base_field : 0u, cim.width,
                     cim.height, cim.dfmt, nverts, g_xf.uc[0x242], (double)cq.x0, (double)cq.y0,
                     (double)cq.x1, (double)cq.y1, got ? "placed" : "NO-TRANSFORM", cuv,
                     (double)cu0, (double)cv0, (double)cu1, (double)cv1,
                     (unsigned long long)(chp ? cpos.base : 0ull), chp ? cpos.stride : 0u,
-                    g_xf.sh[0x4c], g_xf.sh[0x4d], g_xf.sh[0x4e], g_xf.sh[0x4f], g_xf.sh[0x54],
+                    g_xf.ctx[0x102u], g_xf.sh[0x4c], g_xf.sh[0x4d], g_xf.sh[0x4e], g_xf.sh[0x4f],
+                    g_xf.sh[0x54],
                     g_xf.sh[0x55], g_xf.sh[0x56], g_xf.sh[0x57], (double)cm[0], (double)cm[5],
                     (double)cm[12], (double)cm[13]);
         }
@@ -6139,6 +6140,11 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
         if (de && de[0] && de[0] != '0') {
             static uint32_t prev_sh[P2_XF_SHREGS];
             static uint32_t prev_uc[0x400];
+            /* The context file too: (nn) compared only `sh[]` and `uc[]`, so the one register that this
+             * guest does rewrite between draws - context `0x102`, the vertex cursor - was invisible and
+             * the probe reported "0 words changed" for draws that differ. Measured (oo) from the raw
+             * stream; this closes the instrument's own blind spot. */
+            static uint32_t prev_ctx[0x4000];
             static unsigned long from;
             static unsigned rows;
             static int read_from;
@@ -6160,10 +6166,16 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
                             fprintf(stderr, " uc%03x %08x>%08x", k, prev_uc[k], g_xf.uc[k]);
                             moved++;
                         }
+                    for (unsigned k = 0; k < 0x4000u; k++)
+                        if (prev_ctx[k] != g_xf.ctx[k]) {
+                            fprintf(stderr, " ctx%03x %08x>%08x", k, prev_ctx[k], g_xf.ctx[k]);
+                            moved++;
+                        }
                     fprintf(stderr, " (%u words)\n", moved);
                 }
                 memcpy(prev_sh, g_xf.sh, sizeof(prev_sh));
                 memcpy(prev_uc, g_xf.uc, sizeof(prev_uc));
+                memcpy(prev_ctx, g_xf.ctx, sizeof(prev_ctx));
                 rows++;
             }
         }

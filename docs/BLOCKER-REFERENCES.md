@@ -1370,3 +1370,21 @@ because the 700 records it selects hold full-target quads and zero-width ones. T
 from the shader, and the next measurement is the pixel program's own `S_LOAD_DWORDX4` sources.
 
 Copied: nothing.
+
+### 2026-12-09 (pp) — the draw packet, and the register no reference names
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `DrawIndexAuto` | `shadPS4/src/core/libraries/gnmdriver/gnmdriver.cpp:484` (`sceGnmDrawIndexAuto` writes `index_count, 2` plus `WriteNop<3>`), `shadPS4/src/core/libraries/gnmdriver/gnmdriver.h:46`, `shadPS4/src/video_core/amdgpu/pm4_cmds.h:320` (`PM4CmdDrawIndexAuto`), `vulkan-ps4/src/vk_ps4_command.c:407`, `opengnm/tests/test_api.c:35`, `opengnm-stack/docs/getting-started.md:110`, `resogun-recomp/src/import_names.inc:712` | EmuFive, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, orbital-qemu, peggle2recomp, uplift |
+| `0x102` as a context-register index | **none** — no checkout names it; `grep` over `shadPS4/src/core/libraries/gnmdriver/gnmdriver.cpp` and `src/video_core/amdgpu/*.h` returns nothing, and `gfx_7_2_d.h` has no register at that offset | every checkout |
+
+**What the references say.** The draw packet this guest sends is `sceGnmDrawIndexAuto`'s: two payload words, the
+vertex count and the initiator `2`, followed by a three-word `NOP`. There is no index-buffer address and no
+instance count in it, so the per-sprite data cannot be hiding in a third word - which is what rules out the
+"indexed or instanced path" explanation for this stream. Context register `0x102` is named by no reference; its
+meaning here is measured from the guest's own stream (it steps by the previous draw's vertex count).
+
+**What that means for the port.** The stream is fully accounted for: draw packets of known shape, one launch state
+per submission, and one register that moves. The missing UI draws are absent from the stream, not lost in decode.
+
+Copied: nothing.

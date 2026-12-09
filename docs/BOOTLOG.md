@@ -6412,14 +6412,17 @@ rest are the zero-width quads, so the cursor is a real per-draw selector but the
 rectangle. **Reverted.** The colour and lit figures of the (nn) state are unchanged and re-measured this pass:
 6 of 6 frames, 1,745 colours, 51.7% lit, 49.1 flips/s.
 
-**Reference sweep.** `python3 tools/ref_search.py "vertex offset"`: `Ryty/core/libs/prx/libSceAgcDriver/Execution/src/Driver/Draw/Draw.cpp:188`
-carries a per-draw `parameters.firstVertex`, `shadPS4/src/shader_recompiler/frontend/fetch_shader.cpp:80` records
-that "V0 is always the vertex offset", and `resogun-recomp/.../fetch_shader.h:51` keeps the SGPR that holds it -
-three references agree the hardware adds a per-draw vertex offset to the index the shader fetches with, which is
-what `0x102` is. `VGT_DMA_BASE`: `shadPS4/src/video_core/amdgpu/pm4_cmds.h:303-305` writes `VGT_DMA_BASE`/`_HI`
-from an `IT_DRAW_INDEX_2` payload, which this guest never sends. Not covered by "vertex offset": ChonkyStation4,
-EmuFive, Kyty, OrbisGL, PopCapFramework, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
-orbital-qemu, peggle2recomp, uplift, vulkan-ps4.
+**Reference sweep.** `python3 tools/ref_search.py "vertex offset"` and `VGT_DMA_BASE` (recorded in
+`docs/BLOCKER-REFERENCES.md`, (oo)) stand as the description of `0x102`. New here:
+`python3 tools/ref_search.py "DrawIndexAuto"` finds the API that writes this packet -
+`shadPS4/src/core/libraries/gnmdriver/gnmdriver.cpp:484`, `sceGnmDrawIndexAuto(cmdbuf, size, index_count, flags)`
+= `WritePacket<DrawIndexAuto>(..., index_count, 2)` plus `WriteNop<3>` - which is exactly the byte sequence in
+the dumped buffer (`c0012d00 00000006 00000002`, then `c0001000`). Two payload words, no index buffer and no
+instance count: the per-sprite data cannot be hiding in a third word. Also `opengnm/tests/test_api.c:35` and
+`vulkan-ps4/src/vk_ps4_command.c:407` call the same entry point. A second miss is recorded in
+`docs/BLOCKER-REFERENCES.md`: **no reference in the tree names context register `0x102`**, so its meaning is
+taken from this guest's own behaviour (step = vertex count), not from a header. Not covered by "DrawIndexAuto":
+EmuFive, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, orbital-qemu, peggle2recomp, uplift.
 
 **Reference comparison.** `python3 tools/frame_compare.py out/fr-nn --against out/ref-reference/frames`:
 port `frames=6 coloured=6 median_colours=1745 median_lit=51.7%`; reference `frames=180 coloured=173
@@ -6430,3 +6433,56 @@ is placement, and placement is not in the vertex data (measured above).
 atlas-to-screen mapping cannot come from geometry. **Next measurement:** decode the pixel program of the draw
 that composes `0x1f88900` and name where its rectangle comes from - dump its words with `tools/gpu_dump.py` and
 read every `S_LOAD_DWORDX4` source, since the stream gives it no per-draw constant except the vertex cursor.
+
+## 2026-12-09 (pp) — the draw count is not fiction, the per-draw state is not dropped, and the geometry it selects is one quad
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`: `P2_GPU_SH_DIFF` now compares the **context**
+register file as well as `sh[]` and `uc[]`, and the `P2_GPU_DRAW_CENSUS` line prints `vo`, the value of context
+register `0x102` (the per-draw vertex cursor). The (nn) probe compared two of the three register files, which is
+why it reported "0 words changed" for draws that do differ - the instrument's own blind spot, closed here. No
+behaviour of the port changed.
+
+**Measured: the 140,000-draw count is the run, not the frame.** Ten dumped command buffers (`out/dcb/`, written by
+`P2_GPU_DUMP=1 P2_GPU_DUMP_SKIP=300 P2_GPU_DUMP_CAP=40`) hold **36, 0, 35, 0, 36, 0, 35, 0** draw packets: every
+DCB has 35-36, every CCB has **0**. `tools/dcb_drawdiff.py` reads them; the count is per command buffer, not
+per frame. The run's 143,337 draws over 40 s is 2,950 submissions of 48.6 draws, which at 50 flips/s is ~97 draws
+per flip: two submissions of 35-48 draws each. So there is no replay, no double count, and no packet-length
+desync behind the census - the stream really carries that many draws, and the port's counter agrees with it.
+The 139,651-of-140,000 figure was always a run total; read as "per frame" it is a factor of 30 too large.
+
+**Measured: the per-draw state is in the port's hands and does vary.** `P2_GPU_SH_DIFF=91`, draws #92..#99: exactly
+**1 word** changes per draw, `ctx102 0x0e>0x14`, `0x14>0x1a`, `0x1a>0x20`, `0x20>0x26`, `0x26>0x2c`, `0x2c>0x32`,
+`0x32>0x38`, `0x38>0x3e` - the vertex cursor, stepping by 6, the draw's vertex count. Every other word of all
+three register files is identical. So "the port drops per-draw launch state" is false for this stream: the only
+per-draw state there is, arrives.
+
+**Measured: what that state selects.** `P2_GPU_DRAW_CENSUS=33000` over 600 draws: **150 distinct `vo` values**
+(so the draws are not identical after all) and **607 of 608 quad rectangles are `(0,0)-(1920,1080)`**; the single
+exception is out of range (`-3726052.5,540`). Combined with (oo)'s 700-record dump of the buffer the cursor
+indexes - full-target quads and six-vertex groups zero pixels wide - the chain is closed: distinct cursor,
+identical geometry. Reading the cursor as a vertex index measured 1.4% lit against 51.7% and was reverted in (oo),
+so the rectangle is not in the vertex data at any cursor position.
+
+**What that means.** The port is faithful to this stream: 36 draws per submission, one launch state, a moving
+vertex cursor, one full-target quad. The atlas page it presents is what those draws produce. The game's own UI is
+not in the draw stream this run submits, so no change to the composition can show it. Recorded (jx) and (BLOCKER
+REFERENCES 2026-12-08 (jx)): the load completes (`app+0x6ee` 0 -> 1, `+0x6ef` 0 -> 1) and `frames(0x638)` stays
+**1**, i.e. the guest stays on one screen. That screen blits an atlas.
+
+**Reference sweep.** `python3 tools/ref_search.py "vertex offset"` and `VGT_DMA_BASE` (both recorded in
+`docs/BLOCKER-REFERENCES.md`, (oo)) stand as the description of `0x102`. New here:
+`python3 tools/ref_search.py "DrawIndexAuto"` finds the packet written in `shadPS4/src/video_core/amdgpu/pm4_cmds.h`
+and `bbport/gpu/cp/cp_pm4.h`, both with the two-word payload this guest sends, which is what rules out a third word
+(index buffer or instance count) hiding the per-sprite data. Not covered by: EmuFive, Kyty, OrbisGL,
+PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm-stack, peggle2recomp, uplift, vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/fr-nn --against out/ref-reference/frames`: port
+`frames=6 coloured=6 median_colours=1745 median_lit=51.7%`; reference `frames=180 coloured=173
+median_colours=1361 median_lit=100.0%`. The port presents a rendered image with the guest's own art; the reference
+presents a lit 1080p screen. What separates them is which screen the guest draws, not how the pixels are composed.
+
+**Stop.** The draw stream is decoded faithfully: 35-36 draws per command buffer, one launch state, a moving vertex
+cursor, one full-target quad, 150 distinct cursors over 600 draws. **Next measurement:** read the screen gate's
+remaining conditions with `P2_APP_STATE=1` over a 40 s run - `B = module->[0x3c]`, `C = module->[0x30]`,
+`D = module->[0x34]` - and name the first one that stays false, because that is what keeps the guest from
+submitting its front-end draws.

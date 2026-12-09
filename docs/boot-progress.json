@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(oo) The only per-draw state in the stream is a vertex cursor (context 0x102, step 6 = the vertex count), and the 700 records it selects hold full-target quads and zero-width ones, so no sprite rectangle exists in the vertex data; the composite still presents the atlas page (6 of 6 frames, 1,745 colours, 51.7% lit, 49.1 flips/s).",
+ "stop": "(pp) The draw stream is faithful: 35-36 draws per command buffer, one launch state, one moving vertex cursor (150 distinct values over 600 draws) and 607 of 608 quads the full target. The atlas page is what those draws produce; the guest's own UI is not in the stream while frames(0x638) stays 1.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "The composition executes the guest's draws, samples its textures and reaches a flip buffer with P2_GPU_COMPOSE_OFFSCREEN=1: 6 of 6 frames coloured, 1,745 colours, 51.7% lit, 49.1 flips/s. The raw stream shows each submission repeats one launch state for all 34 of its draws and moves only context 0x102, the vertex cursor; the records it selects are full-target or zero-width quads, so the picture is the atlas page.",
-   "gap": "no sprite rectangle exists in the vertex data (700 records, no two x corners differ) and the guest's pixel program does not run yet; no Vulkan draw; gpu/ unlinked"
+   "detail": "The composition executes the guest's draws, samples its textures and reaches a flip buffer with P2_GPU_COMPOSE_OFFSCREEN=1: 6 of 6 frames coloured, 1,745 colours, 51.7% lit, 49.1 flips/s. The stream carries 35-36 draws per command buffer with one launch state and a moving vertex cursor; 600 census draws have 150 distinct cursors and 607 of 608 quads are the full target, so the picture is the atlas page.",
+   "gap": "the guest submits no per-sprite geometry while frames(0x638) stays 1: the UI draws are absent from the stream, not lost by the port; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,11 +104,11 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "Decode the pixel program of the draw that composes 0x1f88900 and read every S_LOAD_DWORDX4 source to name where its atlas-to-screen rectangle comes from: the stream gives that draw no per-draw constant except the vertex cursor.",
+ "next_measurement": "Read the screen gate's remaining conditions with P2_APP_STATE=1 over a 40 s run (module->[0x3c], [0x30], [0x34]) and name the first one that stays false: that is what keeps the guest from submitting its front-end draws.",
  "verified": [
-  "(oo) one submission repeats its launch state per draw; only ctx 0x102 (the vertex cursor) moves",
-  "(oo) 700 records of the position buffer: no two corners differ in x, so no sprite rectangle exists",
-  "(oo) the cursor read as a vertex index measured 185 colours / 1.4% lit against 1,745 / 51.7%: reverted"
+  "(pp) one DCB holds 35-36 draws and one CCB holds 0: the run's 143,337 draws are 2,950 submissions",
+  "(pp) draws #92..#99 change exactly one word each: ctx102, the vertex cursor, step 6",
+  "(pp) 600 draws: 150 distinct cursors, 607 of 608 quads the full target: distinct state, one geometry"
  ],
  "phases": [
   {
