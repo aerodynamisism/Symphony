@@ -378,6 +378,15 @@ that consecutive draws change nothing was that probe's blind spot, not the guest
 quads are the full target. So the port receives the per-draw state and the geometry it selects is one quad: the
 sprite rectangles are absent from the stream, and the reason is the update gate below.
 
+### The state-2 controller waits for a message (2026-12-09 (ab))
+
+`switch->[0x90]` (vtable `0x40c2f8f0`, name string `Store_Timeout` at `0x40963a9c`) runs a message
+handler `0x402f62d0`: on a message whose `+0x8` is 5 and whose `+0x10` is 0 it calls `0x402f6360`, which
+stores `movl $0x2,0x50(%r15)` at `0x402f6498` and starts the screen load. Its timeout path stores
+`movl $0x0,0x48(%r15)` at `0x402f6b03` and `movl $0x3,0x6c(%r15)` at `0x402f6ad3`. The success path
+`movl $0x7,0x48(%rax)` at `0x402f6345` needs `cmpl $0x2,0x50(%r14)` at `0x402f6304`. Measured with a
+0x100-byte watch and pad input: `+0x50` is never written, so the load never starts and state 2 spins.
+
 ### The sign-in notice needs a press (2026-12-09 (zz))
 
 The flow object at `switch+0x88` is the `Title_SignInNotice` screen (UTF-16 string at `0x40968a94`).

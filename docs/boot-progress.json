@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(zz) With a scripted pad press the app state machine leaves state 1 and reaches state 2, and switch->[0x88]+0x1c reads 1. State 2 waits on switch->[0x90]+0x48 (0 for 38 samples); its writer needs that object's +0x50 == 2, which is 0. Frames at that point are a single colour.",
+ "stop": "(ab) The state-2 controller (switch->[0x90], Store_Timeout branch) starts its screen load only on a message of type 5 with +0x10 == 0 (0x402f62d0 -> 0x402f6360). No such message arrives, so +0x50 stays 0 and +0x48 only ever receives the timeout's 0 at 0x402f6b03; state 2 never sees 2 or 7.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,7 +104,7 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "Find who sets switch+0x90 +0x50 to 2 and what that step waits for, then drive the same screen with the pad script and re-capture at a flip window inside that state.",
+ "next_measurement": "Find who posts messages to these handlers - the poster of the type-5 message 0x402f62d0 waits for - starting from that handler's slot in vtable 0x40c2f8f0 and the dispatcher that would call the flow object's 0x40351370.",
  "verified": [
   "(pp) one DCB holds 35-36 draws and one CCB holds 0: the run's 143,337 draws are 2,950 submissions",
   "(pp) draws #92..#99 change exactly one word each: ctx102, the vertex cursor, step 6",

@@ -1543,3 +1543,17 @@ shadNet sign-in (`np_manager.cpp:651`). The port matches both, so neither was th
 not an HLE value.
 
 Copied: nothing.
+
+### 2026-12-09 (ab) - the front-end message bus
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `message bus` | none that match this title's flow | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, shadPS4, uplift, vulkan-ps4 |
+| `Store_Timeout` | none | same 16 checkouts |
+
+**What the references say.** Nothing implements this title's front-end message dispatch.
+
+**What that means for the port.** The type-5 message is guest-to-guest traffic, so the next step is the
+dispatcher's own code, not a reference behaviour.
+
+Copied: nothing.

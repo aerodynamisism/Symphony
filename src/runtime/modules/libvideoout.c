@@ -2318,6 +2318,16 @@ static void app_state_probe(const char *tag)
                         !(o88 >= 0x40000000ull && o88 < 0x41550000ull) &&
                         p2_hle_guest_pointer(o88, 0x200))
                         p2_watch_write_obj((uintptr_t)o88, 0x200);
+                    /* P2_WATCH_SCREEN=8: the title-state controller at `switch+0x90`, whole
+                     * object. State 2 reads `+0x48`, but the constructor of that class stores an
+                     * eight-byte pointer there (`0x402f667b: mov %r15,0x48(%rbx)`) and a 32-bit 0
+                     * at `+0x50`, so the field the handler tests is either misread here or
+                     * written by code that has not run. Watching the whole object names every
+                     * writer with its rip instead of guessing the offset. */
+                    if (gate_watch == 8 && o90 > 0x10000 &&
+                        !(o90 >= 0x40000000ull && o90 < 0x41550000ull) &&
+                        p2_hle_guest_pointer(o90, 0x100))
+                        p2_watch_write_obj((uintptr_t)o90, 0x100);
                     /* P2_WATCH_SCREEN=7: the switch object itself, over the whole span the
                      * state handlers touch, so a wide or indexed store into `+0x220` or a
                      * neighbouring field is caught with its own rip. */

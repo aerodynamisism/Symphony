@@ -6957,3 +6957,54 @@ oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vu
 object's own `+0x50 == 2`. **Next measurement:** find who sets `switch->[0x90]+0x50` to 2 and what that
 step waits for, then drive the same screen with the pad script and re-capture at a flip window inside
 that state.
+
+## 2026-12-09 (ab) - the state-2 gate is a controller that waits for a message type 5 nobody posts
+
+**The controller object is watched whole, and its `+0x48` is written during the run.** With the pad
+script and `P2_WATCH_SCREEN=8` (0x100 bytes of `switch->[0x90]`) the state goes 0, 1, then 2 for 13
+samples, and the watch reports writers with their rip: `+0x38` `0x402f69d0`, `+0x30` `0x402f69ee`,
+`+0x28` `0x402f6a1e`, `+0x60` `0x4080a120` (repeated), `+0x68` `0x402f6ae0`, **`+0x48` `0x402f6b03`**,
+`+0x18` `0x402f6b0b` and `0x4033e6df`, `+0x40` `0x402f6b29` and `0x402f78bd`.
+
+**That `+0x48` writer stores 0, on the timeout path.** `0x402f6b03: movl $0x0,0x48(%r15)` follows
+`0x402f6ad3: movl $0x3,0x6c(%r15)` and a report through `0x40809b60`. The object's own name string is
+`Store_Timeout` (UTF-16 at `0x40963a9c`), next to `AreaSelectLayout`, so the class is the front-end
+screen flow and this is its timeout branch.
+
+**`+0x50` is never written, so the screen load never starts.** The only `+0x50 = 2` store is
+`0x402f6498: movl $0x2,0x50(%r15)` inside `0x402f6360`, and the watch never reports it. That function
+has exactly one caller, `0x402f62f1`, inside the message handler `0x402f62d0`:
+
+```
+0x402f62dd: mov 0x8(%rsi),%eax    ; message type
+0x402f62e0: cmp $0x5,%eax         ; type 5
+0x402f62e5: cmpl $0x0,0x10(%rsi)  ; message +0x10 must be 0
+0x402f62f1: call 0x402f6360       ; then start the load
+```
+
+So the controller starts its screen load only on a **message of type 5 with `+0x10 == 0`**. No such
+message is delivered in a 34 s run with input, so `+0x50` stays 0, and the only `+0x48` value the
+object ever produces is the timeout's 0 - which is why state 2`s test for 2 or 7 never passes.
+
+**The success writer exists and is reachable only after that start.** `0x402f6345: movl $0x7,0x48(%rax)`
+requires `cmpl $0x2,0x50(%r14)` at `0x402f6304`; `0x402f6549` and `0x402f6567` also store 7.
+
+**The add-on enumeration answers.** `P2_TRACE_IMPORT=sceAppContent` shows `sceAppContentInitialize`,
+`sceAppContentAppParamGetInt` and `sceAppContentGetAddcontInfoList` twice (the second with count 5),
+both `-> 0`, so the store/add-on data itself is not the failing call.
+
+**Frames.** No new capture this pass; the last measured capture (flip window 260-262) is three
+1920x1080 PNGs with one distinct colour each, (0,0,0). I did not open a new image this pass.
+
+**Reference sweep.** `python3 tools/ref_search.py "message bus"` and `"Store_Timeout"` find nothing.
+NOT COVERED: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-peggle2recomp, shadPS4, uplift,
+vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** re-run; no rendering changed.
+
+**Stop.** The front end's own screen flow needs a type-5 message (with `+0x10 == 0`) to start its load.
+Nothing in the reachable guest code posts it in 34 s, so `+0x50` stays 0 and state 2 spins until a
+timeout. **Next measurement:** find who posts messages to these handlers - the poster of the type-5
+message - starting from `0x402f62d0`'s vtable slot in `0x40c2f8f0` and the same dispatcher that would
+call the flow object's `0x40351370`.
