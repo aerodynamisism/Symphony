@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(ba) The guest starts its app task once: 0x4033e6c0 latches +0x18 = 1 around call vt[0x58] (flow 0x402faa30 -> body 0x403000a0). Measured in 20 s: 0x4033e6b0, 0x402faa30 and 0x403000a0 each hit once, so the controller sub-state machine runs once per run and +0x48 = 3 never follows; app state 4, its screen push and 0x402f7be0 never run.",
+ "stop": "(bb) MainController (vt 0x40c2fd70) is started once at boot by design; its per-frame update is slot 0x60 = 0x402fb020, and that slot is never called (0 hits in 15 s) while the flow runner and state machine run once and the NP poll runs every frame. So +0x48 never becomes 3, app state 4 never pushes the screen, and module+0x30/controller+0x20 stay 0.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,11 +104,11 @@
    "gap": "the front-end screen is still not created: the NP state the runtime delivers (SignedOut, 1) is the value 0x403aef20 tests, and only SignedIn (2) sets OrbisProfileData+0xbc, so the gate stays shut by default; with P2_NP_STATE=2 the gate opens and the parent then waits on OrbisProfileData vt[0xc0] without calling the screen allocation (av); no Vulkan draw"
   }
  ],
- "next_measurement": "Find the vtable slot that holds 0x4033e6c0 (scan the live image data range for the pointer) and break at its dispatcher, so the engine loop that should call it every frame is named with its condition.",
+ "next_measurement": "Find the list the engine walks for per-frame updates (the one reaching the NP driver 0x40c3a460 slot 5) and log once a second whether MainController is in it and at which slot; the missing registration is the next fix.",
  "verified": [
-  "(ba) 0x4033e6c0 is a one-shot latch: 0x4033e6b0, 0x402faa30 and 0x403000a0 were each hit once in 20 s",
-  "(ba) the four enqueue sites are four separate flows (5, 8, 6 and 0x13 steps), not one shared queue",
-  "(ba) three plain 20 s runs: 17,282/16,688/17,196 draws at 53.2/51.5/53.1 flips/s, 352 exports, 0 unresolvable"
+  "(bb) MainController vtable 0x40c2fd70 dumped: slot 0x18 start latch, 0x58 start, 0x60 per-frame update 0x402fb020",
+  "(bb) 0x402fb020 (the update) got 0 hits in 15 s; 0x408072d0 and 0x403000a0 each ran once",
+  "(bb) the start 0x4033e6c0 is reached from the boot path 0x19b141 <- 0x36454f, so one-shot start is by design"
  ],
  "phases": [
   {

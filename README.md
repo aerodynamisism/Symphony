@@ -48,15 +48,14 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (ba).** The port signs in and the guest reaches NP state 2 by its own path. The
-front-end screen is still not installed, and the reason is now read from the code and measured: the
-guest starts its app task **once**. `0x4033e6c0` is a one-shot latch (`if ([this+0x18]) return;
-call vt[0x58]; [this+0x18] = 1`) around the flow that runs the app state machine `0x403000a0`. In a
-20 s run the latch getter `0x4033e6b0`, the flow start `0x402faa30` and the state machine were each
-hit **once**, so the controller's sub-state machine executes once per run and `+0x48` can never reach
-3 afterwards. App state 4, its push `0x4034aae0(switch->[0x98], name)`, `controller+0x20` and the
-builder `0x402f7be0` therefore never run. The four "enqueue sites" of the previous entry are four
-separate flows, not one queue; that reading is withdrawn.
+**Where it stops (bb).** The port signs in and the guest reaches NP state 2. The front-end screen is
+not installed. `MainController` (vtable `0x40c2fd70`) is created, attached and started at boot through
+the guest entry path, and its start is a one-shot latch by design (`0x4033e6c0`). The class's
+**per-frame update is slot `0x60` = `0x402fb020`**, which reads the app state at `+0x220` and calls the
+state handler from the step table. Measured: that slot is **never called** (0 hits in 15 s), while the
+flow runner and the state machine each run once and the engine's NP poll keeps running every frame. So
+`+0x48` never becomes 3, app state 4 never pushes the screen, `module+0x30`/`controller+0x20` stay 0 and
+the builder `0x402f7be0` never runs.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

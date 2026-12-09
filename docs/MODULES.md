@@ -2813,3 +2813,9 @@ body): `this+0x118`/5/`0x402e9da0`, `switch+0x1a8`/8/`0x403000a0`, `r15+0x48`/6/
 `this+0xa0`/0x13/`0x40347640`. The app's flow is started by `0x4033e6c0`, a one-shot latch on
 `+0x18`; measured, it runs once per run, so the app state machine and the front-end controller's
 sub-state machine each execute once (docs/BOOTLOG.md (ba)).
+
+**Follow-up (bb).** `MainController` (vt `0x40c2fd70`) is a real class, named by `P2_VTNAME`; its vtable
+is dumped by `P2_MEM`. Slot `0x18` is the one-shot start latch `0x4033e6c0`, slot `0x58` is the start
+`0x402fa700`, and slot `0x60` is the per-frame update `0x402fb020`, which reads the app state at
+`+0x220` and calls the state handler from the step table at `+0x1b8`. Measured: the update slot is never
+called, while the engine's NP poll runs each frame (docs/BOOTLOG.md (bb)).

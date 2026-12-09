@@ -1762,3 +1762,15 @@ not a reference behaviour. Copied: nothing.
 **What the references say.** Nothing: the flow/latch system (`0x40806af0`, `0x408072d0`,
 `0x4033e6c0`) is the title's own. **What that means for the port.** The next step is the vtable slot
 that dispatches `0x4033e6c0`, not a reference behaviour. Copied: nothing.
+
+### 2026-12-09 (bb) - the MainController update dispatch
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `MainController` | none | all 20 checkouts |
+| `per-frame update slot` | none | all 20 checkouts |
+| `controller registry` | none | all 20 checkouts |
+
+**What the references say.** Nothing: the controller list and its dispatch are this title's own code.
+**What that means for the port.** The next step is the engine's update list, not a reference behaviour.
+Copied: nothing.

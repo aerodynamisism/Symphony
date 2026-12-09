@@ -7849,3 +7849,52 @@ not installed this pass, and no stub or mocked screen was added.
 **Next measurement.** Find the vtable slot that holds `0x4033e6c0` (scan the live image data range for
 the pointer, the way `P2_SCAN_FN` does for `0x4033e3f0`) and break at the slot's dispatcher, so the
 engine loop that should call it every frame is named with its own condition.
+
+## 2026-12-09 (bb) - MainController is named, and its per-frame update slot is never called
+
+**What was settled before the fix.** The (ba) latch is `MainController`'s start, not a per-frame tick, so
+its one-shot behaviour is correct and not the bug. Measured, in order:
+
+- `P2_VTNAME=40c2fd70` prints `MainController`; `P2_SCAN_FN=4033e6c0` lists the live slots that hold the
+  start function, and `P2_MEM=40c2fd70:0xa8` dumps the class's own vtable:
+  `00=0x402fa090 08=0x402fa040 10=0x4033e6b0 18=0x4033e6c0 20=0x4033e6f0 28=0x4033e720
+  30=0x4033e5d0 38=0x4033e670 40=0x4033e690 48=0x402fa290 50=0x402fa5f0 58=0x402fa700
+  60=0x402fb020 68=0x402fb300 70=-8 78=typeinfo 80=0x402fa250 88=0x402fa060 90=0x4033e620
+  98=0x4033e680 a0=0x4033e6a0`.
+- Slot `0x18` is the latch `0x4033e6c0`; slot `0x58` is its start target `0x402fa700` (it clears
+  `+0x19`, looks up service `0x40c1f090`, allocates 0x40 bytes and stores them at `+0x80`); slot `0x60`
+  is `0x402fb020`, which is the class's **per-frame update**.
+- `0x402fb020` reads the app state at `+0x220`, bounds it against the step table at `+0x1b8`/`+0x1c0`
+  (stride 0x90) and calls the state handler `*(entry+0x58)` for the current state. That is exactly the
+  path that would run the state machine and the front-end controller every frame.
+- A `P2_BREAK_STACK` chain at `0x4033e6c0` shows the start is called from the guest entry path
+  (`0x19b141` <- `0x36454f`), i.e. once at boot, as designed.
+
+**The measurement that matters.** Breakpoints over 15 s each: `0x402fb020` (the update) got **zero
+hits**, `0x402ece70` (the update gate the app state-0 handler calls) got **one** hit (from
+`0x403000da`, i.e. inside the single app-flow run), `0x408072d0` (the flow runner) **one** hit (from `0x402faffb`, inside start), and `0x403000a0`
+(the app state machine) **one** hit. So in this port the `MainController` object is created, attached
+and started, and then **its update slot is never dispatched**, while the engine's own per-frame work
+continues (the NP poll `0x4039eb70`, the composition and the flips).
+
+**Consequence.** With no update dispatch, the app state machine keeps its first result, the front-end
+controller's sub-state machine cannot run, `+0x48` never becomes 3, app state 4 is never entered,
+`0x4034aae0(switch->[0x98], name)` never pushes a screen, `module+0x30`/`controller+0x20` stay 0, and
+`0x402f7be0` never runs. This reproduces the (ba) end state from one layer higher and names the missing
+call: `MainController` slot `0x60`.
+
+**Reference sweep.** `python3 tools/ref_search.py` for `MainController`, `per-frame update slot` and
+`controller registry` returns **NOT COVERED by all 20 checkouts**; the controller list and its dispatch
+are this title's own code.
+
+**Reference comparison.** `python3 scripts/reference_probe.sh` was not run (no reference behaviour in
+question) and `python3 tools/frame_compare.py` was not run (no rendering changed). This entry is a
+direct comparison against (ba): the latch there is start, not a tick, and the tick is slot `0x60`.
+
+**Exact unmet condition.** The guest dispatches its per-frame update through `MainController` slot
+`0x60` = `0x402fb020`, and that slot is never called in our port (0 hits in 15 s) while the engine's NP
+poll runs every frame. The screen is therefore not installed this pass and no stub was added.
+
+**Next measurement.** Find the list the engine walks for per-frame updates (the one that reaches the NP
+driver `0x40c3a460` slot 5 `0x4039ea30`) and log, once a second, whether `MainController` is in it and
+with which slot index; the registration that is missing is the next fix.

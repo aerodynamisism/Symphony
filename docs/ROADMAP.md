@@ -19,6 +19,12 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
+- Current stop (bb): `MainController` (vt `0x40c2fd70`) is named by `P2_VTNAME` and its vtable is
+  dumped: slot `0x18` = one-shot start latch `0x4033e6c0`, slot `0x58` = start `0x402fa700`, slot `0x60`
+  = per-frame update `0x402fb020` (reads app state `+0x220` and dispatches the state handler). Measured:
+  the update slot is **never called** (0 hits in 15 s), the flow runner and state machine run once, and
+  the engine's NP poll keeps running. That is why `+0x48` never becomes 3 and the screen is never
+  pushed.
 - Current stop (ba): the app task is started once and never stepped again. `0x4033e6c0` latches
   `+0x18 = 1` around `call vt[0x58]` (the flow `0x402faa30` -> body `0x403000a0`); measured in 20 s,
   `0x4033e6b0` hit once, `0x402faa30` hit once, `0x403000a0` hit once. One app-flow run means one
