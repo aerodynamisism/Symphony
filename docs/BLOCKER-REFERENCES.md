@@ -1471,3 +1471,17 @@ is a port-side question (where `BinkCopyToBuffer` writes against the texture the
 reference question.
 
 Copied: nothing.
+
+### 2026-12-09 (vv) - the app screen state machine
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `state machine` | none that implement this title's screen flow | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift, vulkan-ps4 |
+| `flow` | none that implement it | same 16 checkouts |
+
+**What the references say.** Nothing implements the screen-flow controller; it is title code.
+
+**What that means for the port.** The wait in state 1 depends on work started at `0x40350ceb`, so the
+question is which port-side service that work waits on, not a reference behaviour.
+
+Copied: nothing.

@@ -6744,3 +6744,53 @@ figures are the last measured ones and are not restated as current.
 reaches the sampled texture; and the front end never starts. **Next measurement:** the store that sets
 `player+0x40 = 1` and the target of `BinkCopyToBuffer` (`player+0x70`) compared with the sampled texture
 `0x1f9bf8000` - if they differ, the upload from the decode buffer to the texture is the missing piece.
+
+## 2026-12-09 (vv) - the app's screen state machine is mapped; it waits in state 1 for one field
+
+**The previous "null playlist entry" was a probe defect, now closed.** `vm+0x50` holds the list
+*sentinel*, not the first node: `0x40625d60` does `mov 0x50(%r14),%rax; mov (%rbx),%rbx` and stops
+when the walk comes back to the sentinel. Reading `head+0x10` read the sentinel's own field. Reading
+`sentinel+0` and then `node+0x10` prints `next=0x55b84f68b650 payload=0x55b84f5d3170`, a real heap
+object, with `count=1`. So the playlist is **not** empty and that suspicion is retracted.
+
+**The app is a state machine on `switch+0x220`.** `0x403000a0` jumps through the table at
+`0x40300220` for states 0..7: `0 -> 0x403000ce` (the gate `0x402ece70`), `1 -> 0x403000e6`,
+`2 -> 0x40300108`, `3 -> 0x4030013e`, `4 -> 0x4030015c`, `5 -> 0x403001a4`, `6 -> 0x403001b2`,
+`7 -> 0x403001cf`. Each handler returns the next state in `eax`.
+
+**The gate does open.** `[drvgate] state(sw+0x220)` is 0 for eight samples and then 1 for five. So
+`0x402ece70` is not the blocker and the movie's removal does not stall the state machine.
+
+**State 1 is where it stops.** `0x403000e6` reads `switch->[0x88]`, tests `cmpl $0x1,0x1c(%rdi)`, and
+keeps state 1 while it is not 1. `[swst]` prints `sw+0x88=0x55766db9f160(+0x1c=0)` for the whole run.
+
+**Nothing sets that field to 1.** `P2_WATCH_SCREEN=5` watches the object and catches four stores:
+`+0x1c` at `0x40350cfb`, `+0x38` at `0x40350d10`, `+0x34` at `0x40350fb8`, `+0x18` at `0x4033e6df`.
+The `+0x1c` store is `movq $0x0,0x1c(%r14)` - it **zeroes** the field. No store of 1 happens in 24 s.
+
+**The decode target is not the sampled texture.** `[pdec]` prints `dst(0x70)=0x40c101a0
+fmt(0x78)=4`. `0x40c101a0` is an image address, and `0x40625cf0` reads *through* it
+(`mov 0x5ea49d(%rip),%edi`), so it is a Bink global, not a frame buffer. Its bytes are static image
+data (39 non-zero in 4096), not a decoded frame. The sampled texture `0x1f9bf8000` is a separate
+allocation, so the copy target and the sampled texture are different objects by measurement.
+
+**Controller input works and does not advance the app.** `P2_TRACE_IMPORT=scePad` shows
+`scePadOpen(1,0,0) -> 1`, a real device opened (`0e6f:0184`), and `scePadReadState -> 0` every frame.
+`P2_PAD_SCRIPT="9000:4000,9400:0,9800:4000,10200:0,11000:4000"` delivers Cross (`buttons 0x4000` at
+9003 ms) and the only stores to `module+0x30` stay the install `0x402ed02b` and the clear
+`0x402ecf9c`. So the app is not waiting for a press.
+
+**Frames are still single-colour.** Six PNGs at frames 120..125 in `out/fr-tt` were captured again;
+each holds one distinct colour. Not re-opened this pass beyond the count.
+
+**Reference sweep.** `python3 tools/ref_search.py "state machine"` and `"flow"` find no equivalent
+screen-flow controller. NOT COVERED: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift,
+vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** re-run; no rendering changed.
+
+**Stop.** The app waits in state 1 for `switch->[0x88]+0x1c == 1`, and the only observed store to
+that field writes 0. **Next measurement:** read what object `switch+0x88` is (vtables `0x40c37300`
+and `0x40c37380`) and follow `0x4017e5f0`, which `0x40350ceb` calls just before it zeroes the field:
+that call starts the work whose completion should store 1 into `+0x1c`.

@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(uu) The movie path runs and terminates in guest code (dec+0xc >= dec+8 at 0x40625a9d, player destroyed at 0x4062594f) and the screen is removed at 0x402ecf9c. The sampled texture 0x1f9bf8000 is all zeros and six captured 1920x1080 frames each hold one colour, (0,0,0).",
+ "stop": "(vv) The app screen state machine (switch+0x220, table 0x40300220) reaches state 1 and waits for switch->[0x88]+0x1c == 1. That field stays 0 and the only observed store to it zeroes it (0x40350cfb). The playlist is not empty; the earlier null reading was a probe defect.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,7 +104,7 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "Find the store that sets player+0x40 to 1, and compare player+0x70 (the BinkCopyToBuffer target) with the sampled texture 0x1f9bf8000; if they differ, the upload from the decode buffer to the texture is the front end blocker.",
+ "next_measurement": "Identify switch+0x88 (vtables 0x40c37300 and 0x40c37380) and follow 0x4017e5f0, called at 0x40350ceb just before the field is zeroed: that call starts the work whose completion should store 1 into +0x1c.",
  "verified": [
   "(pp) one DCB holds 35-36 draws and one CCB holds 0: the run's 143,337 draws are 2,950 submissions",
   "(pp) draws #92..#99 change exactly one word each: ctx102, the vertex cursor, step 6",

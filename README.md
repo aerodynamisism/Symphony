@@ -48,14 +48,13 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (uu).** The movie path does run: the guest decodes, copies the frame with
-`BinkCopyToBuffer`, reaches `dec+0xc >= dec+8` at `0x40625a9d`, and destroys the player at
-`0x4062594f`. The screen is removed at `0x402ecf9c`. But the texture it samples (`0x1f9bf8000`) has
-0 non-zero bytes, and six captured 1920x1080 frames each have exactly one colour, (0,0,0).
+**Where it stops (vv).** The app's screen state machine is `switch+0x220` (table at `0x40300220`).
+It moves from state 0 to state 1, then waits in state 1 for `switch->[0x88]+0x1c == 1`, which stays 0;
+the only observed store to that field zeroes it (`0x40350cfb`).
 
-**Next measurement.** Find the store that sets `player+0x40 = 1`, and compare `player+0x70` (the
-`BinkCopyToBuffer` target) with the sampled texture `0x1f9bf8000`: if they differ, the missing upload
-from the decode buffer to the texture is the front end's blocker.
+**Next measurement.** Read what `switch+0x88` is (vtables `0x40c37300` and `0x40c37380`) and follow
+`0x4017e5f0`, called at `0x40350ceb` just before the field is zeroed: that call starts the work whose
+completion should store 1 into `+0x1c`.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

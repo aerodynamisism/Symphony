@@ -378,6 +378,17 @@ that consecutive draws change nothing was that probe's blind spot, not the guest
 quads are the full target. So the port receives the per-draw state and the geometry it selects is one quad: the
 sprite rectangles are absent from the stream, and the reason is the update gate below.
 
+### The app's screen state machine (2026-12-09 (vv))
+
+`0x403000a0` switches on `switch+0x220` through the jump table at `0x40300220` (states 0..7) and each
+handler returns the next state. State 0 (`0x403000ce`) calls the gate `0x402ece70` and moves to
+state 1 when it returns true - measured: the live state goes 0 then 1. State 1 (`0x403000e6`) waits
+for `switch->[0x88]+0x1c == 1`, calls `0x40352660` (registry lookup with descriptor `0x40c303a8`,
+then `0x403353a0`) and moves to state 2 or 4. The object at `switch+0x88` has vtables `0x40c37300`
+and `0x40c37380`; its `+0x1c` is zeroed by `movq $0x0,0x1c(%r14)` at `0x40350cfb` and no store of 1
+was observed in 24 s. The video manager's playlist sentinel is at `vm+0x50` (count `vm+0x58`), first
+node at `sentinel+0`, payload at `node+0x10`.
+
 ### The movie player (2026-12-09 (uu))
 
 Player vtable `0x40c41170`. Tick = `0xd8` (`0x406259d0`, an empty `ret`); draw = `0xe8` (`0x406259f0`),

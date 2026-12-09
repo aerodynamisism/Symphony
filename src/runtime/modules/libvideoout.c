@@ -2196,11 +2196,82 @@ static void app_state_probe(const char *tag)
                         p2_hle_guest_pointer(src + 0xd0, 8))
                         p2_watch_write_obj((uintptr_t)(src + 0xd0), 8);
                 }
+                /* `0x403000a0` is the app's screen state machine: it jumps on `switch+0x220`
+                 * (0..7) through the table at `0x40300220`, and each handler returns the next
+                 * state. State 0 is the gate (`0x403000ce`), which moves to state 1 only when
+                 * `0x402ece70` returns true. Printing the live state says which handler the app
+                 * is sitting in, which is the condition that blocks the transition. */
+                unsigned appst = 0;
+                if (sw > 0x10000 && p2_hle_guest_pointer(sw + 0x220, 4))
+                    memcpy(&appst, (const void *)(uintptr_t)(sw + 0x220), sizeof(appst));
+                /* The fields the state handlers read, so the wait in each state is named:
+                 * state 1 needs `switch->[0x88]+0x1c == 1`; state 2 reads `switch->[0x90]+0x48`
+                 * (7 leaves state 2, 2 goes to state 3); state 3 needs `switch->[0xb0]+0x118
+                 * == 0x12`; state 4 looks up descriptor `0x40c303b8`; states 6 and 7 read
+                 * `switch->[0xa8]+0x19` and `switch->[0x98]`. */
+                if (sw > 0x10000 && p2_hle_guest_pointer(sw + 0x100, 8)) {
+                    uint64_t o88 = 0, o90 = 0, ob0 = 0, oa8 = 0, o98 = 0, o10 = 0;
+                    const unsigned char *s = (const unsigned char *)(uintptr_t)sw;
+                    memcpy(&o88, s + 0x88, 8);
+                    memcpy(&o90, s + 0x90, 8);
+                    memcpy(&ob0, s + 0xb0, 8);
+                    memcpy(&oa8, s + 0xa8, 8);
+                    memcpy(&o98, s + 0x98, 8);
+                    memcpy(&o10, s + 0x10, 8);
+                    int f1c = -1, f48 = -1, f118 = -1, f19a8 = -1, f19b0 = -1;
+                    if (o88 > 0x10000 && p2_hle_guest_pointer(o88 + 0x1c, 4))
+                        memcpy(&f1c, (const void *)(uintptr_t)(o88 + 0x1c), 4);
+                    if (o90 > 0x10000 && p2_hle_guest_pointer(o90 + 0x48, 4))
+                        memcpy(&f48, (const void *)(uintptr_t)(o90 + 0x48), 4);
+                    if (ob0 > 0x10000 && p2_hle_guest_pointer(ob0 + 0x118, 4)) {
+                        memcpy(&f118, (const void *)(uintptr_t)(ob0 + 0x118), 4);
+                        if (p2_hle_guest_pointer(ob0 + 0x19, 1))
+                            f19b0 = ((const unsigned char *)(uintptr_t)ob0)[0x19];
+                    }
+                    if (oa8 > 0x10000 && p2_hle_guest_pointer(oa8 + 0x19, 1))
+                        f19a8 = ((const unsigned char *)(uintptr_t)oa8)[0x19];
+                    /* P2_WATCH_SCREEN=5: watch the object state 1 waits on. Its `+0x1c` is the
+                     * condition that moves the app from state 1 to state 2 or 4, and it stays 0,
+                     * so the store is either never made or made at an offset not read here. */
+                    /* Dump the object state 1 waits on once, so its class and the fields the
+                     * wait depends on can be read instead of guessed. */
+                    if (o88 > 0x10000 && p2_hle_guest_pointer(o88, 0x100)) {
+                        static int o88_done;
+                        static uint64_t o88_prev[0x20];
+                        static int o88_seen;
+                        uint64_t now[0x20];
+                        memcpy(now, (const void *)(uintptr_t)o88, sizeof(now));
+                        if (!o88_seen || memcmp(now, o88_prev, sizeof(now)) != 0) {
+                            memcpy(o88_prev, now, sizeof(now));
+                            o88_seen = 1;
+                            if (!o88_done) {
+                                o88_done = 1;
+                                fprintf(stderr, "[o88] object 0x%llx state=%u:",
+                                        (unsigned long long)o88, appst);
+                                for (unsigned i = 0; i < 0x20; i++)
+                                    fprintf(stderr, " %03x=0x%llx", i * 8u,
+                                            (unsigned long long)now[i]);
+                                fprintf(stderr, "\n");
+                            }
+                        }
+                    }
+                    if (gate_watch == 5 && o88 > 0x10000 &&
+                        !(o88 >= 0x40000000ull && o88 < 0x41550000ull) &&
+                        p2_hle_guest_pointer(o88, 0x40))
+                        p2_watch_write_obj((uintptr_t)o88, 0x40);
+                    fprintf(stderr,
+                            "[swst] %s state=%u sw+0x88=0x%llx(+0x1c=%d) sw+0x90=0x%llx(+0x48=%d) "
+                            "sw+0xb0=0x%llx(+0x118=%d +0x19=%d) sw+0xa8=0x%llx(+0x19=%d) "
+                            "sw+0x98=0x%llx sw+0x10=0x%llx\n",
+                            tag, appst, (unsigned long long)o88, f1c, (unsigned long long)o90, f48,
+                            (unsigned long long)ob0, f118, f19b0, (unsigned long long)oa8, f19a8,
+                            (unsigned long long)o98, (unsigned long long)o10);
+                }
                 fprintf(stderr,
-                        "[drvgate] %s switch 0x%llx module(sw+0x80) 0x%llx b3c=%u "
+                        "[drvgate] %s state(sw+0x220)=%u switch 0x%llx module(sw+0x80) 0x%llx b3c=%u "
                         "holder(0x30)=0x%llx holdervt=0x%llx cur(holder+8)=0x%llx "
                         "curvt=0x%llx E(0x28->0x88)=%u D(b8e)=%u\n",
-                        tag, (unsigned long long)sw, (unsigned long long)mod, b3c,
+                        tag, appst, (unsigned long long)sw, (unsigned long long)mod, b3c,
                         (unsigned long long)mgr, (unsigned long long)mvt,
                         (unsigned long long)cur, (unsigned long long)cvt, e88, p[0xb8e]);
                 /* The video screen's own factory (`0x40259230`) creates its player from
@@ -2221,20 +2292,43 @@ static void app_state_probe(const char *tag)
                     /* The manager's own playlist: `0x40625fd0` unlinks an entry from the list at
                      * `+0x50` and decrements the count at `+0x58`, so the count says whether a
                      * next movie is queued when the intro ends. */
-                    uint64_t head = 0, first = 0;
+                    uint64_t head = 0, first = 0, next = 0;
                     unsigned count = 0;
                     if (vm > 0x10000 && p2_hle_guest_pointer(vm + 0x58, 8)) {
                         memcpy(&head, (const void *)(uintptr_t)(vm + 0x50), sizeof(head));
                         memcpy(&count, (const void *)(uintptr_t)(vm + 0x58), sizeof(count));
-                        if (head > 0x10000 && p2_hle_guest_pointer(head, 0x18))
-                            memcpy(&first, (const void *)(uintptr_t)(head + 0x10), sizeof(first));
+                        /* `vm+0x50` holds the sentinel, not the first node: `0x40625d60` does
+                         * `mov 0x50(%r14),%rax; mov (%rbx),%rbx` and compares the result with the
+                         * sentinel to stop. The entry payload is `node+0x10` (that is what
+                         * `0x40625cf9: mov %rsi,0x10(%rbx)` stores and what the unlink compares).
+                         * Reading `head+0x10` read the sentinel's own field and reported a null
+                         * entry that the guest does not have. */
+                        if (head > 0x10000 && p2_hle_guest_pointer(head, 0x18)) {
+                            memcpy(&next, (const void *)(uintptr_t)head, sizeof(next));
+                            if (next > 0x10000 && next != head && p2_hle_guest_pointer(next + 0x18, 8))
+                                memcpy(&first, (const void *)(uintptr_t)(next + 0x10), sizeof(first));
+                        }
                     }
                     fprintf(stderr,
                             "[vidmgr] %s app+0x928=0x%llx vt=0x%llx slot28=0x%llx head=0x%llx "
-                            "count=%u first=0x%llx\n",
+                            "count=%u next(head+0)=0x%llx first(head+0x10)=0x%llx\n",
                             tag, (unsigned long long)vm, (unsigned long long)vmvt,
                             (unsigned long long)vm28, (unsigned long long)head, count,
-                            (unsigned long long)first);
+                            (unsigned long long)next, (unsigned long long)first);
+                    /* The manager's own slots: one of them advances the playlist after a movie
+                     * ends, and that slot is what decides whether a second screen is created. */
+                    if (vmvt > 0x40000000 && p2_hle_guest_pointer(vmvt, 0x80)) {
+                        static int vmvt_done;
+                        if (!vmvt_done) {
+                            vmvt_done = 1;
+                            const uint64_t *v = (const uint64_t *)(uintptr_t)vmvt;
+                            fprintf(stderr, "[vmvt] manager vtable 0x%llx:",
+                                    (unsigned long long)vmvt);
+                            for (unsigned i = 0; i < 0x80 / 8; i++)
+                                fprintf(stderr, " %02x=0x%llx", i * 8u, (unsigned long long)v[i]);
+                            fprintf(stderr, "\n");
+                        }
+                    }
                 }
                 /* The module's own slots. `0x402ecff0` (install) and `0x402ecf80` (clear) have no
                  * direct callers, so both are vtable slots of this class. Printing the table
@@ -2268,6 +2362,29 @@ static void app_state_probe(const char *tag)
                             (unsigned long long)(p2_hle_guest_pointer(cur + 0x38, 8)
                                                      ? *(const uint64_t *)(uintptr_t)(cur + 0x38)
                                                      : 0));
+                    /* The decode destination. `0x40625a43: mov 0x70(%rbx),%rsi` and
+                     * `0x40625a3c: mov 0x78(%rbx),%edx` are the buffer and format handed to
+                     * `BinkCopyToBuffer` (`0x408ed6c0`). Comparing that buffer's bytes with the
+                     * texture the draw samples says whether the frame reaches the texture. */
+                    {
+                        uint64_t dst = 0;
+                        unsigned fmt = 0, nz = 0, shown = 0;
+                        if (p2_hle_guest_pointer(cur + 0x78, 4))
+                            memcpy(&fmt, (const void *)(uintptr_t)(cur + 0x78), sizeof(fmt));
+                        if (p2_hle_guest_pointer(cur + 0x70, 8))
+                            memcpy(&dst, (const void *)(uintptr_t)(cur + 0x70), sizeof(dst));
+                        if (dst > 0x10000 && p2_hle_guest_pointer(dst, 0x100)) {
+                            const unsigned char *b = (const unsigned char *)(uintptr_t)dst;
+                            for (unsigned i = 0; i < 0x100 && i < 4096; i++)
+                                if (b[i])
+                                    nz++;
+                            shown = 1;
+                        }
+                        fprintf(stderr,
+                                "[pdec] player 0x%llx dst(0x70)=0x%llx fmt(0x78)=%u "
+                                "readable=%u nonzero_of_4096=%u\n",
+                                (unsigned long long)cur, (unsigned long long)dst, fmt, shown, nz);
+                    }
                     if (gate_watch == 4)
                         p2_watch_write_obj((uintptr_t)(cur + 0x40), 4);
                 }

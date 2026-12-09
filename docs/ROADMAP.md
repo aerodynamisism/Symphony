@@ -19,10 +19,10 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
-- Current stop (uu): the movie path runs and terminates in guest code (`dec+0xc >= dec+8` at
-  `0x40625a9d`, player destroyed at `0x4062594f`), and the screen is removed at `0x402ecf9c`. The
-  sampled texture `0x1f9bf8000` is all zeros and six captured frames are solid black. Next: find the
-  store that sets `player+0x40 = 1` and compare `player+0x70` with `0x1f9bf8000`.
+- Current stop (vv): the app's screen state machine (`switch+0x220`, table `0x40300220`) reaches
+  state 1 and waits for `switch->[0x88]+0x1c == 1`; that field stays 0 and the only store to it
+  zeroes it (`0x40350cfb`). The playlist is not empty (the earlier null reading was a probe bug).
+  Next: identify `switch+0x88` (vtables `0x40c37300`, `0x40c37380`) and follow `0x4017e5f0`.
 - Measured in (ng): the atlas draws are full-screen quads in the guest's own vertex data
   (`(0,0)` to `(1920,1080)`, UV `0..1`), the viewport registers read 0 at those draws, and
   the pixel user data holds no rectangle. The port draws what the guest submitted, so the
