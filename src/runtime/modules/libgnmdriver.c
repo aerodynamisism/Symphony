@@ -4475,11 +4475,23 @@ static unsigned compose_atlas_decode_into(const struct xf_image *im, unsigned ti
     if (!surf)
         return 0;
     unsigned non_black = 0;
+    /* The resolved range is the surface, and a tiling walk must not leave it: an offset past the end
+     * reads whatever allocation follows and turns untouched memory into "colour" (measured (nb): the
+     * 2048x2048 BC3 atlas at 0x1e7138000 is 0 of 4,194,304 byte(s) non-zero at the moment of the draw
+     * that samples it, while a walk without this bound reported 33-43 non-black texels). Counted and
+     * reported so a walk that leaves the surface is visible rather than flattering. */
+    const uint64_t span = xf_texel_bytes(im->dfmt, im->width, im->height);
+    uint64_t outside = 0;
     if (im->dfmt == 37u) {
         const unsigned bw = (im->width + 3u) / 4u, bh = (im->height + 3u) / 4u;
         for (unsigned by = 0; by < bh; by++) {
             for (unsigned bx = 0; bx < bw; bx++) {
-                const uint8_t *blk = surf + xf_surface_offset_e(tile, bw, 16u, bx, by);
+                const size_t boff = xf_surface_offset_e(tile, bw, 16u, bx, by);
+                if ((uint64_t)boff + 16ull > span) {
+                    outside++;
+                    continue;
+                }
+                const uint8_t *blk = surf + boff;
                 for (unsigned py = 0; py < 4u; py++) {
                     const unsigned y = by * 4u + py;
                     if (y >= im->height)
@@ -4505,10 +4517,26 @@ static unsigned compose_atlas_decode_into(const struct xf_image *im, unsigned ti
         for (unsigned y = 0; y < im->height; y++)
             for (unsigned x = 0; x < im->width; x++) {
                 uint8_t *p = rgba + ((size_t)y * im->width + x) * 4u;
-                memcpy(p, surf + xf_surface_offset_e(tile, im->width, 4u, x, y), 4u);
+                {
+                    const size_t poff = xf_surface_offset_e(tile, im->width, 4u, x, y);
+                    if ((uint64_t)poff + 4ull <= span)
+                        memcpy(p, surf + poff, 4u);
+                    else
+                        outside++;
+                }
                 if ((y & 7u) == 0u && (x & 7u) == 0u && (p[0] | p[1] | p[2]))
                     non_black++;
             }
+    }
+    if (outside) {
+        static unsigned told_outside;
+        if (told_outside++ < 4u)
+            fprintf(stderr,
+                    "[compose] atlas 0x%llx: tiling %u walk left the %llu-byte surface at %llu "
+                    "texel(s) and those were skipped (measured (nb): such a walk reported 33-43 "
+                    "non-black texels on a surface whose bytes are all zero)\n",
+                    (unsigned long long)im->addr, tile, (unsigned long long)span,
+                    (unsigned long long)outside);
     }
     return non_black;
 }
@@ -5159,6 +5187,39 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
     }
     unsigned aw = 0, ah = 0;
     const uint8_t *atlas = NULL;
+    /* `P2_GPU_SAMPLE_DUMP=1`: the bytes the draw samples, written at the moment of the draw in the
+     * same run (measured (nb): the standing mem dump is a fixed-time snapshot taken before the
+     * guest uploads, so it read 8 MiB of zeros on a surface the sampler reads colour from). */
+    if (textured && getenv("P2_GPU_SAMPLE_DUMP")) {
+        static unsigned dumped_atlas;
+        if (im->dfmt == 37u && dumped_atlas++ < 3u) {
+            const uint8_t *surf = xf_resolve_gcn(
+                (uint32_t)im->base_field, xf_texel_bytes(im->dfmt, im->width, im->height));
+            if (surf) {
+                uint64_t len = 0;
+                const uint64_t total = xf_texel_bytes(im->dfmt, im->width, im->height);
+                len = total < 4194304ull ? total : 4194304ull;
+                char name[128];
+                snprintf(name, sizeof(name), "out/memdump/sampled-%llx.bin",
+                         (unsigned long long)(uint32_t)im->base_field);
+                FILE *fp = fopen(name, "wb");
+                if (fp) {
+                    fwrite(surf, 1, (size_t)len, fp);
+                    fclose(fp);
+                }
+                unsigned nz = 0;
+                for (uint64_t k = 0; k < len; k++)
+                    if (surf[k])
+                        nz++;
+                fprintf(stderr,
+                        "[sample-dump] draw #%lu: T# 0x%08x %ux%u dfmt %u tile %u -> host %p, "
+                        "first %llu byte(s): %u non-zero, wrote %s\n",
+                        draw_no, (unsigned)(uint32_t)im->base_field, im->width, im->height,
+                        im->dfmt, im->tile, (const void *)surf,
+                        (unsigned long long)len, nz, name);
+            }
+        }
+    }
     if (textured) {
         const int idx = compose_atlas_prepare(im);
         if (idx < 0) {

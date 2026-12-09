@@ -35,7 +35,7 @@ an overall figure that disagrees with the rows.
 | Entry contract | 100% | Params block, 8 MiB guest stack with a 64 KiB TLS pad, exit callback; the import ABI carries the guest's rsp and stack arguments. | none measured |
 | HLE runtime (libc, libkernel) | 100% | 347 exports; 44.43 M calls served, 5,545 answered 0 (96% one C++ destructor). | libstdc++ `~ios_base`, HTTP, SSL, NP web API, save data, trophies |
 | Syscall layer | 10% | seccomp trap armed; ENOSYS answered and logged with arguments. | 0 Orbis syscalls reached yet |
-| GPU (GNM to Vulkan) | 80% | A whole-surface draw is an identity copy only when its T# base equals its CB_COLOR0_BASE, and the colour coefficient now comes from the draw's own pixel program (1 1 1 1) instead of the black vertex attribute. 60 s at 48.2 flips/s. | the sampled texel itself is black: the flip writer samples `0x1f9bf8000` and its atlas holds 33-43 non-black texels of a million; no Vulkan draw; `gpu/` unlinked |
+| GPU (GNM to Vulkan) | 80% | A byte diff taken at the moment of the draw shows the sampled range is empty in guest memory (0 of 4,194,304 bytes), and the tiling walk is now bounded by the surface span. 60 s at 48.3 flips/s. | every texture binding in the window resolves to an empty page while the guest's own data sits in pool 3; no Vulkan draw; `gpu/` unlinked |
 | Audio, input, save, profile | 82% | NP state callback and 5 add-ons; dialogs; ATRAC9 163,842 frames decoded. | MP3 undecoded; `scePadOpen` never called |
 
 **Overall layer coverage: 85.7%.** This figure is the mean of the rows above. It is not a
@@ -109,7 +109,7 @@ diagnostic variables.
 | Loading and relocations | The game's image loads at its link addresses with all 25,596 relocations applied. |
 | System calls | 347 exports served, including libSceNet, libSceNetCtl, the libScePosix socket entries, and `libSceErrorDialog`; every remaining answered-0 call belongs to one libstdc++ destructor, HTTP, SSL, NP or the save-data and trophy groups. |
 | Assets | The game opens `main.rsb` and loads its title-screen resource groups through its own threads. |
-| Frame path | The flip buffer is presented near 48 flips/s from the guest's own composite, but that composite is black, so the capture is 0 of 4 coloured against the reference's 159. |
+| Frame path | The flip buffer is presented near 48 flips/s from the guest's own composite, which is black because its textures resolve to empty memory; the capture is 0 of 4 coloured against the reference's 159. |
 | GPU | The composition is measured, but `gpu/` is not linked into the boot path and no Vulkan draw runs. |
 | Audio | ATRAC9 decodes and reaches an ALSA device; MP3 is not decoded. |
 | Input, save, profile | Dialogs and the user service are modelled; the game never opens a pad. |

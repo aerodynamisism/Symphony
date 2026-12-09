@@ -1175,3 +1175,12 @@ measured sparsity of the guest's atlas.
 
 Copied: nothing. The coefficient lookup (`p2_program_tint`) reads the guest's own SMRD scalar loads
 through this port's existing `xf_ps_scalars`, so no reference covers it and none is needed.
+
+### 2026-12-09 (nb) — sampled-range byte diff
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `sampled range byte diff` | none | all 19 checkouts |
+
+Copied: nothing. The instrument is the port's own; the bound on the tiling walk follows the resolved
+span this port computes, not a reference routine.

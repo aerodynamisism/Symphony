@@ -21,12 +21,13 @@ State legend: **done**, **in progress**, **queued**.
   `ctl+0x70` and presented from flip 47 to flip 552 (about eight seconds), and
   `loaded(0x6ee)` reaches 1. A baseline build of (mn) shows the same, so the older
   record was stale when it was written, not changed by this pass.
-- Current stop (na): the copy-versus-sample rule is landed as the guest's own rule (T# base against
-  `CB_COLOR0_BASE`), and the tint comes from the draw's own pixel program, whose colour multiply field
-  reads `1 1 1 1`, not from the black `PARAM0` attribute. The capture is still 0/4 coloured, which proves
-  the sampled texel itself is black.
-- Next measurement (na): read the pixel program of the flip's own writer and print the fields it
-  multiplies; then dump the bytes it samples at a UI draw and diff them byte-for-byte against the 1 MiB
+- Current stop (nb): a byte diff taken in the same run and at the same draw shows the sampled range is
+  0 of 4,194,304 bytes non-zero, so the guest never wrote those textures. The earlier "33-43 non-black
+  texels" was a tiling walk that left the surface; it is bounded now and the figure is retracted.
+- Next measurement (nb): print the mapping each T# base resolves through beside the mapping that
+  covers `host 0x6001e5138000`; the guest's art is in pool 3 while every binding in the window points at
+  an empty page, so the address form is the next thing to settle.
+  The Vulkan route (`gpu/`) remains the future 60 fps path.
   atlas dump, so the black is located in the guest's own upload rather than in this port.
   The Vulkan route (`gpu/`) remains the future 60 fps path.
   passes black through the vertex attribute, so that constant is the only remaining source of colour.

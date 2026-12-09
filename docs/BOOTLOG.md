@@ -5718,3 +5718,62 @@ its writer samples the composed surface `0x1f9bf8000`, and that surface's own so
 33-43 non-black texels out of about a million. Re-measured after the amendment: 60 s **exit 0**,
 **48.2 flips/s**, **22,553,885** calls, 347 exports, 6 answered 0; probe **47.9 flips/s**, under the
 probe's 50/s threshold on a host whose same-session spread is 46.9-53.4.
+
+## 2026-12-09 (nb) — the byte diff says the guest never wrote the sampled range; the earlier "33-43 non-black texels" was a tiling walk that left the surface, now bounded and retracted
+
+**New instrument: the sampled range dumped at the moment of the draw.** `P2_GPU_SAMPLE_DUMP=1` writes
+the resolved bytes of the range a textured draw samples, in the same run and at that draw, and prints
+the count. The standing `P2_GPU_MEM_DUMP` is a fixed-time snapshot taken before the guest uploads, so
+a comparison with it alone could never settle which side diverges.
+
+**The diff, byte for byte.** At the draw that samples the BC3 atlas:
+
+```
+[sample-dump] draw #36187: T# 0x01e71380 2048x2048 dfmt 37 tile 13 -> host 0x600001e71380,
+              first 4194304 byte(s): 0 non-zero, wrote out/memdump/sampled-1e71380.bin
+P2_GPU_MEM_DUMP=0x1e71380 ... 1048576 non-zero bytes 0, first16 00 00 00 00 ...
+```
+
+Both sides are zero, and the sampled side is zero over the **whole** 4,194,304-byte surface. The same
+holds for the 1920x1080 surfaces the flip writer samples (`0x1f9bf80`, `0x1f88900`: 0 of 1,048,576
+non-zero). So the divergence is **not** in our address or tiling decode: the guest never wrote those
+bytes.
+
+**A real bug found on the way, and retracted claim.** The atlas decode walked past the end of the
+resolved surface — 11,520 texels past an 8,294,400-byte 1920x1080 surface at tiling 10 — and read
+whatever allocation follows. That is how passes (my) and (mz) reported "33-43 non-black texels" on a
+surface whose bytes are all zero. The walk is now bounded by the surface span, out-of-range texels are
+skipped and counted, and every atlas in the run decodes to **0** non-black:
+
+```
+[compose] atlas 0x1f9bf8000: tiling 10 walk left the 8294400-byte surface at 11520 texel(s) and
+          those were skipped
+[compose] atlas 0x1e7138000 2048x2048 data_format 37: tiling 13 decodes to 0 non-black sample(s)
+```
+
+This supersedes the (my)/(mz) figure: the atlas holds no colour at all in these runs.
+
+**Where the guest's bytes actually are.** `P2_GPU_MEMSCAN=1`: pool 3 is 14.93% non-zero from
+`host 0x6001e5138000 (gpu 0xe5138000)`, first non-zero page `12490cff 00100100 00000000 aaaaaaaa
+02490fff ...`, while every T# the frame binds resolves to `host 0x600001e71380` — a different, empty
+region. That address-form mismatch is the next target, not the decode.
+
+**Measured, default path, no `P2_GPU_*`.** 60 s: **exit 0**, **48.3 flips/s**, **22,568,903** calls,
+347 exports, **6 answered 0**. Capture at flips 70..73: `frames=4 coloured=0 best_colours=1
+median_colours=1 median_lit=0.0%` against `frames=160 coloured=159 best_colours=742 median_colours=191
+median_lit=100.0%`. Same-session spread on this host today 46.9-53.4, so 48.3 is inside it; no
+baseline run of committed HEAD was possible because the tree carried this pass's work throughout.
+
+**Tests.** `ctest --test-dir build -E pass_commit`: 17/17, including the (na) case that pins
+`p2_same_surface` and `p2_tint_times_sample` against a non-black sample. Build warning-clean, 0
+unresolvable exports.
+
+**Reference sweep.** `python3 tools/ref_search.py 'sampled range byte diff'`: NOT COVERED by all 19
+checkouts. Nothing copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot drive a reference emulator on this
+machine (no Vulkan device for the shadPS4 build); the comparison is the reference frame set above.
+
+**Next measurement.** Print, for one UI draw, the mapping the T# base resolves through, beside the
+mapping that covers `host 0x6001e5138000`, and take the T# base whose resolved bytes are non-zero: the
+guest's art is in pool 3 and every binding in the window points at an empty page.
