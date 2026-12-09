@@ -1,11 +1,11 @@
 {
- "title": "Symphony \u2014 Peggle 2 for PC",
+ "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (nk)",
+ "updated": "2026-12-09 (nl)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
-  "value": 86.78,
+  "value": 85.89,
   "approx": false
  },
  "gates": {
@@ -13,7 +13,7 @@
   "of": 3,
   "list": [
    "entry runs the game's own code (met)",
-   "present path healthy at the required rate (60 s window: 50.1 flips/s, 0 unresolvable); the default path executes the presented draws and 4 of 4 captured frames carry the guest's own colour",
+   "present path healthy at the required rate (40 s window: 50.0 flips/s, 0 unresolvable); the composition executes the guest's draws, but no composited frame reaches a flip buffer on this host today (0 of 1,475 flips written out), so this gate is not met in the current state",
    "plays a level at 1:1 (not met)"
   ]
  },
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(nk) The guest writes 58 context registers and one VGT uconfig register; the viewport is at 0x10F..0x112 and changes per draw, and the port now reads it (the presented frame is byte-identical, 1,745 colours, 51.7% lit, 50.1 flips/s). The atlas draws carry no per-sprite rectangle: full-target vertex data, UV 0..1, colour (0,0,0,1), a pixel program that samples attr1 x 1 1 1 1. The composite is the atlas page because that is what the guest submits; the missing composition is upstream.",
+ "stop": "(nl) A presented frame is one launch state repeated 580 times: 600 of 600 traced draws resolve to one position buffer and the same full-target quad with UV 0..1, and the launch state is identical for all 341 sprite draws. 0 of 1,475 flips carry a composed frame at 50.0 flips/s.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -93,9 +93,9 @@
   },
   {
    "name": "GPU (GNM to Vulkan)",
-   "value": 88,
-   "detail": "(nf) the presented draws execute and carry the guest's own colour: 4/4 captured frames coloured, 1,745 colours, 51.7% lit, 50.1 flips/s; PS4 BC3 tile order (8x8-block Morton) pinned by ctest",
-   "gap": "sprites land at their atlas positions, not their screen positions; background fill black; no Vulkan draw; gpu/ unlinked"
+   "value": 80,
+   "detail": "(nl) the composition executes the guest's draws and samples its textures; a front-end frame is 580 textured draws into 0x01f88900/0x01f9bf80, and the present copy reads an empty surface (0 non-black on every 16th row), so 0 of 1,475 flips carry a composed frame at 50.0 flips/s",
+   "gap": "the guest's per-draw geometry is one shared launch state: 600 of 600 traced draws resolve to the same position buffer (0x1fb9f8000/0x1fa3f0000, stride 32) and the same full-target quad with UV 0..1; the vertex bytes are read at retire, after the guest rewrote them; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,11 +104,11 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "Print, for one full-target fan that samples the atlas at UV 0..1, the four vertex colours and the pixel program's output mask: whether the guest expects the page or a sub-rect of it decides the next fix.",
+ "next_measurement": "Dump staging buffer 0x1fb9f8000 and every IT_DRAW_INDEX_AUTO payload of one command buffer at the draw: the frame-last quad in all its 22 draws names the capture point as the defect.",
  "verified": [
-  "(mv) colour word is 0x000000ff and 124,245/150,000 draws sample the BC3 atlases; decode yields 0 colour; 0/4 coloured",
-  "(nf) presented draws execute; 4/4 frames coloured, 1,745 colours, 51.7% lit at 50.1 flips/s; PS4 BC3 Morton tile walk pinned by ctest",
-  "(mo) front end starts: screen shown flips 47-552, loaded 0 then 1 also in a (mn) baseline; error-dialog loop fixed"
+  "(nl) 600 of 600 traced draws resolve to one shared vertex buffer and the full-target quad",
+  "(nl) 40 s: exit 0, 50.0 flips/s, 0 of 1,475 flips composed, 0 unresolvable, 347 exports",
+  "(nf) 4/4 frames coloured, 51.7% lit at 50.1 flips/s - not reproduced in (nl)"
  ],
  "phases": [
   {

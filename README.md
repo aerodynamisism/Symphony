@@ -15,13 +15,16 @@ decrypted dump.
 ## Status
 
 **Not playable yet.** Symphony boots the game's own entry point, serves the system calls
-the game makes, reads the game's assets and presents the game's own art at about 50 flips/s,
-close to the 60 fps floor. The flip buffer now carries the guest's own art — the Peggle 2
-logo, the rainbow, the clouds — decoded from the guest's own BC3 texture with the PS4 tile
-order. The picture is not the title screen yet: the draws the guest submits into its composite
-are full-target blits of the whole atlas (UV `0..1`, no per-sprite rectangle in the vertex
-data, the 58 context registers, the uconfig registers, the V# descriptors or the pixel
-program), so the composite shows the atlas page, and the background fill is black.
+the game makes, reads the game's assets and presents at about 50 flips/s, close to the 60 fps
+floor. The picture is not the title screen. The last measurement (nl) traced 600 draws of one
+front-end frame: 568 of them are 6-vertex textured draws sampling the guest's own 4096 BC3
+atlases and 32 are copies, and **every one of the 600 resolves to the same position buffer and
+the same full-target quad** `(0,0)-(1920,1080)` with UV `0..1`. The VS user data, the kappa V#
+and its matrix are identical for all 341 sprite draws of the frame; only target, texture and
+index count differ. So the per-sprite rectangle is not in any per-draw state the port reads:
+the guest rewrites one shared staging buffer as it builds the frame, and the port reads those
+bytes after the fact. In that state no composited frame reaches the flip buffer on this host
+today: 0 of 1,475 flips were written out at 50.0 flips/s.
 
 The dashboard below is the measured state. `docs/boot-progress.json` holds the data, and
 `scripts/progress_image.py` renders `docs/boot-progress.png` from it; the renderer refuses
@@ -36,48 +39,36 @@ an overall figure that disagrees with the rows.
 | Entry contract | 100% | Params block, 8 MiB guest stack with a 64 KiB TLS pad, exit callback; the import ABI carries the guest's rsp and stack arguments. | none measured |
 | HLE runtime (libc, libkernel) | 100% | 347 exports; 22.67 M calls served, 6 answered 0. | HTTP, SSL, NP web API, save data, trophies |
 | Syscall layer | 10% | seccomp trap armed; ENOSYS answered and logged with arguments. | 0 Orbis syscalls reached yet |
-| GPU (GNM to Vulkan) | 88% | The presented draws execute and carry the guest's own colour: 4 of 4 captured frames coloured, 1,745 colours, 51.7% lit, 50.1 flips/s. The PS4 BC3 tile order (8x8-block Morton) is pinned by ctest. The guest's per-draw viewport is read from `PA_CL_VPORT_*` (`0x10F..0x112`) since (nk). | the composite is the full atlas page because the guest's own draws are full-target atlas blits; background fill black; no Vulkan draw; `gpu/` unlinked |
-| Audio, input, save, profile | 82% | NP state callback and 5 add-ons; dialogs; ATRAC9 163,842 frames decoded. | MP3 undecoded; `scePadOpen` never called |
+| GPU (GNM to Vulkan) | 80% | The composition executes the guest's draws and samples its textures: a front-end frame is 580 textured draws into `0x01f88900`/`0x01f9bf80`, and the present copy reads an empty surface (`0 non-black on every 16th row`), so 0 of 1,475 flips carry a composed frame at 50.0 flips/s. The PS4 BC3 tile order is pinned by ctest. | all 600 traced draws resolve to one shared position buffer and the same full-target quad: the vertex bytes are read at retire, after the guest rewrote them; background fill black; no Vulkan draw; `gpu/` unlinked |
+| Audio, input, save, profile | 84% | The pad is live and the guest polls it: `scePadOpen` -> handle 1, 855 reads in 25 s, a held Cross changes the frame; ATRAC9 163,842 frames decoded, 59.973 s of audio written in 60 s with 0 underruns. | MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used) |
 
-**Overall layer coverage: 86.6%.** This figure is the mean of the rows above. It is not a
-playability figure. **Gates met: 1 of 3** — the entry runs the game's own code; the present
-path is healthy at the required rate; playing a level at 1:1 is not met.
+**Overall layer coverage: 85.9%.** This figure is the mean of the rows above. It is not a
+playability figure. **Gates met: 1 of 3** — the entry runs the game's own code; the present path
+runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame in the current
+state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
+80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops.** (nf) The presented frame is the guest's own art at last. Three faults stood between the
-composite and the flip buffer, and each was measured: the compose time budget was refusing every draw whose
-target is a registered flip buffer (199,923 of 200,000 draws skipped, 0 writes into the flip buffers); the
-10-format sampler re-decoded the whole 8.3 MB source surface for every copy (9.3 flips/s); and the offscreen
-write path took its row stride from the source's width, so a 4096-wide atlas drew diagonal bands into the
-1920-wide composite. The atlas itself was decoded with the wrong tile order: the PS4 layout is a row-major grid
-of 8x8-block tiles in Morton order, and with that walk the guest's 16 MB atlas decodes to the title screen's own
-art. What is left is placement: each sprite is drawn at its atlas position instead of its screen position, the
-background fill is black, and a white region covers the lower right.
+**Where it stops (nl).** A presented frame is one launch state repeated 580 times. The census traces 600 draws
+of a front-end frame: 568 are 6-vertex textured draws sampling the two 4096 BC3 atlases, 32 are 4-vertex copies,
+and every one resolves to the same position buffer (`0x1fb9f8000` or `0x1fa3f0000`, stride 32) and the same quad
+`(0,0)-(1920,1080)` with UV `0..1`. The VS user data, the kappa V# and its 4x4 matrix (the pixel-to-clip
+projection) are identical for all 341 sprite draws of that frame; only the target, the sampled texture and the
+index count differ. So the missing per-sprite rectangle is not the transform, the viewport, the scissor, the
+texture descriptor or the pixel program's constants - it is the vertex data, read too late: the guest rewrites
+one staging buffer while it builds the frame, so a decode at submit time sees the frame's last write for every
+draw. In that state the composite surface the present copy samples is empty, so 0 of 1,475 flips carry a
+composed frame at 50.0 flips/s. The primitive numbering is also two values off (`4` is a triangle **list**, not
+a fan: `shadPS4/src/video_core/amdgpu/regs_vertex.h:11-24`, `peggle2recomp/runtime/draw.cpp:740-748`); drawing a
+6-vertex list as its own two triangles was measured black and reverted, because the guest's fifth and sixth
+vertices carry a `0xff7fffff` pad.
 
-**Input works (ni).** The guest opens the pad and polls it 855 times in 25 s, and a held Cross reaches it and
-changes the frame in 1,159,592 of 2,073,600 pixels. The overlay draws are batched strips (6 and 12 vertices);
-drawing all of their quads made the picture worse, so the port still draws one quad per draw.
+**Input and audio stand (ni, nj).** The guest opens the pad, polls it 855 times in 25 s, and a held Cross reaches
+it and changes the frame in 1,159,592 of 2,073,600 pixels; the compositor clips each draw to the guest's own
+scissor rectangle. A 60 s ALSA run wrote 59.973 s of audio in 2,836 writes with 0 underruns, and a WAV capture of
+the guest's stream has no gap after its 21.4 s lead-in, so the choppiness heard on the host is neither.
 
-**Scissor and fans (nj).** The compositor now clips each draw to the guest's own scissor rectangle
-(`PA_SC_GENERIC_SCISSOR_TL/BR`, `0x190`/`0x191`), which it did not apply at all before. The overlay draws are
-triangle fans of 6 and 12 vertices; with the scissor applied, drawing the whole fan and drawing its first
-four vertices give the same picture (1,745 colours, 51.7% lit), and the whole fan costs 44.1 flips/s against
-50.1, so the clamp stays.
-
-**Next measurement.** (nj) Print the four vertex colours and the pixel program's output mask for one
-full-target fan that samples the atlas at UV 0..1.
-
-**Placement, measured.** (ng, nh) The placement question is now measured from three sides. Every atlas draw the
-port executes is a full-screen quad in the guest's *own* vertex data (`(0,0)` to `(1920,1080)`, UV `0..1`); the
-viewport registers read 0 at those draws; the pixel program's user data holds no rectangle; and the vertex
-program's only constant is the projection (`1/960`, `-1/540`, translate `-1, 1`), which it loads with
-`S_BUFFER_LOAD_DWORDX4` and multiplies the position by. Over 40 s the quad rectangles are 70 at `(0,0)-(1,1)`,
-47 at `(0,0)-(1920,1080)` and 1 at `(0,0)-(14400,4556)`, and the composite draws are full-surface copies. So the
-port draws what the guest submitted: the atlas page itself, full-target. The next measurement is the vertex
-*fetch* — the attribute table's per-attribute offset, stride and format for a unit-quad draw.
-
-The audio path was measured in the same pass: a 60 s ALSA run wrote 59.973 s of audio in 2,836 writes with 0
-recovered errors and 0 failed writes, and a WAV capture of the guest's stream has no gap after its 21.4 s lead-in.
-The choppiness heard on the host is therefore not an underrun and not a gap in the guest's stream.
+**Next measurement.** Dump staging buffer `0x1fb9f8000` and every `IT_DRAW_INDEX_AUTO` payload of one command
+buffer *at the draw*: the frame-last quad in all its 22 draws names the capture point as the defect.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 
@@ -97,7 +88,7 @@ The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 ```bash
 cmake -S . -B build -G Ninja
 cmake --build build
-ctest --test-dir build --output-on-failure   # 17 cases, including the pass-commit check
+ctest --test-dir build --output-on-failure   # 18 cases, including the pass-commit check
 ```
 
 ## Run
@@ -133,7 +124,7 @@ diagnostic variables.
 | Loading and relocations | The game's image loads at its link addresses with all 25,596 relocations applied. |
 | System calls | 347 exports served, including libSceNet, libSceNetCtl, the libScePosix socket entries, and `libSceErrorDialog`; every remaining answered-0 call belongs to one libstdc++ destructor, HTTP, SSL, NP or the save-data and trophy groups. |
 | Assets | The game opens `main.rsb` and loads its title-screen resource groups through its own threads. |
-| Frame path | The flip buffer is presented near 50 flips/s and carries the guest's own art: 4 of 4 captured frames coloured, 1,745 colours, 51.7% lit, against the reference's 1,361 median colours and 100% lit. |
+| Frame path | The flip rate holds 50.0 flips/s, but no composited frame reaches a flip buffer in the current state (0 of 1,475 flips written out). |
 | GPU | The composition executes the guest's draws and samples its textures, but `gpu/` is not linked into the boot path and no Vulkan draw runs. |
 | Audio | ATRAC9 decodes and reaches an ALSA device; MP3 is not decoded. |
 | Input, save, profile | Dialogs and the user service are modelled; the game never opens a pad. |

@@ -327,6 +327,24 @@ for `tools/gpu_xform.py`, which decodes and executes the program again as a seco
 Status: `partial` - the fetch, the address resolution and the VS subset are exercised on real guest data; there
 is no primitive assembly, clip, viewport, PS or rasterisation yet, so no pixel comes from this path.
 
+### The draw census, and what a presented frame's draws carry (2026-12-09 (nl))
+
+Observed with `P2_GPU_DRAW_CENSUS=33000` over 24 s, 600 draws of a front-end frame: 580 draws into the
+composite surfaces `0x01f88900`/`0x01f9bf80` (568 of them 6-vertex with `VGT_PRIMITIVE_TYPE` 4, 32 of them
+4-vertex with 6), sampling the two 4096 BC3 atlases, plus 20 copies. **All 600** compute the quad
+`(0.0,0.0)-(1920.0,1080.0)` with UV `(0,0)-(1,1)`; the position buffer is one of two addresses for the whole run
+(`0x1fb9f8000`, `0x1fa3f0000`, stride 32); and every sprite draw of a frame carries the same VS user data
+(`0x600007ffff88`, `0x6000077ffe98`), the same kappa V# and the same 4x4 matrix (the pixel-to-clip projection).
+Only the target, the sampled texture and the index count differ. So the per-draw geometry is not in the launch
+state the port reads: it is in one shared staging buffer, which the guest rewrites as it builds the frame.
+The `IT_DRAW_INDEX_AUTO` payload is `[index_count, draw_initiator]`; the primitive numbering is
+`1/2/3/4/5/6 = point/line list/line strip/triangle **list**/fan/strip` per
+`shadPS4/src/video_core/amdgpu/regs_vertex.h:11-24` and `peggle2recomp/runtime/draw.cpp:740-748`, while this
+port's `p2_prim_quad_count()` still reads 4 as a fan - recorded, not landed: drawing a 6-vertex list as its own
+two triangles turns the frame into one colour, because the guest's fifth and sixth vertices carry a
+`0xff7fffff` pad. Evidence and the reverted experiment: `docs/BOOTLOG.md` (nl). Status: `partial` - the draw
+stream is decoded and executed; the geometry of a sprite draw is not yet the guest's own.
+
 
 ## libSceSystemService: the stall was GetStatus, not the receive (2026-12-07 (dx))
 

@@ -6009,6 +6009,51 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
             fprintf(stderr, "\n");
         }
     }
+    /* `P2_GPU_DRAW_CENSUS=<draw>`: one line per draw from that number on, with the geometry, the
+     * source and the launch state the draw itself carries. It sits before the target and budget
+     * gates on purpose: those gates refuse most of a frame's draws, and a census taken after them
+     * answers a different question (which draws this port chose to run, not what the guest
+     * submitted). Measured (nl): a title frame is 580 draws and every one of them resolves to the
+     * same position buffer and the same full-target quad. */
+    {
+        static unsigned long census_from;
+        static int census_read;
+        const char *ce = getenv("P2_GPU_DRAW_CENSUS");
+        if (!census_read) {
+            census_from = ce ? strtoul(ce, NULL, 10) : 0ul;
+            census_read = 1;
+        }
+        static unsigned long census_lines;
+        if (ce && ce[0] && ce[0] != '0' && draw_no >= census_from && census_lines < 600ul) {
+            unsigned cw = 0, ch = 0, cp = 0;
+            struct xf_image cim;
+            struct p2_quad cq;
+            float cm[16];
+            float cu0 = 0.0f, cv0 = 0.0f, cu1 = 0.0f, cv1 = 0.0f;
+            memset(&cq, 0, sizeof(cq));
+            memset(&cim, 0, sizeof(cim));
+            (void)p2_vo_surface(&cw, &ch, &cp);
+            const int have_src = compose_source(&cim);
+            const int got = (cw && ch) ? quad_prepare(nverts, &cq, cm, cw, ch) : 0;
+            const int cuv = compose_uv_rect(nverts, &cu0, &cv0, &cu1, &cv1) >= 0;
+            xf_vsharp cpos;
+            const int chp = xf_vsharp_at(g_xf_attr_tab, 0u, &cpos);
+            census_lines++;
+            fprintf(stderr,
+                    "[census] #%lu: cb 0x%08x <- T# 0x%08x %ux%u dfmt %u verts %u prim %u "
+                    "quad (%.1f,%.1f)-(%.1f,%.1f) %s uv %d (%.3f,%.3f)-(%.3f,%.3f) "
+                    "pos 0x%llx/%u vs %08x %08x %08x %08x k %08x %08x %08x %08x "
+                    "m %g %g %g %g\n",
+                    draw_no, (uint32_t)cb, have_src ? (uint32_t)cim.base_field : 0u, cim.width,
+                    cim.height, cim.dfmt, nverts, g_xf.uc[0x242], (double)cq.x0, (double)cq.y0,
+                    (double)cq.x1, (double)cq.y1, got ? "placed" : "NO-TRANSFORM", cuv,
+                    (double)cu0, (double)cv0, (double)cu1, (double)cv1,
+                    (unsigned long long)(chp ? cpos.base : 0ull), chp ? cpos.stride : 0u,
+                    g_xf.sh[0x4c], g_xf.sh[0x4d], g_xf.sh[0x4e], g_xf.sh[0x4f], g_xf.sh[0x54],
+                    g_xf.sh[0x55], g_xf.sh[0x56], g_xf.sh[0x57], (double)cm[0], (double)cm[5],
+                    (double)cm[12], (double)cm[13]);
+        }
+    }
     int offscreen = 0;
     if (presented < 0 && !present_source) {
         /* Offscreen targets are opt-in: the machinery that writes them (the sampling blit) has
@@ -6151,13 +6196,26 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
         const uint32_t cbw = (uint32_t)cb;
         static unsigned told_chain;
         if ((cbw == 0x01f9bf80u || cbw == 0x01f88900u || cbw == 0x01fc7680u) &&
-            told_chain++ < 400u)
+            told_chain++ < 400u) {
+            /* The vertex buffers this draw binds, so a batch that fetches from the same base as
+             * its neighbours is visible as such instead of inferred from the picture. */
+            xf_vsharp vpos, vuv;
+            const int have_pos = xf_vsharp_at(g_xf_attr_tab, 0u, &vpos);
+            const int have_uvs = xf_vsharp_at(g_xf_attr_tab, 1u, &vuv);
             fprintf(stderr,
                     "[ui] #%lu: cb 0x%08x <- T# 0x%08x kind %d covers %d uv %d dfmt %u %ux%u "
-                    "quad (%.1f,%.1f)-(%.1f,%.1f) colour_mode %u\n",
+                    "uv (%.3f,%.3f)-(%.3f,%.3f) colour_mode %u quad (%.1f,%.1f)-(%.1f,%.1f) "
+                    "verts %u prim %u tab 0x%llx pos 0x%llx/%u uvbase 0x%llx/%u\n",
                     draw_no, cbw, (unsigned)(uint32_t)im.base_field, kind, covers, have_uv, dfmt,
-                    im.width, im.height, qu0, qv0, qu1, qv1,
-                    (g_xf.ctx[0x202u] >> 4) & 7u);
+                    im.width, im.height, (double)qu0, (double)qv0, (double)qu1, (double)qv1,
+                    (g_xf.ctx[0x202u] >> 4) & 7u, (double)qq.x0, (double)qq.y0, (double)qq.x1,
+                    (double)qq.y1, nverts, g_xf.uc[0x242],
+                    (unsigned long long)g_xf_attr_tab_addr,
+                    (unsigned long long)(have_pos ? vpos.base : 0ull),
+                    have_pos ? vpos.stride : 0u,
+                    (unsigned long long)(have_uvs ? vuv.base : 0ull),
+                    have_uvs ? vuv.stride : 0u);
+        }
     }
     if (getenv("P2_GPU_UI_TRACE") &&
         ((uint32_t)cb == 0x01f9bf80u || (uint32_t)cb == 0x01f88900u) && im.dfmt == 37u) {

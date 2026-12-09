@@ -1309,3 +1309,27 @@ writes, which is the reason the previous pass read it — but this guest never w
 there is "never written", not "disabled".
 
 Copied: nothing.
+
+### 2026-12-09 (nl) — the primitive-type numbering, and the register that would move a non-indexed vertex
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `TriangleList` | `ChonkyStation4/GCN/Backends/Vulkan/Pipeline.cpp:81`, `bbport/gpu/render/gcn_to_vk.cpp:51`, `shadPS4/src/shader_recompiler/frontend/translate/translate.cpp:316`, `resogun-recomp/tests/test_pipeline_binary_cache.cpp:229`, `peggle2recomp/runtime/draw.cpp:740`, `PopCapFramework/source/SexyAppFramework/D3DInterface.cpp:1590` | EmuFive, GPCS4, OrbisGL, Ryty, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, uplift, vulkan-ps4 |
+| `VGT_DMA_BASE` | `ChonkyStation4/GCN/RegisterOffsets.hpp:6981-6982`, `GPCS4/Tools/gc_9_2_1_sh_mask.h:17955`, `bbport/gpu/cp/cp_pm4.h:123-124`, `fpPS4/tools/gfx6_chip/si_ci_vi_merged_pm4defs.h:457`, `opengnm/include/pm4/amdgfxregs.h:4772-4776`, `orbital-qemu/hw/ps4/liverpool/gca/gfx_7_2_d.h:2316-2317`, `shadPS4/src/video_core/amdgpu/pm4_cmds.h:303-305`, `resogun-recomp/gpu/shadps4/video_core/amdgpu/pm4_cmds.h:301` | EmuFive, Kyty, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm-stack, peggle2recomp, uplift, vulkan-ps4 |
+
+**What the references say.** `VGT_PRIMITIVE_TYPE` numbers the primitives as 1 point list, 2 line list, 3 line
+strip, **4 triangle list**, 5 triangle fan, 6 triangle strip (`shadPS4/src/video_core/amdgpu/regs_vertex.h:11-24`).
+The 360 port of the same engine maps the same numbers the same way, and adds 13 = quad list and 8 = rect list
+(`peggle2recomp/runtime/draw.cpp:740-748`); the Sexy framework submits its sprite batches as one
+`D3DPT_TRIANGLELIST` draw (`PopCapFramework/source/SexyAppFramework/D3DInterface.cpp:1590`). This port had
+`4` as a fan and `2` as a triangle list, two values off. Drawing a 6-vertex list as its own triangles was tried
+and measured black (see `docs/BOOTLOG.md` (nl)), because the guest's fifth and sixth vertices carry a
+`0xff7fffff` pad; the numbering correction is therefore recorded but not landed.
+
+**What that means for the port.** Moving a non-indexed draw's first vertex is the only mechanism that could
+give two identical launch states different geometry, and it exists in hardware as `VGT_DMA_BASE`/`_HI`
+(context `0x27E8`/`0x27E7`). This guest writes neither: `P2_GPU_CTXREGS=1` lists the 178 context registers it
+does write and `0x220..0x25F` (the vertex buffer table) and `0x27E7/0x27E8` are not among them. So the
+explanation has to be the vertex data itself, read at the wrong moment — which is the next measurement.
+
+Copied: nothing.

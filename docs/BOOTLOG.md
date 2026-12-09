@@ -6222,3 +6222,89 @@ the page or a sub-rect of it.
 **Exact stop.** Timeout after 40 s, exit 0, 50.1 flips/s.
 
 **Next measurement.** The atlas draws write no sub-rect, so the missing composition must come from state the port still does not model: run the same dump under the vendored shadPS4 soft-Vulkan path (`tools/shadps4-softvk.patch`) and capture its title frame, then diff its per-draw log against this one to name the draws or packets the port never executes.
+
+## 2026-12-09 (nl) — a presented frame is 580 identical launch states; the per-sprite rectangle is not in any of them
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`: a new probe `P2_GPU_DRAW_CENSUS=<draw>` prints one
+line per draw from that number on — target, sampled T#, source size and format, vertex count, primitive, the
+quad's own pixel rectangle, the UV rectangle, the position buffer base and stride, the VS user data, the kappa
+V# and the first four words of its matrix. It sits **before** the target and budget gates on purpose: those
+gates refuse most of a frame's draws, so a census taken after them answers "which draws the port chose to run",
+not "what the guest submitted". The `P2_GPU_UI_TRACE` chain line gained the same launch state (vertex count,
+primitive, attribute-table address, position and UV buffer bases and strides). Both are diagnostics and change
+no pixel.
+
+**Measured: what one front-end frame contains.** `P2_GPU_DRAW_CENSUS=33000` over 24 s, 600 draws traced:
+580 draws into the composite surfaces `0x01f88900`/`0x01f9bf80`, **568 of them 6-vertex with primitive 4** and
+32 of them 4-vertex with primitive 6, sampling the two 4096 BC3 atlases (`0x01e61380` 223 times, `0x01e71380`
+357 times). The other 20 are copies between the two composite surfaces and into the flip buffer.
+
+**Measured: every one of them resolves to the same geometry.** 600 of 600 traced draws compute the quad
+`(0.0,0.0)-(1920.0,1080.0)` with UV `(0,0)-(1,1)`. The position buffer is one of two addresses for the whole
+run (`0x1fb9f8000` or `0x1fa3f0000`, stride 32) and the tally independently reports the same two buffers and
+"first vertex (0.000,0.000)" for 21,000 draws. The launch state is identical too: all 341 sprite draws of one
+frame carry the same VS user data (`0x600007ffff88`, `0x6000077ffe98`), the same kappa V# (`0x7a005c4`) and the
+same matrix (`0.00104167`, `-0.00185185`, translate `-1,1` — the pixel-to-clip projection, `records 4`). Only
+the target, the sampled texture and the index count differ. `P2_SH_DUMP=1` shows the guest does rewrite
+`SET_SH_REG 0x54` per draw in the early frames (kappa bases `0x7e0012c`, `0x7e007d8`, `0x7e01464`), so the
+mechanism for per-draw constants exists — but in the frames the port presents it is the same value every time.
+
+**What this settles.** The missing per-sprite rectangle is not in the draw's launch state, not the transform,
+not the viewport, not the scissor and not the texture descriptor: the port reads one shared vertex record and
+one shared matrix for every draw of the frame, and draws what those bytes say. The next question is therefore
+about *when* those bytes are read: the guest reuses one staging buffer for the whole frame, so a decode at
+submit time can only ever see the frame's last write.
+
+**Measured: the primitive-numbering correction makes the frame black, and is reverted.** The reference's
+primitive enum (shadPS4 `src/video_core/amdgpu/regs_vertex.h:11-24`, and the same engine in
+`peggle2recomp/runtime/draw.cpp:740-748`) says 4 = triangle list, 5 = fan, 6 = strip; this port had 4 as a fan.
+Drawing a 6-vertex list as its own two triangles (vertices 0,1,2 and 3,4,5) was tried and **measured**: the
+presented frame became a single colour — `1` distinct colour, `0.0 %` lit, `0` frames written out at all — because
+the list's second triangle reads the guest's non-finite pad (`0xff7fffff`) as its UV. The change was reverted;
+the fact stays here so the next pass starts from it instead of repeating the experiment. The corrected count
+functions are not landed, because nothing in the drawing path uses them yet.
+
+**Measured: no presented frame is composed on this host today.** 40 s run, default budget: exit 0,
+**50.0 flips/s**, 1,475 flips presented, **0 frames written out**; 2,950 command buffers, 1,189,153 packets,
+143,337 draws, 0 unresolvable; 21,827,922 imports served, 347 exports, 6 answered 0. The `[ui]` trace shows the
+present copy itself: `present draw #166: cb 0x01fc7680 (buffer 0), kind 2, source T# 0x01f9bf80 -> resolves,
+0 non-black on every 16th row` — the composite surface it samples is empty at that moment. Raising the budget
+to 1 s changes nothing (`17.8` flips/s, 171 flips, still 0 frames). The same build **before** this pass's
+instrumentation measures 49.2 flips/s in two consecutive 20 s probes. So the recorded "(nf) 4 of 4 captured
+frames coloured, 1,745 colours, 51.7 % lit" does **not** re-measure, and this pass does not claim it: the GPU row
+drops from 88 % to 80 %, which is the earlier figure for "the composition executes, no coloured capture stands".
+
+**Honest status.** This pass measured rather than fixed. What it produced is a reusable census and the finding
+that a presented frame's draws are one launch state repeated 580 times, which rules out every state-based
+explanation the last four passes were chasing and names the remaining one: the vertex bytes are read too late.
+
+**Reference sweep.** `tools/ref_search.py 'TriangleList'`: `ChonkyStation4/GCN/Backends/Vulkan/Pipeline.cpp:81`,
+`bbport/gpu/render/gcn_to_vk.cpp:51`, `shadPS4/src/shader_recompiler/frontend/translate/translate.cpp:316`,
+`resogun-recomp/tests/test_pipeline_binary_cache.cpp:229` and — same engine, same game —
+`peggle2recomp/runtime/draw.cpp:740` (`case 4: topo = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST`), with `:743` the
+fan, `:748` the strip and `:13` the quad list; `PopCapFramework/source/SexyAppFramework/D3DInterface.cpp:1590`
+shows the engine drawing a cached vertex array as one triangle list, which is the shape this frame has.
+`NOT COVERED by: EmuFive, GPCS4, OrbisGL, Ryty, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm,
+opengnm-stack, orbital-qemu, uplift, vulkan-ps4`. `tools/ref_search.py 'VGT_DMA_BASE'` (the only register that
+could move a non-indexed draw's first vertex) is covered by ChonkyStation4 (`RegisterOffsets.hpp:6981-6982`),
+GPCS4 (`gc_9_2_1_sh_mask.h:17955`), bbport (`cp_pm4.h:123-124`), fpPS4
+(`si_ci_vi_merged_pm4defs.h:457`), opengnm (`amdgfxregs.h:4772-4776`), orbital-qemu (`gfx_7_2_d.h:2316-2317`),
+shadPS4 (`pm4_cmds.h:303-305`) and resogun-recomp (`pm4_cmds.h:301`), and the guest writes neither it nor
+`VGT_VERTEX_BUFFER_TABLE` — `P2_GPU_CTXREGS=1` lists 178 context registers and `0x220..0x25F` is not among
+them. Recorded in `docs/BLOCKER-REFERENCES.md` (nl). Copied: nothing.
+
+**Reference comparison.** With no composed frame there is no port side to compare: `tools/frame_compare.py
+out/frames --against out/ref-reference/frames` reports `A: frames=2 coloured=0 best_colours=1
+median_colours=1 median_lit=0.0%`, `B: frames=180 coloured=173 best_colours=1449 median_colours=1361
+median_lit=100.0%`, `DIFF median_colours +1360 (B-A) colour_ratio 0.001`, and its own verdict
+"A presented only cleared frames: the first side did not render". The reference side is the emulator capture
+recorded in (nf) and is not re-run here: its 80 s budget costs about 20 minutes of lavapipe on this host.
+
+**Exact stop.** Timeout after 40 s, exit 0, 21,827,922 import calls, 1,475 flips, 50.0 flips/s, 0 composed
+frames, 6 exports answered 0.
+
+**Next measurement.** Read the guest's vertex bytes **at the draw**, not at retire: the guest reuses one
+staging buffer for a whole frame, so dump `0x1fb9f8000` (1 KiB) and every `IT_DRAW_INDEX_AUTO` payload word in
+one command buffer, and compare the bytes the port reads with the bytes the packet claims. If the buffer holds
+the frame's last quad for all 22 draws of that command buffer, the capture point is the defect and the fix is a
+per-submission snapshot; if it holds the first draw's own quad, the launch-state reading is wrong instead.

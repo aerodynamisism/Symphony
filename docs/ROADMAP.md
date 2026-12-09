@@ -10,19 +10,20 @@ State legend: **done**, **in progress**, **queued**.
 
 ## Current state
 
-- M1 and M2 are done. M3 is in progress (88 %), M4 in progress (70 %), M5 in
+- M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
 - The game's own entry point runs, the runtime serves **347 exports**, the guest
   reads its asset bundle, opens its RakNet socket and presents at about 50 flips/s.
-  Measured in (nf): 50.1 flips/s over 60 s, 22.67 M calls, 6 answered 0, exit 0,
-  `ctest` 17/17.
-- The flip buffer now carries the guest's own art: 4 of 4 captured frames coloured,
-  1,745 colours, 51.7 % lit, 1,074,420 non-black pixels, against the reference's
-  1,361 median colours and 100 % lit. The frame shows the title screen's atlas art.
-- Current stop (nk): the composite is the full atlas page because that is what the guest's
-  own chain draws specify, the background fill is black, and a white region covers the lower
-  right. The sampling and the placement are right for the state submitted; the composition is
-  missing upstream of the compositor.
+  Measured in (nl): 50.0 flips/s over 40 s, 21.83 M calls, 6 answered 0, exit 0,
+  `ctest` 18/18.
+- (nf) recorded 4 of 4 captured frames coloured, 1,745 colours, 51.7 % lit. That capture does
+  **not** re-measure in (nl): 0 of 1,475 flips carry a composed frame at 50.0 flips/s, so the
+  M3 figure is back to 80 % until a composed frame is measured again.
+- Current stop (nl): a front-end frame is one launch state repeated 580 times. All 600 traced
+  draws resolve to the same position buffer and the same full-target quad with UV 0..1, and the
+  VS user data, kappa V# and matrix are identical for all 341 sprite draws, so the per-sprite
+  rectangle is not in the draw's launch state; the vertex bytes are read after the guest rewrote
+  them. Next: dump the staging buffer at the draw instead of at retire.
 - Measured in (ng): the atlas draws are full-screen quads in the guest's own vertex data
   (`(0,0)` to `(1920,1080)`, UV `0..1`), the viewport registers read 0 at those draws, and
   the pixel user data holds no rectangle. The port draws what the guest submitted, so the
@@ -97,7 +98,7 @@ platform entry points that belong to M5/M6 ([MODULES.md](MODULES.md)). The
 runtime is plain C; the only C++ translation unit is the guest exception
 forwarder.
 
-## M3 — GPU: first frame — in progress (88)
+## M3 — GPU: first frame — in progress (80)
 
 `gpu/`: command processor, GCN decode, shader translation, textures, presenter,
 plus `libSceVideoOut`, `libSceGnm`, `libSceGnmDriver`, `libSceGpuAddress` and
