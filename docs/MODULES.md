@@ -378,6 +378,15 @@ that consecutive draws change nothing was that probe's blind spot, not the guest
 quads are the full target. So the port receives the per-draw state and the geometry it selects is one quad: the
 sprite rectangles are absent from the stream, and the reason is the update gate below.
 
+### The sign-in notice needs a press (2026-12-09 (zz))
+
+The flow object at `switch+0x88` is the `Title_SignInNotice` screen (UTF-16 string at `0x40968a94`).
+With a scripted pad press at 7000 ms the live state goes 0, 1, 2 and `switch->[0x88]+0x1c` becomes 1;
+without a press it stays 1 for 62 s. No `sceMsgDialog*` import is called, so the notice is in-engine.
+State 2 (`0x40300108`) waits on `switch->[0x90]+0x48` (vtable `0x40c2f8f0`); the writer
+`0x402f6345: movl $0x7,0x48(%rax)` is guarded by `cmpl $0x2,0x50(%r14)` at `0x402f6304` and a service
+lookup of descriptor `0x40c3cfb8` whose `vtable[0x60]()` must return true.
+
 ### The app's screen state machine (2026-12-09 (vv))
 
 `0x403000a0` switches on `switch+0x220` through the jump table at `0x40300220` (states 0..7) and each

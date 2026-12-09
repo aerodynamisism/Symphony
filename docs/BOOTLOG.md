@@ -6906,3 +6906,54 @@ to 0, on an object that is never replaced, so the completion the flow needs is n
 code reachable in this image. **Next measurement:** read what `0x40351370`'s message type `0x12` and
 type `0xe` are produced by (search for stores of those values into a message's `+0x8`), because the
 completion arrives as a message, not as a store to the flag.
+
+## 2026-12-09 (zz) - the sign-in notice was waiting for a button press: the app now reaches state 2
+
+**The state machine leaves state 1, driven only by guest code and a scripted pad press.**
+`P2_PAD_SCRIPT="7000:2000,7300:0,9000:4000,..."` (Circle at 7000 ms, then Cross every 2 s) gives
+`state(sw+0x220)` = 0 for eight samples, **1 for three, then 2 for 24**. Without a press it stayed 1
+for 44 samples over 62 s. The flow object's guard then reads `sw+0x88=0x...2a0(+0x1c=1)`: the value
+state 1 waits for is 1, so the guest's own code produced it and left state 1.
+
+**No store of 1 to `+0x1c` was caught on the earlier run because the watch had armed on a different
+allocation.** In the run that advanced, `P2_WATCH_SCREEN=5` (0x200-byte span) reports 13 writers with
+their rip - `+0xa0` 0x40350cf0, `+0x1c` 0x40350cfb, `+0x38` 0x40350d10, `+0x40` 0x40350d29, `+0x48`
+0x40350ea1, `+0x50` 0x40350ef3, `+0x58` 0x40350f1a, `+0x34` 0x40350fb8, `+0x90` 0x403510ad, `+0x98`
+0x403510eb, `+0x18` 0x4033e6df, `+0x20` 0x40351c16, `+0x88` 0x40351c56 - and none writes 1. The
+flow object was reallocated (addresses `0x...34160` then `0x...2a0`), so the value arrives on the new
+object before the watch arms.
+
+**The mechanism was input, not an HLE primitive.** The flow screen is `Title_SignInNotice` (the UTF-16
+string at `0x40968a94`); a press is what the guest's own handler waits for. No dialog import is called
+(`sceMsgDialog*` zero calls; `sceCommonDialogInitialize` once at `0x4039dc9c`).
+
+**State 2 is the new stop.** `0x40300108` reads `switch->[0x90]+0x48`; `[swst]` prints `+0x48=0` for 38
+samples with presses. `switch->[0x90]` has vtable `0x40c2f8f0` and `+0x50 = 0`.
+
+**The writer that would move it is guarded twice.** `0x402f6345: movl $0x7,0x48(%rax)` is reached only
+when `cmpl $0x2,0x50(%r14)` holds at `0x402f6304` and a service lookup (`descriptor 0x40c3cfb8`) whose
+object's `vtable[0x60]()` returns true at `0x402f632d`. `+0x50` is 0, so the first test already fails.
+
+**Frames are still black at this point.** `P2_GPU_COMPOSE_OFFSCREEN=1 P2_FRAME_DUMP=3
+P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=260 P2_FRAME_DIR=out/fr-yy` wrote three 1920x1080 PNGs (6,222,418
+bytes each); each has **exactly one distinct colour, (0,0,0)**. `P2_FRAME_AFTER` counts flips, not
+frames, so the earlier `1200` window was past the end of the run and produced one truncated file.
+
+**The login event type is correct, closed with three references.** shadPS4
+`src/core/libraries/system/userservice.h:50` (`Login = 0`), GPCS4
+`SceUserService/sce_userservice_types.h:11` (`LOGIN = 0`) and Kyty `LibUserService.cpp:26`
+(`UserServiceEventTypeLogin` first) all put login first, so the port's type 0 matches. shadPS4
+`np_manager.cpp:651` reports SignedIn only under a real shadNet sign-in, so SignedOut matches the
+reference too. Neither is the wall.
+
+**Reference sweep.** `python3 tools/ref_search.py "UserServiceEventType"` (shadPS4, GPCS4, Kyty,
+ChonkyStation4, resogun-recomp) and `"SetNpTitleId"` (Kyty, Ryty). NOT COVERED by
+`UserServiceEventType`: EmuFive, OrbisGL, PopCapFramework, Ryty, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** re-run; no rendering changed.
+
+**Stop.** The app now reaches state 2 and waits on `switch->[0x90]+0x48`, whose writer needs that
+object's own `+0x50 == 2`. **Next measurement:** find who sets `switch->[0x90]+0x50` to 2 and what that
+step waits for, then drive the same screen with the pad script and re-capture at a flip window inside
+that state.

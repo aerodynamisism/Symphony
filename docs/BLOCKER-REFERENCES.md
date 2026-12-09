@@ -1528,3 +1528,18 @@ matches both; the login value already did.
 is not caused by it.
 
 Copied: nothing (behaviour only).
+
+### 2026-12-09 (zz) - login event type and the sign-in notice
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `UserServiceEventType` | shadPS4 `system/userservice.h:50` (`Login = 0`), GPCS4 `sce_userservice_types.h:11` (`LOGIN = 0`), Kyty `LibUserService.cpp:26`, ChonkyStation4, resogun-recomp | EmuFive, OrbisGL, PopCapFramework, Ryty, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+| `SetNpTitleId` | Kyty `Network.cpp:1510`, Ryty `Export.cpp:204` | see (yy) |
+
+**What the references say.** Login is event type 0 and shadPS4 reports SignedIn only under a real
+shadNet sign-in (`np_manager.cpp:651`). The port matches both, so neither was the wall.
+
+**What that means for the port.** The state-1 wait was an input wait on the in-engine sign-in notice,
+not an HLE value.
+
+Copied: nothing.

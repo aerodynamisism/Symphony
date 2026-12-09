@@ -2243,6 +2243,15 @@ static void app_state_probe(const char *tag)
                         memcpy(&f1c, (const void *)(uintptr_t)(o88 + 0x1c), 4);
                     if (o90 > 0x10000 && p2_hle_guest_pointer(o90 + 0x48, 4))
                         memcpy(&f48, (const void *)(uintptr_t)(o90 + 0x48), 4);
+                    /* State 2 (`0x40300108`) reads `switch->[0x90]+0x48` and moves on at 2 or 7,
+                     * so the class of that object is what the next wait depends on. */
+                    uint64_t o90vt = 0, o90_40 = 0, o90_50 = 0;
+                    if (o90 > 0x10000 && p2_hle_guest_pointer(o90, 8))
+                        memcpy(&o90vt, (const void *)(uintptr_t)o90, sizeof(o90vt));
+                    if (o90 > 0x10000 && p2_hle_guest_pointer(o90 + 0x40, 0x18)) {
+                        memcpy(&o90_40, (const void *)(uintptr_t)(o90 + 0x40), sizeof(o90_40));
+                        memcpy(&o90_50, (const void *)(uintptr_t)(o90 + 0x50), sizeof(o90_50));
+                    }
                     if (ob0 > 0x10000 && p2_hle_guest_pointer(ob0 + 0x118, 4)) {
                         memcpy(&f118, (const void *)(uintptr_t)(ob0 + 0x118), 4);
                         if (p2_hle_guest_pointer(ob0 + 0x19, 1))
@@ -2307,8 +2316,15 @@ static void app_state_probe(const char *tag)
                         p2_watch_write_obj((uintptr_t)(sw + 0x88), 8);
                     if (gate_watch == 5 && o88 > 0x10000 &&
                         !(o88 >= 0x40000000ull && o88 < 0x41550000ull) &&
-                        p2_hle_guest_pointer(o88, 0x40))
-                        p2_watch_write_obj((uintptr_t)o88, 0x40);
+                        p2_hle_guest_pointer(o88, 0x200))
+                        p2_watch_write_obj((uintptr_t)o88, 0x200);
+                    /* P2_WATCH_SCREEN=7: the switch object itself, over the whole span the
+                     * state handlers touch, so a wide or indexed store into `+0x220` or a
+                     * neighbouring field is caught with its own rip. */
+                    if (gate_watch == 7 && sw > 0x10000 &&
+                        !(sw >= 0x40000000ull && sw < 0x41550000ull) &&
+                        p2_hle_guest_pointer(sw, 0x280))
+                        p2_watch_write_obj((uintptr_t)sw, 0x280);
                     /* `0x40351070` is the callable the job flow posts. It returns at once when
                      * `(*(0x40ca8330))->[0x69e]` is zero, and that early return is why no result
                      * message ever reaches `0x40351370`. The flag and its owner are printed. */
@@ -2354,10 +2370,12 @@ static void app_state_probe(const char *tag)
                     fprintf(stderr,
                             "[swst] %s state=%u sw+0x88=0x%llx(+0x1c=%d) sw+0x90=0x%llx(+0x48=%d) "
                             "sw+0xb0=0x%llx(+0x118=%d +0x19=%d) sw+0xa8=0x%llx(+0x19=%d) "
-                            "sw+0x98=0x%llx sw+0x10=0x%llx\n",
+                            "sw+0x98=0x%llx sw+0x10=0x%llx o90vt=0x%llx o90+0x40=0x%llx o90+0x50=0x%llx\n",
                             tag, appst, (unsigned long long)o88, f1c, (unsigned long long)o90, f48,
                             (unsigned long long)ob0, f118, f19b0, (unsigned long long)oa8, f19a8,
-                            (unsigned long long)o98, (unsigned long long)o10);
+                            (unsigned long long)o98, (unsigned long long)o10,
+                            (unsigned long long)o90vt, (unsigned long long)o90_40,
+                            (unsigned long long)o90_50);
                 }
                 fprintf(stderr,
                         "[drvgate] %s state(sw+0x220)=%u switch 0x%llx module(sw+0x80) 0x%llx b3c=%u "

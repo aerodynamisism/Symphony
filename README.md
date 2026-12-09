@@ -48,14 +48,13 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (yy).** `sceNpSetNpTitleId` now matches the reference signature (two pointers) and
-returns 0. The app still reaches state 1 and waits for `switch->[0x88]+0x1c == 1`. That field's only
-register-writing setter (`0x4033e3f0`) has no reference anywhere in the image, and `switch+0x88` is
-never replaced, so the completion is not produced by the reachable code.
+**Where it stops (zz).** With a scripted pad press the app's state machine leaves state 1 and reaches
+state 2 (`state(sw+0x220)` = 0, 1, 2), and `switch->[0x88]+0x1c` reads 1. It then waits on
+`switch->[0x90]+0x48`, which stays 0; the writer needs that object's `+0x50 == 2`. Frames at that
+point are still a single colour (0,0,0).
 
-**Next measurement.** Find what produces the messages `0x40351370` receives (stores of type `0x12` and
-`0xe` into a message's `+0x8`), because the completion arrives as a message, not as a store to the
-flag.
+**Next measurement.** Find who sets `switch->[0x90]+0x50` to 2 and what that step waits for, then
+drive the same screen with the pad script and re-capture at a flip window inside that state.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

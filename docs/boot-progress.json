@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(yy) sceNpSetNpTitleId now takes the reference two-pointer signature and returns 0. The app still waits in state 1 for switch->[0x88]+0x1c == 1; that field's only register-writing setter (0x4033e3f0) has no reference in the image, and switch+0x88 is never replaced.",
+ "stop": "(zz) With a scripted pad press the app state machine leaves state 1 and reaches state 2, and switch->[0x88]+0x1c reads 1. State 2 waits on switch->[0x90]+0x48 (0 for 38 samples); its writer needs that object's +0x50 == 2, which is 0. Frames at that point are a single colour.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,7 +104,7 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "Find what produces the messages 0x40351370 receives (stores of type 0x12 and 0xe into a message's +0x8), because the completion arrives as a message, not as a store to the flag.",
+ "next_measurement": "Find who sets switch+0x90 +0x50 to 2 and what that step waits for, then drive the same screen with the pad script and re-capture at a flip window inside that state.",
  "verified": [
   "(pp) one DCB holds 35-36 draws and one CCB holds 0: the run's 143,337 draws are 2,950 submissions",
   "(pp) draws #92..#99 change exactly one word each: ctx102, the vertex cursor, step 6",
