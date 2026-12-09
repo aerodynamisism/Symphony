@@ -6377,3 +6377,56 @@ stream carries no per-sprite rectangle for a snapshot to recover. **Next measure
 and its constant block for the draw that composes `0x1f88900` and read whether it computes UV from the pixel
 position and a per-draw rectangle; if it does, the composition must execute that mapping instead of mapping UV
 `0..1` onto the atlas.
+
+## 2026-12-09 (oo) — the raw stream settles it: the per-draw channel is one vertex cursor, and the vertex buffer holds no sprite rectangles
+
+**What was changed.** `tools/dcb_drawdiff.py` (new): it decodes what `P2_GPU_DUMP=1` writes with the PM4
+length rules and prints, for every draw packet of a dumped command buffer, the packets that precede it since
+the previous draw, with each register index and its payload - so the *raw* stream answers what the port's own
+decoded state cannot. `src/runtime/modules/libgnmdriver.c`: `P2_GPU_VB_DUMP=<draw>[,<draw>]` prints the first
+700 records of attribute 0's buffer as position and attribute 1's as UV, with each record's raw dwords, next to
+the value of context register `0x102`.
+
+**Measured: what one submission's raw stream contains.** `out/dcb/00330-dcb[0].bin` holds **34** draw packets.
+Between two consecutive draws the stream carries exactly three packets: `IT_SET_UCONFIG_REG (0x79) reg 0x242 =
+4` (primitive = triangle list), `IT_SET_CONTEXT_REG (0x69) reg 0x102 = <cursor>`, and
+`IT_DRAW_INDEX_AUTO (0x2d) count 6, initiator 2`. The cursor takes `0x0a, 0x10, 0x16, 0x1c, 0x22, 0x28, 0x2e,
+0x34, 0x3a` - a step of **6**, the draw's own vertex count, so it is the draw's first vertex. The descriptor
+table pointer, the texture, the target, the kappa V# and every shader and uconfig word are written **once per
+submission** and never repeated between draws. So "the guest issues identical draws" is only half true: the
+launch state is identical, and the geometry cursor is the one thing that moves. The (nn) `[shdiff]` result is
+therefore superseded: it could not see `ctx[0x102]` because it compared `sh[]` and `uc[]` only.
+
+**Measured: the buffer that cursor indexes.** `P2_GPU_VB_DUMP=91`, 700 records (22 KB) of the position buffer:
+the x values present are `0.0` (604 records), `1920.0` (12), `750.0` (24), `1828.0` (24), `1468.0` (24),
+`281.0` (12). Records 0-9 and 10-19 are the full-target quads with their pad vertices; the records at `750`,
+`1468` and `1828` are six-vertex groups whose four corners are `(281,999)`, `(281,999)`, `(281,1001)`,
+`(281,999)`, `(281,1001)`, `(281,1001)` - a quad **zero pixels wide**. There is no record anywhere in those 700
+whose corners differ in x, so no per-sprite rectangle exists in the vertex data at all.
+
+**Measured: the cursor read as a vertex index, and rejected.** `quad_prepare_from()`, `quad_attributes_from()`,
+`quad_exec()` and `compose_uv_rect()` already had a `first` argument; it was always `0`. Pointing it at
+`ctx[0x102]` gave, over a 32 s run: **6 frames, 185 colours (was 1,745), 1.4% lit (was 51.7%)**, 49.1 flips/s, and
+the frame shows one pink sliver on a black screen. Half the groups the cursor names are all-zero records and the
+rest are the zero-width quads, so the cursor is a real per-draw selector but the data it selects is not a sprite
+rectangle. **Reverted.** The colour and lit figures of the (nn) state are unchanged and re-measured this pass:
+6 of 6 frames, 1,745 colours, 51.7% lit, 49.1 flips/s.
+
+**Reference sweep.** `python3 tools/ref_search.py "vertex offset"`: `Ryty/core/libs/prx/libSceAgcDriver/Execution/src/Driver/Draw/Draw.cpp:188`
+carries a per-draw `parameters.firstVertex`, `shadPS4/src/shader_recompiler/frontend/fetch_shader.cpp:80` records
+that "V0 is always the vertex offset", and `resogun-recomp/.../fetch_shader.h:51` keeps the SGPR that holds it -
+three references agree the hardware adds a per-draw vertex offset to the index the shader fetches with, which is
+what `0x102` is. `VGT_DMA_BASE`: `shadPS4/src/video_core/amdgpu/pm4_cmds.h:303-305` writes `VGT_DMA_BASE`/`_HI`
+from an `IT_DRAW_INDEX_2` payload, which this guest never sends. Not covered by "vertex offset": ChonkyStation4,
+EmuFive, Kyty, OrbisGL, PopCapFramework, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-qemu, peggle2recomp, uplift, vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/fr-nn --against out/ref-reference/frames`:
+port `frames=6 coloured=6 median_colours=1745 median_lit=51.7%`; reference `frames=180 coloured=173
+median_colours=1361 median_lit=100.0%`; `colour_ratio 0.780`. The port presents a rendered image; the difference
+is placement, and placement is not in the vertex data (measured above).
+
+**Stop.** The per-draw geometry channel is found and the buffer it selects holds no sprite rectangle, so the
+atlas-to-screen mapping cannot come from geometry. **Next measurement:** decode the pixel program of the draw
+that composes `0x1f88900` and name where its rectangle comes from - dump its words with `tools/gpu_dump.py` and
+read every `S_LOAD_DWORDX4` source, since the stream gives it no per-draw constant except the vertex cursor.

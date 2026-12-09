@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(nn) The composite reaches a flip buffer - 6 of 6 frames, 1,745 colours, 51.7% lit, 49.1 flips/s with the offscreen path on - and shows the 4096 atlas page: every draw carries one full-target quad with UV 0..1, and consecutive draws are byte-identical in all shader and uconfig words, so the sprite rectangle is not in the vertex data.",
+ "stop": "(oo) The only per-draw state in the stream is a vertex cursor (context 0x102, step 6 = the vertex count), and the 700 records it selects hold full-target quads and zero-width ones, so no sprite rectangle exists in the vertex data; the composite still presents the atlas page (6 of 6 frames, 1,745 colours, 51.7% lit, 49.1 flips/s).",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "The composition executes the guest's draws, samples its textures and reaches a flip buffer with P2_GPU_COMPOSE_OFFSCREEN=1: 6 of 6 frames coloured, 1,745 colours, 51.7% lit, 49.1 flips/s, and the frame shows the game's own logo, rainbow, sun and clouds at their atlas positions. Every traced draw is one full-target quad with UV 0..1. On the default path no composed frame reaches a flip (0 non-black on every 16th row).",
-   "gap": "the sprite rectangle is not in the vertex data (consecutive draws are byte-identical) and the guest's pixel program does not run yet, so nothing maps the atlas to the screen; no Vulkan draw; gpu/ unlinked"
+   "detail": "The composition executes the guest's draws, samples its textures and reaches a flip buffer with P2_GPU_COMPOSE_OFFSCREEN=1: 6 of 6 frames coloured, 1,745 colours, 51.7% lit, 49.1 flips/s. The raw stream shows each submission repeats one launch state for all 34 of its draws and moves only context 0x102, the vertex cursor; the records it selects are full-target or zero-width quads, so the picture is the atlas page.",
+   "gap": "no sprite rectangle exists in the vertex data (700 records, no two x corners differ) and the guest's pixel program does not run yet; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,11 +104,11 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "Dump the pixel program and constant block of the draw that composes 0x1f88900: if it computes UV from the pixel position and a per-draw rectangle, the composition must run that mapping instead of UV 0..1 over the atlas.",
+ "next_measurement": "Decode the pixel program of the draw that composes 0x1f88900 and read every S_LOAD_DWORDX4 source to name where its atlas-to-screen rectangle comes from: the stream gives that draw no per-draw constant except the vertex cursor.",
  "verified": [
-  "(nn) 6 of 6 composed frames reach a flip: 1,745 colours, 51.7% lit, 49.1 flips/s (offscreen on)",
-  "(nn) draws #91..#99 change 0 shader and uconfig words: the launch state cannot hold a sprite rect",
-  "(nn) the guest's own program fetches the same vertex bytes the port reads: capture point innocent"
+  "(oo) one submission repeats its launch state per draw; only ctx 0x102 (the vertex cursor) moves",
+  "(oo) 700 records of the position buffer: no two corners differ in x, so no sprite rectangle exists",
+  "(oo) the cursor read as a vertex index measured 185 colours / 1.4% lit against 1,745 / 51.7%: reverted"
  ],
  "phases": [
   {

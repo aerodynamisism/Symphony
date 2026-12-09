@@ -6168,6 +6168,57 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
             }
         }
     }
+    /* `P2_GPU_VB_DUMP=<draw>[,<draw>]`: at those draws, print the first 40 records of attribute 0's
+     * buffer as position and attribute 1's as UV, next to the value of context register 0x102 (the
+     * one word the guest rewrites between consecutive draws). This answers what the vertex buffer
+     * actually holds beyond the draw's own six records: whether a per-draw vertex list is there and
+     * the fetch is reading the wrong place, or the buffer really holds one record set. */
+    {
+        const char *e = getenv("P2_GPU_VB_DUMP");
+        if (e && e[0]) {
+            static unsigned long shown[4];
+            static unsigned nshown;
+            int hit = 0;
+            const char *p = e;
+            while (*p && nshown < 4u) {
+                char *end = NULL;
+                unsigned long v = strtoul(p, &end, 10);
+                if (v == draw_no) {
+                    hit = 1;
+                    for (unsigned k = 0; k < 4u; k++)
+                        if (shown[k] == v)
+                            hit = 0;
+                }
+                p = (end && *end) ? end + 1 : end;
+                if (!p)
+                    break;
+            }
+            if (hit) {
+                shown[nshown++] = draw_no;
+                xf_vsharp vbd;
+                const int okv = xf_vsharp_at(g_xf_attr_tab, 0u, &vbd);
+                fprintf(stderr, "[vbd] #%lu verts %u prim %u voff 0x%x base 0x%llx stride %u\n",
+                        draw_no, nverts, g_xf.uc[0x242], g_xf.ctx[0x102u],
+                        (unsigned long long)(okv ? vbd.base : 0ull), okv ? vbd.stride : 0u);
+                for (unsigned k = 0; okv && k < 700u; k++) {
+                    float a[4] = {0.0f, 0.0f, 0.0f, 0.0f}, b[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    const int ha = xf_fetch(g_xf_attr_tab, 0u, k, a);
+                    const int hb = xf_fetch(g_xf_attr_tab, 1u, k, b);
+                    const uint8_t *rec = xf_fetch_record(&vbd, k);
+                    uint32_t rw[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+                    if (rec)
+                        for (unsigned q = 0; q < 8u; q++)
+                            memcpy(&rw[q], rec + q * 4u, 4u);
+                    fprintf(stderr,
+                            "[vbd] v%02u pos %d (%.1f %.1f %.1f %.1f) uv %d (%.3f %.3f) raw"
+                            " %08x %08x %08x %08x %08x %08x %08x %08x\n",
+                            k, ha, (double)a[0], (double)a[1], (double)a[2], (double)a[3], hb,
+                            (double)b[0], (double)b[1], rw[0], rw[1], rw[2], rw[3], rw[4], rw[5],
+                            rw[6], rw[7]);
+                }
+            }
+        }
+    }
     /* `P2_GPU_GEOM_HIST=1`: the distribution of draw geometries over the whole run, keyed by the
      * position buffer, the quad's own pixel rectangle and its UV rectangle. The census answers
      * "what does the next 600 draws look like", which is one stage of a frame; this answers "how

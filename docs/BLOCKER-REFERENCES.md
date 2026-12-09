@@ -1351,3 +1351,22 @@ block for the draw that composes `0x1f88900` and read whether it computes UV fro
 per-draw rectangle. If it does, the composition must run that mapping instead of mapping UV `0..1` onto the atlas.
 
 Copied: nothing.
+
+### 2026-12-09 (oo) — the per-draw vertex offset, and where the sprite rectangle is not
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `vertex offset` | `Ryty/core/libs/prx/libSceAgcDriver/Execution/src/Driver/Draw/Draw.cpp:188` (`parameters.firstVertex`), `Ryty/.../Driver/Draw/IndirectDraw.cpp:30`, `shadPS4/src/shader_recompiler/frontend/fetch_shader.cpp:80` ("V0 is always the vertex offset"), `shadPS4/src/shader_recompiler/frontend/fetch_shader.h:53`, `resogun-recomp/gpu/shadps4/shader_recompiler/frontend/fetch_shader.cpp:147`, `resogun-recomp/.../fetch_shader.h:51`, `bbport/gpu/shader/frontend/translate/translate.cpp:336`, `GPCS4/Misc/PsslBcTest.cpp:751-753` | ChonkyStation4, EmuFive, Kyty, OrbisGL, PopCapFramework, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+| `VGT_DMA_BASE` | `shadPS4/src/video_core/amdgpu/pm4_cmds.h:303-305`, `resogun-recomp/gpu/shadps4/video_core/amdgpu/pm4_cmds.h:301-303` | EmuFive, Kyty, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm-stack, peggle2recomp, uplift, vulkan-ps4 |
+
+**What the references say.** The hardware adds a **per-draw vertex offset** to the index a vertex shader fetches
+with, and `shadPS4` states it plainly: the first VGPR is always that offset. `Ryty`'s AGC driver keeps it as
+`parameters.firstVertex` per draw. This guest's per-draw register `0x102` steps by the draw's own vertex count
+(measured from the raw stream, `docs/BOOTLOG.md` (oo)), so it is that offset; `VGT_DMA_BASE` is the indexed-draw
+form, and this guest sends `IT_DRAW_INDEX_AUTO` only, so it never writes it.
+
+**What that means for the port.** The offset is real and it is now known; reading it is not the fix by itself,
+because the 700 records it selects hold full-target quads and zero-width ones. The sprite rectangle has to come
+from the shader, and the next measurement is the pixel program's own `S_LOAD_DWORDX4` sources.
+
+Copied: nothing.

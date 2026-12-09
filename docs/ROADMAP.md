@@ -14,16 +14,16 @@ State legend: **done**, **in progress**, **queued**.
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
 - The game's own entry point runs, the runtime serves **347 exports**, the guest
   reads its asset bundle, opens its RakNet socket and presents at about 50 flips/s.
-  Measured in (nn): 49.1 flips/s over 32 s with 1,099 flips and 6 of 6 captured frames coloured, exit 0,
+  Measured in (oo): 49.1 flips/s, 6 of 6 captured frames coloured, 1,745 colours, 51.7 % lit, exit 0,
   `ctest` 18/18.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
-- Current stop (nn): the presented picture is the 4096 atlas page. Every draw is one full-target quad with
-  UV 0..1, and consecutive draws are byte-identical in every shader and uconfig word (nine in a row change
-  nothing), so the sprite rectangle is not in the vertex data. The guest's pixel program, which holds the
-  atlas-to-screen mapping, does not run yet. Next: dump that program and its constants for the draw that
-  composes `0x1f88900`.
+- Current stop (oo): the presented picture is the 4096 atlas page. The raw stream repeats one launch state per
+  draw and moves only context register `0x102`, a vertex cursor that steps by the vertex count; the 700 records
+  it selects are full-target or zero-width quads, so no sprite rectangle exists in the vertex data. Reading the
+  cursor as a vertex index measured 185 colours / 1.4 % lit against 1,745 / 51.7 % and was reverted. Next:
+  decode the pixel program of the composing draw and its `S_LOAD_DWORDX4` sources.
 - Measured in (ng): the atlas draws are full-screen quads in the guest's own vertex data
   (`(0,0)` to `(1920,1080)`, UV `0..1`), the viewport registers read 0 at those draws, and
   the pixel user data holds no rectangle. The port draws what the guest submitted, so the

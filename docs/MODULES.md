@@ -357,8 +357,19 @@ the draw instead of at retire cannot give them different geometry: what the port
 submitted. The per-draw atlas-to-screen mapping therefore has to come from the pixel program and its constants,
 which this path does not execute yet. `P2_GPU_GEOM_HIST=1` counts what a run contains: 139,651 of 140,000 draws
 are the full-target quad, 85 collapse to a point, and no per-sprite rectangle appears at all.
-Status: `partial` - the draw stream is decoded and executed; the mapping that turns a full-target quad into one
-sprite is missing, and it is not in the vertex data.
+### The per-draw vertex cursor, measured from the raw stream (2026-12-09 (oo))
+
+`tools/dcb_drawdiff.py` decodes a `P2_GPU_DUMP=1` command buffer with the PM4 length rules and prints the packets
+before each draw. In `out/dcb/00330-dcb[0].bin` (34 draws) the packets before a draw are exactly
+`IT_SET_UCONFIG_REG reg 0x242 = 4`, `IT_SET_CONTEXT_REG reg 0x102 = <cursor>` and `IT_DRAW_INDEX_AUTO count 6`.
+The cursor steps by 6, the draw's vertex count, so it is the draw's first vertex (the hardware's per-draw vertex
+offset; `shadPS4/src/shader_recompiler/frontend/fetch_shader.cpp:80`, `Ryty/.../Draw.cpp:188`). The port ignored it
+and fetched vertex 0 for every draw; pointing the fetch at it, however, measured **185 colours and 1.4 % lit**
+against 1,745 and 51.7 %, because the 700 records it selects hold full-target quads and six-vertex groups that are
+zero pixels wide (`P2_GPU_VB_DUMP`). Reverted, so the port still draws what it drew: one full-target quad per draw.
+Status: `partial` - the per-draw selector is identified and wired into the fetch path's own `first` argument, but
+the data it selects contains no sprite rectangle, so the mapping must come from the pixel program.
+
 
 
 

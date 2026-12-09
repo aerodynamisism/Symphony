@@ -48,24 +48,26 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (nn).** The composite does reach a flip buffer: with `P2_GPU_COMPOSE_OFFSCREEN=1` the port
+**Where it stops (oo).** The composite reaches a flip buffer: with `P2_GPU_COMPOSE_OFFSCREEN=1` the port
 writes 6 of 6 captured frames, 1,745 colours, 51.7% lit at 49.1 flips/s, and the frame shows the game's own
-logo, rainbow, sun and clouds. They sit at their positions inside the 4096x4096 atlas, because every draw is
-one full-target quad with UV `0..1` and the composition maps that UV to the whole atlas. The rectangle is not
-in the vertex data, and this was proven rather than assumed: at the draw, the guest's own vertex program
-fetches the same bytes the port reads (same address, same 32-byte stride), and between draws #91 and #99
-**zero** shader and uconfig words change, so nine consecutive draws are byte-identical. No snapshot of guest
-memory could give those draws different geometry. On the default path no composed frame reaches a flip: the
-draws that write the flip buffers sample `0x1f9bf8000` and read 0 non-black on every 16th row.
+logo, rainbow, sun and clouds, sitting at their positions inside the 4096x4096 atlas. The raw command stream
+now says why. In one dumped command buffer of 34 draws, everything - target, texture, descriptor table,
+kappa, every shader and uconfig word - is written **once per submission**, and the only thing that moves
+between draws is context register `0x102`, a vertex cursor that steps by 6, the draw's own vertex count. So
+the draws are not identical after all; they are one launch state with a moving vertex cursor. But the buffer
+that cursor indexes holds no sprite: over 700 records (22 KB) the x values are 0, 1920, 281, 750, 1468 and
+1828, and every group of six is either the full-target quad or a quad **zero pixels wide**. Pointing the
+fetch at the cursor measured 185 colours and 1.4% lit instead of 1,745 and 51.7%, so that reading is wrong
+and was reverted.
 
 **Input and audio stand (ni, nj).** The guest opens the pad, polls it 855 times in 25 s, and a held Cross reaches
 it and changes the frame in 1,159,592 of 2,073,600 pixels; the compositor clips each draw to the guest's own
 scissor rectangle. A 60 s ALSA run wrote 59.973 s of audio in 2,836 writes with 0 underruns, and a WAV capture of
 the guest's stream has no gap after its 21.4 s lead-in, so the choppiness heard on the host is neither.
 
-**Next measurement.** Dump the pixel program and the constant block of the draw that composes `0x1f88900`,
-and read whether it computes UV from the pixel position and a per-draw rectangle. If it does, the composition
-has to execute that mapping instead of mapping UV `0..1` onto the atlas.
+**Next measurement.** Decode the pixel program of the draw that composes `0x1f88900` and read every
+`S_LOAD_DWORDX4` source, to name where its atlas-to-screen rectangle comes from: the stream gives that draw
+no per-draw constant except the vertex cursor.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 
@@ -121,7 +123,7 @@ diagnostic variables.
 | Loading and relocations | The game's image loads at its link addresses with all 25,596 relocations applied. |
 | System calls | 347 exports served, including libSceNet, libSceNetCtl, the libScePosix socket entries, and `libSceErrorDialog`; every remaining answered-0 call belongs to one libstdc++ destructor, HTTP, SSL, NP or the save-data and trophy groups. |
 | Assets | The game opens `main.rsb` and loads its title-screen resource groups through its own threads. |
-| Frame path | With `P2_GPU_COMPOSE_OFFSCREEN=1` the port composes and presents: 6 of 6 frames coloured, 1,745 colours, 51.7% lit at 49.1 flips/s, against the reference's 1,361 median colours and 100% lit. The picture is the atlas page, not the scene. |
+| Frame path | With `P2_GPU_COMPOSE_OFFSCREEN=1` the port composes and presents: 6 of 6 frames coloured, 1,745 colours, 51.7% lit at 49.1 flips/s, against the reference's 1,361 median colours and 100% lit. The picture is the atlas page: the stream's per-draw variation is one vertex cursor, and the records it selects hold no sprite rectangle. |
 | GPU | The composition executes the guest's draws and samples its textures, but `gpu/` is not linked into the boot path and no Vulkan draw runs. |
 | Audio | ATRAC9 decodes and reaches an ALSA device; MP3 is not decoded. |
 | Input, save, profile | Dialogs and the user service are modelled; the game never opens a pad. |
