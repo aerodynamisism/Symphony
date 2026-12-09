@@ -6038,6 +6038,19 @@ buffer is 4,800 frames (100 ms) with a 1,200-frame period. A 40 s run with `P2_A
 no silent run of 20 ms or longer and no periodic discontinuity at a buffer boundary. So the choppiness
 heard on the host is not an underrun and not a gap in the guest's stream.
 
+**Reference sweep.** `tools/ref_search.py` over the 19 checkouts for `PA_CL_VPORT_XSCALE`,
+`SPI_SHADER_USER_DATA_VS` and `sprite rect from draw state`: the first two are covered
+(`shadPS4/src/video_core/amdgpu/regs_primitive.h`, `GPCS4/Graphics/Gnm/GnmRenderState.h`,
+`orbital-qemu/hw/ps4/liverpool/gca/gfx_7_2_d.h`), the third is not covered. Recorded in
+`docs/BLOCKER-REFERENCES.md` (ng).
+
+**Reference comparison.** `tools/frame_compare.py out/frames-nf-c --against out/ref-reference/frames`
+reports both sides rendered: 1,745 median colours on this side against 1,361 on the reference side,
+51.7 % lit against 100 %, colour ratio 0.780. The references read the viewport from `PA_CL_VPORT_XSCALE`
+and its neighbours and hand it to the guest's shader as a uniform, which is what this port does; none of
+them needs a sprite rectangle from the draw state, because all of them execute the shader. That is why
+the sweep found no answer for this question and why the next step is the shader, not the references.
+
 **Exact stop.** Timeout after 40 s, exit 0, 50 flips/s, no crash. `ctest` 17/17.
 
 **Next measurement.** Disassemble the vertex program at its SH register with `tools/gpu_shader.py` and
@@ -6068,6 +6081,22 @@ are full-surface copies (`1920x1080` sampled into a `1920x1080` target, 33,155 n
 1-in-32 rows checked), and the atlas draws are full-target quads. The guest's frame at this point is
 therefore the atlas page itself, drawn and copied full-target — the port reproduces what the guest
 submits rather than misplacing sprites.
+
+**Reference sweep.** `tools/ref_search.py` over the 19 checkouts for `S_BUFFER_LOAD_DWORDX4`,
+`SPI_SHADER_USER_DATA_VS_0` and `sprite rect from draw state`: the first two are covered
+(`shadPS4/src/shader_recompiler/frontend/decode.cpp`, `GPCS4/Graphics/Gcn/GcnCompiler.cpp`,
+`orbital-qemu/hw/ps4/liverpool/gca/gfx_7_2_d.h`), the third is not covered by any checkout. The
+`peggle2-nx` repository outside `third_party/refs/` was read again for its texture notes and holds
+nothing about vertex placement. Recorded in `docs/BLOCKER-REFERENCES.md` (nh).
+
+**Reference comparison.** `tools/frame_compare.py out/frames-nf-c --against out/ref-reference/frames`
+reports both sides rendered: A has 3 frames, 3 coloured, 1,745 median colours, 51.7 % lit; B has 180
+frames, 173 coloured, 1,361 median colours, 100 % lit, colour ratio 0.780. Every reference executes the
+guest's own vertex program and applies the viewport registers to its output; none derives a sprite
+rectangle from the draw state. The port approximates that program with the matrix the program itself
+loads (`S_BUFFER_LOAD_DWORDX4` from the descriptor at SH `0x54`), so for these draws the approximation is
+the program's own arithmetic, and the measurement agrees with the references: there is no rectangle in
+the constants.
 
 **Exact stop.** Timeout after 40 s, exit 0, 50 flips/s. `ctest` 18/18.
 
