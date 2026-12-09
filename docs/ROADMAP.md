@@ -18,11 +18,12 @@ State legend: **done**, **in progress**, **queued**.
   `ctest` 14/14.
 - The presented frame is the game's own black loading frame. The title controller
   never reaches phase 1, so the title screen is never built.
-- Current stop (mj): the front end shows screen 1 in a 50 s run (sync gate `0x40807333`
-  sees id 1, show call `0x408072e4` and screen 1's `0x403002a0` both run). Control reaches
-  the title controller, which holds inner state 2, phase 0 and completion flag
-  `[ctl+0x38] = 0` for 55 s; the type-0xe message that sets the flag is never delivered.
-- Next measurement: which of the sixteen type-0xe producer sites runs, and where its
+- Current stop (mk): the controller's messenger works (types 2 and 0x23 arrive) and its
+  state-2 body plus builder run, but the builder exits at its first gate: the loading
+  model at `[ctl+0x68]` has state 0 and its type-0x17 handler never runs. No type-0xe
+  producer runs either, so the missing link is the type-0x17 sender.
+- Next measurement: find the type-0x17 sender and its gate, with `P2_CODE_COUNT` over
+  45 s runs (mk).
   message goes (mj).
 - GPU composition executes (jc), but no Vulkan draw exists and `gpu/` is not
   linked into `p2boot`, so every frame comes from the runtime's software stages.

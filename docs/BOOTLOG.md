@@ -4430,3 +4430,81 @@ median_lit=0.0%`, DIFF `median_colours +190 colour_ratio 0.005 median_lit +100.0
 **Next measurement.** Find which of the sixteen type-0xe producer sites runs, and whether the message it
 builds is dispatched to the controller: a producer that never runs, or one whose dispatch target is not the
 controller, is the next thing to fix.
+
+## 2026-12-09 (mk) — the message path works and no type-0xe producer runs; the gate is the loading model at [ctl+0x68]
+
+**Measurement only; no runtime fix landed and the title screen is still not drawn.** Starting from (mj)'s
+facts, this pass tested the four suspects in the order they were given and found which of them is true.
+
+**The messenger is not dropping messages.** `P2_CODE_COUNT=0x2e4770` (the messenger's accept entry) on a 45 s
+run: **2 hits**, both from the controller's own entry (`ret=0x40351485`), with `msg[+8] = 2` and `msg[+8] = 0x23`.
+`rdi` is the same messenger in both. So the controller receives messages, hands them to its messenger, and the
+messenger's accept code runs; types 2 and 0x23 get through the path the type-0xe message would take.
+
+**No type-0xe producer runs at all.** Four of the sixteen listed sites, one 40-45 s run each:
+
+| guest | family | hits |
+| --- | --- | --- |
+| `0x402e7f30` | posts to `[this+0x170]`, message vtable `0x40c2e7a0` | 0 |
+| `0x402e8040` | posts to `[this+0x170]`, message vtable `0x40c2e750` | 0 |
+| `0x403023d0` | app-shaped, gate `[[this+0x180]+0x50]+0x1a0`, message vtable `0x40c2dc90` | 0 |
+| `0x40302470` | same family, posts to `[this+0x178]` | 0 |
+
+`0x403023d0` sits at live slot `0x40c2fea0` (found by a live scan), in the method-table page family
+`0x40c2f000`; that page is not in the eboot image, so the slot is filled by a module's own static
+initialisation. The conclusion is not "the message is dropped at a gate" but "the guest never reaches any
+sender", so the fix belongs upstream of the senders.
+
+**The controller's state-2 body and the builder do run.** `P2_CODE_COUNT=0x351d60` (state 2 body): 2 hits,
+return address `0x4035169d` inside the state dispatch. `P2_CODE_COUNT=0x3520e0` (the child-screen builder): 2
+hits, called once from `0x40351683` (the dispatch) and once with return address `0x40351d86` (inside the state-2
+body). `P2_CODE_COUNT=0x3630d0` (the completion-flag setter): **0 hits**.
+
+**Why the builder does nothing.** Its first three instructions are the gate the (kh) pass measured from the
+listing; this pass confirms it with code:
+
+```
+0x403520e0: mov 0x68(%r14),%rdi      ; the object at [ctl+0x68]  (= ctl+0xe0, an embedded model)
+0x403520ee: call 0x403353a0          ; returns *(int*)rdi != 0
+0x403520f5: je   0x403521d7          ; state 0 -> return without allocating anything
+```
+
+`0x403353a0` is `cmpl $0x0,(%rdi); setne %al`. The int it reads is the model's state. It is 0 in every
+sample, so the 0x198-byte child screen (vtable `0x40c2fc90`, secondary table `0x40c2fd10`) is never allocated
+and `ctl+0x70` stays null.
+
+**What advances the model.** The model has its own message handler `0x403353d0`: it accepts only
+`msg[+8] == 0x17` with `msg[+0x10] == 0` and `[model+0x48] == 0`, then calls `0x40335560`. That handler was
+measured at **0 hits** by the (kh) pass and nothing in this pass contradicts it. The model also has a reset
+`0x403353b0` (state 0, `+0x10` and `+0x18` cleared) and getters `0x40335a60` (state) and `0x40335a70` (`+0x10`).
+
+**The chain, in order, all measured:** the type-0x17 message to the model never arrives -> model state stays 0
+-> `0x403520e0` returns early -> no child screen at `ctl+0x70` -> the child screen's method table (the family
+that holds `0x403023d0`) is never called -> no type-0xe message -> `0x403630d0` never runs -> `[ctl+0x38]` stays
+0 -> the state-2 body keeps exiting at `0x403630e0` -> phase `+0x1c` stays 0 -> the app switch's case 1 never
+runs.
+
+**What differs from the previous entry.** (mj) named the missing type-0xe message and listed its producers as
+the next thing to test. Tested: none of the four runs, so the open question is no longer "which producer is on
+a live path" but "which actor should send the type-0x17 message to the model". One claim of (mj) is also
+softened: the messenger's gate `[[this+0x180]+0x50]+0x1a0` cannot be blamed, because the producer that reads it
+is never entered.
+
+**Reference comparison.** Same frame set, port against the reference probe recorded in (mj):
+`tools/frame_compare.py out/frames --against out/ref-peggle2/frames` after a fresh
+20 s probe: port `frames=8 coloured=0 best_colours=1 median_colours=1 median_lit=0.0%`; reference `frames=160
+coloured=159 best_colours=742 median_colours=191 median_lit=100.0%`; DIFF `median_colours +190 colour_ratio
+0.005 median_lit +100.0 pp`; the tool's own verdict: "A presented only cleared frames: the first side did not
+render".
+
+**Regressions.** `cmake --build build`: warning-clean. `ctest --test-dir build -E pass_commit`: **14/14**.
+`scripts/headless_probe.sh --seconds 20`: **53.2 flips/s**, 1010 buffers, 243021 packets, 19272 draws,
+0 unresolvable, 315 exports, 8 frames.
+
+**Reference sweep.** `python3 tools/ref_search.py 'SetLoadingProgress'` and `'loading screen state'`: **NOT
+COVERED** by all 21 checkouts. The engine's loading-state model and its message numbering are this title's
+own, so the next step is read from the image, not from a reference.
+
+**Next measurement.** Find the sender of the type-0x17 message to the model: scan the image for `movl $0x17`
+into a message type field, then measure each site in a 45 s run, and read what its gate depends on. The model's
+own reset `0x403353b0` and its state getter `0x40335a60` are the fixed points for a run that should unblock it.

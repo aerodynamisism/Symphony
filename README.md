@@ -42,15 +42,15 @@ an overall figure that disagrees with the rows.
 playability figure. **Gates met: 1 of 3** — the entry runs the game's own code; the present
 path is healthy at the required rate; playing a level at 1:1 is not met.
 
-**Where it stops.** (mj) The front end is further along than the base report says: its screen router's
-records are populated, its per-frame sync runs, and with a 50 s budget the sync shows screen 1 (its show call
-`0x408072e4` runs with entry 1, and screen 1's state function `0x403002a0` runs with the front end). Control
-then reaches the title controller, which holds inner state 2 for the whole run: its phase `+0x1c` stays 0 and
-the completion flag `[ctl+0x38]` it tests stays 0, because the type-0xe message that would set it is never
-delivered.
+**Where it stops.** (mk) The front end runs further than the message list suggests. The title controller's
+messenger accepts messages (it was seen taking types 2 and 0x23 from the controller), and the controller's
+state-2 body and its child-screen builder both run. The builder exits at its first gate: the state of the
+loading model at `[ctl+0x68]` is 0, and the type-0x17 message that would advance it never arrives. No type-0xe
+producer runs either (0 hits for four of the sixteen sites), because the child screen that would call them is
+never built. The title screen is therefore still not drawn: 0 coloured frames against the reference's 159.
 
-**Next measurement.** Find which of the sixteen type-0xe producer sites runs, and whether the message it
-builds reaches the controller's messenger.
+**Next measurement.** Find the sender of the type-0x17 message to the loading model, and read what its own
+gate depends on, with `P2_CODE_COUNT` over 45 s runs.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

@@ -987,3 +987,13 @@ the sync stops before its show call is in `docs/BOOTLOG.md` (mi).
 What it says: the engine's message-type numbering is this title's own; no checkout models it, so the
 type-0xe producers were read from the image (`0x402e7f47` to `0x4030282a`, listed in `docs/BOOTLOG.md` (mj)).
 The `Mailbox` hits are unrelated present-mode enums. Nothing was copied.
+
+### 2026-12-09 (mk) — the loading-state model and its message
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `SetLoadingProgress` | none | all 21 checkouts |
+| `loading screen state` | none | all 21 checkouts |
+
+What it says: no checkout models the front end's loading-state object or its message numbering, so the
+type-0x17 sender can only be read from this title's image. Nothing was copied.
