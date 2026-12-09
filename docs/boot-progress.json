@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (mo)",
+ "updated": "2026-12-09 (mp)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -13,7 +13,7 @@
   "of": 3,
   "list": [
    "entry runs the game's own code (met)",
-   "present path healthy at the required rate (60 s window: 59.4 flips/s, 0 unresolvable); the stream is the composition pass only, no guest UI draw",
+   "present path healthy at the required rate (60 s window: 59.3 flips/s, 0 unresolvable); the default path executes no shaded draw, so the flip buffer stays a clear",
    "plays a level at 1:1 (not met)"
   ]
  },
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(mo) The front end does start: the screen at ctl+0x70 is built and presented from flip 47 to 552 and loaded(0x6ee) reaches 1, which a (mn) baseline shows too. Nothing is drawn because the guest submits no UI draws - the decoded stream is the same composition pass with and without the screen. 60 s: exit 0, 59.4 flips/s, 44.43 M calls, 5,545 answered 0.",
+ "stop": "(mp) The guest's draws reach the frame once they are executed: P2_GPU_RASTER gives 2 of 4 coloured frames inside the front-end window (32 levels, 24.8% lit) at 5.9 flips/s, against 0 on the default copy-only path at 59.3 flips/s. The picture is one quadrant and the shaded colour is zero: the guest's constant buffers are never fetched.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "compose measured: 2,073,600 px written to the flip buffer",
-   "gap": "input is clears only; no Vulkan draw; gpu/ unlinked"
+   "detail": "(mp) 1,232 guest draws per 64 submissions inside the front-end window; with P2_GPU_RASTER the guest's own draws write their targets and 2 of 4 captured frames are coloured (32 levels, 24.8% lit) at 5.9 flips/s",
+   "gap": "the default path composes copies only, so the presented buffer is a clear; the guest's constant buffers are never fetched (vertex v4..v7 zero, PS operands missing), which leaves the geometry in one quadrant and the shaded colour zero; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,9 +104,9 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "The screen at ctl+0x70 (vtable 0x40c41170, callback 0x40625960) is ticked but submits no draws: arm P2_CODE_COUNT on its vtable's update slot and on 0x40625960 in a 20 s run, and read the forward at 0x40351370 if neither fires.",
+ "next_measurement": "Fetch the guest's constant buffers: at draw #1 read the user-data V# (SH 0x4c..0x4f) and the 64 bytes at the buffer it names, then compare them with the zero v4..v7.",
  "verified": [
-  "(mm) no JIT; router indirect call hits; draw 8 routes to presented buffer 0; stream has only composition passes; no 0x4033xxxx thread",
+  "(mp) guest draws reach the frame: raster path 2/4 coloured, 32 levels, 24.8% lit; default path 0/4, copy-only",
   "(mn) sockets: sceNetSocket(\"RakNet\", 2, 6, 0) -> fd 3, bind -> 0; 60 s exit 0 at 59.1 flips/s, 6 answered 0; the refused P2P type caused an 18 s SIGSEGV",
   "(mo) front end starts: screen shown flips 47-552, loaded 0 then 1 also in a (mn) baseline; error-dialog loop fixed"
  ],

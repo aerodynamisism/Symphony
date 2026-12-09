@@ -1418,6 +1418,19 @@ their role; they are registered by number and documented as inferred, not as nam
   window late in the run (the front-end screen, 2026-12-09 (mo)); `P2_FRAME_DUMP` alone starts at
   flip 0, so a 6-frame cap misses it. Measured use:
   `scripts/headless_probe.sh --seconds 20 --frames 6 --env P2_FRAME_AFTER=70`.
+- **Dump window.** `P2_GPU_DUMP_SKIP=<n>` skips the first n submissions and `P2_GPU_DUMP_CAP=<n>`
+  bounds how many are written (default 64, about 32 flips). The default window ends before the
+  front-end screen appears at flip 47, which is why (mm)/(mo) read a 32-frame prefix as the whole
+  stream; with `P2_GPU_DUMP_SKIP=200` one 14 s run decodes submissions #200-#263 as **1,232
+  draws** (2026-12-09 (mp)).
+- **Draw execution.** The present path only composes copies; a shaded draw is executed only by the
+  software stage (`P2_GPU_RASTER=1`, which needs `P2_GPU_XFORM` as well, and the `paint_now` gate
+  that needs `P2_GPU_SHADE` for the program path). With `P2_GPU_XFORM=1 P2_GPU_RASTER=1` the port
+  writes the guest's own draws into their own `CB_COLOR0_BASE` and the flip then presents a
+  guest-drawn image: 2 of 4 captured frames coloured, 32 levels, 24.8% lit at 5.9 flips/s (against
+  0 coloured at 59.3 flips/s on the default path). The image is a quadrant of the buffer because
+  the vertex program's `v4..v7` matrix is still zero, and shaded draws export `(0 0 0 0)` because
+  their VGPR operands are never produced - both are the missing constant-buffer fetch.
 
 ### libSceGnmDriver: the present program's operand is the vertex program's export (2026-12-07, hh)
 

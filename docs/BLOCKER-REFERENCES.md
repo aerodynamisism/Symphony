@@ -1053,3 +1053,17 @@ before it opens sees NONE, and the once-per-open print of the error code and use
 `0x80550006` in the run. `_Stolx` is this port's own reading of the libstdc++ internal helper - no
 checkout names it, and its errno pointer is written 0 or `ERANGE` for the conditions glibc sets
 `errno` for.
+
+### 2026-12-09 (mp) — the viewport registers and the draw chain behind the guest's own frame
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `PA_CL_VPORT` | peggle2recomp `runtime/xenos.h:26` (the register numbers), shadPS4 `src/core/devtools/gcn/gcn_context_regs.cpp:234-235` (their names) | EmuFive, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm-stack, resogun-recomp, uplift, vulkan-ps4 |
+| `draw_auto` | shadPS4's vendored mesa tree (`externals/mesa-kosmickrisp/.../d3d12_compute_transforms.cpp:189,398`) only | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, uplift, vulkan-ps4 |
+
+What was copied: nothing. The viewport fields this port applies (`PA_CL_VPORT_XSCALE 0x10f`,
+`XOFFSET 0x110`, `YSCALE 0x111`, `YOFFSET 0x112`) are the register numbers peggle2recomp names and
+shadPS4's GCN context table lists; the transformation itself is the GCN definition
+`pixel = ndc * scale + offset`, written in this port's own code. No checkout submits this engine's
+draw chain, so the draw execution and the constant-buffer gap are this port's own reading of the
+guest's stream.

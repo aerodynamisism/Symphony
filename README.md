@@ -35,7 +35,7 @@ an overall figure that disagrees with the rows.
 | Entry contract | 100% | Params block, 8 MiB guest stack with a 64 KiB TLS pad, exit callback; the import ABI carries the guest's rsp and stack arguments. | none measured |
 | HLE runtime (libc, libkernel) | 100% | 347 exports; 44.43 M calls served, 5,545 answered 0 (96% one C++ destructor). | libstdc++ `~ios_base`, HTTP, SSL, NP web API, save data, trophies |
 | Syscall layer | 10% | seccomp trap armed; ENOSYS answered and logged with arguments. | 0 Orbis syscalls reached yet |
-| GPU (GNM to Vulkan) | 80% | Compose measured: 2,073,600 pixels written to the flip buffer. | input is clears only; no Vulkan draw; `gpu/` unlinked |
+| GPU (GNM to Vulkan) | 80% | 1,232 guest draws inside the front-end window; with `P2_GPU_RASTER` the guest's own draws write their targets and 2 of 4 captured frames are coloured. | the default path executes no shaded draw; the guest's constant buffers are never fetched; no Vulkan draw; `gpu/` unlinked |
 | Audio, input, save, profile | 82% | NP state callback and 5 add-ons; dialogs; ATRAC9 163,842 frames decoded. | MP3 undecoded; `scePadOpen` never called |
 
 **Overall layer coverage: 85.7%.** This figure is the mean of the rows above. It is not a
@@ -46,8 +46,11 @@ path is healthy at the required rate; playing a level at 1:1 is not met.
 model at `[ctl+0x68]` stays in state 0, its owner's virtual calls never happen, and the four type-0x17 senders are
 never entered. The presentation chain works as far as it goes: there is no JIT to mis-resolve a virtual call
 (the router's own indirect call hits), draw 8 routes to the presented buffer 0 and `tools/gpu_targets.py`
-agrees, and the submitted stream holds only full-screen composition passes, so it can only present the clear.
-The title screen is still not drawn: 0 coloured frames against the reference's 159.
+agrees. The guest submits about 19 draws per frame into surfaces of its own, but the default path
+only composes copies and executes none of them, so it can present only the clear. With the software
+raster engaged the guest's own draws do reach the frame: 2 of 4 captured frames are coloured, 32
+levels, 24.8% lit. The title screen is still not drawn: the geometry lands in one quadrant because
+the guest's constant buffers are never fetched.
 
 **Next measurement.** Watch the loading subsystem's dispatcher `0x40337020` with `P2_CODE_COUNT` over a 60 s
 run; if it fires, follow its caller, if not, read `[app+0x50]`'s update path for the missing call.
@@ -106,7 +109,7 @@ diagnostic variables.
 | Loading and relocations | The game's image loads at its link addresses with all 25,596 relocations applied. |
 | System calls | 347 exports served, including libSceNet, libSceNetCtl, the libScePosix socket entries, and `libSceErrorDialog`; every remaining answered-0 call belongs to one libstdc++ destructor, HTTP, SSL, NP or the save-data and trophy groups. |
 | Assets | The game opens `main.rsb` and loads its title-screen resource groups through its own threads. |
-| Frame path | The flip buffer is presented at about 59 flips/s; the picture is the game's own clear plus the composition pass. The front-end screen is built and shown for about eight seconds, but the guest submits no UI draw, so no coloured frame appears. |
+| Frame path | The flip buffer is presented at about 59 flips/s, and the picture is a clear on the default path because no shaded draw is executed. With `P2_GPU_XFORM=1 P2_GPU_RASTER=1` the guest's own draws reach the frame: 2 of 4 captured frames coloured, 32 levels, 24.8% lit, at 5.9 flips/s. |
 | GPU | The composition is measured, but `gpu/` is not linked into the boot path and no Vulkan draw runs. |
 | Audio | ATRAC9 decodes and reaches an ALSA device; MP3 is not decoded. |
 | Input, save, profile | Dialogs and the user service are modelled; the game never opens a pad. |

@@ -7268,23 +7268,47 @@ static void gpu_dump_shader(const char *stage, uint64_t prog)
 }
 
 /* The submitted buffer itself, so the state the guest built around its draws can be
- * read back offline at packet level instead of from a 400-line log prefix. */
+ * read back offline at packet level instead of from a 400-line log prefix.
+ *
+ * `P2_GPU_DUMP_CAP` (default 64) bounds how many submissions are written, and
+ * `P2_GPU_DUMP_SKIP` (default 0) skips that many first. The skip is what makes a late
+ * window measurable: the front-end screen appears at flip 47 and the run submits about
+ * two command buffers per flip, so the default cap covers roughly the first 32 flips and
+ * never reaches the screen. `P2_GPU_DUMP_SKIP=200` starts at about flip 100. The file
+ * name keeps the submission index, so the window's position in the run is unambiguous. */
 static void gpu_dump_cb(const uint8_t *bytes, uint32_t len, const char *label)
 {
-    static unsigned n;
-    if (!gpu_dump_enabled() || n >= 64)
+    static unsigned long seen;
+    static unsigned long written;
+    static long skip = -1, cap = -1;
+    if (!gpu_dump_enabled())
+        return;
+    if (skip < 0) {
+        const char *s = getenv("P2_GPU_DUMP_SKIP");
+        skip = (s && *s) ? strtol(s, NULL, 0) : 0;
+        if (skip < 0)
+            skip = 0;
+    }
+    if (cap < 0) {
+        const char *c = getenv("P2_GPU_DUMP_CAP");
+        cap = (c && *c) ? strtol(c, NULL, 0) : 64;
+        if (cap <= 0)
+            cap = 1;
+    }
+    unsigned long idx = seen++;
+    if (idx < (unsigned long)skip || written >= (unsigned long)cap)
         return;
     const char *dir = gpu_dump_dir("out/dcb");
     mkdir(dir, 0777);
     char path[512];
-    snprintf(path, sizeof(path), "%s/%03u-%s.bin", dir, n, label);
+    snprintf(path, sizeof(path), "%s/%05lu-%s.bin", dir, idx, label);
     FILE *f = fopen(path, "wb");
     if (!f)
         return;
     size_t wrote = fwrite(bytes, 1, len, f);
     fclose(f);
-    n++;
-    fprintf(stderr, "[gnm] P2_GPU_DUMP: %s (%u byte(s)) -> %s\n", label, len, path);
+    written++;
+    fprintf(stderr, "[gnm] P2_GPU_DUMP: #%lu %s (%u byte(s)) -> %s\n", idx, label, len, path);
     (void)wrote;
 }
 

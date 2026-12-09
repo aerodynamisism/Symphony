@@ -4812,3 +4812,94 @@ is the screen and the message type that reaches it is measurable there.
 earlier 30,838 of the same build before the dialog fix), and the record of the front end is
 corrected: it starts, allocates its child screen and presents it, and the missing link is the
 guest's own draw submission rather than the loading model.
+
+## 2026-12-09 (mp) — the guest's own draws reach the frame: the default path executed none of them, and the dump's 64-buffer cap hid that. With its own draws executed the port presents a guest-drawn image for the first time (2 of 4 frames coloured, 32 levels, 24.8% lit); the geometry is a quadrant and the colours come from vertex colours because the vertex program's constant matrix and the pixel program's operands are still zero
+
+**Two corrections of the record first.** The (mo) entry, and (mm) before it, said the decoded
+stream holds "only composition passes" and that "the guest submits no UI draw". That reading was
+taken from `P2_GPU_DUMP`, which stops after **64 command buffers** - about 32 flips at two per
+frame - and the front-end screen appears at flip 47. The dump therefore never covered the window it
+was used to describe. Measured this pass with the new `P2_GPU_DUMP_SKIP` (`P2_GPU_DUMP=1
+P2_GPU_DUMP_SKIP=200`, submissions #200-#263, inside the screen's flips 47-552): **1,232
+`IT_DRAW_INDEX_AUTO` draws**, 1,168 with 6 indices and 64 with 4, every one `2 instance(s)` - about
+19 draws per submission, not two.
+
+**Root cause of the black frame.** The port's present path only *composes* copies
+(`compose_try`): for each draw it memcpys or blits the texture the draw samples into the draw's own
+target. It never executes a shaded draw. The first frame's log says exactly where that stops:
+
+```
+[compose] draw #1: CB 0x01f9bf80 -> buffer -1, present source 0, T# at SH 0x10 00000000 ...
+[compose] the surface 0x6001f9bf8000 named by draw #8 holds no pixels yet; not copied
+```
+
+Draw #8 is the present copy: it samples surface `0x01f9bf80` and writes the flip buffer. Draws #1
+and #6 name that same surface as their colour target, so they are the passes that fill it - and
+they are shaded draws that sample no texture (T# zero), which is why a copy-only path leaves the
+surface empty and the flip buffer stays a clear.
+
+**What happens when the guest's own draws are executed.** The port already has a software executor
+for the guest's draws and their targets (`xf_raster_draw`, writing into the draw's own
+`CB_COLOR0_BASE`, selected by `P2_GPU_RASTER=1`; the `paint_now` gate only shades when
+`P2_GPU_SHADE` is set, which is why earlier single-switch attempts painted nothing). Measured:
+
+| Command | flips/s | frames | coloured | best_colours | median_lit |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `P2_FRAME_DUMP=4 P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=70` (default path) | 59.3 | 4 | 0 | 1 | 0.0% |
+| `P2_GPU_XFORM=1 P2_GPU_RASTER=1` + same dump, 30 s | 5.9 | 4 | **2** | **32** | **24.8%** |
+| `P2_GPU_XFORM=1 P2_GPU_SHADE=1 P2_GPU_PAINT=1 P2_GPU_PAINT_AFTER=55 P2_GPU_PAINT_MAX=0`, 90 s | 0.8 | 4 | 2 | 32 | 24.8% |
+| reference `out/ref-peggle2/frames` | - | 160 | 159 | 742 | 100.0% |
+
+`tools/frame_compare.py` reports for the third row "both sides presented a rendered image
+(colours > 1)", against "A presented only cleared frames" for the default path. The image is the
+guest's own content: a grey gradient of 32 levels that fills 517,440 pixels of the 1,920x1,080
+buffer, in the lower-left quadrant, over a black background.
+
+**Why it is a quadrant and why every shaded draw exports black.** Two measured facts, both the same
+missing data:
+
+- `[shade] draw #2276: solid program: pak0 v1 <- VGPR code 258 (no scalar value); EXP MRT0
+  compr=1 en=f srcs v1,v0 -> (0 0 0 0)`, and `per-pixel export wrote 4147200 pixel(s), 0 with a
+  non-zero channel`. The pixel program multiplies operands it is never given, so its export is
+  black.
+- The vertex program's matrix registers `v4..v7` are still zero when it runs (recorded in
+  `docs/MODULES.md` as "the missing constant-buffer fetch"), so the quad's clip coordinates are the
+  engine's own 0..1 range rather than -1..1 and the viewport (`xscale 960 xoffset 960 yscale -540
+  yoffset 540`) maps them into one quadrant.
+
+Both are the same gap: the guest's constant buffers (`S_BUFFER_LOAD_DWORDX4` at the draw's user-data
+V#) are not fetched into the shader registers. Nothing in this pass invented a transform or a
+colour to hide it; the gradient is the guest's own vertex-colour interpolation over its own quad.
+
+**Measured, final build.** 60 s, `P2_APP_STATE=1 P2_IMPORT_SUMMARY=1`: **exit 0**, **59.3 flips/s**,
+**41,860,207** calls served, **347 exports**, **4,864 answered 0** (every remaining unimplemented
+entry one call). Loading screen flips 47-552, `loaded(0x6ee)` 1 afterwards, no fault.
+`scripts/headless_probe.sh --seconds 20`: OK, 54.5 flips/s, 1,034 buffers, 248,947 packets, 19,749
+draws, 0 unresolvable, 347 exports.
+
+**What changed in code.** `gpu_dump_cb` (`src/runtime/modules/libgnmdriver.c`) gains
+`P2_GPU_DUMP_SKIP` (skip N submissions) and `P2_GPU_DUMP_CAP` (default 64), and names files by
+submission index, so a late window is measurable at all. No rendering behaviour changed: the
+default path still presents the clear, and the guest-drawn capture needs the raster switch.
+
+**Regressions.** `cmake --build build`: warning-clean. `ctest --test-dir build -E pass_commit`:
+16/16. `headless_probe.sh --seconds 20`: OK (above). No new test: the defect is a command-buffer
+selection bug in an instrument, and the unit tests do not link the GNM module.
+
+**Reference sweep.** `python3 tools/ref_search.py 'PA_CL_VPORT'`: peggle2recomp `runtime/xenos.h:26`
+(the register numbers), shadPS4 `devtools/gcn/gcn_context_regs.cpp:234` (names); NOT COVERED by
+EmuFive, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm-stack,
+resogun-recomp, uplift, vulkan-ps4. `'draw_auto'`: shadPS4's vendored mesa only; NOT COVERED by 17
+checkouts. No checkout carries this engine's draw chain, so nothing was copied.
+
+**Reference comparison.** `tools/frame_compare.py /tmp/pt6 --against out/ref-peggle2/frames` gives
+`frames=4 coloured=2 best_colours=32 median_colours=32 median_lit=24.8%` against the reference's
+`frames=160 coloured=159 best_colours=742 median_colours=191 median_lit=100.0%`, DIFF
+`median_colours +159 colour_ratio 0.168 median_lit +75.2 pp`, verdict "both sides presented a
+rendered image". `scripts/reference_probe.sh` was not re-run: it grades the default present path,
+which this pass does not change.
+
+**Next measurement.** Fetch the guest's constant buffers. At draw #1 of a frame, read the user-data
+V# (SH 0x4c..0x4f) and the buffer it names, log the 64 bytes at its base and compare them with the
+zero `v4..v7`; if the buffer resolves and holds a transform, the fetch is the defect. If it does
+not resolve, the descriptor itself is.
