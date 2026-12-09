@@ -1406,3 +1406,21 @@ reads, so the install path has to be read from this guest's own bytes.
 field that would hold the screen is never written. Nothing in the references can be vendored for that path.
 
 Copied: nothing.
+
+### 2026-12-09 (rr) - the intro video, and the screen change no reference implements
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `Bink` | none that implement it: only unrelated substrings in `Kyty: source/3rdparty/rijndael/source/rijndael-test-fst.c:418`, `Ryty: core/shader/recompiler/SpirvBackend/src/SpirvBdaRead.cpp:161`, `shadPS4: externals/imgui/docs/CHANGELOG.txt:5609` | ChonkyStation4, EmuFive, GPCS4, OrbisGL, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, uplift, vulkan-ps4 |
+| `SwitchScreen` | `PopCapFramework: source/demos/Demo5/GameApp.cpp:397` (`SwitchScreenMode`, a display-mode call) | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift, vulkan-ps4 |
+
+**What the references say.** No checkout implements Bink playback or a screen change for this title. The one
+reference that covers this game's own boot flow is `peggle2recomp/docs/DEVELOPMENT.md:355`: it records that the game
+opens `d:\main.rsb`, polls controllers, looks for `subtitles\wordmark_bjorn_sound.json`, starts Bink threads for the
+intro movie, and then reaches the title screen. So the advance path is the guest's own code, and the port has to
+follow it rather than vendor it.
+
+**What that means for the port.** The movie plays and ends inside the guest; what is missing is the guest's own
+selection of the next screen (`app+0xd0` has no writer in 20 s). Nothing in the references can be vendored for that.
+
+Copied: nothing.

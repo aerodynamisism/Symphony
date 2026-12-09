@@ -48,18 +48,18 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (qq).** The app's per-frame update runs: `Run` (`0x4039d8b0`) calls `driver->vt[0x28]`, and a
-live read of the driver vtable (`0x40c3a460`) shows that slot is `DoUpdateFrames` (`0x4039ea30`). The counter at
-`app+0x638` is **not** a frame counter - the update increments it on entry and decrements it on exit
-(`0x4039ea86`/`0x4039ea8e` and `0x4039ec30`), so a steady 1 is expected; the earlier "the guest never advances"
-reading is withdrawn. What is missing is the screen: the update gate `0x402ece70` returns
-`A && B && ((C|D) & E)` with A=1, B=1, E=1 and **C=0, D=0**, where C is the current screen's `vtable[0x40]()` and D
-is `app+0xb8e == 0` - a byte the constructor sets to 1 and nothing else writes. A write watch on the field the gate
-dereferences for the current screen logged **zero stores** in a 22 s run, so the front-end screen is never installed.
+**Where it stops (rr).** The gate's screen input is the **intro video**. `module+0x30` is a video screen
+(vtable `0x40c28880`) whose player (vtable `0x40c41170`) is created from
+`app->[0x928]->vtable[0x20]("video\wordmark_bjorn_sound.bk2", 0)`; the install function `0x402ecff0` copies
+`app+0xd0` into it, sets `module+0x3c = 1` and calls the screen's `vtable[0x30]`. The movie plays (Fios reads of
+`0x629000` bytes and more), then the player is destroyed at `0x40259370` and the holder cleared at `0x402ecf80`.
+A write watch on `app+0xd0` logged **zero stores** in 20 s, so the app never selects a second screen: the gate's C
+stays 0 and the front-end never runs. The earlier "no screen is ever installed" reading is corrected - one screen
+is installed, and it is the movie.
 
-**Next measurement.** Widen `P2_WATCH_SCREEN` to the whole `*(this+0x30)` object and print its vtable, so the
-install site is found even if the screen field is not at `+8`; then name the guest call that should install the
-front-end screen and the condition it tests.
+**Next measurement.** Read the loaded vtable `0x40c28880` to find the video screen's update slot, then read that
+function's end-of-video branch and name the call it makes - or skips - that should set `app+0xd0` to the front-end
+screen.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

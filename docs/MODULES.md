@@ -378,6 +378,20 @@ that consecutive draws change nothing was that probe's blind spot, not the guest
 quads are the full target. So the port receives the per-draw state and the geometry it selects is one quad: the
 sprite rectangles are absent from the stream, and the reason is the update gate below.
 
+### The update gate, the intro video and the screen that is never replaced (2026-12-09 (rr))
+
+`0x403000ce` passes `switch->[0x80]` to the gate `0x402ece70`; (qq) read `app->[0x80]` and got another object, which
+is why the holder looked like garbage. The holder at `module+0x30` is a **video screen** (vtable `0x40c28880`) whose
+`+8` is a player (vtable `0x40c41170`), created by `0x40259230` as
+`app->[0x928]->vtable[0x20]("video\\wordmark_bjorn_sound.bk2", 0)` and resized by `vtable[0xb0](w, h)`. The install
+function `0x402ecff0` copies `app->[0xd0]` into `module+0x30`, sets `module+0x3c = 1` and calls the screen's
+`vtable[0x30]`, so the gate's C input means "the intro video's player is playing". Measured in a 20 s run: the
+holder appears at about 3 s, the movie is read through Fios (`0x800`, `0xa6800`, `0x629000`, `0x47000`, `0x1000`
+bytes), the player is destroyed and `holder+8` cleared at `0x402593a3` (inside `0x40259370`), and the holder is
+cleared at `0x402ecf9c` (inside `0x402ecf80`). `P2_WATCH_SCREEN=3` on `app+0xd0` logged **zero stores** in 20 s, so
+the app never selects a second screen and the front-end never runs. The router id (`switch+0x1a8+0x78`) is written
+once at `0x40807325` and its layer table entries are all zero.
+
 ### The update gate and the missing screen (2026-12-09 (qq))
 
 `0x403000ce` passes `switch->[0x80]` to `0x402ece70`, which returns `A && B && ((C|D) & E)`:

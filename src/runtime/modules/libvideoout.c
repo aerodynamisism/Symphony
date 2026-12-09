@@ -2027,14 +2027,20 @@ static void app_state_probe(const char *tag)
                 const char *e = getenv("P2_DRV_GATE");
                 gate_on = e && *e && *e != '0';
                 e = getenv("P2_WATCH_SCREEN");
-                gate_watch = e && *e && *e != '0';
+                /* A number, not a flag: 1 watches the holder object, 2 watches the pointer that
+                 * names it, and the two answer different questions. */
+                gate_watch = (e && *e) ? atoi(e) : 0;
             }
-            /* `0x402ece70`'s `this` is `app->[0x80]` (`0x403000ce`), not the driver: the
-             * driver's own +0x3c/+0x30 are unrelated fields. Read the object the gate really
-             * uses, or the probe reports a different class's members as the gate's inputs. */
+            /* `0x402ece70`'s `this` is `switch->[0x80]`: `0x403000ce` is a method of the
+             * object whose vtable is 0x40c2fd70 (`mov 0x80(%rbx),%rdi`), not of the app and not
+             * of the driver. Reading `app->[0x80]` instead reported another class's members as
+             * the gate's inputs, which is why the holder pointer read back as garbage. */
+            uint64_t sws[8];
+            unsigned nsw = collect_engine_objects(app, 0x40c2fd70ull, sws, 8);
+            uint64_t sw = nsw ? sws[0] : 0;
             uint64_t mod = 0;
-            if (p2_hle_guest_pointer(app + 0x80, 8))
-                memcpy(&mod, p + 0x80, sizeof(mod));
+            if (sw && p2_hle_guest_pointer(sw + 0x80, 8))
+                memcpy(&mod, (const void *)(uintptr_t)(sw + 0x80), sizeof(mod));
             if (gate_on && mod > 0x10000 && p2_hle_guest_pointer(mod + 0x40, 8)) {
                 const unsigned char *d = (const unsigned char *)(uintptr_t)mod;
                 unsigned b3c = d[0x3c];
@@ -2049,16 +2055,59 @@ static void app_state_probe(const char *tag)
                     memcpy(&cur, (const void *)(uintptr_t)(mgr + 8), sizeof(cur));
                     if (cur > 0x10000 && p2_hle_guest_pointer(cur, 8))
                         memcpy(&cvt, (const void *)(uintptr_t)cur, sizeof(cvt));
-                    if (gate_watch)
-                        p2_watch_write_obj((uintptr_t)(mgr + 8), 8);
+                    /* The whole holder, not just the field the gate dereferences: the screen
+                     * field's offset inside it is read from the gate's own code, and a watch on
+                     * one guessed offset cannot tell "never installed" from "installed
+                     * elsewhere in the object". */
+                    if (gate_watch == 1)
+                        p2_watch_write_obj((uintptr_t)mgr, 0x40);
+                }
+                /* P2_WATCH_SCREEN=2: watch the pointer itself, so both the store that installs
+                 * the current screen object and the store that clears it are named with their
+                 * guest rip. The object watch above cannot see the pointer being replaced. */
+                if (gate_watch == 2 && p2_hle_guest_pointer(mod + 0x30, 8)) {
+                    p2_watch_write_obj((uintptr_t)(mod + 0x30), 8);
+                }
+                /* P2_WATCH_SCREEN=3: watch `app+0xd0`, the field the install function
+                 * (`0x402ecff0`) copies into `this->[0x30]` (`mov 0xd0(%rax),%rax; mov
+                 * %rax,0x30(%rbx)`). Whatever writes it is what selects the screen the app
+                 * shows, so the writer is named instead of the symptom. */
+                if (gate_watch == 3 && p2_hle_guest_pointer(app + 0xd0, 8)) {
+                    p2_watch_write_obj((uintptr_t)(app + 0xd0), 8);
                 }
                 fprintf(stderr,
-                        "[drvgate] %s module(app+0x80) 0x%llx b3c=%u mgr(0x30)=0x%llx "
-                        "cur(mgr+8)=0x%llx curvt=0x%llx mgrvt=0x%llx E(0x28->0x88)=%u "
-                        "D(b8e)=%u\n",
-                        tag, (unsigned long long)mod, b3c, (unsigned long long)mgr,
-                        (unsigned long long)cur, (unsigned long long)cvt,
-                        (unsigned long long)mvt, e88, p[0xb8e]);
+                        "[drvgate] %s switch 0x%llx module(sw+0x80) 0x%llx b3c=%u "
+                        "holder(0x30)=0x%llx holdervt=0x%llx cur(holder+8)=0x%llx "
+                        "curvt=0x%llx E(0x28->0x88)=%u D(b8e)=%u\n",
+                        tag, (unsigned long long)sw, (unsigned long long)mod, b3c,
+                        (unsigned long long)mgr, (unsigned long long)mvt,
+                        (unsigned long long)cur, (unsigned long long)cvt, e88, p[0xb8e]);
+                /* The video screen's own factory (`0x40259230`) creates its player from
+                 * `app->[0x928]->vtable[0x20](name, 0)` with the name
+                 * `video\\wordmark_bjorn_sound.bk2`, and the destructor (`0x40259370`) tells
+                 * `app->[0x928]->vtable[0x28](manager, player)` that the player is gone. That
+                 * manager is what decides what happens after the intro video, so its identity
+                 * and that slot are printed rather than guessed. */
+                {
+                    uint64_t vm = 0, vmvt = 0, vm28 = 0;
+                    if (p2_hle_guest_pointer(app + 0x928, 8))
+                        memcpy(&vm, p + 0x928, sizeof(vm));
+                    if (vm > 0x10000 && p2_hle_guest_pointer(vm, 8)) {
+                        memcpy(&vmvt, (const void *)(uintptr_t)vm, sizeof(vmvt));
+                        if (vmvt > 0x40000000 && p2_hle_guest_pointer(vmvt + 0x30, 8))
+                            memcpy(&vm28, (const void *)(uintptr_t)(vmvt + 0x28), sizeof(vm28));
+                    }
+                    fprintf(stderr, "[vidmgr] %s app+0x928=0x%llx vt=0x%llx slot28=0x%llx\n",
+                            tag, (unsigned long long)vm, (unsigned long long)vmvt,
+                            (unsigned long long)vm28);
+                }
+                if (mgr > 0x10000 && p2_hle_guest_pointer(mgr, 0x40)) {
+                    const uint64_t *h = (const uint64_t *)(uintptr_t)mgr;
+                    fprintf(stderr, "[holder] %s 0x%llx:", tag, (unsigned long long)mgr);
+                    for (unsigned i = 0; i < 8; i++)
+                        fprintf(stderr, " +%02x=0x%llx", i * 8u, (unsigned long long)h[i]);
+                    fprintf(stderr, "\n");
+                }
                 /* DoUpdateFrames (0x4039ea71-0x4039ea8e) sets step 0x634 to 0 and increments
                  * frames 0x638 on every call, so a sample that reads step=3 and frames=1 says
                  * the function has not run on *this* object. Either it is not called, or it

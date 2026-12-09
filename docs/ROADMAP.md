@@ -19,13 +19,12 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
-- Current stop (qq): the app's per-frame update runs (`Run` calls `driver->vt[0x28]`, measured live as
-  `DoUpdateFrames` `0x4039ea30`), and `app+0x638` is an update-depth counter the update increments and decrements,
-  not a frame counter - the "stays 1" stall reading is withdrawn. The update gate `0x402ece70` is closed on its
-  screen input: C = `(*(this+0x30)+8)->vtable[0x40]()` is 0, and D = `app+0xb8e == 0` is a constant false because
-  only the constructor writes that byte. A write watch on the current-screen field logged no stores in 22 s, so the
-  front-end screen is never installed. Next: widen the screen watch to the whole `*(this+0x30)` object and name the
-  install call.
+- Current stop (rr): the gate's screen input is the intro video. `module+0x30` is a video screen (vtable
+  `0x40c28880`) whose player (vtable `0x40c41170`) is created from `video\wordmark_bjorn_sound.bk2`; the install
+  function `0x402ecff0` copies `app+0xd0` into it. The movie plays, then the player is destroyed at `0x40259370`
+  and the holder cleared at `0x402ecf80`. A write watch on `app+0xd0` logged no stores in 20 s, so the app never
+  selects a second screen and the front-end never runs. Next: read vtable `0x40c28880`'s update slot and the
+  end-of-video branch to name the call that should set `app+0xd0`.
 - Measured in (ng): the atlas draws are full-screen quads in the guest's own vertex data
   (`(0,0)` to `(1920,1080)`, UV `0..1`), the viewport registers read 0 at those draws, and
   the pixel user data holds no rectangle. The port draws what the guest submitted, so the

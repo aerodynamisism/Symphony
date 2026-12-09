@@ -6546,3 +6546,63 @@ was captured or inspected, so no picture claim is made here.
 `*(switch->[0x80]+0x30)+8` - the current screen - is never written. **Next measurement:** widen `P2_WATCH_SCREEN` to
 the whole `*(this+0x30)` object (0x40 bytes) and print its vtable, so the install site is found even if the screen
 field is not at `+8`; then name the guest call that should install the front-end screen and the condition it tests.
+
+## 2026-12-09 (rr) - the gate's screen is the intro video, and the app never selects a second one
+
+**Probe correction first.** `0x403000ce` is a method of the object whose vtable is `0x40c2fd70` (the switch), and it
+passes `switch->[0x80]` to the gate. (qq) read `app->[0x80]` instead, which is a different object - that is why the
+holder pointer read back as garbage. `P2_DRV_GATE=1` now finds the switch by its vtable and reads `switch->[0x80]`.
+
+**What the holder is.** With the right object, `module+0x30` is a **video screen**: its vtable is `0x40c28880`, its
+`+8` is a player with vtable `0x40c41170`, and `0x40259230` creates that player as
+`app->[0x928]->vtable[0x20]("video\\wordmark_bjorn_sound.bk2", 0)` (the string is at `0x4095bfc0`, 30 bytes) and then
+resizes it with `vtable[0xb0](app->[0x19c], app->[0x1a0])`. So the gate's C input is not "a screen exists": it is
+**the intro video's player reporting that it is playing**.
+
+**The install function, read from the bytes.** `0x402ecff0` is what fills `module+0x30`:
+
+```
+if (this->[0x3c]) goto tail;          // already installed
+eax = this->[0x38]; this->[0x38] = eax + 1;
+if (eax < 0) goto tail;
+this->[0x3c] = 1;                     // the gate's B input
+this->[0x28] = this->[0x10];          // the gate's E object
+rax = cast(this->[0x10], 0x40c19318)->[0xd0];   // <-- the screen the app selected
+this->[0x30] = rax;                   // the gate's C holder
+if (rax->[8]) rax->[8]->vtable[0x30]();
+```
+
+So the screen comes from **`app+0xd0`**, and the gate is open exactly while that screen's player is playing.
+
+**Measured sequence in a 20 s run.** The holder is non-null from about 3 s (vtable `0x40c28880`, player
+`0x40c41170`); the guest reads the movie through Fios (`0x800`, `0xa6800`, `0x629000`, `0x47000`, `0x1000` bytes);
+the player is destroyed and `holder+8` cleared at `0x402593a3` (inside `0x40259370`, which calls the player's
+`vtable[0x38]` and then `app->[0x928]->vtable[0x28](manager, player)`); the holder itself is cleared at
+`0x402ecf9c` (inside `0x402ecf80`, which calls `holder->[8]->vtable[0x38]()` and then stores 0).
+
+**The failing condition, named.** `P2_WATCH_SCREEN=3` arms the object write watch on `app+0xd0`, the field the
+install function copies. Over a 20 s run that includes the whole intro video and its end, the watch logged **zero
+stores**. The app therefore never selects a second screen: after the movie ends there is nothing for the install
+function to install, `module+0x30` stays 0, C stays 0 and the update gate stays closed. The router's own id
+(`switch+0x1a8+0x78`) is written once, at `0x40807325`, and its layer table entries are all zero, which agrees: no
+front-end layer is ever registered.
+
+**Reference sweep.** `python3 tools/ref_search.py "Bink"` finds no Bink implementation in any checkout (only
+unrelated substrings in Kyty, Ryty and shadPS4 docs); `"SwitchScreen"` finds only
+`PopCapFramework/source/demos/Demo5/GameApp.cpp:397` (`SwitchScreenMode`, a display-mode call, not a screen change).
+The one reference that covers this title's own flow is `peggle2recomp/docs/DEVELOPMENT.md:355`: it records that the
+game "opens `d:\main.rsb`, polls controllers, looks for `subtitles\\wordmark_bjorn_sound.json`, starts Bink threads for
+the intro movie" and then reaches the title screen, so the advance path exists in the guest's own code and is not
+something a reference implements for us. NOT COVERED by "SwitchScreen": ChonkyStation4, EmuFive, GPCS4, Kyty,
+OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp,
+uplift, vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** re-run: this pass adds probes only and changes
+no rendering, so the (nn) figures stand (port 6 of 6 frames coloured, 1,745 colours, 51.7% lit; reference 180
+frames, 173 coloured, 1,361 median colours, 100% lit). No frame was captured or inspected, so no picture claim is
+made.
+
+**Stop.** The intro video plays and ends; the app never selects the front-end screen (`app+0xd0` has no writer in
+20 s), so the update gate's screen input stays 0. **Next measurement:** read the loaded vtable `0x40c28880` to find
+the video screen's update slot, then read that function's end-of-video branch and name the call it makes - or skips -
+that should set `app+0xd0` to the front-end screen.
