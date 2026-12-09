@@ -7066,3 +7066,52 @@ opengnm-stack, orbital-peggle2recomp, shadPS4, uplift, vulkan-ps4.
 constructed but never activated, so the parent discards every message. **Next measurement:** find the
 caller that must invoke that object's slot `0x18` (`0x402f61a0`) - the cascade that activates a screen's
 components - and show why it does not run for this screen.
+
+## 2026-12-09 (ad) - no guest instruction activates the screen-flow controller
+
+**Supersedes (ac) in one point, and (ab) in another.** (ab) called `0x402f6b03` a "timeout branch"; it
+is not. Reading `0x402f6aa2`..`0x402f6b0b` shows one path: `0x402f6acb: mov 0x6c(%r15),%eax;
+test; jns 0x402f6ae0` takes `0x402f6ae0` in the signed case, stores `+0x68 = eax`, reports through
+`0x40809b60`, calls a service, then **always** runs `0x402f6b03: movl $0x0,0x48(%r15)` and
+`0x402f6b0b: movb $0x1,0x18(%r15)`. So `parent+0x48 = 0` is this function's normal end, not a failure
+path, and it is also where the parent marks itself active.
+
+**The parent activates its `+0x28` component, not the controller.** At `0x402f6abe` it loads
+`0x28(%r15)`, calls slot `0x18` through its vtable (`0x402f6ac9: call *%rax`) - that is the activation
+call - and then posts one more job with `esi = -1` (`0x402f6ab9`). The object at `+0x98` is never
+touched by that path.
+
+**The controller is never written by guest code at all.** With `P2_WATCH_SCREEN=9` (0x100 bytes at
+`parent+0x98`) over a 34 s run that reaches state 2 for 13 samples, the watch reports exactly **one**
+write into the whole object: `+0x78`, by rip `0x7ff5620ba72d`, which is a host address, not guest code.
+No guest store reaches the controller.
+
+**Its active byte stays 0 and its activation entry never runs.** `[ch] present
+child=0x55da916ff5b0 +0x18=0 +0x10=0x55da91884a50 +0x50=0 +0x6c=0 parent+0x48=0` on every change, and
+`P2_BREAK_GUEST=0x2f61a0` (the controller's activation entry) never fires.
+
+**`child+0x10` is not an engine object.** Its first qword is a heap pointer `0x55da917e6e90`, not a
+vtable, and its first `0x200` bytes never hold the controller pointer (`[owner] ... holds child at:
+none`). So the base class's `+0x10 != 0` test means "has an owner record", not "an owner registry that
+could activate me".
+
+**Consequence.** The controller is constructed, stored once at `parent+0x98`, and then never activated
+by any guest instruction the run reaches, so the type-5 message the front end posts is discarded at
+`0x402f717f`, `0x402f62d0` never runs, and `0x402f6498` never stores `+0x50 = 2`. State 2 holds for the
+whole run.
+
+**Frames.** No capture this pass. The last measured capture is still flips 260-262, three 1920x1080 PNGs
+of a single colour each, (0,0,0). I did not open an image this pass.
+
+**Reference sweep.** `python3 tools/ref_search.py "activate_component"` and `"onActivate"` find no
+engine component model for this title. NOT COVERED: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-peggle2recomp, shadPS4, uplift, vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** run; no rendering changed.
+
+**Stop.** The missing caller is not in the reachable code: nothing stores or activates the controller
+after its construction, and the parent's own activate only activates `+0x28`. **Next measurement:**
+find the guest function that creates the controller at `parent+0x98` and check whether a later store
+into that field is skipped - the constructor `0x402f6570` has one direct caller (`0x402fa767`), so trace
+that caller's return value and the `0x402f61a0` call it should have made.

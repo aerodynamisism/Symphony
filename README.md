@@ -48,14 +48,15 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (ac).** The type-5 message *is* posted: a guest breakpoint on the parent's slot `0x68`
-(`0x402f7130`) catches `msg.type=0x5` with the parent as `rdi`. The parent then tests the screen-flow
-controller's active byte and jumps over the forward: `0x402f717a: call *0x10(%rax)`; `0x402f717f: je`.
-Measured, that byte is 0 (`[ch] child +0x18=0`), and the controller's activation entry `0x402f61a0`
-never runs.
+**Where it stops (ad).** The screen-flow controller at `switch->[0x90]+0x98` is built and stored once,
+then never activated by any guest instruction the run reaches: its active byte `+0x18` stays 0, its
+activation entry `0x402f61a0` never fires, and a 34 s watch over the whole object sees one host-side
+write and no guest write. The parent's activate (`0x402f6990`) activates its `+0x28` component only, and
+`parent+0x48 = 0` at `0x402f6b03` is that function's normal end, not a timeout branch.
 
-**Next measurement.** Find the cascade that activates a screen's components - the caller that must
-invoke the screen-flow controller's slot `0x18` (`0x402f61a0`) - and show why it does not run.
+**Next measurement.** Find the guest function that creates the controller at `parent+0x98` and check
+whether a later store into that field is skipped: the constructor `0x402f6570` has one direct caller,
+`0x402fa767`, so trace that caller's return value and the `0x402f61a0` call it should have made.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

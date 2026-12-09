@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(ac) The screen-flow controller at switch->[0x90]+0x98 is built but never activated: its +0x18 byte reads 0, so the parent (0x402f7130) skips the forward at 0x402f717f even though the type-5 message arrives (guest breakpoint, msg.type=0x5). Activation entry 0x402f61a0 never runs.",
+ "stop": "(ad) No guest instruction activates the screen-flow controller at switch->[0x90]+0x98: a 34 s watch over the object records one host-side write and no guest write, its +0x18 stays 0, and its activation entry 0x402f61a0 never fires. 0x402f6b03 setting parent+0x48 = 0 is the parent activate normal end, not a timeout.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,7 +104,7 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "Find the cascade that activates a screen's components - the caller that must invoke the screen-flow controller's slot 0x18 (0x402f61a0) - and show why it does not run for this screen.",
+ "next_measurement": "Trace the single caller of the controller constructor 0x402f6570 (call site 0x402fa767): check its return value and the 0x402f61a0 activation call it should have made on parent+0x98.",
  "verified": [
   "(pp) one DCB holds 35-36 draws and one CCB holds 0: the run's 143,337 draws are 2,950 submissions",
   "(pp) draws #92..#99 change exactly one word each: ctx102, the vertex cursor, step 6",

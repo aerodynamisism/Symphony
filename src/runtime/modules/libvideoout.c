@@ -2465,6 +2465,30 @@ static void app_state_probe(const char *tag)
                             memcpy(&c50, (const void *)(uintptr_t)(ch2 + 0x50), 4);
                             memcpy(&c6c, (const void *)(uintptr_t)(ch2 + 0x6c), 4);
                             memcpy(&c10, (const void *)(uintptr_t)(ch2 + 0x10), 8);
+                            /* The owner the base class tests before it activates is the
+                             * object at `child+0x10`; if that object keeps the child in a
+                             * list, its activate is the missing cascade. Print its vtable and
+                             * every qword of it that holds the child, once. */
+                            static int owner_done;
+                            if (!owner_done && c10 > 0x10000 &&
+                                p2_hle_guest_pointer(c10, 0x200)) {
+                                owner_done = 1;
+                                uint64_t ovt = 0;
+                                memcpy(&ovt, (const void *)(uintptr_t)c10, 8);
+                                fprintf(stderr, "[owner] 0x%llx vt=0x%llx holds child at:",
+                                        c10, (unsigned long long)ovt);
+                                const uint64_t *oq = (const uint64_t *)(uintptr_t)c10;
+                                unsigned hits = 0;
+                                for (unsigned i = 0; i < 0x200 / 8; i++)
+                                    if (oq[i] == ch2) {
+                                        fprintf(stderr, " +0x%x", i * 8u);
+                                        if (++hits > 8)
+                                            break;
+                                    }
+                                if (!hits)
+                                    fprintf(stderr, " none");
+                                fprintf(stderr, "\n");
+                            }
                             uint64_t sig = ch2 ^ ((uint64_t)c50 << 32) ^ (uint64_t)cb[0x18];
                             if (sig != ch2_prev) {
                                 ch2_prev = sig;

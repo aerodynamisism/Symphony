@@ -1572,3 +1572,17 @@ code in this title.
 reference behaviour.
 
 Copied: nothing.
+
+### 2026-12-09 (ad) - engine component activation
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `activate_component` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, shadPS4, uplift, vulkan-ps4 |
+| `onActivate` | none that match this engine's `+0x18` byte | same 16 checkouts |
+
+**What the references say.** The activation model is guest code in this title; no reference implements it.
+
+**What that means for the port.** The next step is a guest-code trace from `0x402fa767`, not a reference
+behaviour.
+
+Copied: nothing.
