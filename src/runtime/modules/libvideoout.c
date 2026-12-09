@@ -1170,16 +1170,26 @@ static uint64_t p2_svc_lookup(uint64_t reg, uint64_t typeid)
             if (val > 0x10000 && p2_hle_guest_pointer(val + 8, 8)) {
                 uint64_t key = 0;
                 memcpy(&key, (const void *)(uintptr_t)(val + 8), sizeof(key));
-                if (key == key_want)
-                    return val;
+                if (key == key_want) {
+                    /* `0x402df63a: mov 0x28(%rax),%rax` - the function returns the instance
+                     * stored in the descriptor's `+0x28`, not the descriptor itself. */
+                    uint64_t inst = 0;
+                    if (p2_hle_guest_pointer(val + 0x28, 8))
+                        memcpy(&inst, (const void *)(uintptr_t)(val + 0x28), sizeof(inst));
+                    return inst;
+                }
             }
             if (dbg && visits < 10u)
                 fprintf(stderr, "[svc]  node=0x%llx val=0x%llx key=0x%llx\n",
                         (unsigned long long)n, (unsigned long long)val,
                         (unsigned long long)(val > 0x10000 ? *(const uint64_t *)(uintptr_t)(val + 8) : 0));
+            /* The two child links are at `+0x0` and `+0x10`: the guest reaches the left one with
+             * `lea 0x10(%rdx),%rax; mov (%rax),%rdx` and the other with `mov %rdx,%rax; mov
+             * (%rax),%rdx`. Reading `+0x18` as a child walked the colour byte's neighbours and
+             * stopped after four nodes. */
             uint64_t kids[2] = { 0, 0 };
-            memcpy(&kids[0], (const void *)(uintptr_t)(n + 0x10), sizeof(kids[0]));
-            memcpy(&kids[1], (const void *)(uintptr_t)(n + 0x18), sizeof(kids[1]));
+            memcpy(&kids[0], (const void *)(uintptr_t)n, sizeof(kids[0]));
+            memcpy(&kids[1], (const void *)(uintptr_t)(n + 0x10), sizeof(kids[1]));
             for (int k = 0; k < 2; k++)
                 if (kids[k] > 0x10000 && sp < 64)
                     stack[sp++] = kids[k];
@@ -2141,7 +2151,11 @@ static void app_state_probe(const char *tag)
                     uint64_t reg = 0, src = 0, srcvt = 0, next_screen = 0;
                     if (p2_hle_guest_pointer(mod + 0x10, 8))
                         memcpy(&reg, d + 0x10, sizeof(reg));
+                    /* The descriptor itself carries the instance at `+0x28` (`0x402df63a`
+                     * returns exactly that), so it can be read without walking the tree at all. */
                     src = p2_svc_lookup(reg, 0x40c19318ull);
+                    if (!src && p2_hle_guest_pointer(0x40c19318ull + 0x28, 8))
+                        memcpy(&src, (const void *)(uintptr_t)(0x40c19318ull + 0x28), sizeof(src));
                     if (src > 0x10000 && p2_hle_guest_pointer(src, 8)) {
                         memcpy(&srcvt, (const void *)(uintptr_t)src, sizeof(srcvt));
                         if (p2_hle_guest_pointer(src + 0xd0, 8))
@@ -2161,7 +2175,11 @@ static void app_state_probe(const char *tag)
                             (unsigned long long)srcvt, (unsigned long long)next_screen,
                             (unsigned long long)app, (unsigned long long)app_d0,
                             (unsigned long long)mgr);
+                    /* Never watch a field inside the image: a lookup that returns an image
+                     * address is a wrong reading, and protecting image pages would perturb the
+                     * guest. Only a heap object is a candidate for the screen holder. */
                     if (gate_watch == 3 && src > 0x10000 &&
+                        !(src >= 0x40000000ull && src < 0x41550000ull) &&
                         p2_hle_guest_pointer(src + 0xd0, 8))
                         p2_watch_write_obj((uintptr_t)(src + 0xd0), 8);
                 }
@@ -2219,6 +2237,33 @@ static void app_state_probe(const char *tag)
                         for (unsigned i = 0; i < 0x120 / 8; i++)
                             fprintf(stderr, " %02x=0x%llx", i * 8u, (unsigned long long)v[i]);
                         fprintf(stderr, "\n");
+                    }
+                }
+                /* Where the holder pointer actually lives. The install copies it from
+                 * `cast(module->[0x10], 0x40c19318)->[0xd0]`, and the cast may return a base
+                 * subobject at a non-zero delta, so the field is not necessarily at `app+0xd0`.
+                 * Searching the app and the module for the holder's own address names the offset
+                 * from memory instead of from an assumption. */
+                if (mgr > 0x10000) {
+                    static int scan_done;
+                    if (!scan_done) {
+                        scan_done = 1;
+                        for (unsigned who = 0; who < 2; who++) {
+                            uint64_t base_obj = who ? mod : app;
+                            unsigned span = who ? 0x400u : 0x2000u;
+                            if (!p2_hle_guest_pointer(base_obj, span))
+                                continue;
+                            const uint64_t *w = (const uint64_t *)(uintptr_t)base_obj;
+                            fprintf(stderr, "[holds] %s %s 0x%llx:", tag,
+                                    who ? "module" : "app", (unsigned long long)base_obj);
+                            unsigned found = 0;
+                            for (unsigned off = 0; off + 8 <= span; off += 8)
+                                if (w[off / 8] == mgr) {
+                                    fprintf(stderr, " +%03x", off);
+                                    found++;
+                                }
+                            fprintf(stderr, " (%u)\n", found);
+                        }
                     }
                 }
                 if (mgr > 0x10000 && p2_hle_guest_pointer(mgr, 0x40)) {

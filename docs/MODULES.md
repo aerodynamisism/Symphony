@@ -378,6 +378,16 @@ that consecutive draws change nothing was that probe's blind spot, not the guest
 quads are the full target. So the port receives the per-draw state and the geometry it selects is one quad: the
 sprite rectangles are absent from the stream, and the reason is the update gate below.
 
+### The service locator's return value (2026-12-09 (tt))
+
+`0x402df5d0` returns `node->value->[0x28]` (`0x402df63a: mov 0x28(%rax),%rax`), not the node value. The tree is
+rooted at `*(registry+0x18)+8` and its child links are at `+0x0` and `+0x10`. `P2_SVC_DEBUG=1` shows the tree under
+`module->[0x10]` holds four entries (keys `0x4094be40`, `0x409638cb`, `0x40964750`, `0x4096476c`) and none is the
+wanted `*(0x40c19318+8)` = `0x4094a252`, so the probe still returns 0. `*(0x40c19318+0x28)` is `0x40773750`, an image
+address whose first word is padding plus `ret`, so the descriptor does not carry the instance. A scan of the app
+(`0..0x2000`) and the module (`0..0x400`) for the holder's address finds 0 hits in the app and 1 at `module+0x30`.
+`P2_WATCH_SCREEN=3` refuses image addresses so a wrong lookup cannot protect image pages.
+
 ### The video screen's slots and the service locator (2026-12-09 (ss))
 
 The loaded vtable `0x40c28880` (video screen) holds: `0x10` = `0x40259230` (create the player from

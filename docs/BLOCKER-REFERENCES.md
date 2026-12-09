@@ -1440,3 +1440,17 @@ own flow.
 tree but does not yet reproduce the guest's lookup, which is recorded as an open item.
 
 Copied: nothing.
+
+### 2026-12-09 (tt) - the lookup's return value
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `service locator` | none that implement it | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift, vulkan-ps4 |
+
+**What the references say.** Nothing implements the registry. `peggle2recomp/docs/DEVELOPMENT.md:355` remains the
+only record of this title's own flow.
+
+**What that means for the port.** The registry is guest code; the probe now matches the lookup's return convention
+but does not yet find the entry, which is recorded as an open item.
+
+Copied: nothing.

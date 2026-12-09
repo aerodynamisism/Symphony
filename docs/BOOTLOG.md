@@ -6659,3 +6659,40 @@ made.
 **Stop.** The intro movie ends and nothing selects a second screen; the registry the install reads is not yet
 identified. **Next measurement:** print `module->[0x10]`'s own vtable and compare it with the tree the guest walks
 (`0x402df5d0`), then watch the looked-up object's `+0xd0` so the store that selects the front-end screen is named.
+
+## 2026-12-09 (tt) - the lookup's real return, and the registry that does not hold the key
+
+**What the lookup returns.** `0x402df5d0` ends at `0x402df63a: mov 0x28(%rax),%rax; ret`, so it returns the
+*instance* stored in the matched descriptor's `+0x28`, not the descriptor itself. `p2_svc_lookup` now does that.
+
+**The tree under `module->[0x10]` does not hold the wanted key.** `P2_SVC_DEBUG=1` prints the walk: the root is
+`*(header+8)` and the tree holds four entries with keys `0x4094be40`, `0x409638cb`, `0x40964750`, `0x4096476c`. The
+install asks for `*(0x40c19318+8)` = `0x4094a252`, which is not among them, so the probe still prints
+`obj(0x40c19318)=0x0`. The child links are at `+0x0` and `+0x10` (the guest reaches them with `mov (%rax),%rdx` and
+`lea 0x10(%rdx),%rax; mov (%rax),%rdx`); reading `+0x18` as a child was wrong and is corrected.
+
+**The descriptor does not carry the instance either.** `*(0x40c19318+0x28)` reads `0x40773750`, an image address
+whose first word is `0x90909090909090c3` (padding and `ret`), so that field is not an object pointer.
+
+**The holder pointer exists only at `module+0x30`.** A scan of the app object (`0..0x2000`) and the module object
+(`0..0x400`) for the holder's own address finds **0** hits in the app and **1** hit at `module+0x30`, which is the
+install's destination. So the source object is a third object that neither the app nor the module is.
+
+**A guard added.** `P2_WATCH_SCREEN=3` now refuses to watch a field inside the image (`0x40000000..0x41550000`): a
+lookup that returns an image address is a wrong reading, and protecting image pages would perturb the guest.
+
+**Reference sweep.** `python3 tools/ref_search.py "service locator"` and `"red-black"` find no implementation in any
+checkout (only unrelated comments in shadPS4's imgui externals). `peggle2recomp/docs/DEVELOPMENT.md:355` remains the
+only record of this title's own flow. NOT COVERED by "service locator": ChonkyStation4, EmuFive, GPCS4, Kyty,
+OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp,
+uplift, vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** re-run: this pass adds probes only and changes
+no rendering, so the (nn) figures stand (port 6 of 6 frames coloured, 1,745 colours, 51.7% lit; reference 180
+frames, 173 coloured, 1,361 median colours, 100% lit). No frame was captured or inspected, so no picture claim is
+made.
+
+**Stop.** The registry the install reads is still not identified: the tree under `module->[0x10]` has four entries
+and none is the wanted key. **Next measurement:** read the map's insert function beside `0x402df5d0` and the object
+it registers for `0x40c19318`, then watch that object's `+0xd0` so the store that selects the front-end screen is
+named.

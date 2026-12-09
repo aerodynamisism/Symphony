@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(ss) The gate screen input is the intro movie player: module+0x30 is a video screen (vtable 0x40c28880) whose +8 is the player. Its slots only tick, forward and draw, and the video manager playlist is empty after the movie, so nothing selects a second screen. The install function reads cast(module->[0x10], 0x40c19318)->[0xd0] through a service-locator tree the probe does not yet reproduce.",
+ "stop": "(tt) The install lookup returns node->value->[0x28], and the probe now does that. The tree under module->[0x10] holds four entries and none is the wanted key, so the registry is still unidentified. The holder pointer exists only at module+0x30, so the source object is a third object.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,7 +104,7 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "Print module->[0x10]'s vtable, compare it with the tree 0x402df5d0 walks, then watch the looked-up object's +0xd0 to name the store that selects the front-end screen.",
+ "next_measurement": "Read the map insert function beside 0x402df5d0 and the object it registers for 0x40c19318, then watch that object's +0xd0 to name the store that selects the front-end screen.",
  "verified": [
   "(pp) one DCB holds 35-36 draws and one CCB holds 0: the run's 143,337 draws are 2,950 submissions",
   "(pp) draws #92..#99 change exactly one word each: ctx102, the vertex cursor, step 6",

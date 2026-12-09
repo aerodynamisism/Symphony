@@ -48,16 +48,13 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (ss).** The gate's screen input is the intro movie's player: `module+0x30` is a video screen
-(vtable `0x40c28880`) whose `+8` is the player, and the gate calls that player's `vtable[0x40]()`. The video screen's
-own slots (measured from the loaded vtable) only tick a countdown, forward to the player and draw - **none of them
-selects another screen** - and the video manager's playlist (`app+0x928`, list at `+0x50`) is empty after the movie.
-The install function `0x402ecff0` copies `cast(module->[0x10], 0x40c19318)->[0xd0]`, and `module->[0x10]` is a
-service-locator tree; the probe's read-only copy of that lookup does not yet return the guest's object, so the
-registry is an open item. `app+0xd0` is not the field (it reads `0xc`).
+**Where it stops (tt).** The install function's lookup returns `node->value->[0x28]` (`0x402df63a`), and the
+probe now does that. The tree under `module->[0x10]` holds four entries and none is the wanted key
+`*(0x40c19318+8)`, so the registry the install reads is still not identified. The holder pointer exists only at
+`module+0x30` (a scan of the app and the module finds no other copy), so the source object is a third object.
 
-**Next measurement.** Print `module->[0x10]`'s own vtable and compare it with the tree `0x402df5d0` walks, then
-watch the looked-up object's `+0xd0` so the store that selects the front-end screen is named.
+**Next measurement.** Read the map's insert function beside `0x402df5d0` and the object it registers for
+`0x40c19318`, then watch that object's `+0xd0` so the store that selects the front-end screen is named.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 
