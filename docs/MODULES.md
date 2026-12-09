@@ -378,6 +378,17 @@ that consecutive draws change nothing was that probe's blind spot, not the guest
 quads are the full target. So the port receives the per-draw state and the geometry it selects is one quad: the
 sprite rectangles are absent from the stream, and the reason is the update gate below.
 
+### The movie player (2026-12-09 (uu))
+
+Player vtable `0x40c41170`. Tick = `0xd8` (`0x406259d0`, an empty `ret`); draw = `0xe8` (`0x406259f0`),
+which decodes (`0x408ea560`, `0x408ed8c0`), copies with `BinkCopyToBuffer` (`0x408ed6c0`) into
+`player+0x70` with the format in `player+0x78`, and tests completion at `0x40625a9d`:
+`dec+0xc >= dec+8` calls `vtable[0x38]`, whose store `0x4062594f` clears `+0x40` and `+0x38`.
+Slot `0x40` (`0x40625960`) is `0x40(%rdi) == 0`; the constructor writes 0 at `0x406254c0`, the destroy
+writes 0 at `0x4062594f`, and the run sampled 1 at 1.6 s and 2.6 s, so a third site sets it.
+Module vtable `0x40c2ef80`: `0x58` = `0x402ecf70`, `0x60` = `0x402ecf80` (clear, store at
+`0x402ecf9c`), `0x68` = `0x402ecfe0` (install `0x402ecff0`, store at `0x402ed02b`).
+
 ### The service locator's return value (2026-12-09 (tt))
 
 `0x402df5d0` returns `node->value->[0x28]` (`0x402df63a: mov 0x28(%rax),%rax`), not the node value. The tree is

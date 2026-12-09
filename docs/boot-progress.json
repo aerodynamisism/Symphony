@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(tt) The install lookup returns node->value->[0x28], and the probe now does that. The tree under module->[0x10] holds four entries and none is the wanted key, so the registry is still unidentified. The holder pointer exists only at module+0x30, so the source object is a third object.",
+ "stop": "(uu) The movie path runs and terminates in guest code (dec+0xc >= dec+8 at 0x40625a9d, player destroyed at 0x4062594f) and the screen is removed at 0x402ecf9c. The sampled texture 0x1f9bf8000 is all zeros and six captured 1920x1080 frames each hold one colour, (0,0,0).",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,7 +104,7 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "Read the map insert function beside 0x402df5d0 and the object it registers for 0x40c19318, then watch that object's +0xd0 to name the store that selects the front-end screen.",
+ "next_measurement": "Find the store that sets player+0x40 to 1, and compare player+0x70 (the BinkCopyToBuffer target) with the sampled texture 0x1f9bf8000; if they differ, the upload from the decode buffer to the texture is the front end blocker.",
  "verified": [
   "(pp) one DCB holds 35-36 draws and one CCB holds 0: the run's 143,337 draws are 2,950 submissions",
   "(pp) draws #92..#99 change exactly one word each: ctx102, the vertex cursor, step 6",

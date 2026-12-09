@@ -1180,7 +1180,20 @@ static uint64_t p2_svc_lookup(uint64_t reg, uint64_t typeid)
                 }
             }
             if (dbg && visits < 10u)
-                fprintf(stderr, "[svc]  node=0x%llx val=0x%llx key=0x%llx\n",
+                                    /* The guest's own lookup succeeds, so the entry exists even though the key
+                     * comparison above does not match. Printing each node's instance and that
+                     * instance's `+0xd0` shows which entry holds the screen the install copied,
+                     * and so which object owns the slot that selects the next screen. */
+                    {
+                        uint64_t inst = 0, slot = 0;
+                        if (val && p2_hle_guest_pointer(val + 0x28, 8))
+                            memcpy(&inst, (const void *)(uintptr_t)(val + 0x28), sizeof(inst));
+                        if (inst && p2_hle_guest_pointer(inst + 0xd0, 8))
+                            memcpy(&slot, (const void *)(uintptr_t)(inst + 0xd0), sizeof(slot));
+                        fprintf(stderr, "[svc]   inst=0x%llx inst+0xd0=0x%llx\n",
+                                (unsigned long long)inst, (unsigned long long)slot);
+                    }
+                    fprintf(stderr, "[svc]  node=0x%llx val=0x%llx key=0x%llx\n",
                         (unsigned long long)n, (unsigned long long)val,
                         (unsigned long long)(val > 0x10000 ? *(const uint64_t *)(uintptr_t)(val + 8) : 0));
             /* The two child links are at `+0x0` and `+0x10`: the guest reaches the left one with
@@ -2222,6 +2235,57 @@ static void app_state_probe(const char *tag)
                             tag, (unsigned long long)vm, (unsigned long long)vmvt,
                             (unsigned long long)vm28, (unsigned long long)head, count,
                             (unsigned long long)first);
+                }
+                /* The module's own slots. `0x402ecff0` (install) and `0x402ecf80` (clear) have no
+                 * direct callers, so both are vtable slots of this class. Printing the table
+                 * names the slot that selects the next screen, which is the one that stores into
+                 * the holder at `module+0x30`. */
+                if (mod > 0x10000 && p2_hle_guest_pointer(mod, 8)) {
+                    uint64_t mvt = 0;
+                    memcpy(&mvt, (const void *)(uintptr_t)mod, sizeof(mvt));
+                    if (mvt > 0x40000000 && p2_hle_guest_pointer(mvt, 0x100)) {
+                        static int mvt_done;
+                        if (!mvt_done) {
+                            mvt_done = 1;
+                            const uint64_t *v = (const uint64_t *)(uintptr_t)mvt;
+                            fprintf(stderr, "[mvt] %s module 0x%llx vtable 0x%llx:", tag,
+                                    (unsigned long long)mod, (unsigned long long)mvt);
+                            for (unsigned i = 0; i < 0x100 / 8; i++)
+                                fprintf(stderr, " %02x=0x%llx", i * 8u, (unsigned long long)v[i]);
+                            fprintf(stderr, "\n");
+                        }
+                    }
+                }
+                /* P2_WATCH_SCREEN=4: watch the player's status word. The gate's C input is
+                 * `player->vtable[0x40]()`, which is `cmpl $0x0,0x40(%rdi); sete %al` - true
+                 * while `player+0x40 == 0`. Whatever sets that word to 1 is the movie reporting
+                 * completion, so the store is caught at its own address. */
+                if (cur > 0x10000 && p2_hle_guest_pointer(cur + 0x40, 4)) {
+                    unsigned pstat = 0;
+                    memcpy(&pstat, (const void *)(uintptr_t)(cur + 0x40), sizeof(pstat));
+                    fprintf(stderr, "[pstat] %s player 0x%llx status(0x40)=%u dec(0x38)=0x%llx\n",
+                            tag, (unsigned long long)cur, pstat,
+                            (unsigned long long)(p2_hle_guest_pointer(cur + 0x38, 8)
+                                                     ? *(const uint64_t *)(uintptr_t)(cur + 0x38)
+                                                     : 0));
+                    if (gate_watch == 4)
+                        p2_watch_write_obj((uintptr_t)(cur + 0x40), 4);
+                }
+                /* The player's own slots. The gate calls `player->vtable[0x40]()`, the video screen
+                 * forwards to `vtable[0xd8]` (tick), `vtable[0xe0]` and `vtable[0xe8]` (draw), and
+                 * both destroy paths call `vtable[0x38]`. Printing them names the function that
+                 * decides end-of-stream, which is where a missing decode completion would live. */
+                if (cvt > 0x40000000 && p2_hle_guest_pointer(cvt, 0x100)) {
+                    static int pvt_done;
+                    if (!pvt_done) {
+                        pvt_done = 1;
+                        const uint64_t *v = (const uint64_t *)(uintptr_t)cvt;
+                        fprintf(stderr, "[pvt] %s player 0x%llx vtable 0x%llx:", tag,
+                                (unsigned long long)cur, (unsigned long long)cvt);
+                        for (unsigned i = 0; i < 0x100 / 8; i++)
+                            fprintf(stderr, " %02x=0x%llx", i * 8u, (unsigned long long)v[i]);
+                        fprintf(stderr, "\n");
+                    }
                 }
                 /* The video screen's own slots, read from the loaded vtable: the class's methods
                  * are relocated at load, so the file image cannot name them. Printing the first

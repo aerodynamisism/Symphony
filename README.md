@@ -48,13 +48,14 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (tt).** The install function's lookup returns `node->value->[0x28]` (`0x402df63a`), and the
-probe now does that. The tree under `module->[0x10]` holds four entries and none is the wanted key
-`*(0x40c19318+8)`, so the registry the install reads is still not identified. The holder pointer exists only at
-`module+0x30` (a scan of the app and the module finds no other copy), so the source object is a third object.
+**Where it stops (uu).** The movie path does run: the guest decodes, copies the frame with
+`BinkCopyToBuffer`, reaches `dec+0xc >= dec+8` at `0x40625a9d`, and destroys the player at
+`0x4062594f`. The screen is removed at `0x402ecf9c`. But the texture it samples (`0x1f9bf8000`) has
+0 non-zero bytes, and six captured 1920x1080 frames each have exactly one colour, (0,0,0).
 
-**Next measurement.** Read the map's insert function beside `0x402df5d0` and the object it registers for
-`0x40c19318`, then watch that object's `+0xd0` so the store that selects the front-end screen is named.
+**Next measurement.** Find the store that sets `player+0x40 = 1`, and compare `player+0x70` (the
+`BinkCopyToBuffer` target) with the sampled texture `0x1f9bf8000`: if they differ, the missing upload
+from the decode buffer to the texture is the front end's blocker.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

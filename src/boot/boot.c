@@ -3278,6 +3278,23 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                      (long)syscall(SYS_gettid), ip, guest,
                      act[0] ? " during " : "", act[0] ? act : "");
             write_str(line);
+            /* The store's own address names the setter; its caller is what decides to call it.
+             * The frame chain is the only way to that decision without a symbol table, so it is
+             * printed with every reported store. */
+            {
+                uint64_t fp = p2_guest_last_rbp();
+                write_str("[gate]   caller chain:");
+                for (int depth = 0; depth < 8 && fp && p2_hle_guest_pointer(fp, 16); depth++) {
+                    uint64_t ret = *(const uint64_t *)(uintptr_t)(fp + 8);
+                    uint64_t nxt = *(const uint64_t *)(uintptr_t)fp;
+                    snprintf(line, sizeof(line), " [%d] 0x%llx", depth, (unsigned long long)ret);
+                    write_str(line);
+                    if (!nxt || nxt <= fp)
+                        break;
+                    fp = nxt;
+                }
+                write_str("\n");
+            }
         }
         if (g_watch_reports >= 16) {
             /* The log is complete. Keeping the page read-only would trap every store into it

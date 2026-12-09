@@ -1454,3 +1454,20 @@ only record of this title's own flow.
 but does not yet find the entry, which is recorded as an open item.
 
 Copied: nothing.
+
+### 2026-12-09 (uu) - the Bink movie path
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `bink` | none that decode a Bink frame or run a video screen | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift, vulkan-ps4 |
+| `video` | none that implement this title's video screen | same 16 checkouts |
+
+**What the references say.** No checkout implements a Bink decode or this title's video screen;
+`peggle2recomp/docs/DEVELOPMENT.md:355` records the flow (opens `main.rsb`, starts Bink threads, reaches
+the title screen) but not the player class.
+
+**What that means for the port.** The decode is the guest's own code and it runs here; the zero texture
+is a port-side question (where `BinkCopyToBuffer` writes against the texture the draw samples), not a
+reference question.
+
+Copied: nothing.

@@ -6696,3 +6696,51 @@ made.
 and none is the wanted key. **Next measurement:** read the map's insert function beside `0x402df5d0` and the object
 it registers for `0x40c19318`, then watch that object's `+0xd0` so the store that selects the front-end screen is
 named.
+
+## 2026-12-09 (uu) - the movie path does run and does terminate; its frame texture is all zeros
+
+**The premise "the movie never reports completion" is false, measured.** The player's tick is
+`0x406259f0`. It decodes with `0x408ea560`, `0x408ed8c0(dec,1000)`, copies the frame with
+`BinkCopyToBuffer` = `0x408ed6c0(dec, player+0x70, player+0x78)`, and then tests completion at
+`0x40625a9d`: `dec+0xc >= dec+8` (frame index against frame count) calls `vtable[0x38]`, whose store
+`0x4062594f: movl $0x0,0x40(%rbx); movq $0x0,0x38(%rbx)` was caught by the new write watch on
+`player+0x40`. So the guest's own code reaches end-of-stream and destroys the player.
+
+**The status word.** `0x40625960` (slot `0x40`, the gate's C input) is `cmpl $0x0,0x40(%rdi); sete %al`,
+so it reports "playing" only while `player+0x40 == 0`. The constructor writes 0 at `0x406254c0` and the
+destroy writes 0 at `0x4062594f`; the run sampled the value **1** at 1.6 s and 2.6 s with the decoder
+still alive, so a third site sets it and it is not the constructor.
+
+**The screen is removed by the guest.** `P2_WATCH_SCREEN=2` caught the clear at
+`0x402ecf9c` (inside module vtable slot `0x60` = `0x402ecf80`), about 9 s in. The module's table is
+`0x40c2ef80`: `58=0x402ecf70`, `60=0x402ecf80` (clear), `68=0x402ecfe0` (install `0x402ecff0`).
+
+**The frame texture is empty.** `[compose]` reports texture `0x1f9bf8000` (1920x1080, data_format 10) as
+"0 non-zero byte(s)" in the first 4096, and "0 non-black sample(s) on the 1-in-64 texels checked"; draw
+#87 samples it into a 1920x1080 target and gets 0 non-black samples. The guest's draw #1 is a fullscreen
+quad `(0,0)-(1920,1080)` with tint `0.000 0.000 0.000 1.000` (a black fill, 2074080 pixels).
+
+**The movie file is read.** `P2_FIOS_TOTAL=1` shows the reads served: `0x800`, `0xa6800`, `0x629000`,
+`0x47000`, `0x1000`, `0x1000`, `0x117000`, `0x800` bytes, all with `got == want`. The bundle
+`main.rsb` (2313433088 bytes) holds the movie names and BIK magic.
+
+**A real frame was written and opened.** `P2_GPU_COMPOSE_OFFSCREEN=1 P2_FRAME_DUMP=6
+P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=120 P2_FRAME_DIR=out/fr-tt` wrote six 1920x1080 PNGs; each has
+**exactly one distinct colour, (0,0,0)**. `frame-0003.png` was opened: a solid black 1920x1080 image.
+So no sprite, rectangle or text is visible; the atlas "stretch" of pass (nn) is not reproduced at this
+frame.
+
+**A tool added.** The write watch now prints the guest caller chain with every reported store.
+
+**Reference sweep.** `python3 tools/ref_search.py "bink"` and `"video"` find no Bink decode or video
+screen implementation in any checkout. NOT COVERED: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp,
+uplift, vulkan-ps4. `peggle2recomp/docs/DEVELOPMENT.md:355` records the title's own flow only.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** re-run this pass. The (nn)
+figures are the last measured ones and are not restated as current.
+
+**Stop.** The movie terminates in guest code and its texture stays zero, so the decoded frame never
+reaches the sampled texture; and the front end never starts. **Next measurement:** the store that sets
+`player+0x40 = 1` and the target of `BinkCopyToBuffer` (`player+0x70`) compared with the sampled texture
+`0x1f9bf8000` - if they differ, the upload from the decode buffer to the texture is the missing piece.
