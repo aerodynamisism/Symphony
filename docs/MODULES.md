@@ -378,6 +378,21 @@ that consecutive draws change nothing was that probe's blind spot, not the guest
 quads are the full target. So the port receives the per-draw state and the geometry it selects is one quad: the
 sprite rectangles are absent from the stream, and the reason is the update gate below.
 
+### The video screen's slots and the service locator (2026-12-09 (ss))
+
+The loaded vtable `0x40c28880` (video screen) holds: `0x10` = `0x40259230` (create the player from
+`video\\wordmark_bjorn_sound.bk2`), `0x20` = `0x40259350` (set countdown 0x23), `0x30` = `0x40259370` (stop: player
+`vtable[0x38]`, notify `app->[0x928]->vtable[0x28]`, clear `+8`), `0x50` = `0x402593c0` (returns 1), `0x60` =
+`0x402593d0` (tick and forward to player `vtable[0xd8]`), `0x68` = `0x402593f0` (forward to `vtable[0xe0]`), `0x78` =
+`0x40259410` (draw via player `vtable[0xe8]`). No slot selects another screen. The video manager `app+0x928`
+(vtable `0x40c412a0`) has `0x28` = `0x40625fa0` (destroy player) and `0x40625fd0` (unlink from the list at `+0x50`);
+measured: the list is empty after the movie. The install function `0x402ecff0` reads
+`cast(module->[0x10], 0x40c19318)->[0xd0]`, and `0x402df5d0` is a service locator over a red-black tree
+(`registry+0x18` header, root `*(header+8)`, key `*(node->value+8)` compared with `*(descriptor+8)`). `p2_svc_lookup`
+reproduces the walk read-only (`P2_SVC_DEBUG=1` prints it) but does not yet return the guest's object: the tree under
+`module->[0x10]` has four entries and none matches the wanted key, so the registry is an open item. `app+0xd0` reads
+`0xc` and is not the field.
+
 ### The update gate, the intro video and the screen that is never replaced (2026-12-09 (rr))
 
 `0x403000ce` passes `switch->[0x80]` to the gate `0x402ece70`; (qq) read `app->[0x80]` and got another object, which

@@ -19,12 +19,12 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
-- Current stop (rr): the gate's screen input is the intro video. `module+0x30` is a video screen (vtable
-  `0x40c28880`) whose player (vtable `0x40c41170`) is created from `video\wordmark_bjorn_sound.bk2`; the install
-  function `0x402ecff0` copies `app+0xd0` into it. The movie plays, then the player is destroyed at `0x40259370`
-  and the holder cleared at `0x402ecf80`. A write watch on `app+0xd0` logged no stores in 20 s, so the app never
-  selects a second screen and the front-end never runs. Next: read vtable `0x40c28880`'s update slot and the
-  end-of-video branch to name the call that should set `app+0xd0`.
+- Current stop (ss): the gate's screen input is the intro movie's player. The video screen (vtable `0x40c28880`)
+  has no slot that selects another screen - it ticks, forwards to the player and draws - and the video manager's
+  playlist is empty after the movie. The install function reads `cast(module->[0x10], 0x40c19318)->[0xd0]` through a
+  service-locator tree; the probe's read-only copy of that lookup does not yet return the guest's object. Next:
+  print `module->[0x10]`'s vtable, compare it with the tree `0x402df5d0` walks, and watch the looked-up object's
+  `+0xd0`.
 - Measured in (ng): the atlas draws are full-screen quads in the guest's own vertex data
   (`(0,0)` to `(1920,1080)`, UV `0..1`), the viewport registers read 0 at those draws, and
   the pixel user data holds no rectangle. The port draws what the guest submitted, so the

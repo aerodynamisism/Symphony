@@ -48,18 +48,16 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (rr).** The gate's screen input is the **intro video**. `module+0x30` is a video screen
-(vtable `0x40c28880`) whose player (vtable `0x40c41170`) is created from
-`app->[0x928]->vtable[0x20]("video\wordmark_bjorn_sound.bk2", 0)`; the install function `0x402ecff0` copies
-`app+0xd0` into it, sets `module+0x3c = 1` and calls the screen's `vtable[0x30]`. The movie plays (Fios reads of
-`0x629000` bytes and more), then the player is destroyed at `0x40259370` and the holder cleared at `0x402ecf80`.
-A write watch on `app+0xd0` logged **zero stores** in 20 s, so the app never selects a second screen: the gate's C
-stays 0 and the front-end never runs. The earlier "no screen is ever installed" reading is corrected - one screen
-is installed, and it is the movie.
+**Where it stops (ss).** The gate's screen input is the intro movie's player: `module+0x30` is a video screen
+(vtable `0x40c28880`) whose `+8` is the player, and the gate calls that player's `vtable[0x40]()`. The video screen's
+own slots (measured from the loaded vtable) only tick a countdown, forward to the player and draw - **none of them
+selects another screen** - and the video manager's playlist (`app+0x928`, list at `+0x50`) is empty after the movie.
+The install function `0x402ecff0` copies `cast(module->[0x10], 0x40c19318)->[0xd0]`, and `module->[0x10]` is a
+service-locator tree; the probe's read-only copy of that lookup does not yet return the guest's object, so the
+registry is an open item. `app+0xd0` is not the field (it reads `0xc`).
 
-**Next measurement.** Read the loaded vtable `0x40c28880` to find the video screen's update slot, then read that
-function's end-of-video branch and name the call it makes - or skips - that should set `app+0xd0` to the front-end
-screen.
+**Next measurement.** Print `module->[0x10]`'s own vtable and compare it with the tree `0x402df5d0` walks, then
+watch the looked-up object's `+0xd0` so the store that selects the front-end screen is named.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

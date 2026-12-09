@@ -1124,6 +1124,71 @@ static int scan_read_guest(uint64_t addr, uint64_t *out, void *ctx)
     return 1;
 }
 
+/* Read-only service lookup, mirroring `0x402df5d0`: that function walks a red-black tree
+ * rooted at `registry+0x18`, compares `0x8(node->value)` against the type id it was handed and
+ * returns the node's value. The install function `0x402ecff0` uses it as
+ * `cast(this->[0x10], 0x40c19318)->[0xd0]`, so the screen the app will show lives in the object
+ * this lookup returns - not in the global app object. A bounded depth-first walk is enough to
+ * read it; nothing is written. */
+static uint64_t p2_svc_lookup(uint64_t reg, uint64_t typeid)
+{
+    /* The guest compares `0x8(%rsi)`, and `rsi` is the address of a type descriptor, not the id
+     * itself (`lea 0x40c19318(%rip),%rsi`). Read the key the same way. */
+    uint64_t key_want = typeid;
+    if (p2_hle_guest_pointer(typeid + 8, 8))
+        memcpy(&key_want, (const void *)(uintptr_t)(typeid + 8), sizeof(key_want));
+    for (int hop = 0; hop < 8 && reg > 0x10000; hop++) {
+        /* `0x18(%rdi)` is the tree *header*; the root node is `*(header+8)` (`lea 0x8(%r8),%rax`
+         * then `mov (%rax),%rdx`). Reading the header as the root walked nothing. */
+        uint64_t header = 0, root = 0;
+        if (!p2_hle_guest_pointer(reg + 0x18, 8))
+            return 0;
+        memcpy(&header, (const void *)(uintptr_t)(reg + 0x18), sizeof(header));
+        if (header > 0x10000 && p2_hle_guest_pointer(header + 8, 8))
+            memcpy(&root, (const void *)(uintptr_t)(header + 8), sizeof(root));
+        static int dbg = -1;
+        if (dbg < 0) {
+            const char *e = getenv("P2_SVC_DEBUG");
+            dbg = e && *e && *e != '0';
+        }
+        if (dbg)
+            fprintf(stderr, "[svc] reg=0x%llx header=0x%llx root=0x%llx want=0x%llx\n",
+                    (unsigned long long)reg, (unsigned long long)header,
+                    (unsigned long long)root, (unsigned long long)key_want);
+        uint64_t stack[64];
+        unsigned sp = 0, visits = 0;
+        if (root > 0x10000)
+            stack[sp++] = root;
+        /* A bounded number of visits: a tree that is being mutated while it is read can present
+         * a cycle, and a probe must never spin inside the present path. */
+        while (sp && visits++ < 4096u) {
+            uint64_t n = stack[--sp];
+            if (!p2_hle_guest_pointer(n + 0x20, 8))
+                continue;
+            uint64_t val = 0;
+            memcpy(&val, (const void *)(uintptr_t)(n + 0x20), sizeof(val));
+            if (val > 0x10000 && p2_hle_guest_pointer(val + 8, 8)) {
+                uint64_t key = 0;
+                memcpy(&key, (const void *)(uintptr_t)(val + 8), sizeof(key));
+                if (key == key_want)
+                    return val;
+            }
+            if (dbg && visits < 10u)
+                fprintf(stderr, "[svc]  node=0x%llx val=0x%llx key=0x%llx\n",
+                        (unsigned long long)n, (unsigned long long)val,
+                        (unsigned long long)(val > 0x10000 ? *(const uint64_t *)(uintptr_t)(val + 8) : 0));
+            uint64_t kids[2] = { 0, 0 };
+            memcpy(&kids[0], (const void *)(uintptr_t)(n + 0x10), sizeof(kids[0]));
+            memcpy(&kids[1], (const void *)(uintptr_t)(n + 0x18), sizeof(kids[1]));
+            for (int k = 0; k < 2; k++)
+                if (kids[k] > 0x10000 && sp < 64)
+                    stack[sp++] = kids[k];
+        }
+        memcpy(&reg, (const void *)(uintptr_t)reg, sizeof(reg));
+    }
+    return 0;
+}
+
 static void app_state_probe(const char *tag)
 {
     static int on = -1;
@@ -2068,12 +2133,37 @@ static void app_state_probe(const char *tag)
                 if (gate_watch == 2 && p2_hle_guest_pointer(mod + 0x30, 8)) {
                     p2_watch_write_obj((uintptr_t)(mod + 0x30), 8);
                 }
-                /* P2_WATCH_SCREEN=3: watch `app+0xd0`, the field the install function
-                 * (`0x402ecff0`) copies into `this->[0x30]` (`mov 0xd0(%rax),%rax; mov
-                 * %rax,0x30(%rbx)`). Whatever writes it is what selects the screen the app
-                 * shows, so the writer is named instead of the symptom. */
-                if (gate_watch == 3 && p2_hle_guest_pointer(app + 0xd0, 8)) {
-                    p2_watch_write_obj((uintptr_t)(app + 0xd0), 8);
+                /* P2_WATCH_SCREEN=3: watch the field the install function really reads. It is
+                 * `cast(this->[0x10], 0x40c19318)->[0xd0]`, and `this->[0x10]` is the module's
+                 * own pointer, not the global app object: watching `app+0xd0` watched the wrong
+                 * object and could only ever report zero stores. */
+                {
+                    uint64_t reg = 0, src = 0, srcvt = 0, next_screen = 0;
+                    if (p2_hle_guest_pointer(mod + 0x10, 8))
+                        memcpy(&reg, d + 0x10, sizeof(reg));
+                    src = p2_svc_lookup(reg, 0x40c19318ull);
+                    if (src > 0x10000 && p2_hle_guest_pointer(src, 8)) {
+                        memcpy(&srcvt, (const void *)(uintptr_t)src, sizeof(srcvt));
+                        if (p2_hle_guest_pointer(src + 0xd0, 8))
+                            memcpy(&next_screen, (const void *)(uintptr_t)(src + 0xd0),
+                                   sizeof(next_screen));
+                    }
+                    /* The looked-up object is compared against the global app directly: if
+                     * `app+0xd0` holds the holder the install produced, the app is the object
+                     * the registry returns and the probe does not need to re-walk the tree. */
+                    uint64_t app_d0 = 0;
+                    if (p2_hle_guest_pointer(app + 0xd0, 8))
+                        memcpy(&app_d0, p + 0xd0, sizeof(app_d0));
+                    fprintf(stderr,
+                            "[nextscr] %s registry=0x%llx obj(0x40c19318)=0x%llx vt=0x%llx "
+                            "next(+0xd0)=0x%llx app=0x%llx app+0xd0=0x%llx holder=0x%llx\n",
+                            tag, (unsigned long long)reg, (unsigned long long)src,
+                            (unsigned long long)srcvt, (unsigned long long)next_screen,
+                            (unsigned long long)app, (unsigned long long)app_d0,
+                            (unsigned long long)mgr);
+                    if (gate_watch == 3 && src > 0x10000 &&
+                        p2_hle_guest_pointer(src + 0xd0, 8))
+                        p2_watch_write_obj((uintptr_t)(src + 0xd0), 8);
                 }
                 fprintf(stderr,
                         "[drvgate] %s switch 0x%llx module(sw+0x80) 0x%llx b3c=%u "
@@ -2097,9 +2187,39 @@ static void app_state_probe(const char *tag)
                         if (vmvt > 0x40000000 && p2_hle_guest_pointer(vmvt + 0x30, 8))
                             memcpy(&vm28, (const void *)(uintptr_t)(vmvt + 0x28), sizeof(vm28));
                     }
-                    fprintf(stderr, "[vidmgr] %s app+0x928=0x%llx vt=0x%llx slot28=0x%llx\n",
+                    /* The manager's own playlist: `0x40625fd0` unlinks an entry from the list at
+                     * `+0x50` and decrements the count at `+0x58`, so the count says whether a
+                     * next movie is queued when the intro ends. */
+                    uint64_t head = 0, first = 0;
+                    unsigned count = 0;
+                    if (vm > 0x10000 && p2_hle_guest_pointer(vm + 0x58, 8)) {
+                        memcpy(&head, (const void *)(uintptr_t)(vm + 0x50), sizeof(head));
+                        memcpy(&count, (const void *)(uintptr_t)(vm + 0x58), sizeof(count));
+                        if (head > 0x10000 && p2_hle_guest_pointer(head, 0x18))
+                            memcpy(&first, (const void *)(uintptr_t)(head + 0x10), sizeof(first));
+                    }
+                    fprintf(stderr,
+                            "[vidmgr] %s app+0x928=0x%llx vt=0x%llx slot28=0x%llx head=0x%llx "
+                            "count=%u first=0x%llx\n",
                             tag, (unsigned long long)vm, (unsigned long long)vmvt,
-                            (unsigned long long)vm28);
+                            (unsigned long long)vm28, (unsigned long long)head, count,
+                            (unsigned long long)first);
+                }
+                /* The video screen's own slots, read from the loaded vtable: the class's methods
+                 * are relocated at load, so the file image cannot name them. Printing the first
+                 * 0x120 bytes says which slot is update, draw and destroy, and therefore which
+                 * function to read for the end-of-video path. One shot per run. */
+                if (mvt > 0x40000000 && p2_hle_guest_pointer(mvt, 0x120)) {
+                    static int vt_done;
+                    if (!vt_done) {
+                        vt_done = 1;
+                        const uint64_t *v = (const uint64_t *)(uintptr_t)mvt;
+                        fprintf(stderr, "[vtslots] %s vtable 0x%llx:", tag,
+                                (unsigned long long)mvt);
+                        for (unsigned i = 0; i < 0x120 / 8; i++)
+                            fprintf(stderr, " %02x=0x%llx", i * 8u, (unsigned long long)v[i]);
+                        fprintf(stderr, "\n");
+                    }
                 }
                 if (mgr > 0x10000 && p2_hle_guest_pointer(mgr, 0x40)) {
                     const uint64_t *h = (const uint64_t *)(uintptr_t)mgr;

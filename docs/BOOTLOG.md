@@ -6606,3 +6606,56 @@ made.
 20 s), so the update gate's screen input stays 0. **Next measurement:** read the loaded vtable `0x40c28880` to find
 the video screen's update slot, then read that function's end-of-video branch and name the call it makes - or skips -
 that should set `app+0xd0` to the front-end screen.
+
+## 2026-12-09 (ss) - the video screen's slots, and the registry the install reads
+
+**The video screen's own slots, read from the loaded vtable `0x40c28880`** (`[vtslots]`, one shot per run):
+
+| slot | target | what the bytes do |
+| --- | --- | --- |
+| `0x10` | `0x40259230` | create the player from `app->[0x928]->vtable[0x20]("video\\wordmark_bjorn_sound.bk2", 0)`, then `vtable[0xb0](w, h)` |
+| `0x20` | `0x40259350` | `movl $0x23,0x10(this)` - set the countdown |
+| `0x30` | `0x40259370` | stop: player `vtable[0x38]`, tell `app->[0x928]->vtable[0x28](manager, player)`, clear `this+8` |
+| `0x50` | `0x402593c0` | `mov $1,%al; ret` |
+| `0x60` | `0x402593d0` | decrement `this+0x10`, forward to player `vtable[0xd8]` |
+| `0x68` | `0x402593f0` | forward to player `vtable[0xe0]` |
+| `0x78` | `0x40259410` | draw: player `vtable[0xe8](player, gfx)` |
+
+**No slot of that class performs a screen transition.** The class ticks a countdown, forwards to the player and
+draws; the only exit is slot `0x30`, which destroys the player. So the "next screen" decision is not in the video
+screen.
+
+**The video manager.** `app+0x928` has vtable `0x40c412a0`; slot `0x28` is `0x40625fa0` (destroy the player: its
+`vtable[0x38]` then `vtable[0x8]`), and `0x40625fd0` unlinks an entry from the list at `+0x50` and decrements
+`+0x58`. Measured over a 20 s run: `head` points at itself (the list is empty) and the count field reads 1, so no
+second movie is queued when the intro ends.
+
+**The install's source object is not the global app.** `app+0xd0` reads `0xc`, not a pointer, so the field the
+install copies belongs to another object. The install reads `cast(module->[0x10], 0x40c19318)->[0xd0]`, and
+`0x402df5d0` is a **service locator**: it walks a red-black tree rooted at `registry+0x18` (header, root at
+`*(header+8)`), compares `0x8(node->value)` against `*(descriptor+8)` and returns `node->value`. A read-only copy of
+that walk was added as `p2_svc_lookup` with `P2_SVC_DEBUG=1`. **It does not yet return the object the guest gets**:
+the tree under `module->[0x10]` holds four entries (`keys 0x4094be40, 0x409638cb, 0x40964750, 0x4096476c`) and none
+matches the wanted `0x4094a252`, so the registry the probe reads is not the one the install uses. That is an open
+item, not a result, and the probe prints `obj(0x40c19318)=0x0` rather than a guess.
+
+**What is established.** The gate's C input is `(holder+8)->vtable[0x40]()`, and `holder+8` is the intro movie's
+player. The movie plays and ends, the player is destroyed at `0x40259370`, the holder is cleared at `0x402ecf80`,
+the manager's playlist is empty, and no code path in the video screen or the manager selects a second screen. The
+front-end is therefore never installed and the update gate stays closed.
+
+**Reference sweep.** `python3 tools/ref_search.py "red-black"` and `"service locator"` were run for the registry
+question; neither finds an implementation in any checkout (the hits are unrelated comments in shadPS4's imgui
+externals). `peggle2recomp/docs/DEVELOPMENT.md:355` still stands as the only record of this title's own flow (it
+reaches the title screen after the intro movie), so the advance path is guest code. NOT COVERED by "service
+locator": ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift, vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** re-run: this pass adds probes only and changes
+no rendering, so the (nn) figures stand (port 6 of 6 frames coloured, 1,745 colours, 51.7% lit; reference 180
+frames, 173 coloured, 1,361 median colours, 100% lit). No frame was captured or inspected, so no picture claim is
+made.
+
+**Stop.** The intro movie ends and nothing selects a second screen; the registry the install reads is not yet
+identified. **Next measurement:** print `module->[0x10]`'s own vtable and compare it with the tree the guest walks
+(`0x402df5d0`), then watch the looked-up object's `+0xd0` so the store that selects the front-end screen is named.

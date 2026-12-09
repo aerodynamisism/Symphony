@@ -1424,3 +1424,19 @@ follow it rather than vendor it.
 selection of the next screen (`app+0xd0` has no writer in 20 s). Nothing in the references can be vendored for that.
 
 Copied: nothing.
+
+### 2026-12-09 (ss) - the video screen's slots and the service locator
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `service locator` | none that implement it: only unrelated comments in `shadPS4: externals/imgui/docs/CHANGELOG.txt` | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift, vulkan-ps4 |
+| `red-black` | none that implement it | every checkout |
+
+**What the references say.** Nothing in the tree implements the registry the install function reads, and nothing
+implements the video screen's class. `peggle2recomp/docs/DEVELOPMENT.md:355` remains the only record of this title's
+own flow.
+
+**What that means for the port.** The advance path is guest code; the port has to follow it. The probe now reads the
+tree but does not yet reproduce the guest's lookup, which is recorded as an open item.
+
+Copied: nothing.
