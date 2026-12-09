@@ -6597,12 +6597,16 @@ static void xform_draw(unsigned op, uint32_t index_count, uint32_t draw_initiato
     const uint8_t *tab = ptrs[1] ? xf_resolve(ptrs[1], 256u) : NULL;
     g_xf_attr_tab = tab;
     g_xf_attr_tab_addr = ptrs[1];
-    /* The default composition runs before the vertex fetch, which bails out for these draws
-     * ("no descriptor carries positions"): it needs the register image and the attribute table
-     * only. With P2_GPU_SHADE/P2_GPU_RASTER set the instruments stay in charge so their recorded
-     * measurements keep meaning what they said. */
-    if (!shade_mode() && !raster_mode())
-        (void)compose_try(g_xf.draws, index_count);
+    /* The composition runs before the vertex fetch, which bails out for these draws ("no
+     * descriptor carries positions"): it needs the register image and the attribute table only.
+     *
+     * It used to run only while neither P2_GPU_SHADE nor P2_GPU_RASTER was set, which made the
+     * frame chain impossible to execute in one pass: the engine fills the surface the present copy
+     * samples with solid draws (no T#), those are what the raster stage paints, and the textured
+     * draws above them are what this copies. With either instrument on, the copies were skipped and
+     * the chain stayed empty above the fills (measured (mp): the painted surface reached the flip,
+     * the 37 textured draws over it did not). Both now run for the same draw, in stream order. */
+    (void)compose_try(g_xf.draws, index_count);
     if (first && xform_enabled()) {
         fprintf(stderr,
                 "[xform] %s draw #%lu: %u index(es), initiator %08x, %u instance(s); primitive "

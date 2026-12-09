@@ -4903,3 +4903,83 @@ which this pass does not change.
 V# (SH 0x4c..0x4f) and the buffer it names, log the 64 bytes at its base and compare them with the
 zero `v4..v7`; if the buffer resolves and holds a transform, the fetch is the defect. If it does
 not resolve, the descriptor itself is.
+
+## 2026-12-09 (mq) — the frame chain read from the guest's own stream: constants and transform are correct, the fills land, and the 37 textured draws above them do not; the copy path treats every draw that samples a full-size surface as a whole-surface copy, so the default picture still needs a per-quad textured executor
+
+**What was changed.** `compose_try` ran only while neither `P2_GPU_SHADE` nor `P2_GPU_RASTER` was
+set, so the two halves of a frame could never be executed in one run: the solid fills are what the
+raster stage paints, and the textured draws above them are what the copy stage blits. It now runs
+for every draw, in stream order, whatever the instrument switches say.
+
+**The frame, read from the guest's own stream** (`P2_GPU_PASSES=1`, 25 s):
+
+```
+[passes] frame 1: 8 draw(s) in 7 group(s), flip 1
+[passes]   #1 x1  -> CB 0x01f9bf80  T# 0x00000000  verts 4  scale 0.00104167,-0.00185185  translate -1,1
+[passes]   #6 x2  -> CB 0x01f9bf80  T# 0x00000000  verts 6  (the surface the present copy samples)
+[passes]   #7 x1  -> CB 0x01fc7680 (present surface)  T# 0x01f9bf80  verts 4
+[passes] frame 2: 39 draw(s) in 3 group(s), flip 2
+[passes]   #1 x1   -> CB 0x01f88900  T# 0x01f9bf80  verts 4
+[passes]   #2 x37  -> CB 0x01f88900  T# 0x01f9bf80  verts 6
+[passes]   #3 x1   -> CB 0x01fb1600 (present surface)  T# 0x01f88900  verts 4
+```
+
+So a frame is: solid fills into `0x01f9bf80` (no texture), 38 draws that composite that surface into
+`0x01f88900` through their own UV attributes, and one present copy from `0x01f88900` into the flip
+buffer.
+
+**The constants are correct, and the transform is the guest's own** (`P2_GPU_XFORM=1`):
+
+```
+[xform] draw #1: the program names its constants through S_BUFFER_LOAD_DWORDX4 through the buffer
+        descriptor at SH 0x50 (s4), dword 4 -> 0x10 (body 0x600007ffff88)
+[xform] constant buffer (4 rows x float4): 0.00104167 0 0 0 | 0 -0.00185185 0 0 | 0 0 1 0 | -1 1 0 1
+[xform] draw #1: 4 index(es), 4 vertex(es) fetched, 4 inside the view volume; colour attribute ff000000
+```
+
+The scale is 1/960 and 1/540 with the -1/1 translation, exactly the map from the engine's 1920x1080
+space into clip space, and all four vertices land inside the view volume. The `v4..v7 are zero` note
+in (mp) was about the *shade* stage, which does not apply this matrix; the transform path does read
+it correctly from the guest's descriptor.
+
+**Where the picture stops.** The present copy is refused while its source is empty
+(`the surface 0x6001f9bf8000 named by draw #8 holds no pixels yet; not copied`), and the 38 draws
+that fill `0x01f88900` take the wrong branch: each of them samples a **full-size** surface
+(`sw == w`, `sh2 == h`), so `compose_try` treats it as an identity whole-surface copy and memcpys
+the entire source instead of sampling the UV rect of its own small quad. The port has no per-quad
+textured executor - no quad rect, no vertex-colour tint, no blend state - so those layers cannot
+land, and the captured frame is the fill layer only (a grey gradient, 32 levels, in the lower-left
+quadrant).
+
+**Measured, default path, no `P2_GPU_*` switches.** 60 s, `P2_APP_STATE=1 P2_IMPORT_SUMMARY=1`:
+**exit 0**, **59.5 flips/s**, **49,937,269** calls served, **347 exports**, **6,967 answered 0**, no
+fault. `scripts/headless_probe.sh --seconds 20`: OK, 57.7 flips/s, 1,102 buffers, 286,509 packets,
+24,936 draws, 0 unresolvable, 347 exports.
+
+**What the frame capture says now.** Default path: 4 frames, `coloured=0 best_colours=1
+median_lit=0.0%`. With `P2_GPU_XFORM=1 P2_GPU_RASTER=1` (the fill layer executed): `coloured=2
+best_colours=32 median_colours=32 median_lit=24.8%` at 5.9 flips/s. Reference
+`out/ref-peggle2/frames` (1280x720 captures of the loading screen): `coloured=159 best_colours=742
+median_colours=191 median_lit=100.0%` - a red 204,0,1 field with the white PopCap wordmark, which is
+a textured UI layer. `tools/frame_compare.py` says "both sides presented a rendered image" for the
+raster run and "presented only cleared frames" for the default path.
+
+**Regressions.** `cmake --build build`: warning-clean. `ctest --test-dir build -E pass_commit`:
+16/16. `headless_probe.sh`: OK. The default path is unchanged in behaviour and frame rate; the one
+code change only makes the copy stage run where it used to be switched off. No unit test: the
+change is one call site in the GNM decode path, which the unit tests do not link.
+
+**Reference sweep.** `python3 tools/ref_search.py 'blit texture rect'`: NOT COVERED by all 21
+checkouts. `'PA_CL_VPORT'` (earlier in this pass): peggle2recomp `runtime/xenos.h:26`, shadPS4
+`devtools/gcn/gcn_context_regs.cpp:234`; NOT COVERED by 10 checkouts. Nothing was copied.
+
+**Reference comparison.** `tools/frame_compare.py /tmp/ch2 --against out/ref-peggle2/frames`:
+`frames=4 coloured=2 best_colours=32 median_colours=32 median_lit=24.8%` against `frames=160
+coloured=159 best_colours=742 median_colours=191 median_lit=100.0%`, DIFF `median_colours +159
+colour_ratio 0.168 median_lit +75.2 pp`. `scripts/reference_probe.sh` was not re-run: the default
+present path is unchanged.
+
+**Next measurement.** Read the 38 compositing draws' own geometry: their UV attribute slot
+(`compose_uv_rect` returns it), their quad rect after the guest's matrix, and their per-vertex
+colours, then execute each as a textured quad into `0x01f88900` (rect + UV rect + tint + the guest's
+blend state). The data for it is in the stream; what is missing is the executor, not the input.

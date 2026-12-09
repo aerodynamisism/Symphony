@@ -1067,3 +1067,15 @@ shadPS4's GCN context table lists; the transformation itself is the GCN definiti
 `pixel = ndc * scale + offset`, written in this port's own code. No checkout submits this engine's
 draw chain, so the draw execution and the constant-buffer gap are this port's own reading of the
 guest's stream.
+
+### 2026-12-09 (mq) — the per-quad textured draw that the frame's UI layers need
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `blit texture rect` | none | all 21 checkouts |
+| `IMAGE_SAMPLE` (only the fetch that a textured quad needs) | shadPS4 `src/shader_recompiler/frontend/translate/*` and the vendored mesa tree | the other 20 checkouts carry no shader translation |
+
+What it says: no checkout implements an executed textured quad for this engine's stream - the
+sampling blit this port has is its own code in `src/runtime/modules/libgnmdriver.c`. Nothing was
+copied for this pass; the measurement that the constants and the transform are already correct is
+this port's own reading of the guest's descriptor at `SH 0x50`.

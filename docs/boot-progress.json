@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (mp)",
+ "updated": "2026-12-09 (mq)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(mp) The guest's draws reach the frame once they are executed: P2_GPU_RASTER gives 2 of 4 coloured frames inside the front-end window (32 levels, 24.8% lit) at 5.9 flips/s, against 0 on the default copy-only path at 59.3 flips/s. The picture is one quadrant and the shaded colour is zero: the guest's constant buffers are never fetched.",
+ "stop": "(mq) The guest's constants and transform are correct (1/960, 1/540, -1/1, 4/4 vertices inside), and the fill layer reaches the flip buffer with the raster engaged. The default picture is still a clear: the 38 draws that composite the UI sample a full-size surface, so the copy stage treats each as a whole-surface copy, and the port has no per-quad textured executor with tint and blend.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "(mp) 1,232 guest draws per 64 submissions inside the front-end window; with P2_GPU_RASTER the guest's own draws write their targets and 2 of 4 captured frames are coloured (32 levels, 24.8% lit) at 5.9 flips/s",
-   "gap": "the default path composes copies only, so the presented buffer is a clear; the guest's constant buffers are never fetched (vertex v4..v7 zero, PS operands missing), which leaves the geometry in one quadrant and the shaded colour zero; no Vulkan draw; gpu/ unlinked"
+   "detail": "(mq) frame read from the stream: fills -> 0x01f9bf80 -> 38 textured draws -> 0x01f88900 -> present copy; constants 1/960, 1/540, -1/1 and 4/4 vertices inside the view volume; fill layer lands, UI layers do not",
+   "gap": "no per-quad textured executor (quad rect, UV rect, vertex tint, blend), so the 38 UI draws are treated as whole-surface copies and the default buffer stays a clear; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,10 +104,10 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Fetch the guest's constant buffers: at draw #1 read the user-data V# (SH 0x4c..0x4f) and the 64 bytes at the buffer it names, then compare them with the zero v4..v7.",
+ "next_measurement": "Execute the 38 compositing draws as textured quads: their UV attribute, quad rect after the guest's matrix, per-vertex colour and blend state, written into 0x01f88900.",
  "verified": [
   "(mp) guest draws reach the frame: raster path 2/4 coloured, 32 levels, 24.8% lit; default path 0/4, copy-only",
-  "(mn) sockets: sceNetSocket(\"RakNet\", 2, 6, 0) -> fd 3, bind -> 0; 60 s exit 0 at 59.1 flips/s, 6 answered 0; the refused P2P type caused an 18 s SIGSEGV",
+  "(mq) constants correct: 1/960, 1/540, -1/1, 4/4 vertices inside; default 60 s exit 0 at 59.5 flips/s, 49.9 M calls",
   "(mo) front end starts: screen shown flips 47-552, loaded 0 then 1 also in a (mn) baseline; error-dialog loop fixed"
  ],
  "phases": [

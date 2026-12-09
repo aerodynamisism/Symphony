@@ -21,24 +21,23 @@ State legend: **done**, **in progress**, **queued**.
   `ctl+0x70` and presented from flip 47 to flip 552 (about eight seconds), and
   `loaded(0x6ee)` reaches 1. A baseline build of (mn) shows the same, so the older
   record was stale when it was written, not changed by this pass.
-- Current stop (mp): the guest submits about 19 draws per frame, but the default
-  present path only composes copies, so the buffer it presents is a clear. With
-  `P2_GPU_XFORM=1 P2_GPU_RASTER=1` the guest's own draws do reach the frame - 2 of 4
-  captured frames coloured, 32 levels, 24.8% lit at 5.9 flips/s - but the picture
-  fills one quadrant and the shaded colour is zero, because the guest's constant
-  buffers are never fetched (vertex `v4..v7` zero, pixel operands missing). The (mo)
-  reading that the stream holds no UI draws was a dump-window artefact: the dump
-  stopped after 64 submissions, before the screen appeared.
+- Current stop (mq): the frame chain is now read from the guest's stream - solid
+  fills into `0x01f9bf80`, 38 textured draws into `0x01f88900`, one present copy -
+  and the guest's constants and transform are correct (1/960, 1/540, -1/1, 4/4
+  vertices inside the view volume). The fills reach the flip buffer with the raster
+  engaged (2 of 4 captured frames coloured, 32 levels, 24.8% lit). The default path
+  still presents a clear because the 38 UI draws sample a full-size surface and the
+  copy stage treats each as a whole-surface copy: there is no per-quad textured
+  executor (quad rect, UV rect, vertex tint, blend).
 - Network (mn): `libSceNet` and the `libScePosix` socket entries are real — the guest's
   `sceNetSocket("RakNet", 2, 6, 0)` gets a descriptor (`fd 3`), `bind` succeeds, and
   `sceNetCtlGetInfo` reports this machine's IP, which the engine then converts with
   `sceNetInetPton`. The engine creates and binds that socket but has not entered its receive
   loop in a 60 s run, so no packet has been exchanged yet.
-- Next measurement (mp): fetch the guest's constant buffers. At draw #1, read the
-  user-data V# (`SH 0x4c..0x4f`) and the 64 bytes at the buffer it names, then compare them
-  with the zero `v4..v7`: if the buffer holds a transform the fetch is the defect, and if it
-  does not resolve the descriptor is. `0x40337020` gives 0 hits in 60 s (mo/mp), so the
-  loading dispatcher is not on the path.
+- Next measurement (mq): execute the 38 compositing draws as textured quads - their UV
+  attribute slot, their quad rect after the guest's matrix, their per-vertex colour and the
+  guest's blend state - written into `0x01f88900`. The input is already in the stream; the
+  executor is what is missing.
 - GPU composition executes (jc), but no Vulkan draw exists and `gpu/` is not
   linked into `p2boot`, so every frame comes from the runtime's software stages.
 
@@ -95,14 +94,16 @@ hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
 
 State: the runtime decodes the guest's command buffers and presents the buffer
-the guest names. The guest submits about 19 draws per frame (1,232 per 64
-submissions inside the front-end window), and with the software raster engaged
-their own targets are written and the flip presents a guest-drawn image (2 of 4
-captured frames coloured, 32 levels, 24.8% lit). Two gaps remain and they are the
-same one: the default path executes no shaded draw, and the guest's constant
-buffers are never fetched, so the geometry lands in one quadrant and shaded
-exports are `(0 0 0 0)`. No Vulkan draw runs and `gpu/` is not linked into
-`p2boot`. Texture upload is the measured gap: the
+the guest names. A frame is now read from the stream: solid fills into
+`0x01f9bf80`, 38 textured draws into `0x01f88900`, one present copy into the flip
+buffer. The guest's constants and transform are correct (scale 1/960 and 1/540,
+translation -1/1, 4/4 vertices inside the view volume), and with the software
+raster engaged the fill layer reaches the flip buffer (2 of 4 captured frames
+coloured, 32 levels, 24.8% lit). The gap is the executor for the 38 textured
+draws: they sample a full-size surface, so the copy stage takes them for
+whole-surface copies, and there is no per-quad path (quad rect, UV rect, vertex
+tint, blend). No Vulkan draw runs and `gpu/` is not linked into `p2boot`.
+Texture upload is the measured gap: the
 direct-memory pool holds 4 of 512,000 non-zero pages (jc).
 
 ## M4 — Input and audio — in progress (70)
