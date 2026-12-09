@@ -16,10 +16,12 @@ decrypted dump.
 
 **Not playable yet.** Symphony boots the game's own entry point, serves the system calls
 the game makes, reads the game's assets and presents the game's own art at about 50 flips/s,
-close to the 60 fps floor. The flip buffer now carries the title screen's atlas art — the
-Peggle 2 logo, the rainbow, the clouds — decoded from the guest's own BC3 texture with the
-PS4 tile order. The picture is not the title screen yet: each sprite is drawn at its atlas
-position instead of its screen position, and the background fill is black.
+close to the 60 fps floor. The flip buffer now carries the guest's own art — the Peggle 2
+logo, the rainbow, the clouds — decoded from the guest's own BC3 texture with the PS4 tile
+order. The picture is not the title screen yet: the draws the guest submits into its composite
+are full-target blits of the whole atlas (UV `0..1`, no per-sprite rectangle in the vertex
+data, the 58 context registers, the uconfig registers, the V# descriptors or the pixel
+program), so the composite shows the atlas page, and the background fill is black.
 
 The dashboard below is the measured state. `docs/boot-progress.json` holds the data, and
 `scripts/progress_image.py` renders `docs/boot-progress.png` from it; the renderer refuses
@@ -34,7 +36,7 @@ an overall figure that disagrees with the rows.
 | Entry contract | 100% | Params block, 8 MiB guest stack with a 64 KiB TLS pad, exit callback; the import ABI carries the guest's rsp and stack arguments. | none measured |
 | HLE runtime (libc, libkernel) | 100% | 347 exports; 22.67 M calls served, 6 answered 0. | HTTP, SSL, NP web API, save data, trophies |
 | Syscall layer | 10% | seccomp trap armed; ENOSYS answered and logged with arguments. | 0 Orbis syscalls reached yet |
-| GPU (GNM to Vulkan) | 88% | The presented draws execute and carry the guest's own colour: 4 of 4 captured frames coloured, 1,745 colours, 51.7% lit, 50.1 flips/s. The PS4 BC3 tile order (8x8-block Morton) is pinned by ctest. | sprites land at their atlas positions, not their screen positions; background fill black; no Vulkan draw; `gpu/` unlinked |
+| GPU (GNM to Vulkan) | 88% | The presented draws execute and carry the guest's own colour: 4 of 4 captured frames coloured, 1,745 colours, 51.7% lit, 50.1 flips/s. The PS4 BC3 tile order (8x8-block Morton) is pinned by ctest. The guest's per-draw viewport is read from `PA_CL_VPORT_*` (`0x10F..0x112`) since (nk). | the composite is the full atlas page because the guest's own draws are full-target atlas blits; background fill black; no Vulkan draw; `gpu/` unlinked |
 | Audio, input, save, profile | 82% | NP state callback and 5 add-ons; dialogs; ATRAC9 163,842 frames decoded. | MP3 undecoded; `scePadOpen` never called |
 
 **Overall layer coverage: 86.6%.** This figure is the mean of the rows above. It is not a

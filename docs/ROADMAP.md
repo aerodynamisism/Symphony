@@ -19,9 +19,10 @@ State legend: **done**, **in progress**, **queued**.
 - The flip buffer now carries the guest's own art: 4 of 4 captured frames coloured,
   1,745 colours, 51.7 % lit, 1,074,420 non-black pixels, against the reference's
   1,361 median colours and 100 % lit. The frame shows the title screen's atlas art.
-- Current stop (ng): the sprites are drawn at their atlas positions instead of their
-  screen positions, the background fill is black, and a white region covers the lower
-  right. The sampling is right; the placement is not.
+- Current stop (nk): the composite is the full atlas page because that is what the guest's
+  own chain draws specify, the background fill is black, and a white region covers the lower
+  right. The sampling and the placement are right for the state submitted; the composition is
+  missing upstream of the compositor.
 - Measured in (ng): the atlas draws are full-screen quads in the guest's own vertex data
   (`(0,0)` to `(1920,1080)`, UV `0..1`), the viewport registers read 0 at those draws, and
   the pixel user data holds no rectangle. The port draws what the guest submitted, so the
@@ -40,8 +41,19 @@ State legend: **done**, **in progress**, **queued**.
 - Measured in (nj): the overlay draws are triangle fans (`VGT_PRIMITIVE_TYPE` `0x4`) of 6 and 12
   vertices, and the guest's scissor is now applied, so the whole fan and the four-vertex clamp give
   the same picture (1,745 colours, 51.7 % lit). The clamp stays: 50.1 flips/s against 44.1.
-- Next measurement (nj): print the four vertex colours and the pixel program's output mask for one
-  full-target fan that samples the atlas at UV 0..1.
+- Measured in (nk): the guest writes **58** context registers and one VGT uconfig register
+  (`0x242` = `6`); `0x202` (`CB_COLOR_CONTROL`) is never written, so the (nj) "mode 0 = colour
+  disabled" reading was a never-written register. The viewport is written per draw at
+  `0x10F..0x112` (`960 960 -540 540` for full-screen, `128 128 -128 128` for 256-pixel offscreen
+  passes), but the port read `0x210F..0x2112` (never written) and always used its fallback. That is
+  fixed; the presented frame is byte-identical, because the atlas draws already program `960`.
+- Measured in (nk): the atlas draws carry 6 vertices `(0,0),(1920,0),(0,1080),(1920,1080)` plus two
+  degenerate `z=0.5` ones, UV slot 1 = `0..1`, colour slot `(0,0,0,1)`, V# bases `0x1fb9f8000` and
+  `0x1fa3f0000` repeating unchanged, and a pixel program that samples `attr1` and multiplies by
+  `1 1 1 1`. No sub-rect exists in the state the port reads, so no UV remap was invented.
+- Next measurement (nk): run the same dump under the vendored shadPS4 soft-Vulkan path
+  (`tools/shadps4-softvk.patch`) and diff its per-draw log against this one to name the draws or
+  packets the port never executes.
 - The Vulkan route (`gpu/`) remains the future 60 fps path: no Vulkan draw runs and
   `gpu/` is not linked into `p2boot`.
 

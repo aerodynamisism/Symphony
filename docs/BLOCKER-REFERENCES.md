@@ -1293,3 +1293,19 @@ BR packing `(y << 16) | x`. Kyty's reset values are `0x80000000` and `0x40004000
 rectangle that no target can be inside — the "nothing written yet" case the port's guard rejects.
 
 Copied: nothing.
+### 2026-12-09 (nk) — the viewport register and the colour-control mode
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `VPORT_XSCALE` | `ChonkyStation4/GCN/RegisterOffsets.hpp:4969`, `GPCS4/Tools/gc_9_2_1_sh_mask.h:16352`, `Kyty/source/emulator/src/Graphics/Graphics.cpp:1043`, `bbport/tools/re/pm4_scan_names.py:26`, `fpPS4/tools/gfx6_chip/si_ci_vi_merged_offset.h:4998`, `opengnm/include/pm4/amdgfxregs.h:4246`, `orbital-qemu/hw/ps4/liverpool/gca/gfx_7_2_d.h:833`, `peggle2recomp/runtime/xenos.h:26`, `shadPS4/src/core/devtools/gcn/gcn_context_regs.cpp:234` | EmuFive, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm-stack, resogun-recomp, uplift, vulkan-ps4 |
+| `CB_COLOR_CONTROL` | `ChonkyStation4/GCN/RegisterOffsets.hpp:528`, `GPCS4/Tools/gc_9_2_1_sh_mask.h:18031`, `Kyty/source/emulator/src/Graphics/Graphics.cpp:840`, `Ryty/core/libs/prx/libSceAgcDriver/Graphics/src/State.cpp:483`, `bbport/tools/re/pm4_scan_names.py:30`, `fpPS4/tools/gfx6_chip/si_ci_vi_merged_offset.h:557` | EmuFive, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm-stack, resogun-recomp, uplift, vulkan-ps4 |
+
+**What the references say.** `PA_CL_VPORT_XSCALE` is `0xA10F`, i.e. context register `0x10F`, in every checkout
+that names it, and bbport prints the stride the guest uses (`0x10f + n * 6`). `peggle2recomp/runtime/xenos.h:26`
+is the exception: it names `0x210F`, and the port had copied that address, so it read a window this guest never
+writes and fell back to a full-target viewport on every draw. The guest's own census settles it: `0x10F` is
+written, `0x210F` is not. `CB_COLOR_CONTROL` is `0xA202`; Ryty (`State.cpp:483`) says mode 0 disables colour
+writes, which is the reason the previous pass read it — but this guest never writes the register, so the zero
+there is "never written", not "disabled".
+
+Copied: nothing.

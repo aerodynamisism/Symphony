@@ -1,7 +1,7 @@
 {
- "title": "Symphony — Peggle 2 for PC",
+ "title": "Symphony \u2014 Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (nj)",
+ "updated": "2026-12-09 (nk)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(nj) The pad works and the guest polls it. The overlay draws are triangle fans of 6 and 12 vertices; the guest's scissor is now applied, so drawing the whole fan gives the same picture as the four-vertex clamp (1,745 colours, 51.7% lit) at 44.1 flips/s against 50.1, and the clamp stays. The frame is still the atlas page.",
+ "stop": "(nk) The guest writes 58 context registers and one VGT uconfig register; the viewport is at 0x10F..0x112 and changes per draw, and the port now reads it (the presented frame is byte-identical, 1,745 colours, 51.7% lit, 50.1 flips/s). The atlas draws carry no per-sprite rectangle: full-target vertex data, UV 0..1, colour (0,0,0,1), a pixel program that samples attr1 x 1 1 1 1. The composite is the atlas page because that is what the guest submits; the missing composition is upstream.",
  "layers": [
   {
    "name": "SELF / ELF loading",

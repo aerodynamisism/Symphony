@@ -1448,6 +1448,17 @@ static void xform_track(unsigned op, const uint32_t *payload, uint32_t payload_w
              * dropping those registers left the transform to the target-size fallback. */
             g_xf.ctx[r] = payload[i];
             {
+                /* Which context registers the guest writes at all, each printed once: the register
+                 * list is the map of the state the port can read, and a per-sprite rectangle can only
+                 * come from one of them. */
+                static uint8_t seen[0x4000];
+                if (getenv("P2_GPU_CTXREGS") && r < 0x4000u && !seen[r]) {
+                    seen[r] = 1;
+                    fprintf(stderr, "[ctx] draw %lu: reg 0x%03x = 0x%08x (first write)\n",
+                            g_xf.draws, r, payload[i]);
+                }
+            }
+            {
                 static unsigned shown;
                 const char *want = getenv("P2_GPU_CTXREGS");
                 if (want && want[0] == '1' && r >= 0x310u && r < 0x330u && shown++ < 120u)
@@ -1458,8 +1469,19 @@ static void xform_track(unsigned op, const uint32_t *payload, uint32_t payload_w
     } else if (op == 0x79u) { /* SET_UCONFIG_REG: VGT_PRIMITIVE_TYPE lives at 0x242 */
         for (uint32_t i = 1; i < payload_words; i++) {
             uint32_t r = reg + i - 1u;
-            if (r < 0x400u)
+            if (r < 0x400u) {
                 g_xf.uc[r] = payload[i];
+                /* Every VGT uconfig register the guest writes, printed once: a per-draw vertex base
+                 * (VGT_DMA_BASE / VGT_DMA_INDEX_OFFSET) is the only state that could give two draws
+                 * with identical descriptors different vertices. Measured: 0x242 is the only one,
+                 * so this engine never moves the vertex base through uconfig. */
+                static uint8_t seen_uc[0x400];
+                if (getenv("P2_GPU_CTXREGS") && r < 0x400u && !seen_uc[r]) {
+                    seen_uc[r] = 1;
+                    fprintf(stderr, "[uctx] draw %lu: uconfig 0x%03x = 0x%08x (first write)\n",
+                            g_xf.draws, r, payload[i]);
+                }
+            }
         }
     }
 }
@@ -5002,8 +5024,18 @@ static int quad_prepare_from(unsigned first, unsigned nverts, struct p2_quad *q,
     if (!tab || nverts < 3u || !quad_matrix(mat))
         return 0;
     q->n = nverts > P2_QUAD_MAX ? P2_QUAD_MAX : nverts;
-    float xs = xf_ctx_float(0x210Fu), xo = xf_ctx_float(0x2110u);
-    float ys = xf_ctx_float(0x2111u), yo = xf_ctx_float(0x2112u);
+    /* PA_CL_VPORT_XSCALE..: the guest's own SET_CONTEXT_REG census (58 registers, one write each)
+     * names 0x10F..0x112 - 1920/1920 and -1080/1080 for a 1920x1080 surface. The 0x2xxx window this
+     * used to read is never written by this engine, so every draw was taking the fallback below.
+     * The 0x2xxx copy stays as a second source for the guests that do write it. */
+    float xs = xf_ctx_float(0x10Fu), xo = xf_ctx_float(0x110u);
+    float ys = xf_ctx_float(0x111u), yo = xf_ctx_float(0x112u);
+    if (!p2_vport_sane(xs, xo, ys, yo, tw, th)) {
+        xs = xf_ctx_float(0x210Fu);
+        xo = xf_ctx_float(0x2110u);
+        ys = xf_ctx_float(0x2111u);
+        yo = xf_ctx_float(0x2112u);
+    }
     if (!p2_vport_sane(xs, xo, ys, yo, tw, th)) {
         /* The mapping the guest's own full-screen passes use (draw #1's registers: 960/960 and
          * -540/540 for a 1920x1080 surface): the matrix already carries NDC, so the viewport is the
@@ -5012,6 +5044,14 @@ static int quad_prepare_from(unsigned first, unsigned nverts, struct p2_quad *q,
         xo = xs;
         ys = -(float)th * 0.5f;
         yo = -ys;
+    }
+    if (getenv("P2_GPU_UI_TRACE")) {
+        static unsigned told;
+        if (told++ < 12u)
+            fprintf(stderr,
+                    "[vport] draw path: cb 0x%08x xs %g xo %g ys %g yo %g target %ux%u\n",
+                    (uint32_t)g_xf.ctx[0x318], (double)xs, (double)xo, (double)ys, (double)yo, tw,
+                    th);
     }
     if (xs == 0.0f)
         xs = (float)tw * 0.5f;
@@ -5805,6 +5845,46 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
                     (unsigned)g_xf.sh[0x10], (unsigned)g_xf.ctx[0x318]);
     }
     const uint64_t cb = (uint64_t)g_xf.ctx[0x318];
+    /* Every draw that samples something other than the two composite surfaces, logged before any
+     * budget or classification can drop it: the sprite draws were invisible in the trace precisely
+     * because the earlier lines sit after those gates. */
+    if (getenv("P2_GPU_UI_TRACE")) {
+        const uint32_t ts = (uint32_t)g_xf.sh[0x10];
+        if (ts && ts != 0x1f9bf80u && ts != 0x1f88900u) {
+            static unsigned told_state;
+            static uint32_t last_t;
+            const int change = ts != last_t;
+            last_t = ts;
+            if (told_state++ < 200u && change) {
+                float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
+                const int uslot = compose_uv_rect(nverts, &u0, &v0, &u1, &v1);
+                fprintf(stderr,
+                        "[draw-state] #%lu cb 0x%08x T# 0x%08x verts %u prim 0x%x uvslot %d "
+                        "uv (%.4f,%.4f)-(%.4f,%.4f) vport %g %g %g %g\n",
+                        draw_no, (uint32_t)cb, ts, nverts, g_xf.uc[0x242], uslot, (double)u0,
+                        (double)v0, (double)u1, (double)v1, (double)xf_ctx_float(0x10Fu),
+                        (double)xf_ctx_float(0x110u), (double)xf_ctx_float(0x111u),
+                        (double)xf_ctx_float(0x112u));
+                for (unsigned a = 0; a < 3u; a++) {
+                    xf_vsharp vsx;
+                    if (xf_vsharp_at(g_xf_attr_tab, a, &vsx))
+                        fprintf(stderr, "[draw-state] #%lu v#%u base 0x%llx stride %u\n", draw_no, a,
+                                (unsigned long long)vsx.base, (unsigned)vsx.stride);
+                    fprintf(stderr, "[draw-state] #%lu attr %u:", draw_no, a);
+                    for (unsigned v = 0; v < 6u; v++) {
+                        float f[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                        if (!xf_fetch(g_xf_attr_tab, a, v, f)) {
+                            fprintf(stderr, " -");
+                            continue;
+                        }
+                        fprintf(stderr, " (%.2f,%.2f,%.2f,%.2f)", (double)f[0], (double)f[1],
+                                (double)f[2], (double)f[3]);
+                    }
+                    fprintf(stderr, "\n");
+                }
+            }
+        }
+    }
     const int presented = xform_scanout_of(cb);
     const int presented_ok = presented >= 0;
     /* A draw whose target is a registered flip buffer is the one that puts the picture on screen;
@@ -6074,9 +6154,10 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
             told_chain++ < 400u)
             fprintf(stderr,
                     "[ui] #%lu: cb 0x%08x <- T# 0x%08x kind %d covers %d uv %d dfmt %u %ux%u "
-                    "quad (%.1f,%.1f)-(%.1f,%.1f)\n",
+                    "quad (%.1f,%.1f)-(%.1f,%.1f) colour_mode %u\n",
                     draw_no, cbw, (unsigned)(uint32_t)im.base_field, kind, covers, have_uv, dfmt,
-                    im.width, im.height, qu0, qv0, qu1, qv1);
+                    im.width, im.height, qu0, qv0, qu1, qv1,
+                    (g_xf.ctx[0x202u] >> 4) & 7u);
     }
     if (getenv("P2_GPU_UI_TRACE") &&
         ((uint32_t)cb == 0x01f9bf80u || (uint32_t)cb == 0x01f88900u) && im.dfmt == 37u) {
@@ -6096,6 +6177,48 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
         fprintf(stderr, "[place] draw #%lu: viewport x %g %g y %g %g\n", draw_no,
                 (double)xf_ctx_float(0x210Fu), (double)xf_ctx_float(0x2110u),
                 (double)xf_ctx_float(0x2111u), (double)xf_ctx_float(0x2112u));
+        /* Ground truth for the placement question: every attribute the draw binds, fetched exactly as
+         * the draw fetches it (so the format and the selects are applied), the colour write masks, the
+         * target's own info word, the texture descriptor, and whether the draw reads the surface it
+         * writes. Any of these can be what turns a sprite into the whole page. */
+        {
+            const unsigned tl = g_xf.ctx[0x190u], br = g_xf.ctx[0x191u];
+            fprintf(stderr,
+                    "[place] draw #%lu: CB TARGET_MASK 0x%08x SHADER_MASK 0x%08x COLOR_CONTROL 0x%08x "
+                    "COLOR0_BASE 0x%08x INFO 0x%08x BLEND0 0x%08x, scissor 0x%08x 0x%08x, "
+                    "same-surface %d\n",
+                    draw_no, g_xf.ctx[0x08Eu], g_xf.ctx[0x08Fu], g_xf.ctx[0x202u],
+                    g_xf.ctx[0x318u], g_xf.ctx[0x31Cu], g_xf.ctx[0x1E0u], tl, br,
+                    p2_same_surface((uint32_t)im.base_field, (uint32_t)cb));
+            fprintf(stderr,
+                    "[place] draw #%lu: texture base 0x%08x %ux%u dfmt %u tile %u addr 0x%llx\n",
+                    draw_no, (unsigned)(uint32_t)im.base_field, im.width, im.height, im.dfmt,
+                    im.tile, (unsigned long long)im.addr);
+        }
+        /* Every attribute slot, with the values the draw itself would fetch. */
+        if (told_place <= 2u) {
+            for (unsigned a = 0; a < 4u; a++) {
+                xf_vsharp av;
+                if (!xf_vsharp_at(g_xf_attr_tab, a, &av)) {
+                    fprintf(stderr, "[place] draw #%lu: attr %u empty\n", draw_no, a);
+                    continue;
+                }
+                fprintf(stderr,
+                        "[place] draw #%lu: attr %u base 0x%llx stride %u dfmt %u nrec %u sel %u %u %u %u:",
+                        draw_no, a, (unsigned long long)av.base, av.stride, av.dfmt, av.nrec,
+                        av.sel[0], av.sel[1], av.sel[2], av.sel[3]);
+                for (unsigned v = 0; v < 4u; v++) {
+                    float f[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    if (!xf_fetch(g_xf_attr_tab, a, v, f)) {
+                        fprintf(stderr, " (no fetch)");
+                        continue;
+                    }
+                    fprintf(stderr, " (%.4f,%.4f,%.4f,%.4f)", (double)f[0], (double)f[1],
+                            (double)f[2], (double)f[3]);
+                }
+                fprintf(stderr, "\n");
+            }
+        }
         /* The vertex data is a unit quad, so a sprite's rectangle has to come from the draw's own
          * constants. Print the first 32 floats at the V# base the matrix is read from, so the rect
          * is found in the guest's numbers rather than assumed. */

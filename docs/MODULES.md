@@ -2487,6 +2487,17 @@ therefore draws what the guest submitted: a full-target quad that samples the wh
 has to come from the vertex program's own arithmetic, which reads a constant buffer the port does not yet
 resolve.
 
+**The viewport is at `0x10F..0x112`, and the guest changes it every draw (nk).** The (ng) note above
+read `0x210F..0x2112`, which this guest never writes — that address comes from
+`peggle2recomp/runtime/xenos.h:26`. The context-register census (`P2_GPU_CTXREGS=1`, each register
+printed on its first write) shows **58** context registers written in a whole run, and `0x10F`
+(`PA_CL_VPORT_XSCALE`, `0xA10F`) is one of them: `1920` on the first write, then `960 960 -540 540` for
+full-screen passes and `128 128 -128 128` for 256-pixel offscreen passes, changing per draw. The port's
+quad path now reads `0x10F..0x112` and keeps `0x210F..0x2112` as a second source. The same census shows
+`0x202` (`CB_COLOR_CONTROL`) is never written, so a zero there is the register's never-written value and
+not a disabled colour buffer. The uconfig census shows exactly one VGT register written (`0x242` = `6`),
+so no draw moves its vertex base there either.
+
 **The vertex program's only constant is the projection (nh).** The `[place]` trace now prints the vertex
 program's user data and the matrix behind both descriptors it can read. At every atlas draw the user data is
 `s0,s1 = 0x600007ffff88`, `s2,s3 = 0x600007bffea0` (the attribute tables), `s4..s7 = 0`, and `s8..s11` a
