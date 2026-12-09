@@ -4632,3 +4632,77 @@ loading subsystem's dispatch is NOT COVERED by all 21 checkouts. Nothing was cop
 install `P2_CODE_COUNT` on the subsystem's outermost reachable entry, the message dispatcher `0x40337020`, in a
 60 s run, and if it fires, follow the call to its owner; if it does not, the owner is the app's screen object and
 the next step is to read `[app+0x50]`'s update path for the call that should reach it.
+
+## 2026-12-09 (mn) — the socket layer: libSceNet and libScePosix served against host sockets, and the P2P socket type that made the guest fault
+
+**What was missing.** Sixteen `libSceNet` imports and the ten `libScePosix` socket entry points were
+unregistered, so each answered 0 with no side effect: `sceNetSocket` reported descriptor 0 (the guest's
+stdin), `bind` reported success without binding, and `recvfrom(0)` answered 0 — the peer closed — on
+every poll. A receive loop cannot tell "no packet" from "closed", so the guest's RakNet never saw an
+error to act on.
+
+**What was implemented.** `src/runtime/modules/libnet.c` (new) serves
+`sceNetInit/Term/PoolCreate/PoolDestroy/Socket/SocketClose/SocketAbort/Setsockopt/Sendto/InetNtop/InetPton/GetMacAddress/ResolverCreate/ResolverDestroy/ResolverStartNtoa/ErrnoLoc`
+and `bind/connect/listen/accept/getsockname/recvfrom/recv/send/shutdown/select`, against real host
+sockets. A guest descriptor names one object: sockets join the same table as open files
+(`p2_guest_fd_add`/`_host`/`_drop` in `libkernel.c`), because the guest passes the number
+`sceNetSocket` returned to `libScePosix.bind`/`recvfrom` — that is what its own socket object at
+`+0x2c` holds at guest `0x4063fec3`. Errors are `-1` plus a thread-local value readable through
+`sceNetErrnoLoc`, with FreeBSD→host errno translation (`EAGAIN` 35 vs 11, `EMSGSIZE` 40 vs 90,
+`EISCONN` 56 vs 106), never a pass-through. `libSceNetCtl` gained `sceNetCtlGetInfo` (14 codes read
+from this machine: `getifaddrs`, `/proc/net/route`, `/etc/resolv.conf`, `gethostname`) and
+`sceNetCtlGetResult`; `GetInfo` had been answering success while writing nothing, so the engine
+resolved a garbage hostname.
+
+**The fault this uncovered, and its cause.** The first full build faulted at 18.6 s: `SIGSEGV` at guest
+`0x18317` with `rdi = 0xdddddddddddddddd` — the guest heap's free poison — reached through
+`[0x40c53270] + 0x28`, that is, a freed object used as a vtable. Isolating it one export at a time (a
+temporary filter over `p2_hle_libnet`'s table, each build run for 25 s) showed that registering
+`libScePosix.bind` alone was enough, and a diagnostic print showed why: the guest calls
+`bind(fd = -1, {len 0, family AF_INET, port 0x0e4a})`. Its socket creation had failed, and the one
+line responsible was the module's own refusal of the P2P socket types. The guest's RakNet calls
+`sceNetSocket("RakNet", family 2, type 6 = SOCK_DGRAM_P2P, protocol 0)`; answering `-1` where a
+console answers a descriptor sent the engine down an error path that ends 18 s later in a
+use-after-free. The two P2P types are now served as plain host UDP/TCP sockets. shadPS4 gives them a
+transport of its own (`ToHostSocketKind`'s `p2p` flag, `net_translate.cpp:45-60`); this port has no
+relay, so the guest's virtual port is recorded and not used, which is what an unrelayed P2P
+connection is. The fault is gone with that change and no other.
+
+**Measured.** Exports **315 → 342**; calls answered 0 **23 → 6**. The six are one call each:
+`libSceRemoteplay`, `libSceSsl`, `libSceHttp`, `libSceNpWebApi`, `libSceNpMatching2`,
+`libSceVoiceQoS` (`P2_IMPORT_SUMMARY=1`, 20 s). A 60 s run with `P2_NET_LOG=1`:
+`sceNetInit` → 0, two pools, both MAC reads (`a8:a1:59:b3:91:b0`), `sceNetCtlGetInfo(14)` →
+`192.168.0.56`, `sceNetInetPton` → 1, `sceNetSocket("RakNet", 2, 6, 0)` → **fd 3**,
+`SO_RCVBUF 262144`, option `0x80`, `bind(fd 3)` → **0**; **exit 0, 59.1 flips/s, 22,958,380 calls,
+6 answered 0**. No `recvfrom`, `sendto` or `select` call has been seen yet: the engine creates and
+binds its RakNet socket but has not entered a receive loop in 60 s, so the receive path is verified
+by the unit test and not yet by the guest. That is the honest state of this layer.
+
+**Regressions.** `cmake --build build`: warning-clean. `ctest --test-dir build -E pass_commit`:
+**15/15**, including the new `libnet` case, which drives a real loopback socket — `sceNetSocket`
+returns a bindable descriptor, `sendto` reaches `recvfrom` with the sender's address in the guest's
+own sockaddr layout, an empty non-blocking receive answers `-1` with `EAGAIN` rather than 0, and a
+second close is `EBADF`. `scripts/headless_probe.sh --seconds 20 --frames 8`: 54.8 flips/s, 1116
+buffers, 282,785 packets, 23,934 draws, 0 unresolvable, 342 exports.
+
+**Reference sweep.** `python3 tools/ref_search.py` over `sceNetSocket`, `SO_NBIO`, `SOL_SOCKET` and
+`sceNetResolverStartNtoa` names the two implementations this pass copies: shadPS4's
+`src/core/libraries/net/` (`net.cpp`, `net_translate.cpp`, `net_types.h`, `net_error.h`, and
+`network/netctl.h` for the control codes) and Ryty's `core/libs/prx/libSceNet/Export.cpp` (the
+descriptor table and `fail()`), both GPL-2.0, with the attribution in the module header and the table
+below. `bbport` maps every `sceNet*` to `net_unreachable`, so it has nothing to copy. The P2P types'
+virtual-port handling is NOT COVERED by the other checkouts. libSceNetCtl's `GetInfo` codes follow
+shadPS4's `netctl.h:59-79`.
+
+**Reference comparison.** `tools/frame_compare.py out/frames --against out/ref-peggle2/frames`: port
+`frames=8 coloured=0 best_colours=1 median_colours=1 median_lit=0.0%`; reference `frames=160
+coloured=159 best_colours=742 median_colours=191 median_lit=100.0%`. 0 coloured frames against 159:
+the title screen is still not drawn, which is the (mm) stop and is untouched by this pass. A
+`scripts/reference_probe.sh` run was also started for this pass (its own Xvfb on `:99`, lavapipe and
+the `out/ref-reference` data directory), and the numbers above are taken against the reference
+capture in `out/ref-peggle2/frames`, because the emulator run had not produced its frames when they
+were measured.
+
+**Next measurement.** Unchanged from (mm): install `P2_CODE_COUNT` on the loading subsystem's
+dispatcher `0x40337020` in a 60 s run; if it fires, follow its caller, and if it does not, read
+`[app+0x50]`'s update path for the call that should reach it.

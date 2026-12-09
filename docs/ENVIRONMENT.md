@@ -15,6 +15,7 @@ line lists the ones in effect.
 | `P2_VSYNC` | 0/1 | planned | present with FIFO (1, default) or MAILBOX (0) |
 | `P2_READBACKS` | 0/1/2 | planned | GPU-written memory reads: 1 correct (default), 2 precise and slow, 0 off |
 | `P2_RSB_TRACE` | 0/1 | done | log every seek/read on a `main.rsb` handle with its offset and size; the M2 exit-criterion proof (docs/MODULES.md) |
+| `P2_NET_LOG` | 0/1 | done | print the first calls of each `libSceNet` entry and of the `libScePosix` socket entries with their arguments and results (`sceNetSocket` family/type/descriptor, `sceNetSetsockopt` option and value, `bind` and its answer, the resolver's name and address); three lines per entry. It is how the guest's RakNet socket was named as a P2P one (`type 6`) and how `bind(fd -1)` was read (docs/BOOTLOG.md (mn)) |
 | `P2_GPU_DUMP` | 0/1 | done | write every decoded command buffer and every distinct shader binary the guest binds to `P2_GPU_DUMP_DIR` (default `out/dcb` and `out/shaders`); `tools/gpu_dump.py` reads them back (docs/GRAPHICS.md) |
 | `P2_GPU_DUMP_DIR` | path | done | one directory for both dump kinds instead of the two defaults |
 | `P2_GPU_XFORM` | 0/1 | done | fetch the first `IT_DRAW_INDEX_AUTO`'s vertices through the guest's own resource descriptors, run the guest vertex program over them and print input and clip-space output; writes `vs.bin`, `constants.bin`, `vertices.bin`, `draw.txt` to `out/xform/` for `tools/gpu_xform.py` (docs/GRAPHICS.md) |

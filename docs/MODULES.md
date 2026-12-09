@@ -2340,3 +2340,47 @@ it 149-156 times per 20 s. **Measured: every record is `error_code 0, job_addr 0
 dumping a success record, not reporting a decode failure. `sceAjmModuleUnregister`
 (`0x5A2EC3B652D5F8A2`): clears the codec registration so a later `InstanceCreate` answers
 `CODEC_NOT_REGISTERED`.
+
+## libSceNet, libSceNetCtl and the socket half of libScePosix (2026-12-09 (mn))
+
+`src/runtime/modules/libnet.c` (new) serves the sixteen `libSceNet` imports this image has and the ten
+`libScePosix` socket entries, against real host sockets. Nine of the ten posix entries share the
+socket module because the guest passes one number to both: the descriptor `sceNetSocket` returns is
+the argument `bind`/`recvfrom`/`send` receive (this title reads it from `+0x2c` of its own socket
+object at guest `0x4063fec3`). Both therefore use the runtime's one guest descriptor table
+(`p2_guest_fd_add`/`_host`/`_drop` in `libkernel.c`, shared by open files and sockets), so a
+file and a socket can never carry the same number.
+
+| Export | Behaviour | Status |
+| --- | --- | --- |
+| `sceNetInit` `0x3657AFECB83C9370`, `sceNetTerm` `0x7131A473AFD30652` | the guest's stack and priority arguments are accepted; nothing is spawned | done, called |
+| `sceNetPoolCreate` `0x76024169E2671A9A`, `sceNetPoolDestroy` `0x2BB465AD3908FE6C` | memory-pool ids from a 30-entry table; an unknown id is `EBADF` | done, called (two pools) |
+| `sceNetSocket` `0x438A81B8DFDCD193` | family INET/INET6/UNIX, type STREAM/DGRAM/RAW, and the two P2P types served as plain UDP/TCP; returns a guest descriptor | done, called (`"RakNet"`, type 6) |
+| `sceNetSocketClose` `0xE398201336A43C94`, `sceNetSocketAbort` `0xCC919FF318C59D01` | close drops the descriptor and shuts the host socket; abort shuts it and keeps the descriptor | done, not yet called |
+| `sceNetSetsockopt` `0xDA6297D92A6CA3B2` | `SOL_SOCKET` (`0xFFFF`) options including `SO_NBIO` (`0x1200`) → `O_NONBLOCK`; an unknown option is `ENOPROTOOPT` | done, called (`SO_RCVBUF` 262144, option `0x80`) |
+| `sceNetSendto` `0x82F0F582B782BB40`, `sceNetInetPton` `0xF0A729E5DFEAD54A`, `sceNetInetNtop` `0xF6F036696F821EE0` | host `sendto`/`inet_pton`/`inet_ntop` with the guest's sockaddr layout | done; `InetPton` called |
+| `sceNetGetMacAddress` `0xE8E7346CBB0861ED` | the first up, non-loopback link's address, read from the host (`p2_host_mac`, shared with NetCtl's `ETHER_ADDR`) | done, called |
+| `sceNetResolverCreate` `0x0B85200C71CFBDDC`, `sceNetResolverDestroy` `0x9099581F9B8C0162`, `sceNetResolverStartNtoa` `0x35DF7559A5A61B6C` | `getaddrinfo` on the guest's name; failure is `EHOSTUNREACH` with the resolver's own error in the log | done, called |
+| `sceNetErrnoLoc` `0x1D03B09DF3068A94` | the address of this thread's net errno | done, not yet called |
+| `libScePosix` `bind` `0x2AE3A680AA2A09D6`, `connect`, `listen`, `accept`, `getsockname`, `recvfrom` `0x95493AC2B197C8CC`, `recv`, `send`, `shutdown`, `select` | host calls; Orbis sockaddr ⇄ host sockaddr in both directions, an fd_set rebuilt bit by bit because the guest descriptor is not the host's | done; `bind` called |
+
+Errors are `-1` with a thread-local value that `sceNetErrnoLoc` exposes (Ryty's model), not
+`0x80410100 | errno`: the guest's own wrappers test the sign of the result. Callers that need
+`errno` read it through that export. The host's errno numbers differ for several of these
+(`EAGAIN` 35 vs 11, `EMSGSIZE` 40 vs 90, `EISCONN` 56 vs 106), so nothing is passed through unmapped.
+
+**P2P sockets.** On a console a P2P socket is UDP with a virtual port: shadPS4 gives the type a
+transport of its own (`ToHostSocketKind`'s `p2p` flag, `net_translate.cpp:45-60`). This port has no
+relay, so `SOCK_DGRAM_P2P` (6) and `SOCK_STREAM_P2P` (10) are ordinary host sockets and the guest's
+virtual port is recorded, not used. Refusing them instead was a real incompatibility, measured: the
+guest's `sceNetSocket("RakNet", 2, 6, 0)` got `-1`, went on to `bind(-1, {port, vport})`, and the
+engine faulted 18 s later on a freed object (docs/BOOTLOG.md (mn)).
+
+**libSceNetCtl (`src/runtime/modules/libnetctl.c`).** `sceNetCtlGetInfo` (`0xA1BBB17538B0905F`)
+answers codes 1, 2, 3, 4, 11, 12, 14, 15, 16, 17, 18, 19, 20 and 21 from this machine —
+`getifaddrs`, `/proc/net/route`, `/etc/resolv.conf` and `gethostname` — and a code it cannot fill is
+`NOT_AVAIL` (`0x80412109`) rather than a plausible number; `sceNetCtlGetResult`
+(`0xD1C06076E3D147E3`) reports the error of the last delivered event. The `OrbisNetCtlInfo` union
+is shadPS4's `network/netctl.h:26-79`. Before this, `GetInfo` answered success and wrote nothing, so
+the caller's buffer kept whatever it held and the engine handed a garbage hostname to
+`sceNetResolverStartNtoa` (observed: a two-byte name of `0xbc 0x20`).

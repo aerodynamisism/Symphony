@@ -15,6 +15,7 @@ add_library(p2core STATIC
   runtime/modules/libgnmdriver.c
   runtime/modules/libsystemservice.c
   runtime/modules/libnetctl.c
+  runtime/modules/libnet.c
   runtime/modules/libaudioout.c
   runtime/modules/libajm.c
   runtime/modules/libuserservice.c

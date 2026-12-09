@@ -31,9 +31,9 @@ an overall figure that disagrees with the rows.
 | SELF / ELF loading | 100% | SELF container, 10 program headers, 2 PT_LOADs copied; nothing guessed. | none measured |
 | Container layout | 100% | Base file = guest + 0x67f0 in `eboot.bin`; each PT_LOAD by its own SELF entry. | none measured |
 | Placement + relocations | 100% | Loaded at bias `0x40000000`; 25,596 RELA applied; STT_OBJECT slots get their object. | none measured |
-| Import plumbing | 99% | 315 exports, no wrong NID. | 227 imports unbound; 23 answered-0 calls, all network |
+| Import plumbing | 99% | 342 exports, no wrong NID. | 200 imports unbound; 6 answered-0 calls: Remoteplay, Ssl, Http, NpWebApi, NpMatching2, VoiceQoS |
 | Entry contract | 100% | Params block, 8 MiB guest stack with a 64 KiB TLS pad, exit callback; the import ABI carries the guest's rsp and stack arguments. | none measured |
-| HLE runtime (libc, libkernel) | 100% | 315 exports; 21.05 M calls served, 23 answered 0. | the 23 left are network initialisers |
+| HLE runtime (libc, libkernel) | 100% | 342 exports; 22.96 M calls served, 6 answered 0. | the 6 left are HTTP/SSL/NP/platform entry points |
 | Syscall layer | 10% | seccomp trap armed; ENOSYS answered and logged with arguments. | 0 Orbis syscalls reached yet |
 | GPU (GNM to Vulkan) | 80% | Compose measured: 2,073,600 pixels written to the flip buffer. | input is clears only; no Vulkan draw; `gpu/` unlinked |
 | Audio, input, save, profile | 82% | NP state callback and 5 add-ons; dialogs; ATRAC9 163,842 frames decoded. | MP3 undecoded; `scePadOpen` never called |
@@ -104,7 +104,7 @@ diagnostic variables.
 | Area | State |
 | --- | --- |
 | Loading and relocations | The game's image loads at its link addresses with all 25,596 relocations applied. |
-| System calls | 315 exports served; every remaining answered-0 call belongs to network or platform initialisers. |
+| System calls | 342 exports served, including libSceNet, libSceNetCtl and the libScePosix socket entries; every remaining answered-0 call belongs to HTTP, SSL, NP or platform entry points. |
 | Assets | The game opens `main.rsb` and loads its title-screen resource groups through its own threads. |
 | Frame path | The flip buffer is presented at about 58 flips/s; the picture is the game's own black loading frame. |
 | GPU | The composition is measured, but `gpu/` is not linked into the boot path and no Vulkan draw runs. |

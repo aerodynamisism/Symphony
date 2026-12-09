@@ -3025,6 +3025,9 @@ void p2_kernel_sync_report(void)
 #define P2_KFILE_MAX 32
 #define P2_KFILE_FIRST 3
 
+/* One guest descriptor table for files and sockets (modules.h): the guest passes the
+ * number `sceNetSocket` returned to `libScePosix.bind`/`recvfrom`/`send`, so the two
+ * interfaces must agree on what a descriptor means. */
 static struct {
     int host;
     char guest[P2_PATH_MAX];
@@ -3032,6 +3035,57 @@ static struct {
 } g_kfile[P2_KFILE_MAX];
 static pthread_mutex_t g_kfile_lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned long g_kfile_calls;
+
+int p2_guest_fd_host(int fd)
+{
+    if (fd < P2_KFILE_FIRST || fd >= P2_KFILE_FIRST + P2_KFILE_MAX)
+        return -1;
+    int host = -1;
+    pthread_mutex_lock(&g_kfile_lock);
+    if (g_kfile[fd - P2_KFILE_FIRST].used)
+        host = g_kfile[fd - P2_KFILE_FIRST].host;
+    pthread_mutex_unlock(&g_kfile_lock);
+    return host;
+}
+
+int p2_guest_fd_add(int host_fd, const char *name)
+{
+    if (host_fd < 0)
+        return -1;
+    pthread_mutex_lock(&g_kfile_lock);
+    int slot = -1;
+    for (int i = 0; i < P2_KFILE_MAX; i++)
+        if (!g_kfile[i].used) {
+            slot = i;
+            break;
+        }
+    if (slot < 0) {
+        pthread_mutex_unlock(&g_kfile_lock);
+        return -1;
+    }
+    g_kfile[slot].host = host_fd;
+    g_kfile[slot].used = 1;
+    snprintf(g_kfile[slot].guest, sizeof(g_kfile[slot].guest), "%s", name ? name : "");
+    pthread_mutex_unlock(&g_kfile_lock);
+    return slot + P2_KFILE_FIRST;
+}
+
+int p2_guest_fd_drop(int fd)
+{
+    if (fd < P2_KFILE_FIRST || fd >= P2_KFILE_FIRST + P2_KFILE_MAX)
+        return -1;
+    pthread_mutex_lock(&g_kfile_lock);
+    if (!g_kfile[fd - P2_KFILE_FIRST].used) {
+        pthread_mutex_unlock(&g_kfile_lock);
+        return -1;
+    }
+    int host = g_kfile[fd - P2_KFILE_FIRST].host;
+    g_kfile[fd - P2_KFILE_FIRST].used = 0;
+    g_kfile[fd - P2_KFILE_FIRST].host = -1;
+    g_kfile[fd - P2_KFILE_FIRST].guest[0] = '\0';
+    pthread_mutex_unlock(&g_kfile_lock);
+    return host;
+}
 
 static int kfile_log(void)
 {
@@ -3086,28 +3140,17 @@ static uint64_t h_kernel_open(uint64_t path, uint64_t flags, uint64_t mode, uint
         return (uint64_t)(int64_t)-errno;
     }
 
-    pthread_mutex_lock(&g_kfile_lock);
-    int slot = -1;
-    for (int i = 0; i < P2_KFILE_MAX; i++)
-        if (!g_kfile[i].used) {
-            slot = i;
-            break;
-        }
+    int slot = p2_guest_fd_add(host_fd, guest);
     if (slot < 0) {
-        pthread_mutex_unlock(&g_kfile_lock);
         close(host_fd);
         return (uint64_t)(int64_t)-24; /* EMFILE */
     }
-    g_kfile[slot].host = host_fd;
-    g_kfile[slot].used = 1;
-    snprintf(g_kfile[slot].guest, sizeof(g_kfile[slot].guest), "%s", guest);
-    pthread_mutex_unlock(&g_kfile_lock);
 
     g_kfile_calls++;
     if (kfile_log())
         fprintf(stderr, "[kfile] open(\"%s\", flags 0x%llx) -> fd %d (host %d)\n", guest,
-                (unsigned long long)flags, slot + P2_KFILE_FIRST, host_fd);
-    return (uint64_t)(int64_t)(slot + P2_KFILE_FIRST);
+                (unsigned long long)flags, slot, host_fd);
+    return (uint64_t)(int64_t)slot;
 }
 
 /* sceKernelLseek(int fd, int64_t offset, int whence) -> the new offset or -(errno). */
@@ -3156,17 +3199,9 @@ static uint64_t h_kernel_close(uint64_t fd, uint64_t b, uint64_t c, uint64_t d, 
 {
     (void)b; (void)c; (void)d; (void)e; (void)f;
     int want = (int)(int64_t)fd;
-    if (want < P2_KFILE_FIRST || want >= P2_KFILE_FIRST + P2_KFILE_MAX)
+    int host = p2_guest_fd_drop(want);
+    if (host < 0)
         return (uint64_t)(int64_t)-9; /* EBADF */
-    pthread_mutex_lock(&g_kfile_lock);
-    if (!g_kfile[want - P2_KFILE_FIRST].used) {
-        pthread_mutex_unlock(&g_kfile_lock);
-        return (uint64_t)(int64_t)-9;
-    }
-    int host = g_kfile[want - P2_KFILE_FIRST].host;
-    g_kfile[want - P2_KFILE_FIRST].used = 0;
-    g_kfile[want - P2_KFILE_FIRST].host = -1;
-    pthread_mutex_unlock(&g_kfile_lock);
     int r = close(host);
     if (r < 0)
         return (uint64_t)(int64_t)-errno;
@@ -3176,28 +3211,8 @@ static uint64_t h_kernel_close(uint64_t fd, uint64_t b, uint64_t c, uint64_t d, 
 }
 
 
-/* sceRecvFrom(fd, buf, len, flags, addr, addrlen)
- *
- * Observed call (guest 0x4063fec3, 34,209 times in a 45 s run): recvfrom(fd, buf 0x5d4, 0, &addr,
- * &addrlen), the result stored at buf+0x5d4 and tested with `jle` — a receive loop that treats a
- * non-positive answer as "no packet". Answering 0 unconditionally is wrong: a zero-length receive
- * means the peer closed, so a guest that polls this way cannot tell a missing implementation from a
- * closed connection. There is no socket HLE yet (`socket` is unimplemented, so the descriptor the
- * guest holds is not a host socket), so the honest implementation is a real recvfrom: it answers
- * what the descriptor actually is, and a failure comes back in the Sony form the caller tests.
- */
-static uint64_t h_recvfrom(uint64_t fd, uint64_t buf, uint64_t len, uint64_t flags, uint64_t addr,
-                           uint64_t addrlen)
-{
-    (void)addr;
-    (void)addrlen;
-    if (len && !p2_hle_guest_writable(buf, len))
-        return (uint64_t)-1;
-    ssize_t got = recvfrom((int)fd, (void *)(uintptr_t)buf, (size_t)len, (int)flags, NULL, NULL);
-    if (got < 0)
-        return (uint64_t)-1; /* the caller tests the sign of the low 32 bits */
-    return (uint64_t)got;
-}
+/* sceRecvFrom lives in libnet.c, with the rest of the socket surface, because it needs
+ * the same descriptor translation and sockaddr layout as `sceNetSendto` and `bind`. */
 
 /* pthread_setschedparam(thread, policy, const struct sched_param *): accepted and
  * reported as applied. A host thread cannot be given the guest's policy/priority pair
@@ -3236,7 +3251,6 @@ const p2_hle_export p2_hle_libkernel[] = {
     {"libScePosix", 0xD13C959383122EDDull, "pthread_cond_init", h_cond_init},
     {"libScePosix", 0x3A9F130466392878ull, "pthread_cond_wait", h_cond_wait},
     {"libScePosix", 0xDBB6C08222663A1Dull, "pthread_cond_timedwait", h_cond_timedwait},
-    {"libScePosix", 0x95493AC2B197C8CCull, "recvfrom", h_recvfrom},
     {"libScePosix", 0xD8C3B2FAB51FBA14ull, "pthread_cond_signal", h_cond_signal},
     {"libScePosix", 0x9A4C767D584D32C8ull, "pthread_cond_broadcast", h_cond_broadcast},
     {"libScePosix", 0x4575EA8B80AD17CCull, "pthread_cond_destroy", h_cond_destroy},

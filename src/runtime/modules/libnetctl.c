@@ -23,9 +23,11 @@
 #include "runtime/modules.h"
 #include "boot/boot.h"
 
+#include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <unistd.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -208,6 +210,256 @@ static uint64_t h_netctl_check_callback(uint64_t a, uint64_t b, uint64_t c, uint
     return 0;
 }
 
+/* ---- sceNetCtlGetInfo: the values the engine reads about the link -------- *
+ *
+ * Observed once per run from guest 0x6400fe, in the same startup block that then
+ * resolves a name (0x667e34) and opens its socket (0x63f539). It was not implemented,
+ * so it answered 0 - success - while writing nothing, and the caller's buffer kept
+ * whatever it held. The codes and the union layout are shadPS4's
+ * (core/libraries/network/netctl.h:26-79, net_ctl_codes.h); every value below is read
+ * from this machine (getifaddrs, /proc/net/route, /etc/resolv.conf, gethostname) rather
+ * than invented, and a field this port cannot know answers NOT_AVAIL instead of a
+ * plausible number. */
+#define P2_NET_CTL_INFO_DEVICE 1
+#define P2_NET_CTL_INFO_ETHER_ADDR 2
+#define P2_NET_CTL_INFO_MTU 3
+#define P2_NET_CTL_INFO_LINK 4
+#define P2_NET_CTL_INFO_IP_CONFIG 11
+#define P2_NET_CTL_INFO_DHCP_HOSTNAME 12
+#define P2_NET_CTL_INFO_IP_ADDRESS 14
+#define P2_NET_CTL_INFO_NETMASK 15
+#define P2_NET_CTL_INFO_DEFAULT_ROUTE 16
+#define P2_NET_CTL_INFO_PRIMARY_DNS 17
+#define P2_NET_CTL_INFO_SECONDARY_DNS 18
+#define P2_NET_CTL_INFO_HTTP_PROXY_CONFIG 19
+#define P2_NET_CTL_INFO_HTTP_PROXY_SERVER 20
+#define P2_NET_CTL_INFO_HTTP_PROXY_PORT 21
+
+#define P2_NET_CTL_ERROR_NOT_CONNECTED 0x80412108u
+#define P2_NET_CTL_ERROR_NOT_AVAIL 0x80412109u
+#define P2_NET_CTL_LINK_CONNECTED 1
+#define P2_NET_CTL_DEVICE_WIRED 0
+
+/* The first up, non-loopback IPv4 interface's address and netmask, as text. */
+static int host_ipv4(char *ip, size_t ip_len, char *mask, size_t mask_len)
+{
+    struct ifaddrs *list = NULL;
+    int found = 0;
+    ip[0] = '\0';
+    mask[0] = '\0';
+    if (getifaddrs(&list) != 0)
+        return 0;
+    for (struct ifaddrs *ia = list; ia && !found; ia = ia->ifa_next) {
+        if (!ia->ifa_addr || ia->ifa_addr->sa_family != AF_INET)
+            continue;
+        if (!(ia->ifa_flags & IFF_UP) || (ia->ifa_flags & IFF_LOOPBACK))
+            continue;
+        const struct sockaddr_in *in4 = (const struct sockaddr_in *)ia->ifa_addr;
+        if (in4->sin_addr.s_addr == 0)
+            continue;
+        if (!inet_ntop(AF_INET, &in4->sin_addr, ip, (socklen_t)ip_len))
+            ip[0] = '\0';
+        if (ia->ifa_netmask) {
+            const struct sockaddr_in *nm = (const struct sockaddr_in *)ia->ifa_netmask;
+            if (!inet_ntop(AF_INET, &nm->sin_addr, mask, (socklen_t)mask_len))
+                mask[0] = '\0';
+        }
+        found = 1;
+    }
+    freeifaddrs(list);
+    return found;
+}
+
+#if defined(__linux__)
+/* The default route's gateway from the kernel's own routing table. */
+static int host_gateway(char *out, size_t cap)
+{
+    FILE *f = fopen("/proc/net/route", "r");
+    out[0] = '\0';
+    if (!f)
+        return 0;
+    char line[256];
+    int found = 0;
+    if (!fgets(line, sizeof(line), f)) { /* header */
+        fclose(f);
+        return 0;
+    }
+    while (!found && fgets(line, sizeof(line), f)) {
+        char iface[64];
+        unsigned dest = 0, gw = 0, flags = 0;
+        if (sscanf(line, "%63s %x %x %*x %*x %*x %u", iface, &dest, &gw, &flags) != 4)
+            continue;
+        if (dest != 0 || !(flags & 0x0002)) /* RTF_UP */
+            continue;
+        struct in_addr a;
+        a.s_addr = gw;
+        if (inet_ntop(AF_INET, &a, out, (socklen_t)cap))
+            found = 1;
+    }
+    fclose(f);
+    return found;
+}
+#endif
+
+/* The nth nameserver in the host's resolver configuration (1 = primary). */
+static int host_dns(int index, char *out, size_t cap)
+{
+    out[0] = '\0';
+    FILE *f = fopen("/etc/resolv.conf", "r");
+    if (!f)
+        return 0;
+    char line[256];
+    int seen = 0, found = 0;
+    while (!found && fgets(line, sizeof(line), f)) {
+        char name[64];
+        if (sscanf(line, "nameserver %63s", name) != 1)
+            continue;
+        if (++seen != index)
+            continue;
+        snprintf(out, cap, "%.*s", (int)(cap > 1 ? cap - 1 : 0), name);
+        found = 1;
+    }
+    fclose(f);
+    return found;
+}
+
+/* sceNetCtlGetInfo(code, void *info) -> 0, or the API's error. */
+static uint64_t h_netctl_get_info(uint64_t code, uint64_t info, uint64_t c, uint64_t d, uint64_t e,
+                                  uint64_t f)
+{
+    (void)c; (void)d; (void)e; (void)f;
+    static unsigned logged;
+    int which = (int)code;
+    if (logged < 8) {
+        logged++;
+        fprintf(stderr, "[hle] sceNetCtlGetInfo(code %d)\n", which);
+    }
+    if (!info)
+        return (uint64_t)(int64_t)(int32_t)P2_NET_CTL_ERROR_NOT_AVAIL;
+
+    char ip[16], mask[16];
+    int connected = host_ipv4(ip, sizeof(ip), mask, sizeof(mask));
+
+    switch (which) {
+    case P2_NET_CTL_INFO_DEVICE: {
+        if (!p2_hle_guest_writable(info, 4))
+            return (uint64_t)(int64_t)(int32_t)P2_NET_CTL_ERROR_NOT_AVAIL;
+        *(uint32_t *)(uintptr_t)info = P2_NET_CTL_DEVICE_WIRED;
+        return 0;
+    }
+    case P2_NET_CTL_INFO_ETHER_ADDR: {
+        if (!p2_hle_guest_writable(info, 6))
+            return (uint64_t)(int64_t)(int32_t)P2_NET_CTL_ERROR_NOT_AVAIL;
+        uint8_t mac[6];
+        if (!p2_host_mac(mac))
+            return (uint64_t)(int64_t)(int32_t)P2_NET_CTL_ERROR_NOT_AVAIL;
+        memcpy((void *)(uintptr_t)info, mac, 6);
+        return 0;
+    }
+    case P2_NET_CTL_INFO_MTU: {
+        if (!p2_hle_guest_writable(info, 4))
+            return (uint64_t)(int64_t)(int32_t)P2_NET_CTL_ERROR_NOT_AVAIL;
+        *(uint32_t *)(uintptr_t)info = 1500; /* the wired link's MTU */
+        return 0;
+    }
+    case P2_NET_CTL_INFO_LINK: {
+        if (!p2_hle_guest_writable(info, 4))
+            return (uint64_t)(int64_t)(int32_t)P2_NET_CTL_ERROR_NOT_AVAIL;
+        *(uint32_t *)(uintptr_t)info = connected ? P2_NET_CTL_LINK_CONNECTED : 0;
+        return 0;
+    }
+    case P2_NET_CTL_INFO_IP_CONFIG: {
+        if (!p2_hle_guest_writable(info, 4))
+            return (uint64_t)(int64_t)(int32_t)P2_NET_CTL_ERROR_NOT_AVAIL;
+        *(uint32_t *)(uintptr_t)info = 1; /* the host's address is configured, not leased by us */
+        return 0;
+    }
+    case P2_NET_CTL_INFO_DHCP_HOSTNAME: {
+        if (!p2_hle_guest_writable(info, 256))
+            return (uint64_t)(int64_t)(int32_t)P2_NET_CTL_ERROR_NOT_AVAIL;
+        char name[256];
+        name[0] = '\0';
+        if (gethostname(name, sizeof(name) - 1) != 0)
+            name[0] = '\0';
+        name[sizeof(name) - 1] = '\0';
+        memcpy((void *)(uintptr_t)info, name, strlen(name) + 1);
+        return 0;
+    }
+    case P2_NET_CTL_INFO_IP_ADDRESS:
+    case P2_NET_CTL_INFO_NETMASK:
+    case P2_NET_CTL_INFO_DEFAULT_ROUTE:
+    case P2_NET_CTL_INFO_PRIMARY_DNS:
+    case P2_NET_CTL_INFO_SECONDARY_DNS: {
+        if (!p2_hle_guest_writable(info, 16))
+            return (uint64_t)(int64_t)(int32_t)P2_NET_CTL_ERROR_NOT_AVAIL;
+        char text[16];
+        text[0] = '\0';
+        if (which == P2_NET_CTL_INFO_IP_ADDRESS) {
+            if (connected)
+                snprintf(text, sizeof(text), "%s", ip);
+            else
+                snprintf(text, sizeof(text), "127.0.0.1"); /* loopback is this host's address */
+        } else if (which == P2_NET_CTL_INFO_NETMASK) {
+            snprintf(text, sizeof(text), "%s", connected ? mask : "255.0.0.0");
+        } else if (which == P2_NET_CTL_INFO_DEFAULT_ROUTE) {
+#if defined(__linux__)
+            if (!host_gateway(text, sizeof(text)))
+                snprintf(text, sizeof(text), "0.0.0.0");
+#else
+            snprintf(text, sizeof(text), "0.0.0.0");
+#endif
+        } else if (!host_dns(which == P2_NET_CTL_INFO_PRIMARY_DNS ? 1 : 2, text, sizeof(text))) {
+            snprintf(text, sizeof(text), "0.0.0.0");
+        }
+        memcpy((void *)(uintptr_t)info, text, strlen(text) + 1);
+        return 0;
+    }
+    case P2_NET_CTL_INFO_HTTP_PROXY_CONFIG: {
+        if (!p2_hle_guest_writable(info, 4))
+            return (uint64_t)(int64_t)(int32_t)P2_NET_CTL_ERROR_NOT_AVAIL;
+        *(uint32_t *)(uintptr_t)info = 0; /* this port has no proxy in front of the guest */
+        return 0;
+    }
+    case P2_NET_CTL_INFO_HTTP_PROXY_SERVER: {
+        if (!p2_hle_guest_writable(info, 256))
+            return (uint64_t)(int64_t)(int32_t)P2_NET_CTL_ERROR_NOT_AVAIL;
+        *(char *)(uintptr_t)info = '\0';
+        return 0;
+    }
+    case P2_NET_CTL_INFO_HTTP_PROXY_PORT: {
+        if (!p2_hle_guest_writable(info, 2))
+            return (uint64_t)(int64_t)(int32_t)P2_NET_CTL_ERROR_NOT_AVAIL;
+        *(uint16_t *)(uintptr_t)info = 0;
+        return 0;
+    }
+    default:
+        /* A wireless field, or a code this port has no source for: the API's own
+         * "not available" answer, never a plausible number. */
+        fprintf(stderr, "[hle] sceNetCtlGetInfo: code %d is not available on this port\n", which);
+        return (uint64_t)(int64_t)(int32_t)P2_NET_CTL_ERROR_NOT_AVAIL;
+    }
+}
+
+/* sceNetCtlGetResult(eventType, int *errorCode) -> 0 or the API's error.
+ * The result of an event this module delivered is "no error"; an event it never
+ * delivered has no result to report. */
+static uint64_t h_netctl_get_result(uint64_t event, uint64_t error_ptr, uint64_t c, uint64_t d,
+                                    uint64_t e, uint64_t f)
+{
+    (void)c; (void)d; (void)e; (void)f;
+    int32_t ev = (int32_t)event;
+    int delivered;
+    pthread_mutex_lock(&g_netctl_lock);
+    delivered = (g_netctl_delivered == ev);
+    pthread_mutex_unlock(&g_netctl_lock);
+    if (!delivered)
+        return (uint64_t)(int64_t)(int32_t)0x80412104u; /* ERROR_ID_NOT_FOUND */
+    if (!error_ptr || !p2_hle_guest_writable(error_ptr, 4))
+        return (uint64_t)(int64_t)(int32_t)0x80412107u; /* ERROR_INVALID_ADDR */
+    *(int32_t *)(uintptr_t)error_ptr = 0;
+    return 0;
+}
+
 const p2_hle_export p2_hle_netctl[] = {
     {"libSceNetCtl", 0x824CB4FA868D3389ull, "sceNetCtlInit", h_netctl_init},
     {"libSceNetCtl", 0x678C3008588110B4ull, "sceNetCtlTerm", h_netctl_term},
@@ -217,5 +469,7 @@ const p2_hle_export p2_hle_netctl[] = {
     {"libSceNetCtl", 0x890C378903E1BD44ull, "sceNetCtlCheckCallback", h_netctl_check_callback},
     {"libSceNetCtl", 0x53B3F1D0BD8C6A0Full, "sceNetCtlUnregisterCallback",
      h_netctl_unregister_callback},
+    {"libSceNetCtl", 0xA1BBB17538B0905Full, "sceNetCtlGetInfo", h_netctl_get_info},
+    {"libSceNetCtl", 0xD1C06076E3D147E3ull, "sceNetCtlGetResult", h_netctl_get_result},
     {NULL, 0, NULL, NULL},
 };

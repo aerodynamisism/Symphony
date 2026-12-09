@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-08 (mm)",
+ "updated": "2026-12-09 (mn)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -13,7 +13,7 @@
   "of": 3,
   "list": [
    "entry runs the game's own code (met)",
-   "present path healthy at the required rate (60 s window: 58.8 flips/s, 0 unresolvable); the stream is clears and copies only",
+   "present path healthy at the required rate (60 s window: 59.1 flips/s, 0 unresolvable); the stream is clears and copies only",
    "plays a level at 1:1 (not met)"
   ]
  },
@@ -27,7 +27,7 @@
    ],
    [
     "Runtime",
-    "314 exports served: libc, libkernel, Fios, VideoOut, GnmDriver, AudioOut, Ajm, dialogs, AppContent."
+    "342 exports served: libc, libkernel, Fios, VideoOut, GnmDriver, AudioOut, Ajm, Net, NetCtl, dialogs, AppContent."
    ],
    [
     "Targets",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(mm) The dispatch layer is not the cause: there is no JIT and the router's own indirect call works. Draw routing is correct (draw 8 -> buffer 0, gpu_targets.py agrees) and the submitted stream holds only full-screen composition passes. The front end still never starts, so the title is not drawn.",
+ "stop": "(mn) The guest's network layer exists now: sceNetSocket returns a real descriptor for the RakNet P2P socket, bind succeeds, and the run is healthy (exit 0, 59.1 flips/s, 6 calls answered 0). The front end still never starts (mm: loading model in state 0, no owner call), so the title is still not drawn.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -70,8 +70,8 @@
   {
    "name": "Import plumbing",
    "value": 99,
-   "detail": "(mg) 315 exports, no wrong NID",
-   "gap": "227 imports unbound; 23 answered-0 calls, all network"
+   "detail": "(mn) 342 exports, no wrong NID",
+   "gap": "200 imports unbound; 6 answered-0 calls (Remoteplay, Ssl, Http, NpWebApi, NpMatching2, VoiceQoS)"
   },
   {
    "name": "Entry contract",
@@ -82,8 +82,8 @@
   {
    "name": "HLE runtime (libc, libkernel)",
    "value": 100,
-   "detail": "(mg) 315 exports; 21.05 M served, 23 answered 0",
-   "gap": "the 23 left are network initialisers; recvfrom needs sockets"
+   "detail": "(mn) 342 exports; 22.96 M served, 6 answered 0",
+   "gap": "the 6 left are HTTP, SSL, NP web API and platform entry points"
   },
   {
    "name": "Syscall layer",
@@ -107,7 +107,8 @@
  "next_measurement": "Watch the loading subsystem's dispatcher 0x40337020 with P2_CODE_COUNT over 60 s; if it fires, follow its caller, if not, read [app+0x50]'s update path for the missing call.",
  "verified": [
   "(ml) 4 type-0x17 senders: 0 hits in 42 s each; controller does not forward to [ctl+0x68]; direct memory, fios, np clean",
-  "(mm) no JIT; router indirect call hits; draw 8 routes to presented buffer 0; stream has only composition passes; no 0x4033xxxx thread"
+  "(mm) no JIT; router indirect call hits; draw 8 routes to presented buffer 0; stream has only composition passes; no 0x4033xxxx thread",
+  "(mn) sockets: sceNetSocket(\"RakNet\", 2, 6, 0) -> fd 3, bind -> 0; 60 s exit 0 at 59.1 flips/s, 6 answered 0; the refused P2P type caused an 18 s SIGSEGV"
  ],
  "phases": [
   {
@@ -137,8 +138,8 @@
   },
   {
    "name": "M6 network, trophies",
-   "state": "queued",
-   "value": 0
+   "state": "in progress",
+   "value": 25
   }
  ]
 }

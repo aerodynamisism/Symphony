@@ -14,7 +14,7 @@ static const p2_hle_export *const kTables[] = {p2_hle_libc, p2_hle_libkernel, p2
                                                 p2_hle_userservice, p2_hle_pad, p2_hle_ehexcept,
                                                 p2_hle_ajm, p2_hle_commondialog,
                                                 p2_hle_savedatadialog, p2_hle_npmanager,
-                                                p2_hle_appcontent, p2_hle_rtc};
+                                                p2_hle_appcontent, p2_hle_rtc, p2_hle_libnet};
 #define P2_HLE_TABLES (sizeof(kTables) / sizeof(kTables[0]))
 
 /* Floating-point-returning exports, kept apart because their result travels in

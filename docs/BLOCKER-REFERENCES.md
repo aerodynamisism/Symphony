@@ -1016,3 +1016,20 @@ What it says: no checkout models the guest's front-end loading object or its mes
 
 What it says: the guest engine's loading-subsystem dispatch and its user-data descriptor mapping are this
 title's own; nothing was copied.
+
+### 2026-12-09 (mn) — libSceNet, the libScePosix socket calls and the P2P socket type
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `sceNetSocket` | shadPS4 `src/core/libraries/net/net.cpp` (the implementation), `tests/network/test_net_lib.cpp` (its own tests); Ryty `core/libs/prx/libSceNet/Export.cpp` (descriptor table); liborbis `libps4link/source/commands.c` (a caller); bbport `src/runtime_services.c:404` maps every `sceNet*` to `net_unreachable` (nothing to copy) | EmuFive, Kyty, OrbisGL, PopCapFramework, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+| `SO_NBIO` | shadPS4 `net_types.h:95`, `net_log.cpp:413`; Ryty `libSceNet/Export.cpp:62,536`; bbport's vendored shadPS4 copy | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, uplift, vulkan-ps4 |
+| `SOCK_DGRAM_P2P` (the virtual port) | shadPS4 `net_translate.cpp` (`ToHostSocketKind`, `ToP2PAddress`) and its P2P transport | all other 20 checkouts: no checkout serves the P2P types without a relay, so the plain-socket rule here is this port's own reading of the API |
+| `sceNetResolverStartNtoa` | shadPS4 `net/net_resolver.cpp`; Ryty `libSceNet/Export.cpp` | EmuFive, Kyty, OrbisGL, PopCapFramework, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+| `OrbisNetCtlInfo` / `GetInfo` codes | shadPS4 `network/netctl.h:26-79`, `network/netctl.cpp`, `network/net_ctl_codes.h` | all other 20 checkouts |
+
+What was copied: the sockaddr layouts and the family/type/level/option values, the FreeBSD errno
+numbers and the `0x80410100 | errno` net error base from shadPS4's `net/`; the idea of a descriptor
+table with a `fail()` that records the errno and answers `-1` from Ryty. The code itself is C, as the
+runtime requires, and the two references' behaviour is re-expressed rather than transcribed. What is
+this port's own: the shared guest descriptor table between files and sockets, and serving the P2P
+types as plain host sockets with the virtual port recorded but unused (no relay exists here).

@@ -77,6 +77,23 @@ int p2_hle_lookup_data(const char *library, uint64_t nid, uint64_t *address);
  * says so, which is how docs/MODULES.md's "unknown" status stays honest. */
 const p2_hle_export *p2_hle_lookup(const char *library, uint64_t nid);
 
+/* The guest descriptor table, owned by the file module (libkernel.c) and shared with
+ * the socket module (libnet.c): a file and a socket are both guest descriptors, so
+ * one number can never name both. `p2_guest_fd_host` answers the host descriptor or
+ * -1; `p2_guest_fd_add` registers one and answers the guest fd or -1 (EMFILE for the
+ * caller); `p2_guest_fd_drop` removes it and answers the host descriptor or -1. */
+int p2_guest_fd_host(int fd);
+int p2_guest_fd_add(int host_fd, const char *name);
+int p2_guest_fd_drop(int fd);
+
+/* The first up, non-loopback link's MAC, from the host's own interfaces (libnet.c).
+ * Answers 1 and fills `mac` when there is one, 0 when there is not. Shared by
+ * sceNetGetMacAddress and sceNetCtlGetInfo's ETHER_ADDR so they cannot disagree. */
+int p2_host_mac(uint8_t mac[6]);
+
+/* libSceNet and the socket half of libScePosix (see libnet.c). */
+extern const p2_hle_export p2_hle_libnet[];
+
 /* libSceAjm: the batch API the guest's audio jobs go through (see libajm.c). */
 extern const p2_hle_export p2_hle_ajm[];
 void p2_ajm_stats(unsigned long *jobs, unsigned long *rejected);

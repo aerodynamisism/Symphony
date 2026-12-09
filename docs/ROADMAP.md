@@ -11,17 +11,22 @@ State legend: **done**, **in progress**, **queued**.
 ## Current state
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
-  progress (10 %), M6 queued (0 %). Source: [boot-progress.json](boot-progress.json).
-- The game's own entry point runs, the runtime serves **314 exports**, the guest
-  reads its asset bundle and presents at the 1080p60 target rate. Measured in
-  (ma): 57.8 flips/s, 1,140 buffers, 0 unresolvable packets, 0 warnings,
-  `ctest` 14/14.
+  progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- The game's own entry point runs, the runtime serves **342 exports**, the guest
+  reads its asset bundle, opens its RakNet socket and presents at the 1080p60
+  target rate. Measured in (mn): 59.1 flips/s over 60 s, 22.96 M calls, 6 answered
+  0, exit 0, `ctest` 15/15.
 - The presented frame is the game's own black loading frame. The title controller
   never reaches phase 1, so the title screen is never built.
 - Current stop (mm): not a dispatch bug. The port has no JIT and the router's own indirect
   call hits; draw 8 routes to the presented buffer 0 and `tools/gpu_targets.py` agrees; the
   stream holds only full-screen composition passes because the front end never starts
   (loading model state 0, no owner call).
+- Network (mn): `libSceNet` and the `libScePosix` socket entries are real — the guest's
+  `sceNetSocket("RakNet", 2, 6, 0)` gets a descriptor (`fd 3`), `bind` succeeds, and
+  `sceNetCtlGetInfo` reports this machine's IP, which the engine then converts with
+  `sceNetInetPton`. The engine creates and binds that socket but has not entered its receive
+  loop in a 60 s run, so no packet has been exchanged yet.
 - Next measurement: watch `0x40337020` over 60 s; if it fires follow its caller, if not read
   `[app+0x50]`'s update path (mm).
   to name the model's owner, then watch its caller over a 45 s run (ml).
@@ -65,8 +70,8 @@ loads its resource groups with its own decompression threads, and reaches the
 display setup. The "blocks in `libSceVideoOut`" clause of the original
 criterion was superseded when the display came up in (x).
 
-State: 314 exports implemented, 24 calls answered 0, all of them network or
-platform initialisers that belong to M5/M6 ([MODULES.md](MODULES.md)). The
+State: 342 exports implemented, 6 calls answered 0, all of them HTTP, SSL, NP or
+platform entry points that belong to M5/M6 ([MODULES.md](MODULES.md)). The
 runtime is plain C; the only C++ translation unit is the guest exception
 forwarder.
 
@@ -121,7 +126,7 @@ dump, each reported Installed. The common and save-data dialogs are modelled as
 polled state machines (ko). `libSceSaveData` itself, the dialog's file side, the
 launcher and the `user/` layout are planned.
 
-## M6 — Network, trophies, packaging — queued (0)
+## M6 — Network, trophies, packaging — in progress (25)
 
 `libSceNpTrophy`, `libSceNet` and `libSceNetCtl` for RakNet, graceful failure for
 `libSceNp*`, packaging (AppImage and folder zip) and a performance pass.
@@ -129,8 +134,13 @@ launcher and the `user/` layout are planned.
 Exit (not met): a build a new user can install and play without reading this
 repository.
 
-State: not started. The 24 import calls still answered 0 are the network and
-platform initialisers this phase owns.
+State: the socket layer is real (mn). `libSceNet`'s sixteen imports and the ten
+`libScePosix` socket entries are served against host sockets, with the guest's
+descriptor table shared by files and sockets, and `libSceNetCtlGetInfo` reads this
+machine's link state. The engine's RakNet socket is created, configured and bound;
+the receive loop has not started yet. `libSceNpTrophy` and packaging are not
+started, and the 6 calls still answered 0 (Remoteplay, Ssl, Http, NpWebApi,
+NpMatching2, VoiceQoS) are this phase's next work.
 
 ## Non-goals
 

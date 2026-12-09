@@ -92,6 +92,14 @@ target_link_libraries(test_virtualquery PRIVATE p2core)
 p2_warnings(test_virtualquery)
 add_test(NAME virtualquery COMMAND test_virtualquery)
 
+# libSceNet and the libScePosix socket entries on a real loopback socket: a descriptor
+# from sceNetSocket is bindable, sendto reaches recvfrom, an empty non-blocking receive
+# answers -1 with EAGAIN rather than 0, and the sockaddr layout is the guest's own.
+add_executable(test_libnet test_libnet.c)
+target_link_libraries(test_libnet PRIVATE p2core)
+p2_warnings(test_libnet)
+add_test(NAME libnet COMMAND test_libnet)
+
 # AGENTS.md "Every pass" items 7 and 8: every pass ends with one commit whose
 # message is "pass <id>: <summary>", and its docs/BOOTLOG.md entry records both
 # the reference sweep (with a docs/BLOCKER-REFERENCES.md section) and what the
