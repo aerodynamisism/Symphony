@@ -345,6 +345,22 @@ two triangles turns the frame into one colour, because the guest's fifth and six
 `0xff7fffff` pad. Evidence and the reverted experiment: `docs/BOOTLOG.md` (nl). Status: `partial` - the draw
 stream is decoded and executed; the geometry of a sprite draw is not yet the guest's own.
 
+### The capture point, and why a snapshot is not the fix (2026-12-09 (nn))
+
+`P2_GPU_VS_AT=<draw>` prints, at the draw, what the guest's **own** vertex program fetches and exports, next to
+the port's fixed attribute-slot fetch. At draws #33000 and #33001 both read the same descriptor table
+(`0x6000077ffe98`: `{fa3f0000 00200001 00010000 2006f3ac}` for positions, then `+0x18` and `+0x10` for the other
+two attributes), the same base `0x1fa3f0000`, and the same stride 32, and the program advances the address by 32
+per index. `P2_GPU_SH_DIFF=<draw>` prints every shader and uconfig word that changes between consecutive draws:
+from #91 to #99, **0 words**. So the guest submits runs of byte-identical draws, and reading the guest's memory at
+the draw instead of at retire cannot give them different geometry: what the port reads is what the guest
+submitted. The per-draw atlas-to-screen mapping therefore has to come from the pixel program and its constants,
+which this path does not execute yet. `P2_GPU_GEOM_HIST=1` counts what a run contains: 139,651 of 140,000 draws
+are the full-target quad, 85 collapse to a point, and no per-sprite rectangle appears at all.
+Status: `partial` - the draw stream is decoded and executed; the mapping that turns a full-target quad into one
+sprite is missing, and it is not in the vertex data.
+
+
 
 ## libSceSystemService: the stall was GetStatus, not the receive (2026-12-07 (dx))
 

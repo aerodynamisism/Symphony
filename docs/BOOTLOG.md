@@ -6308,3 +6308,72 @@ staging buffer for a whole frame, so dump `0x1fb9f8000` (1 KiB) and every `IT_DR
 one command buffer, and compare the bytes the port reads with the bytes the packet claims. If the buffer holds
 the frame's last quad for all 22 draws of that command buffer, the capture point is the defect and the fix is a
 per-submission snapshot; if it holds the first draw's own quad, the launch-state reading is wrong instead.
+
+## 2026-12-09 (nn) — the capture point is innocent, and the composite does reach a flip buffer
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`: `xf_vs_param0` is now a wrapper over a new
+`xf_vs_run`, which records **both** exports of the guest's vertex program (POS0, target 0, and the interpolated
+parameter 0, target 12) instead of returning at the first one. Three probes: `P2_GPU_VS_AT=<draw>[-<draw>]`
+prints at the named draw the descriptor table its own user data names, the descriptors, the vertex bytes, the
+port's fixed attribute-slot fetch and the program's own export; `P2_GPU_VS_AT=bad` does the same for the first
+three draws whose quad is not the whole target; `P2_GPU_GEOM_HIST=1` keeps the distribution of draw geometries
+(position buffer, quad rectangle, UV rectangle) over a whole run; `P2_GPU_SH_DIFF=<draw>` prints every shader and
+uconfig word that changes between consecutive draws in a twelve-draw window.
+
+**Measured: the capture point is not the defect.** `[vsat] #33000` and `#33001` carry the same VS user data
+(`07ffff88 00006000 | 077ffe98 00006000`), the same descriptor table
+(`{fa3f0000 00200001 00010000 2006f3ac} {fa3f0018 ...} {fa3f0010 ...}`), and the guest's own program fetches
+vertex 0 from `0x1fa3f0000` with stride 32 and advances 32 per index - the same bytes, the same address and the
+same stride the port's slot-0 fetch reads. `[shdiff]` then settles it: between draws #91 and #99 **0 words** of
+the whole shader register file and uconfig block change, and between #89/#90 only four (`sh04e` the descriptor
+table pointer, `sh054`/`sh056` the kappa V#, `uc242` the primitive). Nine consecutive draws with a
+byte-identical launch state and identical vertex bytes are nine identical draws, so no snapshot of the guest's
+memory at the draw could give them different geometry.
+
+**Measured: which geometries a run contains.** `[hist]` over 140,000 draws, 16 geometries in the table and 31
+beyond it: 69,778 draws on `0x1fb9f8000` and 69,873 on `0x1fa3f0000` are the full-target quad
+`(0,0)-(1920,1080)` with UV `0..1`; 85 draws collapse to the single point `(960,540)` (the port's transform of
+the same bytes); the rest are rectangles from those same bytes that go out of range (`4.4e27`, `-3.8e6`). No
+per-sprite rectangle exists anywhere in the stream of this window - not at the draw, and not at retire.
+
+**Measured: the composite does reach a flip buffer.** With `P2_GPU_COMPOSE_OFFSCREEN=1` a 32 s run presents
+1,099 flips at 49.1/s and writes **6 of 6** captured frames: `coloured=6`, `median_colours=1745`,
+`median_lit=51.7%` (`tools/frame_compare.py` against `out/ref-reference/frames`: 173 of 180 coloured, median
+1,361 colours, 100% lit). Inspected: the frame shows the Peggle 2 logo, the rainbow, the 2, the sun and the
+clouds, every one of them at its position inside the 4096x4096 atlas. The (nf) capture therefore re-measures
+exactly; my (nl) sentence "0 of 1,475 flips carry a composed frame" is true of the **default** path only. The
+default stays off because the offscreen work costs flips (52.4 against 57.9, measured earlier).
+
+**Which link still fails, measured.** `[ui] present draw #8..#167`: the target is a registered flip buffer
+(`0x1fc768000` buffer 0, `0x1fb160000` buffer 1), kind 2, and the source `0x1f9bf8000` resolves but holds
+**0 non-black on every 16th row**. The scene draws write offscreen targets (`0x1f9bf8000`, `0x1f7cd80`,
+`0x1f88900`), and their own vertex data is one full-target quad with UV `0..1`. The composition maps UV `0..1`
+to the whole atlas, which is why every sprite lands at its atlas position instead of its screen position. The
+rectangle is not in the vertex data (measured above) and the port runs no pixel program, so nothing maps the
+atlas to the screen yet. That is the link: **the per-draw atlas-to-screen mapping, which the guest holds in the
+pixel program and its constants, is not executed.**
+
+**Reference sweep.** `VGT_PRIMITIVE_TYPE` numbering and `VGT_DMA_BASE` were swept in (nl) and stand.
+New here: the pixel-program side. `python3 tools/ref_search.py V_INTERP_P1_F32` decodes the interpolation
+instruction in `ChonkyStation4/GCN/Shader/ShaderDecompiler.cpp:2299`, `GPCS4/Tools/GCNInstructionDefs.cpp:1299`,
+`bbport/gpu/shader/frontend/translate/vector_interpolation.cpp:48`,
+`shadPS4/src/shader_recompiler/frontend/opcodes.h:1068`,
+`resogun-recomp/gpu/shadps4/shader_recompiler/frontend/opcodes.h:1068`,
+`orbital-qemu/hw/ps4/liverpool/gca/gcn_parser.c:945`, `fpPS4/tools/gfx6_chip/si_ci_vi_merged_enum.h:8931` and
+`opengnm/src/gcn/types.c:1048` - every one of them from the instruction words alone, with no state this port does
+not already latch. So the guest's pixel program can be executed by the composition without a new decoder. The
+same search reports the instruction **not covered** by EmuFive, Kyty, OrbisGL, PopCapFramework, Ryty, liborbis,
+obliteration, oosdk_libraries, opengnm-stack, peggle2recomp, uplift and vulkan-ps4.
+
+**Reference comparison.** shadPS4 runs the guest's pixel programs on Vulkan and so gets the guest's own UV
+mapping; this port owns the sampler and therefore has to reproduce that mapping itself. Against the console
+capture, `tools/frame_compare.py out/fr-nn --against out/ref-reference/frames` reads: port `frames=6 coloured=6
+median_colours=1745 median_lit=51.7%`; reference `frames=180 coloured=173 median_colours=1361 median_lit=100.0%`;
+`colour_ratio 0.780`, `median_lit +48.3 pp`. Both sides presented a rendered image, so the frame path is alive and
+the difference between them is placement, not presence.
+
+**Stop.** The composite reaches a flip buffer and shows the guest's own art placed by the atlas, and the draw
+stream carries no per-sprite rectangle for a snapshot to recover. **Next measurement:** dump the pixel program
+and its constant block for the draw that composes `0x1f88900` and read whether it computes UV from the pixel
+position and a per-draw rectangle; if it does, the composition must execute that mapping instead of mapping UV
+`0..1` onto the atlas.

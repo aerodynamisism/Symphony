@@ -39,7 +39,7 @@ an overall figure that disagrees with the rows.
 | Entry contract | 100% | Params block, 8 MiB guest stack with a 64 KiB TLS pad, exit callback; the import ABI carries the guest's rsp and stack arguments. | none measured |
 | HLE runtime (libc, libkernel) | 100% | 347 exports; 22.67 M calls served, 6 answered 0. | HTTP, SSL, NP web API, save data, trophies |
 | Syscall layer | 10% | seccomp trap armed; ENOSYS answered and logged with arguments. | 0 Orbis syscalls reached yet |
-| GPU (GNM to Vulkan) | 80% | The composition executes the guest's draws and samples its textures: a front-end frame is 580 textured draws into `0x01f88900`/`0x01f9bf80`, and the present copy reads an empty surface (`0 non-black on every 16th row`), so 0 of 1,475 flips carry a composed frame at 50.0 flips/s. The PS4 BC3 tile order is pinned by ctest. | all 600 traced draws resolve to one shared position buffer and the same full-target quad: the vertex bytes are read at retire, after the guest rewrote them; background fill black; no Vulkan draw; `gpu/` unlinked |
+| GPU (GNM to Vulkan) | 80% | The composition executes the guest's draws, samples its textures and reaches a flip buffer with `P2_GPU_COMPOSE_OFFSCREEN=1`: 6 of 6 captured frames coloured, 1,745 colours, 51.7% lit, 49.1 flips/s, and the frame shows the game's own logo, rainbow, sun and clouds. Every traced draw is one full-target quad with UV `0..1`. | the sprite rectangle is not in the vertex data (consecutive draws are byte-identical in every shader and uconfig word) and the guest's pixel program does not run yet, so nothing maps the atlas to the screen; on the default path no composed frame reaches a flip; no Vulkan draw; `gpu/` unlinked |
 | Audio, input, save, profile | 84% | The pad is live and the guest polls it: `scePadOpen` -> handle 1, 855 reads in 25 s, a held Cross changes the frame; ATRAC9 163,842 frames decoded, 59.973 s of audio written in 60 s with 0 underruns. | MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used) |
 
 **Overall layer coverage: 85.9%.** This figure is the mean of the rows above. It is not a
@@ -48,27 +48,24 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (nl).** A presented frame is one launch state repeated 580 times. The census traces 600 draws
-of a front-end frame: 568 are 6-vertex textured draws sampling the two 4096 BC3 atlases, 32 are 4-vertex copies,
-and every one resolves to the same position buffer (`0x1fb9f8000` or `0x1fa3f0000`, stride 32) and the same quad
-`(0,0)-(1920,1080)` with UV `0..1`. The VS user data, the kappa V# and its 4x4 matrix (the pixel-to-clip
-projection) are identical for all 341 sprite draws of that frame; only the target, the sampled texture and the
-index count differ. So the missing per-sprite rectangle is not the transform, the viewport, the scissor, the
-texture descriptor or the pixel program's constants - it is the vertex data, read too late: the guest rewrites
-one staging buffer while it builds the frame, so a decode at submit time sees the frame's last write for every
-draw. In that state the composite surface the present copy samples is empty, so 0 of 1,475 flips carry a
-composed frame at 50.0 flips/s. The primitive numbering is also two values off (`4` is a triangle **list**, not
-a fan: `shadPS4/src/video_core/amdgpu/regs_vertex.h:11-24`, `peggle2recomp/runtime/draw.cpp:740-748`); drawing a
-6-vertex list as its own two triangles was measured black and reverted, because the guest's fifth and sixth
-vertices carry a `0xff7fffff` pad.
+**Where it stops (nn).** The composite does reach a flip buffer: with `P2_GPU_COMPOSE_OFFSCREEN=1` the port
+writes 6 of 6 captured frames, 1,745 colours, 51.7% lit at 49.1 flips/s, and the frame shows the game's own
+logo, rainbow, sun and clouds. They sit at their positions inside the 4096x4096 atlas, because every draw is
+one full-target quad with UV `0..1` and the composition maps that UV to the whole atlas. The rectangle is not
+in the vertex data, and this was proven rather than assumed: at the draw, the guest's own vertex program
+fetches the same bytes the port reads (same address, same 32-byte stride), and between draws #91 and #99
+**zero** shader and uconfig words change, so nine consecutive draws are byte-identical. No snapshot of guest
+memory could give those draws different geometry. On the default path no composed frame reaches a flip: the
+draws that write the flip buffers sample `0x1f9bf8000` and read 0 non-black on every 16th row.
 
 **Input and audio stand (ni, nj).** The guest opens the pad, polls it 855 times in 25 s, and a held Cross reaches
 it and changes the frame in 1,159,592 of 2,073,600 pixels; the compositor clips each draw to the guest's own
 scissor rectangle. A 60 s ALSA run wrote 59.973 s of audio in 2,836 writes with 0 underruns, and a WAV capture of
 the guest's stream has no gap after its 21.4 s lead-in, so the choppiness heard on the host is neither.
 
-**Next measurement.** Dump staging buffer `0x1fb9f8000` and every `IT_DRAW_INDEX_AUTO` payload of one command
-buffer *at the draw*: the frame-last quad in all its 22 draws names the capture point as the defect.
+**Next measurement.** Dump the pixel program and the constant block of the draw that composes `0x1f88900`,
+and read whether it computes UV from the pixel position and a per-draw rectangle. If it does, the composition
+has to execute that mapping instead of mapping UV `0..1` onto the atlas.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 
@@ -124,7 +121,7 @@ diagnostic variables.
 | Loading and relocations | The game's image loads at its link addresses with all 25,596 relocations applied. |
 | System calls | 347 exports served, including libSceNet, libSceNetCtl, the libScePosix socket entries, and `libSceErrorDialog`; every remaining answered-0 call belongs to one libstdc++ destructor, HTTP, SSL, NP or the save-data and trophy groups. |
 | Assets | The game opens `main.rsb` and loads its title-screen resource groups through its own threads. |
-| Frame path | The flip rate holds 50.0 flips/s, but no composited frame reaches a flip buffer in the current state (0 of 1,475 flips written out). |
+| Frame path | With `P2_GPU_COMPOSE_OFFSCREEN=1` the port composes and presents: 6 of 6 frames coloured, 1,745 colours, 51.7% lit at 49.1 flips/s, against the reference's 1,361 median colours and 100% lit. The picture is the atlas page, not the scene. |
 | GPU | The composition executes the guest's draws and samples its textures, but `gpu/` is not linked into the boot path and no Vulkan draw runs. |
 | Audio | ATRAC9 decodes and reaches an ALSA device; MP3 is not decoded. |
 | Input, save, profile | Dialogs and the user service are modelled; the game never opens a pad. |

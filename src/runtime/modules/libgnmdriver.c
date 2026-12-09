@@ -2973,8 +2973,12 @@ static int xf_vs_load(const uint32_t d[4], uint64_t addr, unsigned count, float 
  * Nothing here is chosen by this file: the instructions are the guest's, the descriptors
  * are the guest's, and the bytes are read where the guest's own instruction says.
  */
-static int xf_vs_param0(const uint8_t *tab, unsigned vertex, float out[4], char *trace,
-                        size_t tracelen)
+/* The same walk, but it records **both** exports the program produces: POS0 (target 0) and the
+ * interpolated parameter 0 (target 12). The probe below needs POS0, because the question is
+ * whether the guest's own program fetches its position from the same bytes the port's fixed
+ * attribute-slot fetch reads. Returns a mask: 1 = POS0 exported, 2 = parameter 0 exported. */
+static int xf_vs_run(const uint8_t *tab, unsigned vertex, float *pos, float *out, char *trace,
+                     size_t tracelen)
 {
     (void)tab;
     uint64_t vs_addr = 0;
@@ -3099,7 +3103,8 @@ static int xf_vs_param0(const uint8_t *tab, unsigned vertex, float out[4], char 
             }
         }
     }
-    /* The trampoline, from the word after S_SWAPPC to the EXP that writes target 12. */
+    /* The trampoline, from the word after S_SWAPPC to the exports it writes. */
+    int exported = 0;
     for (unsigned at = 1; at < 96u; at++) {
         uint32_t lo;
         memcpy(&lo, code + at * 4u, 4u);
@@ -3107,16 +3112,20 @@ static int xf_vs_param0(const uint8_t *tab, unsigned vertex, float out[4], char 
             uint32_t hi;
             memcpy(&hi, code + at * 4u + 4u, 4u);
             unsigned target = (lo >> 4) & 0x3Fu;
-            if (target != 12u) {
+            if (target != 12u && target != 0u) {
                 at++;
                 continue;
             }
             unsigned c0 = hi & 0xFFu, c1 = (hi >> 8) & 0xFFu, c2 = (hi >> 16) & 0xFFu,
                      c3 = (hi >> 24) & 0xFFu;
-            out[0] = v[c0 & 63u];
-            out[1] = v[c1 & 63u];
-            out[2] = v[c2 & 63u];
-            out[3] = v[c3 & 63u];
+            float *dst = target == 0u ? pos : out;
+            if (dst) {
+                dst[0] = v[c0 & 63u];
+                dst[1] = v[c1 & 63u];
+                dst[2] = v[c2 & 63u];
+                dst[3] = v[c3 & 63u];
+            }
+            exported |= target == 0u ? 1 : 2;
             if (trace && tracelen) {
                 char head[700];
                 head[0] = 0;
@@ -3124,12 +3133,16 @@ static int xf_vs_param0(const uint8_t *tab, unsigned vertex, float out[4], char 
                 for (unsigned k = 0; k < nnotes; k++)
                     hn += (size_t)snprintf(head + hn, sizeof(head) - hn, "%s; ",
                                            notes[k]);
-                snprintf(trace, tracelen, "%schain: %s; EXP target 12 from v%u,v%u,v%u,v%u = "
-                                          "(%.6g %.6g %.6g %.6g)",
-                         head, chain[0] ? chain : "none", c0, c1, c2, c3, (double)out[0],
-                         (double)out[1], (double)out[2], (double)out[3]);
+                float *shown = dst ? dst : v;
+                snprintf(trace, tracelen,
+                         "%schain: %s; EXP target %u from v%u,v%u,v%u,v%u = "
+                         "(%.6g %.6g %.6g %.6g)",
+                         head, chain[0] ? chain : "none", target, c0, c1, c2, c3,
+                         (double)shown[0], (double)shown[1], (double)shown[2],
+                         (double)shown[3]);
             }
-            return 1;
+            at++;
+            continue;
         }
         unsigned op = (lo >> 25) & 0x3Fu;
         /* VOP2 words have bit 31 clear - the same test the pixel-program decoder uses. The
@@ -3169,9 +3182,16 @@ static int xf_vs_param0(const uint8_t *tab, unsigned vertex, float out[4], char 
         size_t hn = 0;
         for (unsigned k = 0; k < nnotes; k++)
             hn += (size_t)snprintf(head + hn, sizeof(head) - hn, "%s; ", notes[k]);
-        snprintf(trace, tracelen, "%sno EXP target 12 in the program", head);
+        snprintf(trace, tracelen, "%sno EXP target 0 or 12 in the program", head);
     }
-    return 0;
+    return exported;
+}
+
+static int xf_vs_param0(const uint8_t *tab, unsigned vertex, float out[4], char *trace,
+                        size_t tracelen)
+{
+    float pos[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    return (xf_vs_run(tab, vertex, pos, out, trace, tracelen) & 2) != 0;
 }
 /* ------------------------------------------------------------------------- *
  * Which fetched attribute each pixel-program parameter interpolates.
@@ -6052,6 +6072,248 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
                     g_xf.sh[0x4c], g_xf.sh[0x4d], g_xf.sh[0x4e], g_xf.sh[0x4f], g_xf.sh[0x54],
                     g_xf.sh[0x55], g_xf.sh[0x56], g_xf.sh[0x57], (double)cm[0], (double)cm[5],
                     (double)cm[12], (double)cm[13]);
+        }
+    }
+    /* `P2_GPU_VS_AT=bad`: the same print, but for the first three draws whose own quad collapses to
+     * a point. Those draws are the ones the histogram shows as (960,540)-(960,540), and they are
+     * the only draws in the run that are *not* full-target: whatever they carry is the one place a
+     * per-draw rectangle could still be hiding. */
+    {
+        const char *ve = getenv("P2_GPU_VS_AT");
+        if (ve && ve[0] == 'b' && ve[1] == 'a') {
+            static unsigned shown;
+            unsigned cw = 0, ch = 0, cp = 0;
+            struct p2_quad q;
+            float m[16];
+            memset(&q, 0, sizeof(q));
+            (void)p2_vo_surface(&cw, &ch, &cp);
+            if (shown < 3u && cw && ch && nverts >= 3u && quad_prepare(nverts, &q, m, cw, ch) &&
+                !(q.x0 <= 0.5f && q.y0 <= 0.5f && q.x1 >= (float)cw - 0.5f &&
+                  q.y1 >= (float)ch - 0.5f)) {
+                shown++;
+                xf_vsharp cvs;
+                const int cok = xf_vsharp_at(g_xf_attr_tab, 0u, &cvs);
+                fprintf(stderr, "[vsbad] #%lu point (%.1f,%.1f) verts %u prim %u basis 0x%llx "
+                                "stride %u dfmt %u\n",
+                        draw_no, (double)q.x0, (double)q.y0, nverts, g_xf.uc[0x242],
+                        (unsigned long long)(cok ? cvs.base : 0ull), cok ? cvs.stride : 0u,
+                        cok ? cvs.dfmt : 0u);
+                fprintf(stderr, "[vsbad] #%lu: vs", draw_no);
+                for (unsigned k = 0x4cu; k <= 0x4fu; k++)
+                    fprintf(stderr, " %08x", g_xf.sh[k]);
+                fprintf(stderr, "\n");
+                for (unsigned vv = 0; vv < nverts && vv < 4u; vv++) {
+                    float gp[4] = {0.0f, 0.0f, 0.0f, 0.0f}, gq[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    float a0[4] = {0.0f, 0.0f, 0.0f, 0.0f}, a1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    char tr[2000];
+                    tr[0] = 0;
+                    const int mask = xf_vs_run(g_xf_attr_tab, vv, gp, gq, tr, sizeof(tr));
+                    const uint8_t *rec = cok ? xf_fetch_record(&cvs, vv) : NULL;
+                    (void)xf_fetch(g_xf_attr_tab, 0u, vv, a0);
+                    (void)xf_fetch(g_xf_attr_tab, 1u, vv, a1);
+                    fprintf(stderr, "[vsbad] #%lu v%u mask %d slot0 (%.4f %.4f %.4f %.4f) slot1 "
+                                    "(%.4f %.4f %.4f %.4f) prog p0 (%.4f %.4f %.4f %.4f)\n",
+                            draw_no, vv, mask, (double)a0[0], (double)a0[1], (double)a0[2],
+                            (double)a0[3], (double)a1[0], (double)a1[1], (double)a1[2],
+                            (double)a1[3], (double)gq[0], (double)gq[1], (double)gq[2],
+                            (double)gq[3]);
+                    if (rec) {
+                        fprintf(stderr, "[vsbad] #%lu v%u bytes:", draw_no, vv);
+                        for (unsigned dd = 0; dd < 8u; dd++) {
+                            uint32_t w;
+                            memcpy(&w, rec + dd * 4u, 4u);
+                            fprintf(stderr, " %08x", w);
+                        }
+                        fprintf(stderr, "\n");
+                    }
+                }
+            }
+        }
+    }
+    /* `P2_GPU_SH_DIFF=<draw>`: the registers that change from one draw to the next, for the first
+     * twelve draws from that number. The census proves a whole stage carries an identical launch
+     * state; this names the words that *do* move, so the per-draw variation is located rather than
+     * guessed. */
+    {
+        const char *de = getenv("P2_GPU_SH_DIFF");
+        if (de && de[0] && de[0] != '0') {
+            static uint32_t prev_sh[P2_XF_SHREGS];
+            static uint32_t prev_uc[0x400];
+            static unsigned long from;
+            static unsigned rows;
+            static int read_from;
+            if (!read_from) {
+                from = strtoul(de, NULL, 10);
+                read_from = 1;
+            }
+            if (draw_no >= from && rows <= 12ul) {
+                if (rows > 0ul && draw_no > from) {
+                    fprintf(stderr, "[shdiff] #%lu:", draw_no);
+                    unsigned moved = 0;
+                    for (unsigned k = 0; k < P2_XF_SHREGS; k++)
+                        if (prev_sh[k] != g_xf.sh[k]) {
+                            fprintf(stderr, " sh%03x %08x>%08x", k, prev_sh[k], g_xf.sh[k]);
+                            moved++;
+                        }
+                    for (unsigned k = 0; k < 0x400u; k++)
+                        if (prev_uc[k] != g_xf.uc[k]) {
+                            fprintf(stderr, " uc%03x %08x>%08x", k, prev_uc[k], g_xf.uc[k]);
+                            moved++;
+                        }
+                    fprintf(stderr, " (%u words)\n", moved);
+                }
+                memcpy(prev_sh, g_xf.sh, sizeof(prev_sh));
+                memcpy(prev_uc, g_xf.uc, sizeof(prev_uc));
+                rows++;
+            }
+        }
+    }
+    /* `P2_GPU_GEOM_HIST=1`: the distribution of draw geometries over the whole run, keyed by the
+     * position buffer, the quad's own pixel rectangle and its UV rectangle. The census answers
+     * "what does the next 600 draws look like", which is one stage of a frame; this answers "how
+     * many *distinct* geometries does the run produce, and do the per-sprite rectangles exist at
+     * all". Reported every 20,000 draws, 16 rows, the rest counted as `other`. */
+    {
+        const char *he = getenv("P2_GPU_GEOM_HIST");
+        if (he && he[0] && he[0] != '0') {
+            static struct {
+                uint64_t pos;
+                float x0, y0, x1, y1, u0, v0, u1, v1;
+                unsigned long n, first, last;
+            } gh[16];
+            static unsigned gn;
+            static unsigned long seen, other, reported;
+            unsigned cw = 0, ch = 0, cp = 0;
+            (void)p2_vo_surface(&cw, &ch, &cp);
+            struct p2_quad hq;
+            float hm[16];
+            float hu0 = 0.0f, hv0 = 0.0f, hu1 = 0.0f, hv1 = 0.0f;
+            xf_vsharp hpos;
+            memset(&hq, 0, sizeof(hq));
+            const int hp = xf_vsharp_at(g_xf_attr_tab, 0u, &hpos);
+            const int hg = (cw && ch && nverts >= 3u) ? quad_prepare(nverts, &hq, hm, cw, ch) : 0;
+            const int hu = compose_uv_rect(nverts, &hu0, &hv0, &hu1, &hv1) >= 0;
+            (void)hg;
+            (void)hu;
+            seen++;
+            unsigned k = 0;
+            for (; k < gn; k++) {
+                if (gh[k].pos == (hp ? hpos.base : 0ull) && gh[k].x0 == hq.x0 &&
+                    gh[k].y0 == hq.y0 && gh[k].x1 == hq.x1 && gh[k].y1 == hq.y1 &&
+                    gh[k].u0 == hu0 && gh[k].v0 == hv0 && gh[k].u1 == hu1 && gh[k].v1 == hv1)
+                    break;
+            }
+            if (k == gn) {
+                if (gn < 16u) {
+                    gh[gn].pos = hp ? hpos.base : 0ull;
+                    gh[gn].x0 = hq.x0;
+                    gh[gn].y0 = hq.y0;
+                    gh[gn].x1 = hq.x1;
+                    gh[gn].y1 = hq.y1;
+                    gh[gn].u0 = hu0;
+                    gh[gn].v0 = hv0;
+                    gh[gn].u1 = hu1;
+                    gh[gn].v1 = hv1;
+                    gh[gn].first = draw_no;
+                    gn++;
+                } else {
+                    other++;
+                    k = 16u;
+                }
+            }
+            if (k < 16u) {
+                gh[k].n++;
+                gh[k].last = draw_no;
+            }
+            if (seen % 20000ul == 0ul) {
+                fprintf(stderr, "[hist] %lu draws, %u geometries (+%lu other):\n", seen, gn,
+                        other);
+                for (unsigned j = 0; j < gn; j++)
+                    fprintf(stderr,
+                            "[hist]   pos 0x%09llx quad (%.0f,%.0f)-(%.0f,%.0f) uv %.2f,%.2f-%.2f,%.2f"
+                            " x%lu draws %lu..%lu\n",
+                            (unsigned long long)gh[j].pos, (double)gh[j].x0, (double)gh[j].y0,
+                            (double)gh[j].x1, (double)gh[j].y1, (double)gh[j].u0,
+                            (double)gh[j].v0, (double)gh[j].u1, (double)gh[j].v1, gh[j].n,
+                            gh[j].first, gh[j].last);
+                reported = seen;
+            }
+            (void)reported;
+        }
+    }
+    /* `P2_GPU_VS_AT=<draw>[-<draw>]`: at the named draw(s), print what the guest's **own** vertex
+     * program fetches and exports for each vertex, next to the record the port's fixed attribute
+     * slot reads. This answers one question and only one: is the per-draw geometry present in the
+     * bytes at the draw, or is it absent there too? Without it, "the port reads too late" is an
+     * assumption; with it, either the program's POS0 differs per draw (the state is there and the
+     * port's fetch is the fault) or it is identical for every draw (the fault is upstream). */
+    {
+        const char *ve = getenv("P2_GPU_VS_AT");
+        if (ve && ve[0] && !(ve[0] == 'b' && ve[1] == 'a')) {
+            unsigned long va = strtoul(ve, NULL, 10), vb = va;
+            const char *sep = strchr(ve, '-');
+            if (!sep)
+                sep = strchr(ve, ',');
+            if (sep)
+                vb = strtoul(sep + 1, NULL, 10);
+            if (draw_no >= va && draw_no <= vb) {
+                xf_vsharp cvs;
+                const int cok = xf_vsharp_at(g_xf_attr_tab, 0u, &cvs);
+                fprintf(stderr, "[vsat] #%lu: verts %u prim %u basis 0x%llx stride %u\n", draw_no,
+                        nverts, g_xf.uc[0x242],
+                        (unsigned long long)(cok ? cvs.base : 0ull), cok ? cvs.stride : 0u);
+                fprintf(stderr, "[vsat] #%lu: vs user data", draw_no);
+                for (unsigned k = 0x4cu; k <= 0x4fu; k++)
+                    fprintf(stderr, " %08x", g_xf.sh[k]);
+                fprintf(stderr, "\n");
+                {
+                    const uint64_t tab_at = (uint64_t)g_xf.sh[0x4c] |
+                                            ((uint64_t)g_xf.sh[0x4d] << 32);
+                    const uint8_t *tb = tab_at ? xf_resolve(tab_at, 96u) : NULL;
+                    if (tb) {
+                        fprintf(stderr, "[vsat] #%lu: table 0x%llx", draw_no,
+                                (unsigned long long)tab_at);
+                        for (unsigned k = 0; k < 12u; k++) {
+                            uint32_t w;
+                            memcpy(&w, tb + k * 4u, 4u);
+                            fprintf(stderr, "%s%08x", (k % 4u) ? " " : " |", w);
+                        }
+                        fprintf(stderr, "\n");
+                    }
+                }
+                for (unsigned vv = 0; vv < nverts && vv < 8u; vv++) {
+                    float gp[4] = {0.0f, 0.0f, 0.0f, 0.0f}, gq[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    float a0[4] = {0.0f, 0.0f, 0.0f, 0.0f}, a1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    char tr[4096];
+                    tr[0] = 0;
+                    const int mask = xf_vs_run(g_xf_attr_tab, vv, gp, gq, tr, sizeof(tr));
+                    const uint8_t *rec = cok ? xf_fetch_record(&cvs, vv) : NULL;
+                    (void)xf_fetch(g_xf_attr_tab, 0u, vv, a0);
+                    (void)xf_fetch(g_xf_attr_tab, 1u, vv, a1);
+                    fprintf(stderr,
+                            "[vsat] #%lu v%u mask %d prog POS0 (%.4f %.4f %.4f %.4f) p0 "
+                            "(%.4f %.4f %.4f %.4f) slot0 (%.4f %.4f %.4f %.4f) slot1 "
+                            "(%.4f %.4f %.4f %.4f) rec 0x%llx\n",
+                            draw_no, vv, mask, (double)gp[0], (double)gp[1], (double)gp[2],
+                            (double)gp[3], (double)gq[0], (double)gq[1], (double)gq[2],
+                            (double)gq[3], (double)a0[0], (double)a0[1], (double)a0[2],
+                            (double)a0[3], (double)a1[0], (double)a1[1], (double)a1[2],
+                            (double)a1[3], (unsigned long long)(rec ? (uintptr_t)rec : 0ull));
+                    if (rec) {
+                        fprintf(stderr, "[vsat] #%lu v%u bytes:", draw_no, vv);
+                        for (unsigned dd = 0; dd < 8u; dd++) {
+                            uint32_t w;
+                            memcpy(&w, rec + dd * 4u, 4u);
+                            fprintf(stderr, " %08x", w);
+                        }
+                        fprintf(stderr, "\n");
+                    }
+                    if (tr[0])
+                        fprintf(stderr, "[vsat] #%lu v%u %s\n", draw_no, vv, tr);
+                    if (vv == 0u)
+                        break; /* one vertex's trace is enough to see every fetch */
+                }
+            }
         }
     }
     int offscreen = 0;

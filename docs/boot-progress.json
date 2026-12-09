@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (nl)",
+ "updated": "2026-12-09",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(nl) A presented frame is one launch state repeated 580 times: 600 of 600 traced draws resolve to one position buffer and the same full-target quad with UV 0..1, and the launch state is identical for all 341 sprite draws. 0 of 1,475 flips carry a composed frame at 50.0 flips/s.",
+ "stop": "(nn) The composite reaches a flip buffer - 6 of 6 frames, 1,745 colours, 51.7% lit, 49.1 flips/s with the offscreen path on - and shows the 4096 atlas page: every draw carries one full-target quad with UV 0..1, and consecutive draws are byte-identical in all shader and uconfig words, so the sprite rectangle is not in the vertex data.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "(nl) the composition executes the guest's draws and samples its textures; a front-end frame is 580 textured draws into 0x01f88900/0x01f9bf80, and the present copy reads an empty surface (0 non-black on every 16th row), so 0 of 1,475 flips carry a composed frame at 50.0 flips/s",
-   "gap": "the guest's per-draw geometry is one shared launch state: 600 of 600 traced draws resolve to the same position buffer (0x1fb9f8000/0x1fa3f0000, stride 32) and the same full-target quad with UV 0..1; the vertex bytes are read at retire, after the guest rewrote them; no Vulkan draw; gpu/ unlinked"
+   "detail": "The composition executes the guest's draws, samples its textures and reaches a flip buffer with P2_GPU_COMPOSE_OFFSCREEN=1: 6 of 6 frames coloured, 1,745 colours, 51.7% lit, 49.1 flips/s, and the frame shows the game's own logo, rainbow, sun and clouds at their atlas positions. Every traced draw is one full-target quad with UV 0..1. On the default path no composed frame reaches a flip (0 non-black on every 16th row).",
+   "gap": "the sprite rectangle is not in the vertex data (consecutive draws are byte-identical) and the guest's pixel program does not run yet, so nothing maps the atlas to the screen; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,11 +104,11 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "Dump staging buffer 0x1fb9f8000 and every IT_DRAW_INDEX_AUTO payload of one command buffer at the draw: the frame-last quad in all its 22 draws names the capture point as the defect.",
+ "next_measurement": "Dump the pixel program and constant block of the draw that composes 0x1f88900: if it computes UV from the pixel position and a per-draw rectangle, the composition must run that mapping instead of UV 0..1 over the atlas.",
  "verified": [
-  "(nl) 600 of 600 traced draws resolve to one shared vertex buffer and the full-target quad",
-  "(nl) 40 s: exit 0, 50.0 flips/s, 0 of 1,475 flips composed, 0 unresolvable, 347 exports",
-  "(nf) 4/4 frames coloured, 51.7% lit at 50.1 flips/s - not reproduced in (nl)"
+  "(nn) 6 of 6 composed frames reach a flip: 1,745 colours, 51.7% lit, 49.1 flips/s (offscreen on)",
+  "(nn) draws #91..#99 change 0 shader and uconfig words: the launch state cannot hold a sprite rect",
+  "(nn) the guest's own program fetches the same vertex bytes the port reads: capture point innocent"
  ],
  "phases": [
   {

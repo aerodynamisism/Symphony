@@ -14,16 +14,16 @@ State legend: **done**, **in progress**, **queued**.
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
 - The game's own entry point runs, the runtime serves **347 exports**, the guest
   reads its asset bundle, opens its RakNet socket and presents at about 50 flips/s.
-  Measured in (nl): 50.0 flips/s over 40 s, 21.83 M calls, 6 answered 0, exit 0,
+  Measured in (nn): 49.1 flips/s over 32 s with 1,099 flips and 6 of 6 captured frames coloured, exit 0,
   `ctest` 18/18.
-- (nf) recorded 4 of 4 captured frames coloured, 1,745 colours, 51.7 % lit. That capture does
-  **not** re-measure in (nl): 0 of 1,475 flips carry a composed frame at 50.0 flips/s, so the
-  M3 figure is back to 80 % until a composed frame is measured again.
-- Current stop (nl): a front-end frame is one launch state repeated 580 times. All 600 traced
-  draws resolve to the same position buffer and the same full-target quad with UV 0..1, and the
-  VS user data, kappa V# and matrix are identical for all 341 sprite draws, so the per-sprite
-  rectangle is not in the draw's launch state; the vertex bytes are read after the guest rewrote
-  them. Next: dump the staging buffer at the draw instead of at retire.
+- With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
+  1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
+  default path 0 frames reach a flip and the flip samples an empty surface.
+- Current stop (nn): the presented picture is the 4096 atlas page. Every draw is one full-target quad with
+  UV 0..1, and consecutive draws are byte-identical in every shader and uconfig word (nine in a row change
+  nothing), so the sprite rectangle is not in the vertex data. The guest's pixel program, which holds the
+  atlas-to-screen mapping, does not run yet. Next: dump that program and its constants for the draw that
+  composes `0x1f88900`.
 - Measured in (ng): the atlas draws are full-screen quads in the guest's own vertex data
   (`(0,0)` to `(1920,1080)`, UV `0..1`), the viewport registers read 0 at those draws, and
   the pixel user data holds no rectangle. The port draws what the guest submitted, so the

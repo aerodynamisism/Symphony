@@ -1333,3 +1333,21 @@ does write and `0x220..0x25F` (the vertex buffer table) and `0x27E7/0x27E8` are 
 explanation has to be the vertex data itself, read at the wrong moment — which is the next measurement.
 
 Copied: nothing.
+
+### 2026-12-09 (nn) — the pixel program's own interpolation, as the next link
+
+| Pattern | Hits in the tree | Not searched this pass |
+| --- | --- | --- |
+| `nterp` (any interpolation reference, `-l`) | `shadPS4/src/shader_recompiler/frontend/translate/vector_interpolation.cpp`, `.../translate/export.cpp`, `.../translate/translate.cpp`, `.../translate/scalar_flow.cpp`, `.../translate/translate.h`, `bbport/gpu/render/raster_bind.cpp` | EmuFive, GPCS4, OrbisGL, Ryty, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, uplift, vulkan-ps4, ChonkyStation4 |
+| `V_INTERP_P1_F32` (port side) | `gpu/shader_translator.cpp`, `tools/gpu_shader.py`, `tools/gpu_dump.py` | the same list |
+
+**What the references say.** `shadPS4` decodes `V_INTERP_P1_F32`/`V_INTERP_P2_F32` from the instruction words in
+`vector_interpolation.cpp` and reads the exports and parameter offsets in `export.cpp`; neither needs state this
+port does not already latch. So the guest's pixel program can be executed by the composition from bytes the port
+already reads, and the per-draw atlas-to-screen mapping has a place to come from.
+
+**What that means for the port.** The next measurement owns the question: dump the pixel program and its constant
+block for the draw that composes `0x1f88900` and read whether it computes UV from the pixel position and a
+per-draw rectangle. If it does, the composition must run that mapping instead of mapping UV `0..1` onto the atlas.
+
+Copied: nothing.
