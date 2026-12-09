@@ -449,6 +449,21 @@ and `0x40c37380`; its `+0x1c` is zeroed by `movq $0x0,0x1c(%r14)` at `0x40350cfb
 was observed in 24 s. The video manager's playlist sentinel is at `vm+0x50` (count `vm+0x58`), first
 node at `sentinel+0`, payload at `node+0x10`.
 
+### The state-1 route and the one screen install (2026-12-09 (ah))
+
+State 1 leaves through `0x403000e6` with `eax = 2 + 2*al`, where `al` is `0x403353a0(lookup(switch->[0x10], 0x40c303a8))`,
+i.e. `record[0] != 0`. Measured in a 30 s run: the handler ran, `0x403000ff` was reached with
+`rax = 2`, and the state-4 handler `0x4030015c` never ran. The record is the `MultiplayerModeStateModel`
+(RTTI at `0x40964752`), the flow caches it at `[switch+0x88]+0x68`, and its first dword reads 0 in
+all 33 samples of a 45 s run. State 2 is therefore the normal 'no multiplayer mode' route; state 4
+is the `SpatialExitMessage` handler (descriptor `0x40c303b8`, RTTI at `0x40969c42`) and was not taken.
+
+The screen manager is `switch+0x80` (vtable `0x40c2ef80`). Its type-1 install handler `0x402ecff0`
+ran once (`msg.type=1`, `ret=0x40806ada`), stored the video screen (`module+0x30`, vtable
+`0x40c28880`) and reached the component activate `0x402ed03b` with the Bink player (`vtable
+0x40c41170`) as `rdi`. The front-end screen (`switch+0x90`, vtable `0x40c2f8f0`) is never the
+installed screen, so the install never activates its `+0x98` controller.
+
 ### The movie player (2026-12-09 (uu))
 
 Player vtable `0x40c41170`. Tick = `0xd8` (`0x406259d0`, an empty `ret`); draw = `0xe8` (`0x406259f0`),

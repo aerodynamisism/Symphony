@@ -7271,3 +7271,78 @@ shadPS4, uplift, vulkan-ps4.
 `0x402f6ac9` but not on `+0x98`. Breakpoint the `+0x28` member's activate target and read that object:
 if it is the screen scene that owns the controller's work, the activate it performs is the call the
 `+0x98` member never gets.
+
+## 2026-12-09 (ah) — the guest takes the normal route to app state 2, and the only screen the manager installed is the intro video
+
+**The question.** Is app state 2 the normal front-end route or a fallback branch, and did the
+screen-manager install path - the one that activates a screen's components - ever run?
+
+**The state-1 branch, read from the image.** The app's machine (`0x403000a0`, table `0x40300220`)
+leaves state 1 in `0x403000e6`:
+
+```
+0x403000e6: rdi = switch->[0x88]; if ([rdi+0x1c] != 1) stay in 1
+0x403000f7: al = 0x40352660(switch)   ; lookup(switch->[0x10], 0x40c303a8) then 0x403353a0
+0x403000ff: eax = 2 + 2*al            ; 2 when 0, 4 when nonzero
+```
+
+`0x403353a0` is `cmpl $0x0,(%rdi); setne %al; ret`, i.e. "the record's first dword is not zero".
+The record is the service registered under descriptor `0x40c303a8`; its RTTI string
+`MultiplayerModeStateModel` sits at `0x40964752`.
+
+**Measured in one 30 s run (ah-route3), pad script, four breakpoints.** `0x3000e6` hit (rdi = the
+switch, `0x564d04ffa030`), then `0x300103` hit with **rax = 2** and rdi = `0x564d05537380` (the
+record the guest's own lookup returned), then `0x300108` (the state-2 handler) hit. The state-4
+handler `0x30015c` was armed and **never hit**. So the guest took the branch to 2, not the branch
+to 4, and the guest's own instructions made that choice.
+
+**Why it took that branch: the record's first dword is 0.** Run ah-route2 (45 s, pad script) samples
+the machine 33 times: state 0 nine times, 1 four times, 2 twenty times. It also reads the record the
+flow caches at `[switch+0x88]+0x68`: `mode(+0x88->0x68)=0x55bcbe1fa380 m0=0` in every sample, and
+that same address is the rdi at the `0x403353a0` call (`rdi=0x55bcbe1fa380`), so the value the
+branch reads is 0 in this run.
+
+**So state 2 is the normal route, not a fallback.** The other branch, state 4, is the
+`SpatialExitMessage` path: it looks descriptor `0x40c303b8` up, copies a pending string into
+`switch+0x98+0x78` and returns 5. The RTTI string `SpatialExitMessage` is at `0x40969c42`, and that
+handler never ran. State 2 is the "no multiplayer mode is armed" route. It is also where the front
+end then waits: `switch->[0x90]+0x48` reads 0 in all 33 samples.
+
+**The screen manager, named at runtime.** The object at `switch+0x80` is the manager: the install
+breakpoint printed `rdi=0x55bcbddaff30`, `rdi.vt=0x40c2ef80`, the same object `[drvgate]` calls
+`module`. Its type-1 message handler `0x402ecff0` **ran**: breakpoint hit, `msg.type=0x1`,
+`ret=0x40806ada`. It stored the current screen at `0x402ed02b` and reached the component activation
+call `0x402ed03b` with `rdi=0x55bcbdcc7170`, `rdi.vt=0x40c41170` (the Bink movie player). So the
+install path that activates a screen's components did run.
+
+**What it installed.** The video screen. `[drvgate]` reads `module+0x30 = 0x55bcc3162ff0`,
+`vt=0x40c28880`, in all 33 samples of ah-route2, and its `+8` is the player that `0x402ed03b`
+activated. The front-end screen (`switch+0x90`, vt `0x40c2f8f0`) is never the installed screen, so
+the install never activates the state-2 controller's parent.
+
+**Tooling.** `[swst]` (needs `P2_APP_STATE=1` and `P2_DRV_GATE=1`) gained `mode(+0x88->0x68)` and
+`m0`, both read-only. The run needs `P2_PAD_SCRIPT` presses from about 11 s: the gate opens near
+10 s, and presses at 7 s land while the machine is still in state 0.
+
+**Frames.** No capture this pass. The last measured capture is still (zz): three 1920x1080 PNGs of
+one colour, (0,0,0). I did not open an image this pass.
+
+**Regressions.** Build clean under `-Wall -Wextra`; `ctest` **18/18**. Two plain 20 s runs, exit 0:
+**52.3** and **52.2** flips/s, 16,587 and 15,944 draws, **0** not resolvable, 347 exports. The flip
+rate is below the 56.8-59.4 band recorded earlier on this host; the draw count and the unresolvable
+count are unchanged, and I did not find the cause (three probe runs ran just before these). Runs with
+four to six breakpoints present 46.9-48.4 flips/s.
+
+**Reference sweep.** `python3 tools/ref_search.py "screen install activate"` and
+`"SpatialExitMessage"` -> NOT COVERED by ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm,
+opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4. No
+reference implements this title's screen-manager install or its message types. Recorded in
+`docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** run; no rendering changed.
+
+**Next measurement.** The install copies `engine->[0xd0]` into `module+0x30`, and the engine object
+is the rax at `0x402ed024`. Take that pointer from a breakpoint and print it, then read its `+0xd0`
+once a second for the whole run: the field says whether the app ever selects a second screen after
+the video, which is the event that would install the front-end screen.

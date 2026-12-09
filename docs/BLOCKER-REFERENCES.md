@@ -1627,3 +1627,22 @@ Copied: nothing.
 **What that means for the port.** The next step is a guest-code trace of the parent's `+0x28` member.
 
 Copied: nothing.
+
+### 2026-12-09 (ah) - screen install and the SpatialExitMessage route
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `screen install activate` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4 |
+| `SpatialExitMessage` | none | same 19 checkouts |
+
+**What the references say.** No reference implements this title's screen manager (the `+0x30`
+current screen, the type-1 install message, the `vt[0x30]` component activate) or the
+`SpatialExitMessage` service. `PopCapFramework` was searched and holds no `ScreenManager` or
+`WidgetManager`; fpPS4's only `ScreenManager` hit is WebCore's `FullscreenManager` in
+`tools/ps4libdoc/known_names.txt` and is unrelated. The (ah) sweeps confirm the earlier verdict.
+
+**What that means for the port.** The route question is answered by the guest's own code and data
+(`0x403000e6` returns `2 + 2*([model] != 0)`, and that record reads 0), not by a reference
+behaviour. Nothing was copied.
+
+Copied: nothing.

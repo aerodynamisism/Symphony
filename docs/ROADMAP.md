@@ -138,7 +138,10 @@ State: audio is real. The guest's ATRAC9 payloads decode (163,842 frames in a
 exports with the `OrbisPadData` layout pinned by a unit test
 ([MODULES.md](MODULES.md)). The criterion stays open because the guest never
 calls `scePadOpen`: it stops in the front end before a menu exists, and input
-latency cannot be measured until a real pad read is on the frame path.
+latency cannot be measured until a real pad read is on the frame path. That stop is the normal
+route and not a fallback (ah): the app's state-1 branch returns 2 because the
+`MultiplayerModeStateModel` record reads 0, and the only screen the screen manager ever installs
+and activates is the intro video.
 
 ## M5 — Saves, dialogs, content — in progress (10)
 

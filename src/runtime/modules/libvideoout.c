@@ -2259,6 +2259,18 @@ static void app_state_probe(const char *tag)
                     }
                     if (oa8 > 0x10000 && p2_hle_guest_pointer(oa8 + 0x19, 1))
                         f19a8 = ((const unsigned char *)(uintptr_t)oa8)[0x19];
+                    /* The value the state-1 handler branches on. `0x40352660` looks descriptor
+                     * `0x40c303a8` up in `switch->[0x10]` and `0x403353a0` returns `[obj] != 0`;
+                     * the handler then returns `2 + 2*al`, so zero routes to state 2 and a
+                     * nonzero value routes to state 4. The same service instance is cached by
+                     * the flow object at `[switch+0x88]+0x68` (`0x40350c00`), so its first dword
+                     * is printed beside the state instead of being inferred from the route. */
+                    uint64_t o88m = 0;
+                    unsigned o88m0 = 0xffffffffu;
+                    if (o88 > 0x10000 && p2_hle_guest_pointer(o88 + 0x68, 8))
+                        memcpy(&o88m, (const void *)(uintptr_t)(o88 + 0x68), 8);
+                    if (o88m > 0x10000 && p2_hle_guest_pointer(o88m, 4))
+                        memcpy(&o88m0, (const void *)(uintptr_t)o88m, 4);
                     /* P2_WATCH_SCREEN=5: watch the object state 1 waits on. Its `+0x1c` is the
                      * condition that moves the app from state 1 to state 2 or 4, and it stays 0,
                      * so the store is either never made or made at an offset not read here. */
@@ -2632,12 +2644,13 @@ static void app_state_probe(const char *tag)
                     fprintf(stderr,
                             "[swst] %s state=%u sw+0x88=0x%llx(+0x1c=%d) sw+0x90=0x%llx(+0x48=%d) "
                             "sw+0xb0=0x%llx(+0x118=%d +0x19=%d) sw+0xa8=0x%llx(+0x19=%d) "
-                            "sw+0x98=0x%llx sw+0x10=0x%llx o90vt=0x%llx o90+0x40=0x%llx o90+0x50=0x%llx\n",
+                            "sw+0x98=0x%llx sw+0x10=0x%llx o90vt=0x%llx o90+0x40=0x%llx o90+0x50=0x%llx "
+                            "mode(+0x88->0x68)=0x%llx m0=%u\n",
                             tag, appst, (unsigned long long)o88, f1c, (unsigned long long)o90, f48,
                             (unsigned long long)ob0, f118, f19b0, (unsigned long long)oa8, f19a8,
                             (unsigned long long)o98, (unsigned long long)o10,
                             (unsigned long long)o90vt, (unsigned long long)o90_40,
-                            (unsigned long long)o90_50);
+                            (unsigned long long)o90_50, (unsigned long long)o88m, o88m0);
                 }
                 fprintf(stderr,
                         "[drvgate] %s state(sw+0x220)=%u switch 0x%llx module(sw+0x80) 0x%llx b3c=%u "

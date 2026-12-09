@@ -95,7 +95,7 @@
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
    "detail": "The composition executes the guest's draws, samples its textures and reaches a flip buffer with P2_GPU_COMPOSE_OFFSCREEN=1: 6 of 6 frames coloured, 1,745 colours, 51.7% lit, 49.1 flips/s. The stream carries 35-36 draws per command buffer with one launch state and a moving vertex cursor; 600 census draws have 150 distinct cursors and 607 of 608 quads are the full target, so the picture is the atlas page.",
-   "gap": "the guest submits no per-sprite geometry because its update gate is closed: the only screen it installs is the intro video, the video screen class has no slot that selects another screen, and the install function source object (a service-locator lookup) is not yet identified, so the front-end screen is never selected and the UI draws are absent from the stream, not lost by the port; no Vulkan draw; gpu/ unlinked"
+   "gap": "the guest submits no per-sprite geometry because its update gate is closed: the only screen it installs is the intro video, the video screen class has no slot that selects another screen, and the install function source object (a service-locator lookup) is not yet identified, so the front-end screen is never selected and the UI draws are absent from the stream, not lost by the port (ah: the install handler 0x402ecff0 does run once, installs the intro video screen and activates its player, while module+0x30 stays that video screen for the whole run); no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
