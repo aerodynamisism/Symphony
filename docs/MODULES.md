@@ -2807,3 +2807,9 @@ class, `+0x19`, `+0x20` and its `+0x30` flag object; the breakpoint reporter pri
 Measured: the controller's sub-state machine is the tail of its message handler (`0x402f7130`), one
 UI message (type 5) arrives in 25-30 s, and the selected node's `+0x20 = 3` makes the controller run
 its profile job once and stay at internal state 3 (docs/BOOTLOG.md (az)).
+
+**Follow-up (ba).** The four `0x40806af0` sites are four separate flows (owner container, step count,
+body): `this+0x118`/5/`0x402e9da0`, `switch+0x1a8`/8/`0x403000a0`, `r15+0x48`/6/`0x40321310`,
+`this+0xa0`/0x13/`0x40347640`. The app's flow is started by `0x4033e6c0`, a one-shot latch on
+`+0x18`; measured, it runs once per run, so the app state machine and the front-end controller's
+sub-state machine each execute once (docs/BOOTLOG.md (ba)).

@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(az) The front-end controller's sub-state machine is the tail of its message handler (0x402f7130 -> 0x402f7330..0x402f7702), so +0x48 moves only on a UI message. Measured: one message (type 5) in 25-30 s; it advanced the controller once to internal state 3, and 0x402f7426 (the only +0x48 = 3 writer) never runs, so app state 4 and its screen push are never entered.",
+ "stop": "(ba) The guest starts its app task once: 0x4033e6c0 latches +0x18 = 1 around call vt[0x58] (flow 0x402faa30 -> body 0x403000a0). Measured in 20 s: 0x4033e6b0, 0x402faa30 and 0x403000a0 each hit once, so the controller sub-state machine runs once per run and +0x48 = 3 never follows; app state 4, its screen push and 0x402f7be0 never run.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,11 +104,11 @@
    "gap": "the front-end screen is still not created: the NP state the runtime delivers (SignedOut, 1) is the value 0x403aef20 tests, and only SignedIn (2) sets OrbisProfileData+0xbc, so the gate stays shut by default; with P2_NP_STATE=2 the gate opens and the parent then waits on OrbisProfileData vt[0xc0] without calling the screen allocation (av); no Vulkan draw"
   }
  ],
- "next_measurement": "Name the callers of the three silent enqueue sites (0x402e9a9a, 0x403212a0, 0x4034684f) and the condition that stops them; only 0x402faa9e ever enqueues, once, and the queue runner 0x40806aa0 ran once in 20 s.",
+ "next_measurement": "Find the vtable slot that holds 0x4033e6c0 (scan the live image data range for the pointer) and break at its dispatcher, so the engine loop that should call it every frame is named with its condition.",
  "verified": [
-  "(az) the controller's state machine is the tail of its message handler 0x402f7130, so +0x48 moves only when a message arrives",
-  "(az) one message (type 5) in 25-30 s; 0x2f73d5 hit once with rbx20=3, 0x2f7441 once, 0x2f7426 never",
-  "(az) the list at controller+0x58 is empty in the samples (box points to itself); app state 2 stays at 2, state 4 never entered"
+  "(ba) 0x4033e6c0 is a one-shot latch: 0x4033e6b0, 0x402faa30 and 0x403000a0 were each hit once in 20 s",
+  "(ba) the four enqueue sites are four separate flows (5, 8, 6 and 0x13 steps), not one shared queue",
+  "(ba) three plain 20 s runs: 17,282/16,688/17,196 draws at 53.2/51.5/53.1 flips/s, 352 exports, 0 unresolvable"
  ],
  "phases": [
   {

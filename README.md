@@ -48,14 +48,15 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (az).** The port signs in and the guest reaches NP state 2 by its own path. The
-front-end screen is not installed. The app pushes a screen at **app state 4**
-(`0x4034aae0(switch->[0x98], name)`), and it enters state 4 from state 2 only when
-`MainMenuStateController+0x48 == 3`. That state machine lives in the **tail of the controller's
-message handler** (`0x402f7130`), so it only advances when a UI message arrives. Measured: one message
-(`msg.type=5`) is delivered in 25-30 s; with it the controller advances once to its internal state 3
-(`+0x6c = 3`) and stays there, so `+0x48 = 3` is never written, app state 4 is never entered, and
-`controller+0x20` (the screen slot) stays 0. The only screen builder `0x402f7be0` gets no hits.
+**Where it stops (ba).** The port signs in and the guest reaches NP state 2 by its own path. The
+front-end screen is still not installed, and the reason is now read from the code and measured: the
+guest starts its app task **once**. `0x4033e6c0` is a one-shot latch (`if ([this+0x18]) return;
+call vt[0x58]; [this+0x18] = 1`) around the flow that runs the app state machine `0x403000a0`. In a
+20 s run the latch getter `0x4033e6b0`, the flow start `0x402faa30` and the state machine were each
+hit **once**, so the controller's sub-state machine executes once per run and `+0x48` can never reach
+3 afterwards. App state 4, its push `0x4034aae0(switch->[0x98], name)`, `controller+0x20` and the
+builder `0x402f7be0` therefore never run. The four "enqueue sites" of the previous entry are four
+separate flows, not one queue; that reading is withdrawn.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

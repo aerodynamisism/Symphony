@@ -1750,3 +1750,15 @@ from the title itself.
 
 **What that means for the port.** The next step is naming the UI message producers inside the guest,
 not a reference behaviour. Copied: nothing.
+
+### 2026-12-09 (ba) - the one-shot app task latch
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `one-shot task latch` | none | all 20 checkouts |
+| `Job::start` | none for this title's flow system | all 20 checkouts |
+| `app task` | none | all 20 checkouts |
+
+**What the references say.** Nothing: the flow/latch system (`0x40806af0`, `0x408072d0`,
+`0x4033e6c0`) is the title's own. **What that means for the port.** The next step is the vtable slot
+that dispatches `0x4033e6c0`, not a reference behaviour. Copied: nothing.

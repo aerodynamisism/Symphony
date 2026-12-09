@@ -7782,3 +7782,70 @@ reached, and `controller+0x48` therefore stays 0.
 entry) with the sender's rip and the message type, so every producer of a UI message is named, and
 compare the count against the messages the front-end controller needs; the first producer that is
 silent is the next fix.
+
+## 2026-12-09 (ba) - the four enqueue sites are four flows, and the app's logic task is started once and never stepped again
+
+**This entry supersedes the (az) conclusion that the four enqueue sites share one queue.** They do not:
+`0x40806af0(this, n)` copies a step descriptor into **that owner's** container and `0x408072d0`
+runs it, so each site is its own job/flow. Measured from the code, one by one:
+
+| Site | Owner's container | Steps | Flow body |
+| --- | --- | --- | --- |
+| `0x402e9a9a` | `this+0x118` | 5 | `0x402e9da0` |
+| `0x402faa9e` | `switch+0x1a8` | 8 | `0x403000a0` (the app state machine) |
+| `0x403212a0` | `r15+0x48` | 6 | `0x40321310` |
+| `0x4034684f` | `this+0xa0` | 0x13 | `0x40347640` |
+
+So the three "silent" sites belong to other subsystems (their owners were never started); they are not
+the front end's starvation, and the (az) reading of one shared queue is withdrawn.
+
+**What the app's flow actually is.** `0x402faa30` builds a descriptor for body `0x403000a0` and calls
+`0x40806af0(switch+0x1a8, 8)` followed by `0x408072d0`, which steps the flow
+(`0x408072e8`: `call 0x40806f90`, then `call *0x28(entry)` / `*0x58(entry)` with stride 0x90). The
+runner's own entry `0x40806aa0` was hit **once** in 20 s (`az-run`), and the app's flow start
+`0x402faa30` was hit **once** (`ba-tick`, 20 s, 51.1 flips/s), reached from `ret=0x4033e6df`.
+
+**The root, read from the code and measured.** `0x4033e6c0` is a one-shot latch around the app task:
+
+```
+0x4033e6c0: cmpq $0x0,0x10(%rbx) ; je  ret      # no target
+0x4033e6d0: cmpb $0x0,0x18(%rbx) ; jne ret      # already started
+0x4033e6d6: call *0x58(%rax)                    # start the app flow
+0x4033e6df: movb $0x1,0x18(%rbx)                # latch it
+```
+
+`0x4033e6b0` is the matching getter (`mov 0x18(%rdi),%al`). Measured: `0x4033e6b0` was hit **once**
+in 15 s (`ba-ctl`), and the state machine `0x403000a0` was hit **once** (`ba-tick`). So the guest
+starts its app task one time, latches `+0x18 = 1`, and nothing ever calls the latch's counterpart
+`0x4033e6f0` (the stop, which has six direct callers at `0x40336bd2`/`0x40336c29`/`0x40336c82`/
+`0x40336cd9`/`0x403377ba`/`0x4034621d`) or the start again. `0x4033e6c0` has **no direct call site
+in the image**, so it is reached only through a vtable slot.
+
+**Consequence for the front end.** With one app-flow run, the state machine executes once and returns
+its state; the controller's step (the tail of `0x402f7130`) executes at most once per run, so
+`+0x48` can never reach 3 after that, app state 4 is never entered, `0x4034aae0(switch->[0x98],
+name)` never pushes a screen, `controller+0x20` stays 0 and `0x402f7be0` gets no hits. This is the
+same measured end state as (az), now with the step that starves it named: the guest's own per-frame
+re-entry of the app task, not a message producer and not an HLE return value.
+
+**Draws, checked.** The (az) close at 15.7k was host load, not a regression: three plain 20 s runs on
+this build gave 17,282, 16,688 and 17,196 draws at 52.5/51.5/53.1 flips/s (`ba-plain1..3`), with 352
+exports and 0 unresolvable. No plain-path code changed in (az) or here; every new probe is gated by
+`P2_DRV_GATE` or a breakpoint.
+
+**Reference sweep.** `python3 tools/ref_search.py` for `one-shot task latch`, `Job::start` and
+`app task` returns **NOT COVERED by all 20 checkouts**; the flow system is the title's own
+(`0x40806af0` / `0x408072d0`).
+
+**Reference comparison.** `python3 scripts/reference_probe.sh` was not run (no reference behaviour in
+question) and `python3 tools/frame_compare.py` was not run (no rendering changed).
+
+**Exact unmet condition.** The guest's per-frame re-entry of its app task (`0x4033e6c0` start /
+`0x4033e6f0` stop around `vt[0x58]`) happens **once**: `0x4033e6b0` hit once, `0x402faa30` hit once,
+`0x403000a0` hit once, latch `+0x18 = 1` afterwards. Nothing in the runtime can supply that re-entry
+without calling guest code on the guest's behalf, which this port does not do. The screen is therefore
+not installed this pass, and no stub or mocked screen was added.
+
+**Next measurement.** Find the vtable slot that holds `0x4033e6c0` (scan the live image data range for
+the pointer, the way `P2_SCAN_FN` does for `0x4033e3f0`) and break at the slot's dispatcher, so the
+engine loop that should call it every frame is named with its own condition.

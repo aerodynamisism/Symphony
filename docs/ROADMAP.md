@@ -19,6 +19,12 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
+- Current stop (ba): the app task is started once and never stepped again. `0x4033e6c0` latches
+  `+0x18 = 1` around `call vt[0x58]` (the flow `0x402faa30` -> body `0x403000a0`); measured in 20 s,
+  `0x4033e6b0` hit once, `0x402faa30` hit once, `0x403000a0` hit once. One app-flow run means one
+  controller sub-state-machine run, so `+0x48 = 3` never happens, app state 4 never pushes the screen,
+  `controller+0x20` stays 0 and `0x402f7be0` is never called. The four (az) "enqueue sites" are four
+  separate flows, not one queue.
 - Current stop (az): the front-end controller's sub-state machine is the tail of its message handler
   (`0x402f7130` -> `0x402f7330`..`0x402f7702`), so `+0x48` moves only when a UI message is delivered.
   Measured: one message (`msg.type=5`) in 25-30 s. With it the controller advanced once
