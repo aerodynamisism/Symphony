@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (my)",
+ "updated": "2026-12-09 (mz)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(my) One resolver now answers every caller: the extent comes from the GPU word alone and the requested length only clamps the slice, so the sampler decodes 33-43 non-black texels from the 2048 atlas where it saw none. The frame is still black because the draws that sample the atlas are classified as whole-surface copies and never reach the textured stage.",
+ "stop": "(mz) The atlas cache called a sparse atlas empty from its first 16 KiB, so the decode never happened; a spread sweep at most once a second now finds the bytes and evicts the empty decode on two surfaces. The identity-copy rule (T# base against CB_COLOR0_BASE) was tried: it cost 3-5 flips/s and gave no colour, because the guest's own colour word on those draws is black.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "(my) one extent per word: the 2048 atlas now decodes to 33-43 non-black texels; default 60 s at 50.6 flips/s, 6 answered 0, probe OK at 53.4",
-   "gap": "atlas-sampling draws are classified as whole-surface copies, so they bypass the tint multiply and the frame stays black; no Vulkan draw; gpu/ unlinked"
+   "detail": "(mz) sparse-atlas probe: two surfaces now report 'now holds bytes' and re-decode; default 60 s at 48.6 flips/s (host spread this pass 47-53, HEAD 46.9), 6 answered 0",
+   "gap": "the visible frame is the guest's own black full-surface clear (tint 000000ff); the fragment colour must come from the pixel shader constant, which the stage does not read; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,10 +104,10 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Make the identity copy require that the draw's T# base equals its CB_COLOR0_BASE; where they differ the draw is a blit and must go through the sampler with its own tint.",
+ "next_measurement": "Read the pixel shader's constant buffer for the frame's last writer and print the vec4 it loads as the fragment colour (V# at SH 0x54, base 0x07e0183c): every draw in the window passes black through the vertex attribute.",
  "verified": [
   "(mv) colour word is 0x000000ff and 124,245/150,000 draws sample the BC3 atlases; decode yields 0 colour; 0/4 coloured",
-  "(my) resolver gives one extent per word (ctest); 2048 atlas decodes 33-43 coloured texels; 0/4 coloured",
+  "(mz) sparse atlas now detected and re-decoded (run log); frame still 0/4 coloured",
   "(mo) front end starts: screen shown flips 47-552, loaded 0 then 1 also in a (mn) baseline; error-dialog loop fixed"
  ],
  "phases": [

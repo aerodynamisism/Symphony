@@ -1157,3 +1157,12 @@ block) and the existing macro-tile geometry, not from a reference implementation
 
 Copied: nothing. The one-extent-per-word resolver is this port's own change, derived from the measured
 divergence between two internal resolvers rather than from a reference.
+
+### 2026-12-09 (mz) — empty-atlas detection
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `empty texture retry` | none | all 19 checkouts |
+
+Copied: nothing. The spread probe and its one-second gate are this port's own code, derived from the
+measured sparsity of the guest's atlas.

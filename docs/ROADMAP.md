@@ -21,12 +21,14 @@ State legend: **done**, **in progress**, **queued**.
   `ctl+0x70` and presented from flip 47 to flip 552 (about eight seconds), and
   `loaded(0x6ee)` reaches 1. A baseline build of (mn) shows the same, so the older
   record was stale when it was written, not changed by this pass.
-- Current stop (my): one resolver answers every caller — the extent comes from the GPU word alone and the
-  requested length only clamps the slice — so the sampler now decodes `33-43` non-black texels from the
-  2048 atlas where it saw none. The frame is still black because the draws that sample the atlas are
-  classified as whole-surface copies and never reach the textured stage.
-- Next measurement (my): make the identity copy require that the draw's `T#` base equals its
-  `CB_COLOR0_BASE`; where they differ the draw is a blit and goes through the sampler with its own tint.
+- Current stop (mz): the atlas cache decided "empty" from an atlas's first 16 KiB, so this sparse
+  atlas never decoded; a spread sweep once a second now finds the bytes and evicts the empty decode on
+  two surfaces. The copy-versus-sample rule was tried and withdrawn: it cost 3-5 flips/s, gave no
+  colour, and the guest's own colour word on those draws is black.
+- Next measurement (mz): read the pixel shader constant buffer for the frame's last writer and print
+  the vec4 it loads as the fragment colour (V# at `SH 0x54`, base `0x07e0183c`); every draw in the window
+  passes black through the vertex attribute, so that constant is the only remaining source of colour.
+  The Vulkan route (`gpu/`) remains the future 60 fps path.
   The Vulkan route (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.
   path and the way to recover the fill's cost.
   route (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.

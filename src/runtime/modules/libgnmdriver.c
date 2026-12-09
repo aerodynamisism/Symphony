@@ -4695,15 +4695,30 @@ static int compose_blit(unsigned long draw_no, uint8_t *dst, unsigned dw, unsign
          * every three seconds, so a load that has not happened yet costs nothing. */
         const int cached = compose_atlas_find(im);
         if (cached >= 0 && g_atlas[cached].empty) {
-            const uint8_t *raw = xf_resolve_gcn(
-                (uint32_t)im->base_field, xf_texel_bytes(im->dfmt, im->width, im->height));
+            /* The uploaded atlases are sparse: the 2048x2048 BC3 surface decodes to 33-43 non-black
+             * texels, so its first 16 KiB are all zero and this probe called it empty forever
+             * (measured (mz): `atlas raw bytes: resolves at 0x600001e71380, 0 of the first 4096
+             * byte(s) non-zero` on an atlas the tiling probe decodes to colour). Sweep 1 KiB every
+             * 64 KiB across the whole surface, at most once a second, so noticing an upload costs
+             * a fraction of a millisecond rather than the frame. */
+            static double last_probe;
+            const double probe_now = xform_now_ms();
+            if (probe_now - last_probe < 1000.0) {
+                g_compose_refused++;
+                return 0;
+            }
+            last_probe = probe_now;
+            const uint64_t total = xf_texel_bytes(im->dfmt, im->width, im->height);
+            const uint8_t *raw = xf_resolve_gcn((uint32_t)im->base_field, total);
             int has_bytes = 0;
-            if (raw)
-                for (unsigned k = 0; k < 16384u; k++)
-                    if (raw[k]) {
-                        has_bytes = 1;
-                        break;
-                    }
+            if (raw) {
+                for (uint64_t off = 0; off + 1024ull <= total && !has_bytes; off += 0x10000ull)
+                    for (unsigned k = 0; k < 1024u; k++)
+                        if (raw[off + k]) {
+                            has_bytes = 1;
+                            break;
+                        }
+            }
             static double last_evict;
             static unsigned evictions;
             const double now_ms = xform_now_ms();

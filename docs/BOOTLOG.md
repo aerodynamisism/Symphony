@@ -5571,3 +5571,65 @@ median_colours=191 median_lit=100.0%`.
 rule rather than by widening tint promotion: an identity copy is only valid when the source and target
 describe the same surface, i.e. when the draw's `T#` base equals its `CB_COLOR0_BASE`. Where they
 differ, the draw is a blit and must go through the sampler with its own tint.
+
+## 2026-12-09 (mz) — the atlas cache called a sparse atlas "empty" from its first 16 KiB and never retried it; a spread sweep now finds the bytes and evicts the empty decode. The copy-versus-sample discrimination was implemented, measured and withdrawn because it cost frames and produced no colour
+
+**Fix landed: the empty-atlas probe.** `compose_blit` decides whether to decode an atlas by reading
+its first 16 KiB; this atlas is sparse (33-43 non-black texels over 2048x2048), so that probe read zero
+forever and the cache kept an empty decode:
+
+```
+[compose] atlas raw bytes: resolves at 0x600001e71380, 0 of the first 4096 byte(s) non-zero
+```
+
+The probe now sweeps 1 KiB every 64 KiB across the whole surface, at most once a second, and the
+effect is measurable in the run:
+
+```
+[compose] atlas 0x1f9bf8000 now holds bytes: evicting the empty decode (#1) and retrying
+[compose] atlas 0x1e6138000 now holds bytes: evicting the empty decode (#2) and retrying
+```
+
+**Change tried and withdrawn: copy-versus-sample discrimination.** The identity copy was made to
+require `T# base == CB_COLOR0_BASE` by the guest's own words, as (my) proposed. Measured: capture still
+`coloured=0`, probe flips **47.5-48.5/s** against 51.7-53.4 for the same build without it. It buys no
+colour because the draws it moves to the sampler carry `tint 0.000 0.000 0.000 1.000` — the guest's own
+colour is black there — so the extra per-pixel work only costs frames. Withdrawn; the rule and its
+evidence are recorded here so the next pass does not re-try it blind.
+
+**Why the frame is still black, from the per-draw trace.** The last writer of each frame is a
+full-surface draw that samples `0x1f88900` and carries the guest's own colour word `00 00 00 ff`:
+
+```
+[quad] draw #3100: quad (0.0,0.0)-(1920.0,1080.0) uv slot 1, tint 0.000 0.000 0.000 1.000, blend 0,
+        source 0x1f8890000 1920x1080, 2074080 pixel(s) written
+[hle] sceVideoOutSubmitFlip: buffer 0: 2073600 pixel(s), 1 distinct colour(s), most common 00000000
+```
+
+So the visible black is the guest's own clear colour, not a lost sample: the atlas decodes to colour,
+the tint is black, and black x sample = black.
+
+**Measured, default path, no `P2_GPU_*` variables.** 60 s: **exit 0**, **48.6 flips/s**,
+**22,528,018** calls, 347 exports, **6 answered 0**. Capture at flips 70..73: `frames=4 coloured=0
+best_colours=1 median_colours=1 median_lit=0.0%` against `frames=160 coloured=159 best_colours=742
+median_colours=191 median_lit=100.0%`.
+
+**Cost and host noise, stated plainly.** Probe runs this pass: 53.4, 52.8, 51.7, 48.8, 47.5, and
+**46.9 at the committed HEAD without any of this pass's changes**, so roughly 47-53 flips/s is the
+present host spread and the probe's 50/s threshold fails inside it. The spread probe is gated to once a
+second; the full-screen fill remains the dominant cost.
+
+**Tests.** `ctest --test-dir build -E pass_commit`: 17/17. Build warning-clean, 0 unresolvable exports.
+
+**Reference sweep.** `python3 tools/ref_search.py 'empty texture retry'`: NOT COVERED by all 19
+checkouts. Nothing copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot drive a reference emulator on this
+machine (no Vulkan device for the shadPS4 build), so the comparison is the reference frame set:
+`python3 tools/frame_compare.py /tmp/mz5 --against out/ref-peggle2/frames` gives `frames=4 coloured=0
+best_colours=1 median_colours=1 median_lit=0.0%` against the 159 / 742 / 100.0% reference.
+
+**Next measurement.** Read the pixel shader's constant buffer for the frame's last writer and print the
+vec4 it loads as the fragment colour: every draw in the window passes black through the vertex
+attribute, so if the picture is to appear at all it comes from that constant, and the register and
+descriptor that name it are already known (V# at `SH 0x54`, base `0x07e0183c`).
