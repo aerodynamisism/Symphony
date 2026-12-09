@@ -19,11 +19,13 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
-- Current stop (pp): the draw stream is faithful and accounted for - one dumped command buffer holds 35-36 draw
-  packets, every constant buffer 0, and between two draws exactly one word changes (`ctx102`, the vertex cursor,
-  step 6). 600 census draws show 150 distinct cursors and 607 of 608 quads the full target, so the port receives
-  distinct per-draw state and the geometry is still one quad. The guest's UI draws are absent from the stream
-  while `frames(0x638)` stays 1. Next: read the screen gate's remaining conditions with `P2_APP_STATE=1`.
+- Current stop (qq): the app's per-frame update runs (`Run` calls `driver->vt[0x28]`, measured live as
+  `DoUpdateFrames` `0x4039ea30`), and `app+0x638` is an update-depth counter the update increments and decrements,
+  not a frame counter - the "stays 1" stall reading is withdrawn. The update gate `0x402ece70` is closed on its
+  screen input: C = `(*(this+0x30)+8)->vtable[0x40]()` is 0, and D = `app+0xb8e == 0` is a constant false because
+  only the constructor writes that byte. A write watch on the current-screen field logged no stores in 22 s, so the
+  front-end screen is never installed. Next: widen the screen watch to the whole `*(this+0x30)` object and name the
+  install call.
 - Measured in (ng): the atlas draws are full-screen quads in the guest's own vertex data
   (`(0,0)` to `(1920,1080)`, UV `0..1`), the viewport registers read 0 at those draws, and
   the pixel user data holds no rectangle. The port draws what the guest submitted, so the

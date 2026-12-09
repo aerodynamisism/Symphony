@@ -2008,7 +2008,119 @@ static void app_state_probe(const char *tag)
             dbits = ((const unsigned char *)(uintptr_t)driver)[0x1e4];
         fprintf(stderr, "[app] %s driver 0x%llx deferred=%u driver1e4=0x%02x titleReq(0x69e)=%u\n",
                 tag, (unsigned long long)driver, deferred, dbits, p[0x69e]);
+        /* P2_DRV_GATE=1: the three driver-side inputs of the update gate `0x402ece70`, read as
+         * plain memory once a second. That function returns
+         *   A = app->loaded(0x6ee)
+         *   B = driver->[0x3c] != 0
+         *   C = (driver->[0x30] -> manager, manager->[0x8] -> current screen)->vtable[0x40]()
+         *   D = app->[0xb8e] == 0
+         *   E = (driver->[0x28])->[0x88]
+         *   (A && B && ((C|D) & E))
+         * measured from the guest bytes at 0x402ece7d-0x402ecef8. Printing the manager and the
+         * current screen says whether the app is held because no screen exists (C) or because
+         * its own flag is set (D), instead of reading the pair as one symptom.
+         * P2_WATCH_SCREEN=1 also arms the object write watch on manager+0x8 so the guest store
+         * that installs a screen is named, not inferred. Read-only apart from the watch. */
+        {
+            static int gate_on = -1, gate_watch = -1;
+            if (gate_on < 0) {
+                const char *e = getenv("P2_DRV_GATE");
+                gate_on = e && *e && *e != '0';
+                e = getenv("P2_WATCH_SCREEN");
+                gate_watch = e && *e && *e != '0';
+            }
+            /* `0x402ece70`'s `this` is `app->[0x80]` (`0x403000ce`), not the driver: the
+             * driver's own +0x3c/+0x30 are unrelated fields. Read the object the gate really
+             * uses, or the probe reports a different class's members as the gate's inputs. */
+            uint64_t mod = 0;
+            if (p2_hle_guest_pointer(app + 0x80, 8))
+                memcpy(&mod, p + 0x80, sizeof(mod));
+            if (gate_on && mod > 0x10000 && p2_hle_guest_pointer(mod + 0x40, 8)) {
+                const unsigned char *d = (const unsigned char *)(uintptr_t)mod;
+                unsigned b3c = d[0x3c];
+                uint64_t mgr = 0, eobj = 0, cur = 0, cvt = 0, mvt = 0;
+                memcpy(&mgr, d + 0x30, sizeof(mgr));
+                memcpy(&eobj, d + 0x28, sizeof(eobj));
+                unsigned e88 = 0;
+                if (eobj > 0x10000 && p2_hle_guest_pointer(eobj + 0x88, 1))
+                    e88 = ((const unsigned char *)(uintptr_t)eobj)[0x88];
+                if (mgr > 0x10000 && p2_hle_guest_pointer(mgr + 8, 8)) {
+                    memcpy(&mvt, (const void *)(uintptr_t)mgr, sizeof(mvt));
+                    memcpy(&cur, (const void *)(uintptr_t)(mgr + 8), sizeof(cur));
+                    if (cur > 0x10000 && p2_hle_guest_pointer(cur, 8))
+                        memcpy(&cvt, (const void *)(uintptr_t)cur, sizeof(cvt));
+                    if (gate_watch)
+                        p2_watch_write_obj((uintptr_t)(mgr + 8), 8);
+                }
+                fprintf(stderr,
+                        "[drvgate] %s module(app+0x80) 0x%llx b3c=%u mgr(0x30)=0x%llx "
+                        "cur(mgr+8)=0x%llx curvt=0x%llx mgrvt=0x%llx E(0x28->0x88)=%u "
+                        "D(b8e)=%u\n",
+                        tag, (unsigned long long)mod, b3c, (unsigned long long)mgr,
+                        (unsigned long long)cur, (unsigned long long)cvt,
+                        (unsigned long long)mvt, e88, p[0xb8e]);
+                /* DoUpdateFrames (0x4039ea71-0x4039ea8e) sets step 0x634 to 0 and increments
+                 * frames 0x638 on every call, so a sample that reads step=3 and frames=1 says
+                 * the function has not run on *this* object. Either it is not called, or it
+                 * runs on another instance of the app class. Enumerating every instance from
+                 * the app's own vtable answers which, instead of reading one pointer as the
+                 * whole state. */
+                uint64_t avt = 0;
+                if (p2_hle_guest_pointer(app, 8))
+                    memcpy(&avt, (const void *)(uintptr_t)app, sizeof(avt));
+                static uint64_t insts[8];
+                static unsigned ninst;
+                if (avt > 0x40000000 && (!ninst || !p2_hle_guest_pointer(insts[0], 0x640)))
+                    ninst = collect_engine_objects(app, avt, insts, 8);
+                fprintf(stderr, "[drvinst] %s appvt=0x%llx instances=%u:", tag,
+                        (unsigned long long)avt, ninst);
+                for (unsigned i = 0; i < ninst && i < 8; i++) {
+                    if (!p2_hle_guest_pointer(insts[i] + 0x638, 4))
+                        continue;
+                    const unsigned char *q = (const unsigned char *)(uintptr_t)insts[i];
+                    unsigned istep = 0, iframes = 0, imode = 0;
+                    memcpy(&istep, q + 0x634, sizeof(istep));
+                    memcpy(&iframes, q + 0x638, sizeof(iframes));
+                    memcpy(&imode, q + 0x668, sizeof(imode));
+                    fprintf(stderr, " [%u]0x%llx step=%u frames=%u mode=%u ld=%u", i,
+                            (unsigned long long)insts[i], istep, iframes, imode, q[0x6ee]);
+                }
+                fprintf(stderr, "\n");
+            }
+        }
 
+        /* P2_WATCH_FRAMES=1: arm the object write watch on the app's own frame counter
+         * (0x638). `Run` calls `driver->vt[0x28]` per iteration and that slot is `DoUpdateFrames`
+         * (0x4039ea30, measured with `P2_SCAN_FN`: the loaded vtable 0x40c3a460 holds it at
+         * 0x28), and both of that function's branches increment 0x638. A watch that logs no
+         * store therefore says the loop is not updating *this* object, which is a different
+         * statement from "the counter is 1" and is the one that names the stall. */
+        {
+            static int wf = -1;
+            if (wf < 0) {
+                const char *e = getenv("P2_WATCH_FRAMES");
+                wf = e && *e && *e != '0';
+            }
+            if (wf && p2_hle_guest_pointer(app + 0x638, 4))
+                p2_watch_write_obj((uintptr_t)(app + 0x638), 4);
+        }
+        /* Which function the frame loop actually calls per iteration. `Run` (0x4039d8b0) loops
+         * on `driver->vt[0x28](driver, 0)` (0x4039d928), and `DoUpdateFrames` (0x4039ea30) is
+         * held in the same vtable at slot 0x488 (`P2_SCAN_FN=4039ea30` -> "held at
+         * 0x40c3a488"). If the two differ, the counter at 0x638 staying at 1 does not mean the
+         * loop is idle, it means the app's own update is a different slot from the loop's. */
+        if (driver > 0x10000 && p2_hle_guest_pointer(driver, 8)) {
+            uint64_t vt = 0;
+            memcpy(&vt, (const void *)(uintptr_t)driver, sizeof(vt));
+            if (vt > 0x40000000 && p2_hle_guest_pointer(vt + 0x490, 8)) {
+                uint64_t s28 = 0, s488 = 0;
+                memcpy(&s28, (const void *)(uintptr_t)(vt + 0x28), sizeof(s28));
+                memcpy(&s488, (const void *)(uintptr_t)(vt + 0x488), sizeof(s488));
+                fprintf(stderr, "[drvvt] %s drvvt=0x%llx slot28=0x%llx slot488=0x%llx\n", tag,
+                        (unsigned long long)vt, (unsigned long long)s28,
+                        (unsigned long long)s488);
+            }
+        }
         /* The deferred queue at driver+0x138 (begin/end at +0x140/+0x148, stride 0x30) never
          * drops below three entries. Dump the first word of each pending entry so the queued
          * delegates can be named: if the attach body is sitting in here, nothing drains it. */

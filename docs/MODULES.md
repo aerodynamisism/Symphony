@@ -376,7 +376,19 @@ fix, draws #92..#99 each change exactly **one** word, `ctx102`, the vertex curso
 that consecutive draws change nothing was that probe's blind spot, not the guest's behaviour.
 `P2_GPU_DRAW_CENSUS` prints the cursor as `vo`; over 600 draws there are **150 distinct** cursors and **607 of 608**
 quads are the full target. So the port receives the per-draw state and the geometry it selects is one quad: the
-sprite rectangles are absent from the stream, and `frames(0x638)` staying 1 is why.
+sprite rectangles are absent from the stream, and the reason is the update gate below.
+
+### The update gate and the missing screen (2026-12-09 (qq))
+
+`0x403000ce` passes `switch->[0x80]` to `0x402ece70`, which returns `A && B && ((C|D) & E)`:
+`A = (this->[0x10]->app)->[0x6ee]`, `B = this->[0x3c] != 0`, `C = (*(this+0x30)+8)->vtable[0x40]()`,
+`D = app->[0xb8e] == 0`, `E = (this->[0x28])->[0x88]`. `P2_DRV_GATE=1` reads all five once a second: A 0->1 and
+E 0->1 when the load completes, B 1, **C 0 and D 0 in every sample**. D cannot change: displacement `0xb8e` has 13
+occurrences in the code range and exactly one store, `movb $0x1,0xb8e(%rbx)` at `0x40176477` in the constructor.
+C is the current screen, and `P2_WATCH_SCREEN=1` (write watch on `*(this+0x30)+8`) logged **no stores** in 22 s, so
+no screen is installed. `app+0x638` is an update-depth counter, not a frame counter: `DoUpdateFrames` increments it
+at `0x4039ea86`/`0x4039ea8e` and decrements it at `0x4039ec30`, and `P2_WATCH_FRAMES=1` names both sites on the
+sampled object. `Run`'s per-frame call is `driver->vt[0x28]`, measured live as `DoUpdateFrames`.
 Status: `partial` - the stream is decoded faithfully; what it lacks is the guest's UI draws.
 
 

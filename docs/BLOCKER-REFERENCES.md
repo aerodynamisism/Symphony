@@ -1388,3 +1388,21 @@ meaning here is measured from the guest's own stream (it steps by the previous d
 per submission, and one register that moves. The missing UI draws are absent from the stream, not lost in decode.
 
 Copied: nothing.
+
+### 2026-12-09 (qq) - the update gate, and the screen no reference implements
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `DoUpdateFrames` | `third_party/refs/PopCapFramework/source/SexyAppFramework/SexyAppBase.cpp:2221` (`bool SexyAppBase::DoUpdateFrames()`), `:2215` (`DoUpdateFramesF`), `:2201` (`UpdateFrames`) | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift, vulkan-ps4 |
+| `ScreenManager` | **none** - only unrelated WebCore names in `fpPS4: tools/ps4libdoc/known_names.txt:10019-10020` | every checkout |
+
+**What the reference says.** In the vendored framework, `DoUpdateFrames()` calls `UpdateFrames()` unconditionally on
+the non-demo path, and `UpdateFrames()` does `mUpdateCount++`, `mWidgetManager->UpdateFrame()`,
+`mMusicInterface->Update()`, `CleanSharedImages()`. The per-frame work is not conditional in the reference, so the
+guest's extra gate (`0x402ece70`) is a layer this title adds. No checkout implements the screen manager that gate
+reads, so the install path has to be read from this guest's own bytes.
+
+**What that means for the port.** The loop and the update both run; the gate is closed on its screen input, and the
+field that would hold the screen is never written. Nothing in the references can be vendored for that path.
+
+Copied: nothing.

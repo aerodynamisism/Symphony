@@ -6486,3 +6486,63 @@ cursor, one full-target quad, 150 distinct cursors over 600 draws. **Next measur
 remaining conditions with `P2_APP_STATE=1` over a 40 s run - `B = module->[0x3c]`, `C = module->[0x30]`,
 `D = module->[0x34]` - and name the first one that stays false, because that is what keeps the guest from
 submitting its front-end draws.
+
+## 2026-12-09 (qq) - the update counter was misread, and the screen is what is missing
+
+**What this pass measured, and what it withdrew.** The (jx)/(pp) headline - "`frames(0x638)` stays 1, so the guest
+never advances" - is **withdrawn**. `0x638` is not a frame counter: `DoUpdateFrames` (`0x4039ea30`) increments it at
+`0x4039ea86` and `0x4039ea8e` on entry and **decrements it at `0x4039ec30`** on exit (`decl 0x638(%rax)`), so it
+returns to its previous value on every call. (jz) had already measured this with a register peek; (pp) then used the
+constant 1 as a stall signal anyway. New here: `P2_WATCH_FRAMES=1` arms the object write watch on `app+0x638` and
+names both store sites on the object the probe samples (`[gate] write 0x...94e08 (+0x0 of the watched object) ...
+at rip 0x4039ea8e` and `... at rip 0x4039ec30`), so the counter is written by the running update, not frozen.
+
+**The loop does call the app's update.** `[drvvt]` reads the driver's vtable live: `drvvt=0x40c3a460 slot28=0x4039ea30`.
+`Run` (`0x4039d8b0`) calls `driver->vt[0x28](driver, 0)` at `0x4039d928`, so the per-frame call **is**
+`DoUpdateFrames`. (pp) reported that function at "slot 0x488"; that number was the scan's page-relative slot index
+(`P2_SCAN_FN=4039ea30` -> "held at 0x40c3a488"), and `0x40c3a488` is the slot's *address*, i.e. base `0x40c3a460` +
+`0x28`. Corrected here.
+
+**The gate, read from the object it really uses.** `0x403000ce` passes `switch->[0x80]` to `0x402ece70`, so `this` is
+that object, not the driver. `P2_DRV_GATE=1` reads its five inputs once a second:
+
+| input | expression (from the guest bytes) | measured over a 40 s run |
+| --- | --- | --- |
+| A | `(this->[0x10] -> app)->[0x6ee]` | 0 before the load, **1** after |
+| B | `this->[0x3c] != 0` (byte) | **1** after the load |
+| C | `(*(this+0x30)+8)->vtable[0x40]()` | **0** in every sample |
+| D | `app->[0xb8e] == 0` | **0** in every sample |
+| E | `(this->[0x28])->[0x88]` | 0 before the load, **1** after |
+
+So the gate is `A && B && ((C|D) & E)` = `1 && 1 && ((0|0) & 1)` = **0**, and the only inputs that could open it are
+C and D.
+
+**D cannot become true.** Displacement `0xb8e` occurs 13 times in the code range of `out/game_image.bin`; exactly one
+is a store - `movb $0x1,0xb8e(%rbx)` at `0x40176477`, in the app constructor - and the rest are reads or compares
+(`0x40178c7b`, `0x402ecec5`, ...). The byte is therefore 1 for the object's whole lifetime, and `D = (b8e == 0)` is a
+constant false. It is not a latch the guest is waiting to clear.
+
+**C is the missing piece, and it is missing from the guest's own memory.** `P2_WATCH_SCREEN=1` arms the object write
+watch on `*(this+0x30)+8`, the field the gate dereferences to find the current screen. Over a 22 s run that includes
+the load completion, the watch logged **zero stores**: no screen is ever installed there. The app updates every frame,
+the load finishes, and the object that would carry the front-end screen stays empty.
+
+**Reference sweep.** `python3 tools/ref_search.py "DoUpdateFrames"` finds the vendored source:
+`third_party/refs/PopCapFramework/source/SexyAppFramework/SexyAppBase.cpp:2221`. In the reference, `DoUpdateFrames()`
+calls `UpdateFrames()` unconditionally on the non-demo path, and `UpdateFrames()` (`:2201`) does `mUpdateCount++`,
+`mWidgetManager->UpdateFrame()`, `mMusicInterface->Update()`, `CleanSharedImages()`. The guest's extra gate above that
+is a layer this title adds; the reference says the per-frame work is not conditional, which is why a closed gate here
+stops the screen rather than the loop. `python3 tools/ref_search.py "ScreenManager"` finds no screen-manager
+implementation in any checkout (only unrelated WebCore names in fpPS4), so the install path has to be read from this
+guest. NOT COVERED by "DoUpdateFrames": ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift, vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/fr-nn --against out/ref-reference/frames` was **not**
+re-run: this pass adds probes only and changes no rendering, so the (nn) figures stand unchanged (port 6 of 6 frames
+coloured, 1,745 colours, 51.7% lit; reference 180 frames, 173 coloured, 1,361 median colours, 100% lit). No new frame
+was captured or inspected, so no picture claim is made here.
+
+**Stop.** The app's update runs every frame and the load completes; the update gate is closed because the object at
+`*(switch->[0x80]+0x30)+8` - the current screen - is never written. **Next measurement:** widen `P2_WATCH_SCREEN` to
+the whole `*(this+0x30)` object (0x40 bytes) and print its vtable, so the install site is found even if the screen
+field is not at `+8`; then name the guest call that should install the front-end screen and the condition it tests.

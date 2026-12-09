@@ -48,23 +48,18 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (pp).** The draw stream is faithful and accounted for. One dumped command buffer holds
-**35-36** draw packets and every constant command buffer holds **0**, so the run's 143,337 draws are 2,950
-submissions of about 48 draws, or ~97 draws per flip at 50 flips/s - the census counts what the stream
-carries, not a replay. Between two draws exactly **one word** changes: `ctx102`, the vertex cursor, stepping
-by 6. So the port does not drop per-draw state; it receives the only per-draw state there is. Over 600 draws
-the census sees **150 distinct cursors** and **607 of 608 quads are the full target**: distinct state, one
-geometry. The frame is therefore the atlas page, and the guest's UI draws are absent from the stream while
-`frames(0x638)` stays 1.
+**Where it stops (qq).** The app's per-frame update runs: `Run` (`0x4039d8b0`) calls `driver->vt[0x28]`, and a
+live read of the driver vtable (`0x40c3a460`) shows that slot is `DoUpdateFrames` (`0x4039ea30`). The counter at
+`app+0x638` is **not** a frame counter - the update increments it on entry and decrements it on exit
+(`0x4039ea86`/`0x4039ea8e` and `0x4039ec30`), so a steady 1 is expected; the earlier "the guest never advances"
+reading is withdrawn. What is missing is the screen: the update gate `0x402ece70` returns
+`A && B && ((C|D) & E)` with A=1, B=1, E=1 and **C=0, D=0**, where C is the current screen's `vtable[0x40]()` and D
+is `app+0xb8e == 0` - a byte the constructor sets to 1 and nothing else writes. A write watch on the field the gate
+dereferences for the current screen logged **zero stores** in a 22 s run, so the front-end screen is never installed.
 
-**Input and audio stand (ni, nj).** The guest opens the pad, polls it 855 times in 25 s, and a held Cross reaches
-it and changes the frame in 1,159,592 of 2,073,600 pixels; the compositor clips each draw to the guest's own
-scissor rectangle. A 60 s ALSA run wrote 59.973 s of audio in 2,836 writes with 0 underruns, and a WAV capture of
-the guest's stream has no gap after its 21.4 s lead-in, so the choppiness heard on the host is neither.
-
-**Next measurement.** Read the screen gate's remaining conditions with `P2_APP_STATE=1` over a 40 s run
-(`module->[0x3c]`, `[0x30]`, `[0x34]`) and name the first one that stays false: that is what keeps the guest
-from submitting its front-end draws.
+**Next measurement.** Widen `P2_WATCH_SCREEN` to the whole `*(this+0x30)` object and print its vtable, so the
+install site is found even if the screen field is not at `+8`; then name the guest call that should install the
+front-end screen and the condition it tests.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 
