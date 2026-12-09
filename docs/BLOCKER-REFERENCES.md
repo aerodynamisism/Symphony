@@ -1499,3 +1499,17 @@ Copied: nothing.
 guest-byte reading of the object's second vtable, not a reference behaviour.
 
 Copied: nothing.
+
+### 2026-12-09 (xx) - the async job flow
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `retry` | none for this flow | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift, vulkan-ps4 |
+| `job queue` | none | same 16 checkouts |
+
+**What the references say.** Nothing implements this title's job flow or its service call.
+
+**What that means for the port.** The request is guest code; the question is which port-side service it
+calls and whether the port answers it.
+
+Copied: nothing.

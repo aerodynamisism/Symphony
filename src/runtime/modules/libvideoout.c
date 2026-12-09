@@ -2253,6 +2253,30 @@ static void app_state_probe(const char *tag)
                     /* P2_WATCH_SCREEN=5: watch the object state 1 waits on. Its `+0x1c` is the
                      * condition that moves the app from state 1 to state 2 or 4, and it stays 0,
                      * so the store is either never made or made at an offset not read here. */
+                    /* The two vtables of the state-1 object. Its second interface is the one a
+                     * caller can use to tell it that its work finished, so the slots are named. */
+                    if (o88 > 0x10000 && p2_hle_guest_pointer(o88, 0x10)) {
+                        static int o88vt_done;
+                        if (!o88vt_done) {
+                            o88vt_done = 1;
+                            uint64_t v0 = 0, v1 = 0;
+                            memcpy(&v0, (const void *)(uintptr_t)o88, 8);
+                            memcpy(&v1, (const void *)(uintptr_t)(o88 + 8), 8);
+                            fprintf(stderr, "[o88vt] vt0=0x%llx vt1=0x%llx\n",
+                                    (unsigned long long)v0, (unsigned long long)v1);
+                            for (int k = 0; k < 2; k++) {
+                                uint64_t v = k ? v1 : v0;
+                                if (v <= 0x40000000 || !p2_hle_guest_pointer(v, 0x80))
+                                    continue;
+                                const uint64_t *s = (const uint64_t *)(uintptr_t)v;
+                                fprintf(stderr, "[o88vt] %s slots:", k ? "vt1" : "vt0");
+                                for (unsigned i = 0; i < 0x80 / 8; i++)
+                                    fprintf(stderr, " %02x=0x%llx", i * 8u,
+                                            (unsigned long long)s[i]);
+                                fprintf(stderr, "\n");
+                            }
+                        }
+                    }
                     /* Dump the object state 1 waits on once, so its class and the fields the
                      * wait depends on can be read instead of guessed. */
                     if (o88 > 0x10000 && p2_hle_guest_pointer(o88, 0x100)) {

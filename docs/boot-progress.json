@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(ww) The live switch (1 instance) waits in state 1 for switch->[0x88]+0x1c == 1. The class writes that field only with 0, at 0x403509a6 and 0x40350cfc, so the store that opens the transition is still unfound and the front end does not start.",
+ "stop": "(xx) The state-1 object is an async job flow: it waits for a request started in 0x403514a0 (a retry counter over a service call) to report completion. Its +0x1c finished flag stays 0, so the front end never starts.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,7 +104,7 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "List the slots of the watched object's second vtable 0x40c37380 at runtime and watch which slot runs after 0x40350d56, because the writer of 1 into +0x1c is not in the code that writes 0.",
+ "next_measurement": "Find the caller of vt0 slot 0x68 (0x40351370) and of the service call inside 0x403514a0, and log whether that call is ever answered; the request name built from 0x40968a94 identifies the service.",
  "verified": [
   "(pp) one DCB holds 35-36 draws and one CCB holds 0: the run's 143,337 draws are 2,950 submissions",
   "(pp) draws #92..#99 change exactly one word each: ctx102, the vertex cursor, step 6",

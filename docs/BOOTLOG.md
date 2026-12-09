@@ -6820,3 +6820,38 @@ probe only.
 store that would open the transition has not been found, so the front end still does not start.
 **Next measurement:** the second vtable of that object (`0x40c37380`) - list its slots at runtime and
 watch which one runs after `0x40350d56`, because the writer of 1 is not in the code that writes 0.
+
+## 2026-12-09 (xx) - the state-1 object is an async job flow, and its completion handler counts retries
+
+**Its two vtables, printed at runtime.** `[o88vt] vt0=0x40c37300 vt1=0x40c37380`. vt0 slots:
+`00=0x40350b00 08=0x403509f0 10=0x4033e6b0 18=0x4033e6c0 20=0x4033e6f0 28=0x4033e720 30=0x4033e5d0
+38=0x4033e670 40=0x4033e690 48=0x40350c00 50=0x40350c40 58=0x40350c50 60=0x40351140 68=0x40351370`.
+Slots `0x10`-`0x40` are the same functions the switch class uses, so this object shares that base.
+
+**`0x40351370` is a message receiver.** It reads `0x8(%rsi)` and branches: type `0x12` stores
+`rsi+0x20` into `+0x28` and sets `+0x30 = 1`; type `0xe` stores `rsi+0x18` and sets `+0x30 = 0`;
+type `1` calls `0x403514a0`.
+
+**`0x403514a0` is a retry counter around a service call.** It reads `+0x34`, decrements it while it
+is `> 0`, and when it is not positive calls `0x403565e0`, takes `result->[0]->[0]` as a function
+pointer, builds a string from `0x40968a94` and calls that pointer with `(out, result, name)`. The reset
+path sets `+0x34 = -1` (`0x40350fb8`).
+
+**So the wait is on an asynchronous request, not on a screen.** `+0x1c` is the flow's "finished" flag,
+and the class only ever writes 0 to it, so the 1 must come from the request path that
+`0x403514a0` starts.
+
+**Nothing was found blocked on the kernel side.** `P2_TRACE_IMPORT=sceKernelWaitEventFlag` shows 47
+calls, each returning `0` with the bits present; the thread dump shows one thread in
+`libScePosix.recvfrom(0x3, ...)`, but no `sceNet*` import trace accompanies it.
+
+**Reference sweep.** `python3 tools/ref_search.py "retry"` and `"job queue"` find nothing for this
+title's flow. NOT COVERED: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift, vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** re-run; this pass adds a probe.
+
+**Stop.** The front end still does not start: the app waits in state 1 for an asynchronous request to
+report completion. **Next measurement:** find the caller of vt0 slot `0x68` (`0x40351370`) and of the
+service call inside `0x403514a0`, and log whether that call is ever answered - the request name built
+from `0x40968a94` identifies the service.
