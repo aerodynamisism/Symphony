@@ -1280,3 +1280,16 @@ the next begins.
 
 **What that means for the port.** The split has to be read from the guest's own vertex order, which is the
 next measurement in (ni). Copied: nothing.
+
+### 2026-12-09 (nj) — the scissor rectangle
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `PA_SC_GENERIC_SCISSOR` | `ChonkyStation4/GCN/RegisterOffsets.hpp:5088-5089`, `GPCS4/Tools/gc_9_2_1_sh_mask.h:15891`, `Kyty/source/emulator/src/Graphics/Graphics.cpp:976-977`, `bbport/tools/re/pm4_scan_names.py:23` | — |
+| `scissor_rect` | `shadPS4/externals/mesa-kosmickrisp/.../pvr_arch_cmd_buffer.c` only | every other checkout |
+
+**What the references say.** `PA_SC_GENERIC_SCISSOR_TL` is context `0x190` and `BR` is `0x191`, with TL and
+BR packing `(y << 16) | x`. Kyty's reset values are `0x80000000` and `0x40004000`, i.e. a 16,384-wide
+rectangle that no target can be inside — the "nothing written yet" case the port's guard rejects.
+
+Copied: nothing.

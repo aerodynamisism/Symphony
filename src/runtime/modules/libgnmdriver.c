@@ -5250,8 +5250,15 @@ static int p2_program_tint(float out[4], char *how, size_t howlen)
 /* Executes one quad into its own target: textured when the draw samples an image, a solid fill of
  * the draw's own vertex colour when it does not (the fill layer this frame starts from is exactly
  * that - draws with no T# and a vertex-colour gradient). Returns 1 when it wrote pixels. */
+/* The vertex count a draw can really carry: a packet this port misread reports 3,221,321,984. */
+static unsigned sane_nverts(unsigned nverts)
+{
+    return nverts <= P2_BATCH_MAX_VERTICES ? nverts : P2_QUAD_MAX;
+}
+
 static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned dh,
-                         unsigned dpitch, const struct xf_image *im, unsigned first);
+                         unsigned dpitch, const struct xf_image *im, unsigned first,
+                         unsigned nverts);
 
 /* Draws every quad of the draw: a UI batch is one strip carrying many quads (measured (ni)), and
  * drawing only its first four vertices draws one quad across the union of all of them. */
@@ -5265,12 +5272,12 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
      * the batch stays out of the draw path. `p2_prim_quad_count()` is kept, pinned by ctest, for the
      * pass that works out that order. */
     (void)P2_BATCH_MAX_VERTICES;
-    (void)nverts;
-    return quad_exec_one(draw_no, dst, dw, dh, dpitch, im, 0u);
+    return quad_exec_one(draw_no, dst, dw, dh, dpitch, im, 0u, nverts);
 }
 
 static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned dh,
-                         unsigned dpitch, const struct xf_image *im, unsigned first)
+                         unsigned dpitch, const struct xf_image *im, unsigned first,
+                         unsigned nverts)
 {
     struct p2_quad q;
     float mat[16];
@@ -5279,6 +5286,14 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
     /* The UV attribute slot is a property of the draw's attribute table, not of the vertex range, so
      * it is read once and used for every quad of the strip. */
     const int slot = compose_uv_rect(4u, &uv0, &uv0, &uv0, &uv0);
+    /* The first four vertices only: a 6- or 12-vertex triangle fan (measured (nj)) has later
+     * triangles that paint over the picture, so they are not drawn until the clip that removes them
+     * on the console is modelled here. */
+    /* The first four vertices only. Drawing a 6- or 12-vertex fan whole gives the same picture now
+     * that the scissor is applied (measured (nj): 1,745 colours, 51.7 % lit either way) and costs
+     * 44.1 flips/s against 49.6, because the extra triangles cover the target and are then rejected
+     * pixel by pixel; the clamp is the fast path for the same result. */
+    (void)sane_nverts(nverts);
     if (!quad_prepare_from(first, 4u, &q, mat, dw, dh))
         return 0;
     if (textured && !quad_attributes_from(&q, first, q.n, slot))
@@ -5429,6 +5444,31 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         bx1 = (int)dw;
     if (by1 > (int)dh)
         by1 = (int)dh;
+    /* The guest's own scissor, which this port did not apply at all (measured (nj)): the draw fans
+     * carry triangles outside the sprite they belong to, and on the console the scissor rectangle is
+     * what removes them. PA_SC_GENERIC_SCISSOR_TL/BR are context registers 0x190/0x191 and
+     * PA_SC_SCREEN_SCISSOR_TL/BR are 0x00/0x01; TL packs (y << 16) | x and BR the same. A rectangle
+     * that is empty or larger than the target is not used, because a register the guest never wrote
+     * must not clip anything. */
+    {
+        unsigned tl = g_xf.ctx[0x190u], br = g_xf.ctx[0x191u];
+        if (!(tl | br)) {
+            tl = g_xf.ctx[0x00u];
+            br = g_xf.ctx[0x01u];
+        }
+        const int sx0 = (int)(tl & 0x3FFFu), sy0 = (int)((tl >> 16) & 0x7FFFu);
+        const int sx1 = (int)(br & 0x3FFFu), sy1 = (int)((br >> 16) & 0x7FFFu);
+        if (sx1 > sx0 && sy1 > sy0 && sx1 <= (int)dw && sy1 <= (int)dh) {
+            if (bx0 < sx0)
+                bx0 = sx0;
+            if (by0 < sy0)
+                by0 = sy0;
+            if (bx1 > sx1)
+                bx1 = sx1;
+            if (by1 > sy1)
+                by1 = sy1;
+        }
+    }
     if (bx1 <= bx0 || by1 <= by0)
         return 0;
     const int blend = (int)(g_xf.ctx[0x1E0] & 1u); /* CB_BLEND0_CONTROL.enable */
@@ -6120,8 +6160,8 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
                 xf_vsharp vs;
                 if (xf_vsharp_at(g_xf_attr_tab, 0u, &vs) && vs.base) {
                     const uint8_t *vb = xf_resolve(vs.base, (uint64_t)vs.stride * 4u + 32u);
-                    fprintf(stderr, "[place] draw #%lu: %u vertex/vertices, first 8 positions:",
-                            draw_no, nverts);
+                    fprintf(stderr, "[place] draw #%lu: %u vertex/vertices, primitive 0x%x, first 8 positions:",
+                            draw_no, nverts, g_xf.uc[0x242]);
                     for (unsigned v = 0; v < 8u && vb; v++) {
                         float f[4];
                         memcpy(f, vb + (size_t)v * vs.stride, 16u);

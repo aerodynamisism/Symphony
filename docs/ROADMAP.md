@@ -37,9 +37,11 @@ State legend: **done**, **in progress**, **queued**.
   the dumped program loads that matrix and multiplies the position by it. The quad
   rectangles over 40 s are 70 at `(0,0)-(1,1)`, 47 at `(0,0)-(1920,1080)` and 1 at
   `(0,0)-(14400,4556)`, so the guest's frame is the atlas page drawn and copied full-target.
-- Next measurement (ni): print the primitive type and the first 12 vertices with their UV
-  attribute for one 6-vertex atlas draw; the strip's own vertex order decides whether the batch
-  can be drawn at all.
+- Measured in (nj): the overlay draws are triangle fans (`VGT_PRIMITIVE_TYPE` `0x4`) of 6 and 12
+  vertices, and the guest's scissor is now applied, so the whole fan and the four-vertex clamp give
+  the same picture (1,745 colours, 51.7 % lit). The clamp stays: 50.1 flips/s against 44.1.
+- Next measurement (nj): print the four vertex colours and the pixel program's output mask for one
+  full-target fan that samples the atlas at UV 0..1.
 - The Vulkan route (`gpu/`) remains the future 60 fps path: no Vulkan draw runs and
   `gpu/` is not linked into `p2boot`.
 

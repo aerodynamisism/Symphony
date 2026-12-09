@@ -55,8 +55,14 @@ background fill is black, and a white region covers the lower right.
 changes the frame in 1,159,592 of 2,073,600 pixels. The overlay draws are batched strips (6 and 12 vertices);
 drawing all of their quads made the picture worse, so the port still draws one quad per draw.
 
-**Next measurement.** (ni) Print the primitive type and the first 12 vertices with their UV attribute for one
-6-vertex atlas draw: the strip's own vertex order decides whether the batch can be drawn at all.
+**Scissor and fans (nj).** The compositor now clips each draw to the guest's own scissor rectangle
+(`PA_SC_GENERIC_SCISSOR_TL/BR`, `0x190`/`0x191`), which it did not apply at all before. The overlay draws are
+triangle fans of 6 and 12 vertices; with the scissor applied, drawing the whole fan and drawing its first
+four vertices give the same picture (1,745 colours, 51.7% lit), and the whole fan costs 44.1 flips/s against
+50.1, so the clamp stays.
+
+**Next measurement.** (nj) Print the four vertex colours and the pixel program's output mask for one
+full-target fan that samples the atlas at UV 0..1.
 
 **Placement, measured.** (ng, nh) The placement question is now measured from three sides. Every atlas draw the
 port executes is a full-screen quad in the guest's *own* vertex data (`(0,0)` to `(1920,1080)`, UV `0..1`); the

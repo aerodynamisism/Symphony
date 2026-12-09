@@ -6157,3 +6157,43 @@ median_lit=100.0%`, `colour_ratio 0.780`, and both sides presented a rendered im
 **Next measurement.** Print the primitive type and the first 12 vertices with their UV attribute for one
 6-vertex atlas draw, and compare the strip's vertex order with the position and UV values: the split into
 quads is what decides whether the batch can be drawn at all.
+
+## 2026-12-09 (nj) — the guest's scissor is applied; the overlay draws are triangle fans
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`: the compositing rasterizer now clips each draw
+to the guest's own scissor rectangle, from `PA_SC_GENERIC_SCISSOR_TL/BR` (context `0x190`/`0x191`) with
+`PA_SC_SCREEN_SCISSOR_TL/BR` (`0x00`/`0x01`) as the fallback. A rectangle that is empty or larger than the
+target is not used, because a register the guest never wrote must not clip anything; Kyty's own defaults
+(`0x80000000`, `0x40004000`) are exactly that case and are rejected by the guard. The `[place]` trace also
+prints the draw's primitive type.
+
+**Measured: the overlay draws are triangle fans.** Every atlas draw into `0x1f9bf80` and `0x1f88900`
+reports `primitive 0x4` (`VGT_PRIMITIVE_TYPE` = triangle fan) and carries 6 or 12 vertices, not 4. The
+port's rasterizer already fans from vertex 0, so drawing the whole fan is the faithful rendering, and the
+scissor is what removes the triangles that do not belong to the sprite.
+
+**Measured: the fan and the clamp give the same picture.** With the scissor applied, drawing the whole
+6-vertex fan and drawing only its first four vertices both present `1,745 colours, 51.7 % lit` at flip 700.
+The whole fan costs **44.1 flips/s** against **49.6-50.1** for the clamp, because the extra triangles cover
+the target and are then rejected pixel by pixel. The clamp is kept as the fast path for the same result, and
+the scissor stays because it is the guest's state and other draws depend on it.
+
+**Measured after the change.** 30 s run: exit 0, 50.1 flips/s, `1,745 colours, 51.7 % lit` at flip 700 —
+the same frame as (ni), so the scissor changed no pixel of the title screen. `ctest`: 17/17 without
+`pass_commit`.
+
+**Reference sweep.** `tools/ref_search.py` for `PA_SC_GENERIC_SCISSOR` and `scissor_rect`: the registers are
+covered (`ChonkyStation4/GCN/RegisterOffsets.hpp:5088-5089`, `Kyty/source/emulator/src/Graphics/Graphics.cpp:976-977`
+with the two defaults above, `bbport/tools/re/pm4_scan_names.py:23`); `scissor_rect` is not covered by any
+checkout except the vendored Mesa inside shadPS4. Recorded in `docs/BLOCKER-REFERENCES.md` (nj).
+
+**Reference comparison.** `tools/frame_compare.py out/fr-batch --against out/ref-reference/frames`:
+`A: frames=1 coloured=1 median_colours=1745 median_lit=51.7%`, `B: frames=180 coloured=173
+median_colours=1361 median_lit=100.0%`, `colour_ratio 0.780`; both sides presented a rendered image.
+
+**Exact stop.** Timeout after 30 s, exit 0, 50.1 flips/s.
+
+**Next measurement.** The frame is still the atlas page, and the draw that puts it there is a full-target
+fan sampling UV 0..1. Print, for one such draw, the four vertex colours and the pixel program's own output
+mask (what the shader writes to its colour targets), to find whether the guest expects the screen to show
+the page or a sub-rect of it.

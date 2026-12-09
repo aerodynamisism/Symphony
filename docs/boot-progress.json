@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (ni)",
+ "updated": "2026-12-09 (nj)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(ni) The pad works: the guest opens it and polls it 855 times in 25 s, and a held Cross reaches it and changes the frame. The overlay draws are batched strips (6 and 12 vertices); drawing all their quads made the picture worse, so one quad per draw stays. A null vertex fetch that a garbage index count could reach is fixed.",
+ "stop": "(nj) The pad works and the guest polls it. The overlay draws are triangle fans of 6 and 12 vertices; the guest's scissor is now applied, so drawing the whole fan gives the same picture as the four-vertex clamp (1,745 colours, 51.7% lit) at 44.1 flips/s against 50.1, and the clamp stays. The frame is still the atlas page.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,7 +104,7 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "Print the primitive type and the first 12 vertices with their UV attribute for one 6-vertex atlas draw: the strip's own vertex order decides whether the batch can be drawn at all.",
+ "next_measurement": "Print, for one full-target fan that samples the atlas at UV 0..1, the four vertex colours and the pixel program's output mask: whether the guest expects the page or a sub-rect of it decides the next fix.",
  "verified": [
   "(mv) colour word is 0x000000ff and 124,245/150,000 draws sample the BC3 atlases; decode yields 0 colour; 0/4 coloured",
   "(nf) presented draws execute; 4/4 frames coloured, 1,745 colours, 51.7% lit at 50.1 flips/s; PS4 BC3 Morton tile walk pinned by ctest",

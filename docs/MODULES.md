@@ -2465,6 +2465,15 @@ to the title screen's art with this walk (vertical neighbour difference 0.88, ag
 best 4 KB-block tile and 17.18 linear). `tests/test_compose_quad.c` pins it: a white block at block
 (8, 0) of a 128x32-texel surface decodes at texel (32, 0), not at byte 128.
 
+**The guest's scissor is applied (nj).** The compositor clipped nothing before this pass: a draw's
+bounding box was used as it came. It now clips to `PA_SC_GENERIC_SCISSOR_TL/BR` (context `0x190`/`0x191`,
+packed `(y << 16) | x`) with `PA_SC_SCREEN_SCISSOR_TL/BR` (`0x00`/`0x01`) as the fallback, and ignores a
+rectangle that is empty or larger than the target — Kyty's reset values (`0x80000000`, `0x40004000`) are
+that case. The overlay draws are triangle fans (`VGT_PRIMITIVE_TYPE` `0x4`) of 6 and 12 vertices; with the
+scissor applied, drawing the whole fan and drawing its first four vertices both give 1,745 colours and
+51.7 % lit at flip 700, and the whole fan costs 44.1 flips/s against 50.1, so the clamp is kept as the fast
+path.
+
 **The sprite rectangle is not in the draw state the port reads (ng).** The `[place]` trace behind
 `P2_GPU_UI_TRACE` prints the quad rectangle, the UV rectangle, the tint, the source size, both staging
 tables, the attribute table, the V# base, the pixel program's user data, the viewport registers, all four
