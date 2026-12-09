@@ -7115,3 +7115,58 @@ after its construction, and the parent's own activate only activates `+0x28`. **
 find the guest function that creates the controller at `parent+0x98` and check whether a later store
 into that field is skipped - the constructor `0x402f6570` has one direct caller (`0x402fa767`), so trace
 that caller's return value and the `0x402f61a0` call it should have made.
+
+## 2026-12-09 (ae) - the controller's real layout, and the activation that no guest reaches
+
+**The object at `parent+0x98` is a 0x58-byte allocation, dumped whole.** `[chdump]
+child=0x562b3a6ef470: 00=0x40c2f830 08=0x40c2f8b0 10=0x562b3a874910 18=0x0 20..38=0 40=0x7
+48=0x562b3aad7d40 50=0x0`. So the state-2 "controller" is the 0x58-byte object, its vtable is
+`0x40c2f830`, `+0x18` is the base class's active byte, `+0x40 = 7`, `+0x48` points back at the parent and
+`+0x50` is the load state. This corrects (ad)'s "+0x100 bytes" watch span: everything the handler reads
+is inside 0x58 bytes.
+
+**Its constructor, read whole.** `0x402f6570` (one direct caller, `0x402fa767`) runs the base
+constructor `0x4033e540`, which sets `+0x10 = 0` and `+0x18 = 0`, then at `0x402f6626` allocates 0x58
+bytes, sets vtable `0x40c2f820+0x10 = 0x40c2f830`, `+0x40 = 7`, `+0x38 = 0`, `+0x28 = 0`, assigns the
+name `Store_Timeout` at `+0x20`, stores the parent at `+0x48`, sets `+0x50 = 0`, and stores itself at
+`0x402f6686: mov %rbx,0x98(%r15)`.
+
+**Its owner field is filled after that, before any watch can arm.** The measured `+0x10` is
+`0x562b3a874910`, not the constructor's 0. So guest code does write this object; that write happens
+during setup, earlier than the write watch's first sample (which is why (ad)'s watch saw only one later
+write). The owner's first qword is a heap pointer, and its first `0x200` bytes do not hold the
+controller.
+
+**No global registry holds it either.** Scanning the image's own data range `0x40c00000..0x41550000`
+finds no copy of the controller pointer: `[gfind] child=0x559fc36f2470 in data: none`.
+
+**The async path does run.** `P2_BREAK_GUEST=0x2f6bd0,0x3630d0,0x2f6990` fires all three: the parent's
+activate `0x402f6990`, the job setup `0x402f6bd0`, and the job body `0x403630d0`. That activate ends at
+`0x402f6b73` without reading or writing `+0x98`.
+
+**Neither the parent's message handler nor the switch's constructor activates it.** In
+`0x402f7130..0x402f7800` the only reads of `+0x98` are the forwarder's two (`0x402f7170`, `0x402f7181`)
+and there is no `call *0x18` in that range. The switch constructor `0x402fa700` (no direct callers - it
+is a vtable slot) builds the parent at `0x402fa76c` and calls slot `0x18` only on its inline members at
+`+0x148` and `+0x188` (`0x402fa91d`, `0x402fa942`).
+
+**Wall.** The controller is constructed, given an owner and stored once at `parent+0x98`; no guest
+instruction the run reaches then calls its activation entry `0x402f61a0`, so `+0x18` stays 0, the
+type-5 message dies at `0x402f717f`, and `0x402f6498` never stores `+0x50 = 2`.
+
+**Frames.** No capture this pass. The last measured capture is still flips 260-262, three 1920x1080 PNGs
+of one colour each, (0,0,0). I did not open an image this pass.
+
+**Reference sweep.** `python3 tools/ref_search.py "component registry"` and `"activation cascade"` find
+no engine component model for this title. NOT COVERED: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-peggle2recomp, shadPS4, uplift, vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** run; no rendering changed.
+
+**Stop.** The missing caller holds the controller pointer, and the only place it exists is
+`parent+0x98`; therefore the activation must come through the parent, and the parent's activate does not
+do it. **Next measurement:** disassemble the parent's `+0x70..+0x98` region and its name string at
+`0x40963984` (`0x402f6619: call 0x40764970`), and check whether the parent is the wrong instance - a
+second parent built later would own a second controller, and the switch's `+0x90` would point at the
+first.

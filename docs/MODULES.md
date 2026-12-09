@@ -378,6 +378,14 @@ that consecutive draws change nothing was that probe's blind spot, not the guest
 quads are the full target. So the port receives the per-draw state and the geometry it selects is one quad: the
 sprite rectangles are absent from the stream, and the reason is the update gate below.
 
+### The state-2 controller's layout (2026-12-09 (ae))
+
+The object at `switch->[0x90]+0x98` is a 0x58-byte allocation: vtable `0x40c2f830`, second interface
+`0x40c2f8b0`, owner at `+0x10`, base active byte at `+0x18`, name `Store_Timeout` at `+0x20`, `+0x40 = 7`,
+parent at `+0x48`, load state at `+0x50`. Its constructor `0x402f6570` builds it at `0x402f6626` and
+stores it at `0x402f6686`. No guest path then calls its activation entry `0x402f61a0`, so `+0x18` stays
+0 and the parent's forward at `0x402f717f` is skipped.
+
 ### No guest store reaches the state-2 controller (2026-12-09 (ad))
 
 The controller at `switch->[0x90]+0x98` is written by no guest instruction: a 0x100-byte watch for 34 s

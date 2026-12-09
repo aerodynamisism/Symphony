@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(ad) No guest instruction activates the screen-flow controller at switch->[0x90]+0x98: a 34 s watch over the object records one host-side write and no guest write, its +0x18 stays 0, and its activation entry 0x402f61a0 never fires. 0x402f6b03 setting parent+0x48 = 0 is the parent activate normal end, not a timeout.",
+ "stop": "(ae) The state-2 controller is a 0x58-byte object (vtable 0x40c2f830) built by 0x402f6570 and stored once at parent+0x98; it is built with +0x18 = 0 and no guest instruction calls its activation entry 0x402f61a0. The parent activate, its five jobs and the job body all run and none touch +0x98; the image data range holds no copy of the controller pointer.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,7 +104,7 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "Trace the single caller of the controller constructor 0x402f6570 (call site 0x402fa767): check its return value and the 0x402f61a0 activation call it should have made on parent+0x98.",
+ "next_measurement": "Check whether switch+0x90 is the wrong parent instance: read the parent name string (0x40963984, assigned at 0x402f6619) and its +0x70..+0x98 fields, and count how many times 0x402f6570 runs in a session.",
  "verified": [
   "(pp) one DCB holds 35-36 draws and one CCB holds 0: the run's 143,337 draws are 2,950 submissions",
   "(pp) draws #92..#99 change exactly one word each: ctx102, the vertex cursor, step 6",

@@ -2489,6 +2489,23 @@ static void app_state_probe(const char *tag)
                                     fprintf(stderr, " none");
                                 fprintf(stderr, "\n");
                             }
+                            /* The controller is a 0x58-byte allocation whose constructor
+                             * (`0x402f6570`) leaves `+0x10` at 0, so the first 0x58 bytes are
+                             * dumped once to show the real layout instead of one field at a
+                             * time. */
+                            static int chdump_done;
+                            if (!chdump_done) {
+                                chdump_done = 1;
+                                fprintf(stderr, "[chdump] child=0x%llx:",
+                                        (unsigned long long)ch2);
+                                for (unsigned i = 0; i < 0x58 / 8; i++) {
+                                    uint64_t v = 0;
+                                    memcpy(&v, (const void *)(uintptr_t)(ch2 + i * 8), 8);
+                                    fprintf(stderr, " %02x=0x%llx", i * 8u,
+                                            (unsigned long long)v);
+                                }
+                                fprintf(stderr, "\n");
+                            }
                             uint64_t sig = ch2 ^ ((uint64_t)c50 << 32) ^ (uint64_t)cb[0x18];
                             if (sig != ch2_prev) {
                                 ch2_prev = sig;
@@ -2498,6 +2515,35 @@ static void app_state_probe(const char *tag)
                                         tag, (unsigned long long)ch2, (int)cb[0x18], c10, c50,
                                         c6c, f48);
                             }
+                        }
+                    }
+                    /* The earlier scan covered +-64 MB around the controller's heap address, which
+                     * misses the image's own data range. A component registry would be a global,
+                     * so the controller pointer is also looked for from `0x40c00000` to
+                     * `0x41550000`. */
+                    if (o90 > 0x10000 && p2_hle_guest_pointer(o90 + 0x98, 8)) {
+                        static int gscan_done;
+                        uint64_t gc = 0;
+                        memcpy(&gc, (const void *)(uintptr_t)(o90 + 0x98), 8);
+                        if (!gscan_done && gc > 0x10000) {
+                            gscan_done = 1;
+                            unsigned n = 0;
+                            fprintf(stderr, "[gfind] child=0x%llx in data:",
+                                    (unsigned long long)gc);
+                            for (uint64_t a = 0x40c00000ull; a < 0x41550000ull; a += 8) {
+                                uint64_t v = 0;
+                                if (!p2_hle_guest_pointer(a, 8))
+                                    continue;
+                                memcpy(&v, (const void *)(uintptr_t)a, 8);
+                                if (v == gc) {
+                                    fprintf(stderr, " 0x%llx", (unsigned long long)a);
+                                    if (++n >= 8)
+                                        break;
+                                }
+                            }
+                            if (!n)
+                                fprintf(stderr, " none");
+                            fprintf(stderr, "\n");
                         }
                     }
                     if (gate_watch == 9 && o90 > 0x10000 &&

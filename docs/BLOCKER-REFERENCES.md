@@ -1586,3 +1586,17 @@ Copied: nothing.
 behaviour.
 
 Copied: nothing.
+
+### 2026-12-09 (ae) - engine component registry
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `component registry` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, shadPS4, uplift, vulkan-ps4 |
+| `activation cascade` | none that match this engine's `+0x18` byte | same 16 checkouts |
+
+**What the references say.** The component lifecycle is guest code in this title.
+
+**What that means for the port.** The next step is a guest-code trace of the parent instance, not a
+reference behaviour.
+
+Copied: nothing.

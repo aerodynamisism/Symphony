@@ -19,10 +19,10 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
-- Current stop (ad): no guest instruction activates the screen-flow controller at `parent+0x98`. Its
-  `+0x18` stays 0, `0x402f61a0` never fires, and a 34 s watch over the object shows one host-side write
-  and no guest write. The parent's activate (`0x402f6990`) activates `+0x28` only; `0x402f6b03` setting
-  `+0x48 = 0` is its normal end, not a timeout. Next: trace the constructor's single caller `0x402fa767`.
+- Current stop (ae): the state-2 controller is a 0x58-byte object (vtable `0x40c2f830`) built by
+  `0x402f6570` and stored once at `parent+0x98`; it is built with `+0x18 = 0` and no guest instruction
+  calls its activation entry `0x402f61a0`. The parent's activate, its jobs and the job body all run and
+  never touch `+0x98`. Next: check whether `switch+0x90` is the wrong parent instance.
 - Measured in (ng): the atlas draws are full-screen quads in the guest's own vertex data
   (`(0,0)` to `(1920,1080)`, UV `0..1`), the viewport registers read 0 at those draws, and
   the pixel user data holds no rectangle. The port draws what the guest submitted, so the

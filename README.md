@@ -48,15 +48,15 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (ad).** The screen-flow controller at `switch->[0x90]+0x98` is built and stored once,
-then never activated by any guest instruction the run reaches: its active byte `+0x18` stays 0, its
-activation entry `0x402f61a0` never fires, and a 34 s watch over the whole object sees one host-side
-write and no guest write. The parent's activate (`0x402f6990`) activates its `+0x28` component only, and
-`parent+0x48 = 0` at `0x402f6b03` is that function's normal end, not a timeout branch.
+**Where it stops (ae).** The state-2 controller is a 0x58-byte object (vtable `0x40c2f830`) built by
+`0x402f6570` and stored once at `parent+0x98`. It is built with `+0x18 = 0`, it is given an owner later,
+and then no guest instruction calls its activation entry `0x402f61a0`: the parent's activate, its five
+async jobs and the job body all run (breakpoints fire) and none of them touch `+0x98`, and no global in
+the image's data range holds the controller pointer.
 
-**Next measurement.** Find the guest function that creates the controller at `parent+0x98` and check
-whether a later store into that field is skipped: the constructor `0x402f6570` has one direct caller,
-`0x402fa767`, so trace that caller's return value and the `0x402f61a0` call it should have made.
+**Next measurement.** Check whether `switch+0x90` is the wrong parent instance: read the parent's name
+string (`0x40963984`, assigned at `0x402f6619`) and its `+0x70..+0x98` fields, and count how many times
+`0x402f6570` runs in a session.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 
