@@ -8011,3 +8011,70 @@ proven to call `Sexy::OrbisGraphicsDriver` instead, so the missing caller is out
 **Next measurement.** Dump the low module with `P2_DUMP=<base>:<len>`, disassemble it with
 `objdump -D -b binary -m i386:x86-64`, and grep it for `call *0x60` on the object the app hands to the
 main loop; that site is the dispatch that must run every frame.
+
+## 2026-12-09 (be) - the "low module" does not exist; the dispatch gap is a missing widget-update message
+
+**The evidence gap is closed, and (bd) was wrong about where to look.** The addresses `0x19b141` and
+`0x36454f` are **image-relative**, not a separate low-loaded module: the real guest addresses are
+`0x4019b141` and `0x4036454f`, inside `load0`, which `out/disasm/load0.txt` already holds. Two
+independent proofs: `python3 tools/disasm_range.py 0x4019b100 0xa0` prints a sane `main`, and the
+fault report prints both forms (`SIGSEGV ... 0x4019b141 (guest 0x19b141 (LOAD 0 rx))`). So no new
+image-extraction code was needed; the existing tool resolves the boot path, and `docs/TOOLING.md` now
+records the offset-versus-absolute rule that cost (bd) a pass.
+
+**`main` and the app class, read for the first time.** `0x4019b100` allocates the 0xba8-byte app
+(ctor `0x401761a0`), calls app slots `0x1a0`, `0x198`, `0x170`, then slot `0x70` in a restart loop
+backed by `[0x40ca8330]->[0xb8c]`. `P2_VTNAME=40c1ebb0` names that class **`GameApp`**; its vtable is
+`0x40c1ebb0` (`60=0x404ae070  68=0x401769e0  70=0x40176990  a98` unused) and `GameApp` holds the
+`MainController` at **`[this+0xa98]`**. `0x40178220` stops it (`*0x20`) and `0x40178231` starts it
+(`*0x18`) - the boot-time start (bc). `GameApp` also forwards to the controller through thunks:
+`0x4017a1d6` (slot `0x30`, two args), `0x4017a210` (slot `0x38`), `0x4017a250` (slot `0x40`),
+`0x4017a0a0` (slot `0x48`).
+
+**The messages are app-to-controller, not user events.** A `P2_BREAK_STACK` at `0x402fb300` leaves
+`0x40303c79` on the stack, and the raw stack words name the message: `[rsp+0x10]=0x40c306a0` (message
+vtable), `[rsp+0x18]=0x5` (type 5). The sender is `0x40303c77` inside `0x40303ae0`: it builds a
+message whose vtable is `0x40c30690+0x10`, stores the type from `%r14d`, and calls
+`(*(vt+0x28))(&msg)` on `[r15+0x180]`. That is the `MainController`'s message entry through its
+secondary vtable. So (bc)'s "one message per user-service event" is superseded: the two messages are
+**two send sites in the app's own state code**, not the listener loop.
+
+**The tick handler is named and it is the per-frame chain.** `0x402fb300` dispatches on `[msg+8]`;
+type `1` goes to `0x402ff380`, which runs `0x40354bf0(&this+0x148, this+0x20)`, `0x402ff740`,
+`0x402ff840`, `0x402ff970`, then `0x402f8a10([+0xc8])`. That is the per-frame update chain, and it
+never runs. Type `5` goes to `0x402ff200` and type `4` to `0x402ff2f0`; both run, twice, and both
+re-enter the controller's own pump.
+
+**The front-end controller's state machine is now mapped.** `0x402f9130` is its message entry; on
+message type `1` it calls `0x402f9190`, which switches on `[this+0x48]-1` through a jump table at
+`0x402f9268` (five cases). `+0x48 = 3` is written at `0x402f9657` inside `0x402f95f0`, and that
+function runs only when `service(0x40c3cfb8)->vt[0x70]()` is non-null and its slots `0x80`/`0x60`
+return true. `+0x48 = 2` when that lookup returns null. Today `+0x48` stays `0`, so neither path ran.
+
+**Reference, and what it says the missing message is.** `third_party/refs/PopCapFramework` is PopCap's
+`Sexy` framework, the engine this title uses. `SexyAppFramework/SexyAppBase.cpp:2201`
+`SexyAppBase::UpdateFrames()` calls `mWidgetManager->UpdateFrame()`; `SexyAppFramework/WidgetManager.cpp:474`
+`WidgetManager::UpdateFrame()` calls `UpdateAll()`, which sends the framework's **update message** to
+every widget. Message id `1` in the guest's dispatcher matching that update message is therefore not a
+guess: `0x402ff380` is the widget-update handler. The chain that should send it (`DoUpdateFrames` ->
+`UpdateFrames` -> `UpdateAll`) is what our run never reaches past its first two sends.
+
+**Exact unmet condition.** No site in the run sends message type `1` to `[app+0x180]`. The only sends
+are one type `5` and one type `4`, both from `0x40303ae0` during start. So `0x402ff380` (the update
+chain), `0x402f9190` (the controller state machine) and `0x402f95f0` (the `+0x48 = 3` writer) are never
+entered, `0x402fb020` stays at 0 calls, and no screen is installed. This pass does not install one.
+
+**Reference sweep.** `python3 tools/ref_search.py 'UpdateFrame widget message'` reports **NOT COVERED by
+all 20 checkouts** for that wording, but the framework itself is vendored: `PopCapFramework` (see
+`docs/REFERENCES.md`) describes the update chain quoted above. No checkout implements the title's
+`GameApp`/`MainController` binding; that binding is this title's own code.
+
+**Reference comparison.** `python3 scripts/reference_probe.sh` was not run (no reference behaviour in
+question) and `python3 tools/frame_compare.py` was not run (no rendering changed). Compared with (bd):
+the "low-loaded module" does not exist, the message sender is named (`0x40303ae0`), the tick handler is
+named (`0x402ff380`), and the controller state machine with the `+0x48 = 3` site is mapped.
+
+**Next measurement.** Find the guest's `WidgetManager::UpdateAll` equivalent: the walk that should send
+message type `1` to `[app+0x180]` every frame. Start from the widget list the controller is registered
+in, break at the send site family (`mov 0x28(%rax),%rax; call *%rax` on `[app+0x180]`) and log which
+type each site sends, then trace back the one that is supposed to send `1`.

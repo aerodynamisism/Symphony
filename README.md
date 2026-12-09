@@ -48,15 +48,15 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (bd).** The port signs in and the engine boots at ~52 flips/s with 22k draws.
-The front end is not installed. The `MainController` (vt `0x40c2fd70`) is now proven to be the app's
-manager object itself: its message entry `0x402ff200`, transition `0x402ff2f0`, drive `0x402ffb40` and
-pump `0x402ffd30` all run with `rdi` on that vtable, and it is a listener of the app at
-`[app+0x118]`, so its two messages are self-delivered. Its per-frame step runner, slot `0x60`
-(`0x402fb020`), is never called: the app's frame path `0x4039e800` calls slot `0x60` of
-`[app+0x10]`, which is **`Sexy::OrbisGraphicsDriver`** (vt `0x40c3a9d0`), not the controller. No word
-in the loadable image holds `0x402fb020` except its own vtable slot, so the caller is in the low-loaded
-module that carries the boot path, and that module is not yet disassembled.
+**Where it stops (be).** The port signs in and the engine boots at ~50 flips/s with ~20k draws.
+The front end is not installed. (bd)'s "low-loaded module" does not exist: `0x19b141` is
+image-relative, so the real address is `0x4019b141` inside `load0`, and it is `main`. `main` builds the
+**`GameApp`** object (vtable `0x40c1ebb0`), which holds the `MainController` at `+0xa98` and starts it
+once. The controller's message entry `0x402fb300` dispatches by message type: `1` is the widget-update
+tick (`0x402ff380`, the per-frame chain), `5` and `4` are the two control messages the app sends during
+start from `0x40303ae0`. Only the two control messages are ever sent, so the tick chain, the front-end
+controller's state machine `0x402f9190` and its `+0x48 = 3` writer `0x402f95f0` never run, and the
+per-frame update `0x402fb020` keeps its measured 0 calls.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

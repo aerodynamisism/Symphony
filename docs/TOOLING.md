@@ -261,6 +261,14 @@ seg = g.segment_sources(si, elf)[0]
 data = eboot.read_bytes()
 open('out/disasm/load0.bin', 'wb').write(data[seg['container_offset']:seg['container_offset']+seg['file_size']])
 PY
+**Image-relative versus absolute guest addresses.** A fault or backtrace line prints both forms,
+for example `0x4019b141 (guest 0x19b141 (LOAD 0 rx))`. The second is **image-relative**: add the image
+base `0x40000000` before looking it up, otherwise `0x19b141` looks like code in a separate low-loaded
+module that does not exist (pass (bd) lost a pass to that). The same rule applies to
+`P2_CODE_COUNT`, whose argument is an offset (`2fb020` for `0x402fb020`), and to `P2_BREAK_GUEST`,
+whose argument is an absolute address (`0x402fb020`). `tools/disasm_range.py` takes absolute addresses
+because it disassembles with `--adjust-vma=0x40000000`.
+
 objdump -D -b binary -m i386:x86-64 --adjust-vma=0x40000000 \
         --start-address=0x4039df20 --stop-address=0x4039dfa0 out/disasm/load0.bin
 ```

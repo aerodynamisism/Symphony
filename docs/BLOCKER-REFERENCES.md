@@ -1804,3 +1804,17 @@ Orbis graphics driver, and no checkout vendors it. The one usable fact this pass
 `N4Sexy19OrbisGraphicsDriverE` read live from `0x40c3a9d0`, which is a measurement, not a reference.
 **What that means for the port.** The missing dispatch is inside the title's own low-loaded module, so
 the next step is disassembling that module rather than consulting a reference. Copied: nothing.
+
+### 2026-12-09 (be) - the per-frame widget-update message
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `UpdateFrame widget message` | `PopCapFramework/.../SexyAppBase.cpp:2201`, `WidgetManager.cpp:474` | the other 19 checkouts |
+| `MainController update slot` | none | all 20 checkouts |
+
+**What the references say.** PopCap's `Sexy` framework is vendored, and it defines the update chain:
+`SexyAppBase::UpdateFrames()` calls `mWidgetManager->UpdateFrame()`, and `WidgetManager::UpdateFrame()`
+calls `UpdateAll()`, which sends the framework's update message to every widget. That fixes the meaning
+of the guest's message type `1` (handler `0x402ff380`) without guessing.
+**What that means for the port.** The missing piece is the guest's `UpdateAll` walk, which is this
+title's own code and is not in any checkout. Copied: nothing.

@@ -19,6 +19,12 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
+- Current stop (be): there is no separate low-loaded module (`0x19b141` = `0x4019b141`, inside
+  `load0`; it is `main`). `main` builds `GameApp` (vt `0x40c1ebb0`), which starts the `MainController`
+  (stored at `+0xa98`) once. The controller's message entry `0x402fb300` dispatches by type: `1` =
+  widget-update tick (`0x402ff380`), `5`/`4` = start-time control messages from `0x40303ae0`. Only the
+  control messages are sent, so the tick chain, the controller state machine `0x402f9190` and the
+  `+0x48 = 3` writer `0x402f95f0` never run.
 - Current stop (bd): the manager is the `MainController` itself (its pump/drive/transition run with
   `rdi` on vt `0x40c2fd70`), and the measured frame path `0x4039e800` calls slot `0x60` of
   `[app+0x10]` = `Sexy::OrbisGraphicsDriver` (vt `0x40c3a9d0`), not the controller. Slot `0x60` of the

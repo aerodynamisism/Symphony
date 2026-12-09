@@ -2840,3 +2840,15 @@ vtable is `0x40c3a9d0` = `N4Sexy19OrbisGraphicsDriverE` (`Sexy::OrbisGraphicsDri
 `MainController` is a game-side state object. Slot `0x60` of the controller (`0x402fb020`) has no caller
 in the loadable image. `P2_CODE_COUNT` can end a run when the probed page's first byte is fetched
 (recorded in `docs/ENVIRONMENT.md`).
+
+**Follow-up (be).** The message system is mapped. `MainController`'s entry `0x402fb300` dispatches on
+`[msg+8]`: `1` -> `0x402ff380` (widget-update chain: `0x40354bf0`, `0x402ff740`, `0x402ff840`,
+`0x402ff970`, `0x402f8a10`), `5` -> `0x402ff200`, `4` -> `0x402ff2f0`, `0xd` -> `0x402fb450`. The
+sender form is `0x40303ae0`: build a message with vtable `0x40c30690+0x10`, store the type, then
+`call *(vt+0x28)` on `[app+0x180]`. The front-end controller's entry `0x402f9130` calls the state
+machine `0x402f9190` (jump table `0x402f9268`, five cases over `[+0x48]-1`); `+0x48 = 3` is written by
+`0x402f95f0`. The engine is PopCap's `Sexy` framework (`third_party/refs/PopCapFramework`), where
+`SexyAppBase::UpdateFrames` (`SexyAppBase.cpp:2201`) calls `WidgetManager::UpdateFrame`
+(`WidgetManager.cpp:474`) and `UpdateAll` sends the update message; message type `1` is that update.
+`GameApp` (vt `0x40c1ebb0`) holds the controller at `+0xa98` and forwards slots `0x30`/`0x38`/`0x40`/
+`0x48` to it through `0x4017a1d6`/`0x4017a210`/`0x4017a250`/`0x4017a0a0`.
