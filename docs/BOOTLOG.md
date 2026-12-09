@@ -4983,3 +4983,95 @@ present path is unchanged.
 (`compose_uv_rect` returns it), their quad rect after the guest's matrix, and their per-vertex
 colours, then execute each as a textured quad into `0x01f88900` (rect + UV rect + tint + the guest's
 blend state). The data for it is in the stream; what is missing is the executor, not the input.
+
+## 2026-12-09 (mr) — the per-quad textured stage is on the default path; the draws it executes are 2-pixel strips whose source surfaces hold no texels, so the default frame is still a clear and the reason is now measured as empty guest surfaces, not geometry
+
+**What was implemented (default path, no `P2_GPU_*` variables).**
+
+- `src/runtime/modules/libgnmdriver.c`: a per-quad stage. `quad_matrix` reads the guest's own
+  constant matrix from the V# at `SH 0x54`; `quad_prepare` fetches the draw's own vertices and
+  transforms them with that matrix and the guest's `PA_CL_VPORT_*`; `quad_attributes` reads the
+  draw's own UV attribute and per-vertex colour; `quad_exec` rasterises the quad (two triangles,
+  barycentric) and writes the target with either the sampled texel or, for a draw with no texture,
+  the draw's own vertex-colour fill, blended by the guest's `CB_BLEND0_CONTROL` enable bit.
+- `compose_try` no longer decides identity-copy from the source's size. `p2_compose_copy_kind`
+  requires **both** a quad that covers the target (`p2_compose_quad_covers`) **and** UVs that span
+  0..1; everything else with UVs is a textured quad, and a draw with no UV is executed as its own
+  solid fill. Offscreen composition is the ordinary path now (`P2_GPU_COMPOSE_OFFSCREEN=0` turns it
+  off); the diagnostic dumps are unchanged and still off by default.
+- `tests/test_compose_quad.c` (new, in ctest): the identity/quad/refusal classification, the
+  sub-rect quad with a full-size source (the defect), a full-target quad sampling a sub-rect, the
+  traced 4-pixel strip, and the degenerate cases.
+
+**The guest's real vertex layout, read from the draw's own descriptors** (`[quad] draw #50`):
+
+```
+[quad] draw #50: attr 0 dfmt 13 nfmt 7 stride 32 base 0x1fb9f8000 -> resolves (0 0 0 1)   position
+[quad] draw #50: attr 1 dfmt 11 nfmt 7 stride 32 base 0x1fb9f8018 -> resolves (0 0 0 1)   uv   (+0x18)
+[quad] draw #50: attr 2 dfmt 10 nfmt 0 stride 32 base 0x1fb9f8010 -> resolves (0 0 0 1)   tint (+0x10)
+[quad] draw #50: vertex 0 = 0 0 0 1, uv 0 0
+[quad] draw #50: matrix 0.00104167 0 0 0 0 -0.00185185 0 0 0 0 1 0 -1 1 0 1
+[quad] draw #50: quad (-2.0,-542.0)-(2.0,538.0) uv slot 1, tint 0.000 0.000 0.000 1.000, blend 0
+```
+
+So position is slot 0 (16 bytes), tint is slot 2 at `+0x10` (RGB10A2) and UV is slot 1 at `+0x18`,
+stride 32 - the slots the stage now uses, taken from the table rather than assumed. The values
+themselves are the defect: the first vertex is `(0,0,0,1)`, the four corners of the quad lie at
+x 0..2 and y 0..1080, and the tint is black. These 38 draws really are 2-pixel vertical strips
+with a zero tint in the guest's own data; they are not the UI.
+
+**Why no colour can appear, measured.** Every surface the frame samples decodes to nothing:
+
+```
+[compose] atlas 0x1f8890000 1920x1080 data_format 10: tiling 10 decodes to 0 non-black sample(s)
+[compose] atlas 0x1f9bf8000 1920x1080 data_format 10: tiling 10 decodes to 0 non-black sample(s)
+[compose] texture probe 1: 0x1e6138000 first 16 KiB -> 0 non-zero byte(s)
+```
+
+Both tilings of both surfaces hold zero texels, and the first 16 KiB of the texture the draws name
+holds zero bytes. The engine's colours are textures and rendered surfaces; neither is in guest
+memory in this window, so no executor - textured quad, blit or raster - can produce a picture. The
+quad stage now executes every draw the guest submits into its own target, and the result is still
+black because the inputs are.
+
+**Measured, default path, no `P2_GPU_*` variables.** 60 s, `P2_APP_STATE=1 P2_IMPORT_SUMMARY=1`:
+**exit 0**, **56.0 flips/s**, **22,834,045** calls served, **347 exports**, **6 answered 0**, no
+fault. `scripts/headless_probe.sh --seconds 20`: OK, 54.4 flips/s, 1,006 buffers, 242,179 packets,
+19,203 draws, 0 unresolvable, 347 exports. `ctest --test-dir build -E pass_commit`: 17/17, including
+the new `compose_quad` case. Build warning-clean.
+
+**Frame capture, front-end window** (`P2_FRAME_AFTER=70`, 4 frames):
+`coloured=0 best_colours=1 median_colours=1 median_lit=0.0%` against the reference's
+`coloured=159 best_colours=742 median_colours=191 median_lit=100.0%`; DIFF
+`median_colours +190 colour_ratio 0.005 median_lit +100.0 pp`; verdict "A presented only cleared
+frames". **The default frame is still uncoloured.** What is proven: the stage runs on the default
+path and every draw is executed into its own target; the slots, matrix, UV and tint come from the
+guest's descriptors. What is not: any pixel that differs from the clear, because the surfaces and
+textures the draws read hold no data.
+
+**Cost, honestly.** Default flips went from 59.5/s (mq) to **56.0/s** (6%) with the quad and fill
+stage on by default; the presenting span was 30 s in the capture runs at 49.7/s while the frame
+dump was writing 6 MB PNGs. The time is per-pixel interpolation in `quad_exec` (barycentrics plus a
+nearest texel per covered pixel), one pass per submitted draw. The fill layer alone under the
+raster instrument was 5.9/s (mp) because that path also shades every pixel of every draw in the
+window; the default stage is bounded to the draws of the chain.
+
+**Regressions.** None measured: exit 0, 6 answered 0 (unchanged from mp), 0 unresolvable, 17/17
+tests, warning-clean build. The default frame rate is 3.5 flips/s lower, which is the cost above.
+
+**Reference sweep.** `python3 tools/ref_search.py 'vertex buffer descriptor'`: shadPS4's vendored
+mesa `si_state_draw.cpp:2109`, vulkan-ps4 `src/vk_ps4_command.c:1387`; NOT COVERED by 14 checkouts.
+`'CB_BLEND0_CONTROL'`: shadPS4 `devtools/widget/cmd_list.cpp:981`, `devtools/gcn/gcn_context_regs.cpp:200`;
+NOT COVERED by 11 checkouts. Nothing was copied: the stage is this port's own code, and the two
+register numbers are the references' names for registers read from the guest's stream.
+
+**Reference comparison.** `tools/frame_compare.py /tmp/q4 --against out/ref-peggle2/frames`:
+`frames=4 coloured=0 best_colours=1 median_lit=0.0%` against reference `frames=160 coloured=159
+best_colours=742 median_lit=100.0%`. `scripts/reference_probe.sh` grades the same default path and
+was not re-run.
+
+**Next measurement.** Follow the zero texels upstream: find the draw or copy that should write
+`0x01f9bf80`'s content and the texture at `0x1e6138000`, and whether the engine uploads it through a
+path the runtime drops (a `IT_COPY_DATA`/`IT_WRITE_DATA` packet or a compute dispatch). A surface
+that never holds bytes explains every remaining black frame, whatever the executor does. The Vulkan
+route (`gpu/`) remains the future 60 fps path and is not touched in this pass.

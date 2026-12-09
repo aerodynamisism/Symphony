@@ -113,6 +113,14 @@ target_link_libraries(test_errordialog PRIVATE p2core)
 p2_warnings(test_errordialog)
 add_test(NAME errordialog COMMAND test_errordialog)
 
+# The draw classifier that decides identity copy vs textured quad vs refusal: every one of the
+# frame's 38 UI draws samples a full-size surface, so classifying by the source's size copied the
+# whole surface and ignored the draw (2026-12-09 (mq)).
+add_executable(test_compose_quad test_compose_quad.c)
+target_link_libraries(test_compose_quad PRIVATE p2core)
+p2_warnings(test_compose_quad)
+add_test(NAME compose_quad COMMAND test_compose_quad)
+
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME pass_commit
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/check_pass_commit.py)

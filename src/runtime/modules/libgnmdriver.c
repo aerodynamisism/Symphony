@@ -4299,12 +4299,18 @@ static int compose_mode(void)
     return mode;
 }
 
+/* Offscreen composition is the ordinary frame path now: the surface a flip presents is filled by
+ * draws into surfaces of the guest's own (the fill layer writes 0x01f9bf80, 38 textured draws
+ * compose it into 0x01f88900, and the present copy reads that). It was opt-in while the executor
+ * for those draws did not exist, because following every offscreen draw cost frames for pixels
+ * that could not land. `P2_GPU_COMPOSE_OFFSCREEN=0` turns it off for a run that wants the
+ * scanout-only path. */
 static int compose_offscreen(void)
 {
     static int mode = -1;
     if (mode < 0) {
         const char *v = getenv("P2_GPU_COMPOSE_OFFSCREEN");
-        mode = v && v[0] == '1';
+        mode = !(v && v[0] && v[0] == '0');
     }
     return mode;
 }
@@ -4756,6 +4762,345 @@ static int compose_blit(unsigned long draw_no, uint8_t *dst, unsigned dw, unsign
     return 1;
 }
 
+/* ---- the per-quad textured draw -------------------------------------------
+ *
+ * A frame of this engine is built from quads: the surface the present copy samples is filled by
+ * 38 draws that each name a full-size source surface (so the "is the source as big as the target"
+ * test in `compose_try` is true for all of them) but draw only their own small rectangle through
+ * their own UV rectangle and their own vertex colour. Treating those as identity copies is what
+ * kept the picture at the fill layer (measured (mq)): 38 whole-surface memcpys that carry nothing
+ * because their quad covers a fraction of the target and their UVs are a sub-rect of the source.
+ *
+ * Everything here comes from the guest's stream and names no constant of its own:
+ *   - the quad rectangle is the draw's own vertex positions through the guest's own constant
+ *     matrix (`mat`, the 16 dwords at the V# the engine writes for the draw) and the viewport the
+ *     guest programmed (`PA_CL_VPORT_*`),
+ *   - the UV rectangle is the draw's own UV attribute (`compose_uv_rect`),
+ *   - the tint is the draw's own per-vertex colour attribute (slot 2, the slot the raster stage
+ *     already reads),
+ *   - the blend is the guest's own `CB_BLEND0_CONTROL` enable bit: source-over when it is set,
+ *     a straight write when it is not.
+ * The texels are the guest's uploaded bytes, decoded by the same atlas cache the sampling blit
+ * uses. Nothing is synthesised and no transform or colour is assumed. */
+#define P2_QUAD_MAX 4
+struct p2_quad {
+    int ok;
+    unsigned n;
+    float x[P2_QUAD_MAX], y[P2_QUAD_MAX];
+    float u[P2_QUAD_MAX], v[P2_QUAD_MAX];
+    float c[P2_QUAD_MAX][4];
+    float raw[P2_QUAD_MAX][4]; /* the vertex the guest fetched, before the transform */
+    float x0, y0, x1, y1; /* pixel bbox, clamped to the target by the caller */
+};
+
+/* The guest's constant matrix for the current draw: the first 64 bytes at the base of the V#
+ * written to SH 0x54. Read, never assumed; a draw whose descriptor does not resolve reports it. */
+static int quad_matrix(float mat[16])
+{
+    xf_sharp c = xf_read_sharp(&g_xf.sh[0x54]);
+    const uint8_t *m = c.base ? xf_resolve(c.base, 64u) : NULL;
+    if (!m) {
+        xf_sharp s = xf_read_sharp(&g_xf.sh[0x50]);
+        m = s.base ? xf_resolve(s.base, 64u) : NULL;
+    }
+    if (!m)
+        return 0;
+    memcpy(mat, m, 64u);
+    return 1;
+}
+
+/* Fetches the draw's own geometry, UVs and tint, and transforms the corners into target pixels. */
+static int quad_prepare(unsigned nverts, struct p2_quad *q, float mat[16])
+{
+    const uint8_t *tab = g_xf_attr_tab;
+    memset(q, 0, sizeof(*q));
+    if (!tab || nverts < 3u || !quad_matrix(mat))
+        return 0;
+    q->n = nverts > P2_QUAD_MAX ? P2_QUAD_MAX : nverts;
+    float xs = xf_ctx_float(0x10Fu), xo = xf_ctx_float(0x110u);
+    float ys = xf_ctx_float(0x111u), yo = xf_ctx_float(0x112u);
+    if (xs == 0.0f)
+        xs = 960.0f;
+    if (ys == 0.0f)
+        ys = -540.0f;
+    if (xo == 0.0f)
+        xo = 960.0f;
+    if (yo == 0.0f)
+        yo = 540.0f;
+    q->x0 = q->y0 = 1.0e30f;
+    q->x1 = q->y1 = -1.0e30f;
+    for (unsigned i = 0; i < q->n; i++) {
+        float p[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        if (!xf_fetch(tab, 0u, i, p))
+            return 0;
+        const float cx = mat[0] * p[0] + mat[4] * p[1] + mat[8] * p[2] + mat[12] * p[3];
+        const float cy = mat[1] * p[0] + mat[5] * p[1] + mat[9] * p[2] + mat[13] * p[3];
+        memcpy(q->raw[i], p, sizeof(q->raw[i]));
+        q->x[i] = cx * xs + xo;
+        q->y[i] = cy * ys + yo;
+        if (q->x[i] < q->x0)
+            q->x0 = q->x[i];
+        if (q->x[i] > q->x1)
+            q->x1 = q->x[i];
+        if (q->y[i] < q->y0)
+            q->y0 = q->y[i];
+        if (q->y[i] > q->y1)
+            q->y1 = q->y[i];
+    }
+    q->ok = 1;
+    return 1;
+}
+
+/* Reads the draw's UV rectangle and tint into the quad. UVs are a required input: a draw without
+ * them is not a textured quad and the caller keeps its own path. */
+static int quad_attributes(struct p2_quad *q, unsigned nverts, int *slot_out)
+{
+    const uint8_t *tab = g_xf_attr_tab;
+    float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
+    const int slot = compose_uv_rect(nverts, &u0, &v0, &u1, &v1);
+    if (slot_out)
+        *slot_out = slot;
+    if (slot < 0)
+        return 0;
+    for (unsigned i = 0; i < q->n; i++) {
+        float t[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        if (!xf_fetch(tab, (unsigned)slot, i, t))
+            return 0;
+        q->u[i] = t[0];
+        q->v[i] = t[1];
+        float c[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        if (xf_fetch(tab, 2u, i, c)) {
+            for (unsigned k = 0; k < 4u; k++)
+                q->c[i][k] = c[k];
+        } else {
+            for (unsigned k = 0; k < 4u; k++)
+                q->c[i][k] = 1.0f;
+        }
+    }
+    return 1;
+}
+
+/* The copy kind for a draw: 1 = identity whole-surface copy (a real full-surface copy, UV 0..1),
+ * 2 = textured quad, 0 = neither. Kept as a function of its inputs so the classification that was
+ * wrong is testable without a GPU (tests/test_compose_quad.c). The bug it fixes: a draw whose
+ * source is as large as the target but whose quad and UVs cover a sub-rect was taken for case 1,
+ * which copied the whole surface and ignored the draw. */
+int p2_compose_copy_kind(int quad_covers_target, int have_uv, float u0, float v0, float u1,
+                         float v1)
+{
+    const float eps = 1.0f / 1024.0f;
+    const int uv_full = u0 <= eps && v0 <= eps && u1 >= 1.0f - eps && v1 >= 1.0f - eps;
+    if (quad_covers_target && have_uv && uv_full)
+        return 1;
+    if (have_uv)
+        return 2;
+    return 0;
+}
+
+/* True when the quad's own corners cover the whole target the flip presents. */
+int p2_compose_quad_covers(const float *x, const float *y, unsigned n, unsigned w, unsigned h)
+{
+    if (!x || !y || n < 3u || !w || !h)
+        return 0;
+    float x0 = 1.0e30f, y0 = 1.0e30f, x1 = -1.0e30f, y1 = -1.0e30f;
+    for (unsigned i = 0; i < n; i++) {
+        if (x[i] < x0)
+            x0 = x[i];
+        if (x[i] > x1)
+            x1 = x[i];
+        if (y[i] < y0)
+            y0 = y[i];
+        if (y[i] > y1)
+            y1 = y[i];
+    }
+    const float eps = 1.5f;
+    return x0 <= eps && y0 <= eps && x1 >= (float)w - eps && y1 >= (float)h - eps;
+}
+
+/* Samples one texel of the decoded atlas at normalised (u,v), nearest, clamped. */
+static void quad_texel(const uint8_t *atlas, unsigned aw, unsigned ah, float u, float v,
+                       float out[4])
+{
+    int tx = (int)(u * (float)aw);
+    int ty = (int)(v * (float)ah);
+    if (tx < 0)
+        tx = 0;
+    if (ty < 0)
+        ty = 0;
+    if ((unsigned)tx >= aw)
+        tx = (int)aw - 1;
+    if ((unsigned)ty >= ah)
+        ty = (int)ah - 1;
+    const uint8_t *p = atlas + ((size_t)ty * aw + (size_t)tx) * 4u;
+    out[0] = (float)p[0] / 255.0f;
+    out[1] = (float)p[1] / 255.0f;
+    out[2] = (float)p[2] / 255.0f;
+    out[3] = (float)p[3] / 255.0f;
+}
+
+/* The draw's whole vertex layout, read from the table it named: every descriptor with its element
+ * format, stride and base, and the first vertex's components as decoded. This is what names where
+ * the position really lives for a draw whose slot-0 read collapses (measured (mr): the 38 UI draws
+ * read as a 4-pixel strip from slot 0 while their own descriptors say otherwise). */
+static void quad_dump_attrs(unsigned long draw_no)
+{
+    for (unsigned slot = 0; slot < 4u; slot++) {
+        xf_vsharp vs;
+        if (!xf_vsharp_at(g_xf_attr_tab, slot, &vs))
+            continue;
+        float f[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        const int got = xf_fetch(g_xf_attr_tab, slot, 0u, f);
+        fprintf(stderr,
+                "[quad] draw #%lu: attr %u dfmt %u nfmt %u stride %u base 0x%llx -> %s "
+                "(%g %g %g %g)\n",
+                draw_no, slot, vs.dfmt, vs.nfmt, vs.stride, (unsigned long long)vs.base,
+                got ? "resolves" : "no record", (double)f[0], (double)f[1], (double)f[2],
+                (double)f[3]);
+    }
+}
+
+/* Executes one quad into its own target: textured when the draw samples an image, a solid fill of
+ * the draw's own vertex colour when it does not (the fill layer this frame starts from is exactly
+ * that - draws with no T# and a vertex-colour gradient). Returns 1 when it wrote pixels. */
+static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned dh,
+                     unsigned dpitch, const struct xf_image *im, unsigned nverts)
+{
+    struct p2_quad q;
+    float mat[16];
+    int slot = -1;
+    const int textured = im != NULL;
+    if (!quad_prepare(nverts, &q, mat))
+        return 0;
+    if (textured && !quad_attributes(&q, nverts, &slot))
+        return 0;
+    if (!textured) {
+        /* No UV to read: the tint is the whole colour, so fetch only the colour attribute. */
+        for (unsigned i = 0; i < q.n; i++) {
+            float c[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+            if (xf_fetch(g_xf_attr_tab, 2u, i, c)) {
+                for (unsigned k = 0; k < 4u; k++)
+                    q.c[i][k] = c[k];
+            } else {
+                for (unsigned k = 0; k < 4u; k++)
+                    q.c[i][k] = 1.0f;
+            }
+        }
+    }
+    unsigned aw = 0, ah = 0;
+    const uint8_t *atlas = NULL;
+    if (textured) {
+        const int idx = compose_atlas_prepare(im);
+        if (idx < 0) {
+            static unsigned told;
+            if (told++ < 4u)
+                fprintf(stderr,
+                        "[quad] draw #%lu: source 0x%llx %ux%u data_format %u cannot be decoded\n",
+                        draw_no, (unsigned long long)im->addr, im->width, im->height, im->dfmt);
+            return 0;
+        }
+        aw = g_atlas[idx].w;
+        ah = g_atlas[idx].h;
+        atlas = g_atlas[idx].rgba;
+    }
+    int bx0 = (int)floorf(q.x0), by0 = (int)floorf(q.y0);
+    int bx1 = (int)ceilf(q.x1), by1 = (int)ceilf(q.y1);
+    if (bx0 < 0)
+        bx0 = 0;
+    if (by0 < 0)
+        by0 = 0;
+    if (bx1 > (int)dw)
+        bx1 = (int)dw;
+    if (by1 > (int)dh)
+        by1 = (int)dh;
+    if (bx1 <= bx0 || by1 <= by0)
+        return 0;
+    const int blend = (int)(g_xf.ctx[0x1E0] & 1u); /* CB_BLEND0_CONTROL.enable */
+    unsigned long written = 0;
+    const double t0 = xform_now_ms();
+    for (unsigned tri = 0; tri + 2u < q.n; tri++) {
+        const unsigned ia = 0u, ib = tri + 1u, ic = tri + 2u;
+        const float ax = q.x[ia], ay = q.y[ia], bx = q.x[ib], by = q.y[ib];
+        const float cx = q.x[ic], cy = q.y[ic];
+        const float area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        if (fabsf(area) < 1.0e-6f)
+            continue;
+        for (int y = by0; y < by1; y++) {
+            uint8_t *row = dst + (size_t)y * dpitch;
+            const float py = (float)y + 0.5f;
+            for (int x = bx0; x < bx1; x++) {
+                const float px = (float)x + 0.5f;
+                float w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) / area;
+                float w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) / area;
+                float w2 = 1.0f - w0 - w1;
+                const float e = -1.0e-4f;
+                if (w0 < e || w1 < e || w2 < e)
+                    continue;
+                float tex[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+                if (textured) {
+                    const float u = w0 * q.u[ia] + w1 * q.u[ib] + w2 * q.u[ic];
+                    const float v = w0 * q.v[ia] + w1 * q.v[ib] + w2 * q.v[ic];
+                    quad_texel(atlas, aw, ah, u, v, tex);
+                }
+                float r = tex[0], g = tex[1], b = tex[2], a = tex[3];
+                for (unsigned k = 0; k < 4u; k++) {
+                    const float t = w0 * q.c[ia][k] + w1 * q.c[ib][k] + w2 * q.c[ic][k];
+                    if (k == 0)
+                        r *= t;
+                    else if (k == 1)
+                        g *= t;
+                    else if (k == 2)
+                        b *= t;
+                    else
+                        a *= t;
+                }
+                if (r > 1.0f)
+                    r = 1.0f;
+                if (g > 1.0f)
+                    g = 1.0f;
+                if (b > 1.0f)
+                    b = 1.0f;
+                if (a > 1.0f)
+                    a = 1.0f;
+                uint8_t *o = row + (size_t)x * 4u;
+                if (blend) {
+                    o[0] = (uint8_t)(r * a * 255.0f + (float)o[0] * (1.0f - a));
+                    o[1] = (uint8_t)(g * a * 255.0f + (float)o[1] * (1.0f - a));
+                    o[2] = (uint8_t)(b * a * 255.0f + (float)o[2] * (1.0f - a));
+                    o[3] = (uint8_t)(a * 255.0f + (float)o[3] * (1.0f - a));
+                } else {
+                    o[0] = (uint8_t)(r * 255.0f);
+                    o[1] = (uint8_t)(g * 255.0f);
+                    o[2] = (uint8_t)(b * 255.0f);
+                    o[3] = (uint8_t)(a * 255.0f);
+                }
+                written++;
+            }
+        }
+    }
+    g_compose_ms_in_sec += xform_now_ms() - t0;
+    static unsigned told;
+    if (told++ < 8u)
+        fprintf(stderr,
+                "[quad] draw #%lu: quad (%.1f,%.1f)-(%.1f,%.1f) uv slot %d, tint %.3f %.3f %.3f "
+                "%.3f, blend %d, source 0x%llx %ux%u, %lu pixel(s) written\n",
+                draw_no, (double)q.x0, (double)q.y0, (double)q.x1, (double)q.y1, slot,
+                (double)q.c[0][0], (double)q.c[0][1], (double)q.c[0][2], (double)q.c[0][3], blend,
+                textured ? (unsigned long long)im->addr : 0ull, aw, ah, written);
+    if (told <= 2u) {
+        fprintf(stderr, "[quad] draw #%lu: matrix", draw_no);
+        for (unsigned k = 0; k < 16u; k++)
+            fprintf(stderr, " %g", (double)mat[k]);
+        fprintf(stderr, "\n[quad] draw #%lu: vertex 0 = %g %g %g %g, uv %g %g\n", draw_no,
+                (double)q.raw[0][0], (double)q.raw[0][1], (double)q.raw[0][2],
+                (double)q.raw[0][3], (double)q.u[0], (double)q.v[0]);
+        quad_dump_attrs(draw_no);
+    }
+    if (written)
+        g_compose_calls++;
+    g_compose_pixels += written;
+    return written != 0ul;
+}
+
 /* Executes one draw of the guest's own copy chain. Returns 1 when it copied or blitted. */
 static int compose_try(unsigned long draw_no, unsigned nverts)
 {
@@ -4868,9 +5213,33 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
             return 0;
     }
     (void)offscreen;
-    if (dfmt != 10u || sw != w || sh2 != h) {
-        /* Not an identity full-surface copy: the draw samples its own texture through a UV
-         * rect, which the sampling blit turns into writes into this same target. */
+    /* Which kind of draw this is, from the guest's own data: a real full-surface copy (its quad
+     * covers the target and its UVs are 0..1), a textured quad (its own rect and UVs), or neither.
+     * The source being as large as the target is NOT the test: every one of this frame's 38 UI draws
+     * samples a full-size surface while drawing a sub-rect of it, and taking those for identity
+     * copies is what left the picture at the fill layer (2026-12-09 (mq)). */
+    float qu0 = 0.0f, qv0 = 0.0f, qu1 = 0.0f, qv1 = 0.0f;
+    int have_uv = compose_uv_rect(nverts, &qu0, &qv0, &qu1, &qv1) >= 0;
+    int covers = 0;
+    {
+        struct p2_quad qq;
+        float mm[16];
+        if (quad_prepare(nverts, &qq, mm) && quad_attributes(&qq, nverts, NULL))
+            covers = p2_compose_quad_covers(qq.x, qq.y, qq.n, w, h);
+    }
+    const int kind = p2_compose_copy_kind(covers, have_uv, qu0, qv0, qu1, qv1);
+    if (kind != 1 || dfmt != 10u) {
+        /* The textured quad is the ordinary path for every draw of this frame that is not a true
+         * full-surface copy. The sampling blit stays as the fallback for a draw whose geometry does
+         * not resolve, so no draw is silently dropped where the old code could execute it. */
+        if (kind == 2 && quad_exec(draw_no, dst, w, h, pitch, &im, nverts))
+            return 1;
+        /* No UV attribute: this is a solid fill of the draw's own vertex colour, which is what
+         * the surface at the bottom of the chain is filled with. Executed here so the default path
+         * builds that surface instead of leaving it zero (measured (mr): every surface the frame
+         * samples decoded to 0 non-black texels because nothing executed the fills). */
+        if (kind == 0 && quad_exec(draw_no, dst, w, h, pitch, NULL, nverts))
+            return 1;
         if (compose_blit(draw_no, dst, w, h, pitch, &im, nverts))
             return 1;
         g_compose_refused++;

@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (mq)",
+ "updated": "2026-12-09 (mr)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(mq) The guest's constants and transform are correct (1/960, 1/540, -1/1, 4/4 vertices inside), and the fill layer reaches the flip buffer with the raster engaged. The default picture is still a clear: the 38 draws that composite the UI sample a full-size surface, so the copy stage treats each as a whole-surface copy, and the port has no per-quad textured executor with tint and blend.",
+ "stop": "(mr) The per-quad textured stage is on the default path and executes every draw into its own target, with slots, matrix, UV and tint read from the guest's descriptors. The default frame is still a clear because every surface and texture the draws read holds zero bytes: 0x1f8890000 and 0x1f9bf8000 decode to 0 non-black texels, and the texture at 0x1e6138000 starts with 16 KiB of zeros.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "(mq) frame read from the stream: fills -> 0x01f9bf80 -> 38 textured draws -> 0x01f88900 -> present copy; constants 1/960, 1/540, -1/1 and 4/4 vertices inside the view volume; fill layer lands, UI layers do not",
-   "gap": "no per-quad textured executor (quad rect, UV rect, vertex tint, blend), so the 38 UI draws are treated as whole-surface copies and the default buffer stays a clear; no Vulkan draw; gpu/ unlinked"
+   "detail": "(mr) a per-quad textured stage runs on the default path (slots, matrix, UV and tint read from the guest's descriptors) and executes every draw into its own target; default 60 s at 56.0 flips/s, 6 answered 0",
+   "gap": "the surfaces the draws read hold zero bytes (0x1f8890000 and 0x1f9bf8000 decode to 0 texels, texture 0x1e6138000 starts with 16 KiB of zeros), so no executor can show colour; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,10 +104,10 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Execute the 38 compositing draws as textured quads: their UV attribute, quad rect after the guest's matrix, per-vertex colour and blend state, written into 0x01f88900.",
+ "next_measurement": "Follow the zero texels upstream: name what should write 0x01f9bf80 and the texture at 0x1e6138000, and whether an IT_COPY_DATA or IT_WRITE_DATA packet is dropped.",
  "verified": [
   "(mp) guest draws reach the frame: raster path 2/4 coloured, 32 levels, 24.8% lit; default path 0/4, copy-only",
-  "(mq) constants correct: 1/960, 1/540, -1/1, 4/4 vertices inside; default 60 s exit 0 at 59.5 flips/s, 49.9 M calls",
+  "(mr) quad stage on the default path: slots 0/2/1 from the descriptors, default 60 s exit 0 at 56.0 flips/s; sources hold 0 texels",
   "(mo) front end starts: screen shown flips 47-552, loaded 0 then 1 also in a (mn) baseline; error-dialog loop fixed"
  ],
  "phases": [

@@ -35,7 +35,7 @@ an overall figure that disagrees with the rows.
 | Entry contract | 100% | Params block, 8 MiB guest stack with a 64 KiB TLS pad, exit callback; the import ABI carries the guest's rsp and stack arguments. | none measured |
 | HLE runtime (libc, libkernel) | 100% | 347 exports; 44.43 M calls served, 5,545 answered 0 (96% one C++ destructor). | libstdc++ `~ios_base`, HTTP, SSL, NP web API, save data, trophies |
 | Syscall layer | 10% | seccomp trap armed; ENOSYS answered and logged with arguments. | 0 Orbis syscalls reached yet |
-| GPU (GNM to Vulkan) | 80% | The frame chain is read from the stream (fills → `0x01f9bf80` → 38 textured draws → `0x01f88900` → present copy); the guest's constants and transform are correct (1/960, 1/540, -1/1, 4/4 vertices inside). | no per-quad textured executor (quad rect, UV rect, vertex tint, blend), so the UI layers are treated as whole-surface copies; no Vulkan draw; `gpu/` unlinked |
+| GPU (GNM to Vulkan) | 80% | A per-quad textured stage runs on the default path: slots, matrix, UV and tint come from the guest's own descriptors, and every draw is executed into its own target (default 60 s at 56.0 flips/s). | the surfaces the draws read hold zero bytes (`0x1f8890000` and `0x1f9bf8000` decode to 0 texels), so the default frame is still a clear; no Vulkan draw; `gpu/` unlinked |
 | Audio, input, save, profile | 82% | NP state callback and 5 add-ons; dialogs; ATRAC9 163,842 frames decoded. | MP3 undecoded; `scePadOpen` never called |
 
 **Overall layer coverage: 85.7%.** This figure is the mean of the rows above. It is not a
@@ -109,7 +109,7 @@ diagnostic variables.
 | Loading and relocations | The game's image loads at its link addresses with all 25,596 relocations applied. |
 | System calls | 347 exports served, including libSceNet, libSceNetCtl, the libScePosix socket entries, and `libSceErrorDialog`; every remaining answered-0 call belongs to one libstdc++ destructor, HTTP, SSL, NP or the save-data and trophy groups. |
 | Assets | The game opens `main.rsb` and loads its title-screen resource groups through its own threads. |
-| Frame path | The flip buffer is presented at about 59 flips/s, and the picture is a clear on the default path. With `P2_GPU_XFORM=1 P2_GPU_RASTER=1` the guest's fill layer reaches the frame: 2 of 4 captured frames coloured, 32 levels, 24.8% lit, at 5.9 flips/s. The UI layers above it need a per-quad textured executor. |
+| Frame path | The flip buffer is presented at about 56 flips/s. The default path now executes every draw the guest submits (quad, UV, tint and blend from its own state), but the picture is still a clear because the surfaces and textures those draws read contain zero bytes. |
 | GPU | The composition is measured, but `gpu/` is not linked into the boot path and no Vulkan draw runs. |
 | Audio | ATRAC9 decodes and reaches an ALSA device; MP3 is not decoded. |
 | Input, save, profile | Dialogs and the user service are modelled; the game never opens a pad. |

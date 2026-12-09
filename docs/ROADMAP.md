@@ -21,23 +21,21 @@ State legend: **done**, **in progress**, **queued**.
   `ctl+0x70` and presented from flip 47 to flip 552 (about eight seconds), and
   `loaded(0x6ee)` reaches 1. A baseline build of (mn) shows the same, so the older
   record was stale when it was written, not changed by this pass.
-- Current stop (mq): the frame chain is now read from the guest's stream - solid
-  fills into `0x01f9bf80`, 38 textured draws into `0x01f88900`, one present copy -
-  and the guest's constants and transform are correct (1/960, 1/540, -1/1, 4/4
-  vertices inside the view volume). The fills reach the flip buffer with the raster
-  engaged (2 of 4 captured frames coloured, 32 levels, 24.8% lit). The default path
-  still presents a clear because the 38 UI draws sample a full-size surface and the
-  copy stage treats each as a whole-surface copy: there is no per-quad textured
-  executor (quad rect, UV rect, vertex tint, blend).
+- Current stop (mr): the per-quad textured stage is on the default path. The guest's
+  own descriptors put position in slot 0, tint in slot 2 (`+0x10`, RGB10A2) and UV in
+  slot 1 (`+0x18`) with stride 32, and every draw is executed into its own target.
+  The frame is still a clear because the surfaces and textures the draws read hold
+  zero bytes: `0x1f8890000` and `0x1f9bf8000` decode to 0 non-black texels and the
+  texture at `0x1e6138000` starts with 16 KiB of zeros.
 - Network (mn): `libSceNet` and the `libScePosix` socket entries are real — the guest's
   `sceNetSocket("RakNet", 2, 6, 0)` gets a descriptor (`fd 3`), `bind` succeeds, and
   `sceNetCtlGetInfo` reports this machine's IP, which the engine then converts with
   `sceNetInetPton`. The engine creates and binds that socket but has not entered its receive
   loop in a 60 s run, so no packet has been exchanged yet.
-- Next measurement (mq): execute the 38 compositing draws as textured quads - their UV
-  attribute slot, their quad rect after the guest's matrix, their per-vertex colour and the
-  guest's blend state - written into `0x01f88900`. The input is already in the stream; the
-  executor is what is missing.
+- Next measurement (mr): follow the zero texels upstream. Name what should write
+  `0x01f9bf80` and the texture at `0x1e6138000`, and whether the engine uploads through a
+  packet the runtime drops (`IT_COPY_DATA`/`IT_WRITE_DATA`) or a compute dispatch. The Vulkan
+  route (`gpu/`) remains the future 60 fps path.
 - GPU composition executes (jc), but no Vulkan draw exists and `gpu/` is not
   linked into `p2boot`, so every frame comes from the runtime's software stages.
 

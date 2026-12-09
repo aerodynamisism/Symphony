@@ -1,0 +1,80 @@
+/* The draw classifier that hid the frame's UI layers (2026-12-09 (mq)).
+ *
+ * The compose path used to decide "this is an identity full-surface copy" from the *source's*
+ * size alone (`sw == w && sh2 == h`). Every one of the frame's 38 UI draws samples a full-size
+ * surface while drawing its own small rectangle through its own UV rectangle, so all 38 were
+ * taken for whole-surface copies: the whole source was memcpy'd and the draw's own geometry,
+ * UVs and tint were ignored. The picture therefore stopped at the fill layer.
+ *
+ * The rule now is a function of the guest's own data: an identity copy needs BOTH a quad that
+ * covers the target AND UVs that span 0..1. Anything else with UVs is a textured quad.
+ */
+#include <stdint.h>
+#include <stdio.h>
+
+int p2_compose_copy_kind(int quad_covers_target, int have_uv, float u0, float v0, float u1,
+                         float v1);
+int p2_compose_quad_covers(const float *x, const float *y, unsigned n, unsigned w, unsigned h);
+
+#define CHECK(c)                                                                   \
+    do {                                                                           \
+        if (!(c)) {                                                                \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c);            \
+            return 1;                                                              \
+        }                                                                          \
+    } while (0)
+
+#define IDENTITY 1
+#define QUAD 2
+#define NONE 0
+
+int main(void)
+{
+    /* A real full-surface copy: the quad covers the target and the UVs span the whole source. */
+    CHECK(p2_compose_copy_kind(1, 1, 0.0f, 0.0f, 1.0f, 1.0f) == IDENTITY);
+    CHECK(p2_compose_copy_kind(1, 1, -0.0001f, 0.0f, 1.0001f, 1.0f) == IDENTITY);
+
+    /* The defect: the source is full-size, the UVs span it, but the quad covers a sub-rect.
+     * This must be a textured quad, not a whole-surface copy. */
+    CHECK(p2_compose_copy_kind(0, 1, 0.0f, 0.0f, 1.0f, 1.0f) == QUAD);
+    /* A full-target quad that samples a sub-rect of the source is a textured quad too. */
+    CHECK(p2_compose_copy_kind(1, 1, 0.25f, 0.25f, 0.75f, 0.75f) == QUAD);
+    /* A sub-rect quad sampling a sub-rect (the ordinary UI sprite). */
+    CHECK(p2_compose_copy_kind(0, 1, 0.1f, 0.2f, 0.3f, 0.4f) == QUAD);
+
+    /* No UV attribute: not a textured draw. The caller keeps its own path. */
+    CHECK(p2_compose_copy_kind(1, 0, 0.0f, 0.0f, 1.0f, 1.0f) == NONE);
+    CHECK(p2_compose_copy_kind(0, 0, 0.0f, 0.0f, 1.0f, 1.0f) == NONE);
+
+    /* Quad coverage is read from the transformed corners, not from a size comparison. */
+    {
+        const float fx[4] = {0.0f, 1920.0f, 0.0f, 1920.0f};
+        const float fy[4] = {0.0f, 0.0f, 1080.0f, 1080.0f};
+        CHECK(p2_compose_quad_covers(fx, fy, 4, 1920, 1080) == 1);
+    }
+    {
+        /* The quadrant a collapsed transform produced before the constant fetch was read. */
+        const float qx[4] = {0.0f, 960.0f, 0.0f, 960.0f};
+        const float qy[4] = {540.0f, 540.0f, 1080.0f, 1080.0f};
+        CHECK(p2_compose_quad_covers(qx, qy, 4, 1920, 1080) == 0);
+    }
+    {
+        /* The 4-pixel strip the UI draws traced to (2026-12-09 (mr)): the guest's own vertex data
+         * puts every corner at x 0..2 and y 0..1080, so the quad covers no target and must not be
+         * taken for a whole-surface copy whatever the source's size is. */
+        const float sx[4] = {-2.0f, 2.0f, -2.0f, 2.0f};
+        const float sy[4] = {-542.0f, -542.0f, 538.0f, 538.0f};
+        CHECK(p2_compose_quad_covers(sx, sy, 4, 1920, 1080) == 0);
+        CHECK(p2_compose_copy_kind(0, 1, 0.0f, 0.0f, 1.0f, 1.0f) == QUAD);
+    }
+    {
+        /* Two corners missing have to be a refusal, not a coincidental match. */
+        const float x[3] = {0.0f, 0.0f, 0.0f};
+        const float y[3] = {0.0f, 0.0f, 0.0f};
+        CHECK(p2_compose_quad_covers(x, y, 0, 1920, 1080) == 0);
+        CHECK(p2_compose_quad_covers(x, y, 3, 1920, 1080) == 0);
+    }
+
+    printf("compose_quad: all checks passed\n");
+    return 0;
+}

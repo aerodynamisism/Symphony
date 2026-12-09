@@ -1079,3 +1079,14 @@ What it says: no checkout implements an executed textured quad for this engine's
 sampling blit this port has is its own code in `src/runtime/modules/libgnmdriver.c`. Nothing was
 copied for this pass; the measurement that the constants and the transform are already correct is
 this port's own reading of the guest's descriptor at `SH 0x50`.
+
+### 2026-12-09 (mr) — the per-quad draw: vertex descriptors and blend control
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `vertex buffer descriptor` | shadPS4 `externals/mesa-kosmickrisp/.../si_state_draw.cpp:2109`; vulkan-ps4 `src/vk_ps4_command.c:1387` | ChonkyStation4, EmuFive, Kyty, OrbisGL, PopCapFramework, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, uplift |
+| `CB_BLEND0_CONTROL` | shadPS4 `src/core/devtools/widget/cmd_list.cpp:981`, `devtools/gcn/gcn_context_regs.cpp:200` | EmuFive, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm-stack, peggle2recomp, resogun-recomp, uplift, vulkan-ps4 |
+
+What was copied: nothing. The quad stage is this port's own code in
+`src/runtime/modules/libgnmdriver.c`; the two references only name the registers whose values the
+stage reads from the guest's own stream (`CB_BLEND0_CONTROL` enable bit, vertex descriptor fields).
