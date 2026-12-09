@@ -27,7 +27,7 @@
    ],
    [
     "Runtime",
-    "347 exports served: libc, libkernel, Fios, VideoOut, GnmDriver, AudioOut, Ajm, Net, NetCtl, dialogs, ErrorDialog, AppContent."
+    "352 exports: libc, libkernel, Fios, VideoOut, GnmDriver, AudioOut, Ajm, Net, NetCtl, dialogs, ErrorDialog, AppContent, NpManager."
    ],
    [
     "Targets",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(av) The front-end screen is gated on the NP state the runtime delivers: sceNpCheckCallback calls the guest's callback 0x4039de50, which forwards the value to 0x403aef20, and only SignedIn (2) stores OrbisProfileData+0xbc = 2. With P2_NP_STATE=2 the gate opens ([prof] gate=1) and 0x402f7dd1 is hit, but the parent then waits on OrbisProfileData vt[0xc0] and never reaches 0x402f7be0.",
+ "stop": "(ax) The port signs in: plain run, no environment variable, logs [hle] sceNpCheckCallback delivers state 2 for user 1 to 0x4039de50, [prof] bc=2 c5=1 gate=1, and 52.8 flips/s with 17,313 draws. The front end is still not installed: the object exists (sw+0x90 vt 0x40c2f8f0) but module+0x30 stays 0, because the install is the message handler 0x402f7130's type-1 path and no type-1 message carried a front-end screen.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,11 +104,11 @@
    "gap": "the front-end screen is still not created: the NP state the runtime delivers (SignedOut, 1) is the value 0x403aef20 tests, and only SignedIn (2) sets OrbisProfileData+0xbc, so the gate stays shut by default; with P2_NP_STATE=2 the gate opens and the parent then waits on OrbisProfileData vt[0xc0] without calling the screen allocation (av); no Vulkan draw"
   }
  ],
- "next_measurement": "Read 0x403b14be..0x403b1560 and find the condition that sets OrbisProfileData+0xb0 bit 0 (orb $0x1 at 0x403b154a) on every cycle, which keeps the parent from calling the screen allocation 0x402f7be0.",
+ "next_measurement": "Break at the message handler 0x402f71a3 and at 0x402f7810 and log the message type and [msg+0x8] for every dispatch, so the message the front end waits for is named with its values.",
  "verified": [
-  "(av) 0x403aef20 is reached from the runtime: p2_hle_call_guest4 and p2_hle_npmanager are on the stack, and the value 1 is the NP state",
-  "(av) with P2_NP_STATE=2 the profile gate opens: [prof] bc=2 gate=1 and 0x402f7dd1 (the creation body's continue point) is hit",
-  "(aw) the wait is a flag: vt[0xc0] tests OrbisProfileData+0xb0 bit 0, measured b0=0xd, set by orb $0x1 at 0x403b154a"
+  "(ax) plain run, no env var: [hle] delivers state 2 to the guest's 0x4039de50; 0x2f7dd1 hit, [prof] bc=2 gate=1",
+  "(ax) identity + request API served and unit-tested (NpId/OnlineId layouts, availability, create/delete); ctest 18/18",
+  "(ax) module+0x30 never holds the front end: [drvgate] holder(0x30)=0x0 while [swst] sw+0x90 vt=0x40c2f8f0"
  ],
  "phases": [
   {

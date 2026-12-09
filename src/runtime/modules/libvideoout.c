@@ -2207,6 +2207,88 @@ static void app_state_probe(const char *tag)
                 uint64_t mgr = 0, eobj = 0, cur = 0, cvt = 0, mvt = 0;
                 memcpy(&mgr, d + 0x30, sizeof(mgr));
                 memcpy(&eobj, d + 0x28, sizeof(eobj));
+                /* [np]: the signed-in path without any breakpoint, so a plain run shows it.
+                 * `app+0x900` owns the GameProfile, which the selection gate reaches through
+                 * `vt[0x70]()`; the profile data is its `+0x58`, and the two fields below are
+                 * the ones the gate and the waiting parent read. `module+0x30` and its vtable
+                 * say whether a screen is installed and which class it is (the intro video is
+                 * 0x40c28880, the front-end screen 0x40c2f8f0). Read-only. */
+                {
+                    uint64_t pm = 0, gp = 0, prof = 0, npvt = 0;
+                    unsigned nb0 = 0, nbc = 0;
+                    if (p2_hle_guest_pointer(app + 0x900, 8))
+                        memcpy(&pm, (const void *)(uintptr_t)(app + 0x900), sizeof(pm));
+                    /* The user manager hands the profile data out of `vt[0x70]()`; it is not
+                     * a field whose offset is known here, so the object is searched for: first
+                     * its own members, then one level down into each member that points to a
+                     * live object (the manager keeps its users behind a container). */
+                    if (pm > 0x10000 && p2_hle_guest_pointer(pm, 8)) {
+                        for (unsigned pass = 0; pass < 2 && !prof; pass++) {
+                            uint64_t scan = pm, limit = pass ? 0x600 : 0x2000;
+                            for (unsigned off = 0; off < limit && !prof; off += 8) {
+                                uint64_t q = 0;
+                                if (!p2_hle_guest_pointer(scan + off, 8))
+                                    continue;
+                                memcpy(&q, (const void *)(uintptr_t)(scan + off), sizeof(q));
+                                if (q <= 0x10000)
+                                    continue;
+                                if (pass == 0 && p2_hle_guest_pointer(q, 8)) {
+                                    uint64_t vt = 0;
+                                    memcpy(&vt, (const void *)(uintptr_t)q, sizeof(vt));
+                                    if (vt == 0x40c3b540ull) {
+                                        prof = q;
+                                        break;
+                                    }
+                                } else if (pass == 1) {
+                                    /* q is a member of pm[off>>3]'s own members below. */
+                                    (void)q;
+                                }
+                            }
+                            if (!prof && pass == 0) {
+                                /* One level down: for each pointer member of pm, scan the
+                                 * object it points at for the same vtable. */
+                                for (unsigned off = 0; off < 0x400 && !prof; off += 8) {
+                                    uint64_t q = 0;
+                                    if (!p2_hle_guest_pointer(pm + off, 8))
+                                        continue;
+                                    memcpy(&q, (const void *)(uintptr_t)(pm + off), sizeof(q));
+                                    if (q <= 0x10000 || !p2_hle_guest_pointer(q, 8))
+                                        continue;
+                                    for (unsigned o2 = 0; o2 < 0x400 && !prof; o2 += 8) {
+                                        uint64_t r = 0;
+                                        if (!p2_hle_guest_pointer(q + o2, 8))
+                                            continue;
+                                        memcpy(&r, (const void *)(uintptr_t)(q + o2), sizeof(r));
+                                        if (r <= 0x10000 || !p2_hle_guest_pointer(r, 8))
+                                            continue;
+                                        uint64_t rvt = 0;
+                                        memcpy(&rvt, (const void *)(uintptr_t)r, sizeof(rvt));
+                                        if (rvt == 0x40c3b540ull || rvt == 0x40c1f630ull) {
+                                            gp = r;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (gp && p2_hle_guest_pointer(gp + 0x58, 8))
+                        memcpy(&prof, (const void *)(uintptr_t)(gp + 0x58), sizeof(prof));
+                    if (prof > 0x10000 && p2_hle_guest_pointer(prof, 8)) {
+                        memcpy(&npvt, (const void *)(uintptr_t)prof, sizeof(npvt));
+                        nb0 = ((const unsigned char *)(uintptr_t)prof)[0xb0];
+                        memcpy(&nbc, (const void *)(uintptr_t)(prof + 0xbc), 4);
+                    }
+                    uint64_t m30vt = 0;
+                    if (mgr > 0x10000 && p2_hle_guest_pointer(mgr, 8))
+                        memcpy(&m30vt, (const void *)(uintptr_t)mgr, sizeof(m30vt));
+                    fprintf(stderr,
+                            "[np] pm=0x%llx gp=0x%llx prof=0x%llx vt=0x%llx b0=0x%x bc=%u "
+                            "module30=0x%llx vt=0x%llx\n",
+                            (unsigned long long)pm, (unsigned long long)gp,
+                            (unsigned long long)prof, (unsigned long long)npvt, nb0, nbc,
+                            (unsigned long long)mgr, (unsigned long long)m30vt);
+                }
                 unsigned e88 = 0;
                 if (eobj > 0x10000 && p2_hle_guest_pointer(eobj + 0x88, 1))
                     e88 = ((const unsigned char *)(uintptr_t)eobj)[0x88];

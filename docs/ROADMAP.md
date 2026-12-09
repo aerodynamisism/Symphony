@@ -19,6 +19,13 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
+- Current stop (ax): the port signs in, so a plain run reaches state 2 through the guest's own
+  registration (`[hle] ... delivers state 2`, `[prof] bc=2 c5=1 gate=1`), but the front end is still
+  not installed: the object exists (`[swst] sw+0x90 vt=0x40c2f8f0`) and `module+0x30` stays 0
+  because the install path is the message handler `0x402f7130`'s type-1 dispatch
+  (`0x402f71a3` -> `0x402f7810`) and no type-1 message carried a front-end screen. `0x402f7be0` is
+  the `Store_Timeout` screen and `+0x48 == 5` is the error-screen chooser, so bit 0 set means "no
+  error screen", not a wait.
 - Current stop (av): the front-end creation body returns early because `OrbisProfileData+0xbc` is 0,
   and that field is set by the NP state the runtime delivers: `sceNpCheckCallback` calls the guest's
   callback `0x4039de50` (registered at `0x4039dbf7`), which forwards `(userId, state)` to the per-user

@@ -5,9 +5,12 @@
  *   - NP: `sceNpRegisterStateCallback` stores one callback and a duplicate is
  *     CALLBACK_ALREADY_REGISTERED (0x80550008); `sceNpCheckCallback` is the API's
  *     single delivery point, so the registered callback runs exactly once with the
- *     signed-out state (1) and a null NpId, and not again on later polls; without a
- *     PSN session `sceNpGetNpId`/`sceNpGetOnlineId` answer SIGNED_OUT (0x80550006)
- *     and leave the caller's buffer untouched (shadPS4 np_manager.cpp / np_error.h).
+ *     signed-in state (2) the front end needs, and not again on later polls; a
+ *     signed-in user gets its identity from `sceNpGetNpId`/`sceNpGetOnlineId` in the
+ *     reference's layouts, `sceNpCheckNpAvailability` resolves that online id back to
+ *     the user (`np_manager.cpp:200`), the request table refuses an id it never
+ *     handed out, and `P2_NP_STATE=1` still answers SIGNED_OUT (0x80550006) and leaves
+ *     the caller's buffer untouched (shadPS4 np_manager.cpp / np_error.h).
  *   - App content: a boot record's attr is written zero once initialized; the SKU
  *     flag is FULL (3); `sceAppContentAppParamGetInt(1)` answers the app's own
  *     USER_DEFINED_PARAM_1; `sceAppContentGetAddcontInfoList` answers the count query
@@ -47,6 +50,11 @@ static void check(int cond, const char *what)
 #define NP_SET_TITLE_ID 0x11CEB7CB9F65F6DCull
 #define NP_GET_NP_ID 0xA7FA3BE029E83736ull
 #define NP_GET_ONLINE_ID 0x5C39DC5D02095129ull
+#define NP_CREATE_REQUEST 0x1A92D00CD28809A7ull
+#define NP_DELETE_REQUEST 0x4BB4139FBD8FAC3Cull
+#define NP_CHECK_AVAILABILITY 0xDABB059A519695E4ull
+#define NP_PARENTAL_CONTROL 0x8A5C0B338CCE9AEEull
+#define NP_CHECK_PLUS 0xAFA33260992BCB3Full
 
 #define AC_INITIALIZE 0x47D940F363AB68DBull
 #define AC_PARAM_GET_INT 0xF7D6FCD88297A47Eull
@@ -55,6 +63,7 @@ static void check(int cond, const char *what)
 #define NP_ERR_INVALID_ARGUMENT 0x80550003ull
 #define NP_ERR_SIGNED_OUT 0x80550006ull
 #define NP_ERR_ALREADY_REGISTERED 0x80550008ull
+#define NP_ERR_USER_NOT_FOUND 0x80550007ull
 #define AC_ERR_NOT_INITIALIZED 0x80D90001ull
 #define AC_ERR_PARAMETER 0x80D90002ull
 
@@ -190,8 +199,8 @@ int main(void)
     check(call6("libSceNpManager", NP_CHECK, 0, 0, 0, 0) == 0, "sceNpCheckCallback succeeds");
     check(g_state_calls == 1, "the check pump delivers the state callback once");
     check(g_state_user == 1, "the delivered user id is the logged-in user");
-    check(g_state_state == 1, "the delivered state is SignedOut");
-    check(g_state_npid == 0, "a signed-out event carries no NpId");
+    check(g_state_state == 2, "the delivered state is SignedIn for this port's local user");
+    check(g_state_npid == 0, "the identity is handed out through sceNpGetNpId, not the event");
     check(g_state_userdata == 0x1122, "the delivery carries the registration's userdata");
     check(call6("libSceNpManager", NP_CHECK, 0, 0, 0, 0) == 0, "a second poll succeeds");
     check(call6("libSceNpManager", NP_CHECK, 0, 0, 0, 0) == 0, "a third poll succeeds");
@@ -199,6 +208,9 @@ int main(void)
     check(g_plus_calls == 0, "no plus event is invented");
 
     {
+        /* The identity this port reports: the host account's name in the
+         * OrbisNpOnlineId layout (16 bytes, terminator -1 at +16), and the same bytes
+         * inside the 36-byte OrbisNpId the profile asks for. */
         unsigned char np_id[36];
         unsigned char online_id[20];
         memset(np_id, 0xAA, sizeof(np_id));
@@ -206,14 +218,75 @@ int main(void)
         check(call6("libSceNpManager", NP_GET_NP_ID, (uint64_t)-1,
                     (uint64_t)(uintptr_t)np_id, 0, 0) == NP_ERR_INVALID_ARGUMENT,
               "an invalid user id is refused");
+        check(call6("libSceNpManager", NP_GET_NP_ID, 1, (uint64_t)(uintptr_t)np_id, 0, 0) == 0,
+              "a signed-in user gets its NpId");
+        check(call6("libSceNpManager", NP_GET_ONLINE_ID, 1, (uint64_t)(uintptr_t)online_id, 0, 0) ==
+                  0,
+              "a signed-in user gets its online id");
+        check(np_id[16] == 0xff && online_id[16] == 0xff,
+              "the online id is terminated by -1, the OrbisNpOnlineId terminator");
+        check(online_id[0] != 0 && online_id[0] != 0xAA,
+              "the online id is filled, not left as the buffer's own bytes");
+        check(memcmp(np_id, online_id, 16) == 0, "the NpId begins with the same online id");
+        check(np_id[17] == 0 && np_id[35] == 0, "the optional blocks of the NpId are zero");
+
+        /* The request API the profile refresh drives: create, check, delete. */
+        uint64_t req = call6("libSceNpManager", NP_CREATE_REQUEST, 0, 0, 0, 0);
+        check(req > 0 && req < 0x1000, "sceNpCreateRequest returns a positive id");
+        check(call6("libSceNpManager", NP_CHECK_AVAILABILITY, req,
+                    (uint64_t)(uintptr_t)online_id, 0, 0) == 0,
+              "availability succeeds for the signed-in user's own online id");
+        {
+            unsigned char other[20];
+            memcpy(other, online_id, sizeof(other));
+            other[0] = (unsigned char)(online_id[0] == 'Z' ? 'Y' : 'Z');
+            check(call6("libSceNpManager", NP_CHECK_AVAILABILITY, req,
+                        (uint64_t)(uintptr_t)other, 0, 0) == NP_ERR_USER_NOT_FOUND,
+                  "an online id that is not this user's is USER_NOT_FOUND");
+        }
+        check(call6("libSceNpManager", NP_CHECK_AVAILABILITY, req, 0, 0, 0) ==
+                  NP_ERR_INVALID_ARGUMENT,
+              "a null online id is refused");
+        check(call6("libSceNpManager", NP_CHECK_AVAILABILITY, 4095,
+                    (uint64_t)(uintptr_t)online_id, 0, 0) == NP_ERR_INVALID_ARGUMENT,
+              "a request id that was never created is refused");
+        check(call6("libSceNpManager", NP_DELETE_REQUEST, req, 0, 0, 0) == 0,
+              "sceNpDeleteRequest retires the id");
+        check(call6("libSceNpManager", NP_CHECK_AVAILABILITY, req,
+                    (uint64_t)(uintptr_t)online_id, 0, 0) == NP_ERR_INVALID_ARGUMENT,
+              "a retired request id is refused");
+        {
+            unsigned char pc = 0xAA, pc2 = 0xAA;
+            int32_t plus = -1;
+            check(call6("libSceNpManager", NP_PARENTAL_CONTROL, 1, 0,
+                        (uint64_t)(uintptr_t)&pc, (uint64_t)(uintptr_t)&pc2) == 0,
+                  "parental control info is answered");
+            check(pc == 0 && pc2 == 0, "this host has no parental controls");
+            check(call6("libSceNpManager", NP_CHECK_PLUS, 1, (uint64_t)(uintptr_t)&plus, 0, 0) == 0,
+                  "a plus check is answered");
+            check(plus == 0, "the user is not a plus member");
+        }
+
+        /* The lever: P2_NP_STATE=1 is the signed-out model the earlier passes were
+         * built on, and it must still answer exactly as it did. */
+        setenv("P2_NP_STATE", "1", 1);
+        memset(np_id, 0xAA, sizeof(np_id));
         check(call6("libSceNpManager", NP_GET_NP_ID, 1, (uint64_t)(uintptr_t)np_id, 0, 0) ==
                   NP_ERR_SIGNED_OUT,
-              "no PSN session reports SIGNED_OUT for the NpId");
-        check(np_id[0] == 0xAA, "a refused NpId leaves the buffer untouched");
-        check(call6("libSceNpManager", NP_GET_ONLINE_ID, 1, (uint64_t)(uintptr_t)online_id, 0, 0) ==
-                  NP_ERR_SIGNED_OUT,
-              "no PSN session reports SIGNED_OUT for the online id");
-        check(online_id[0] == 0xAA, "a refused online id leaves the buffer untouched");
+              "the lever: no PSN session reports SIGNED_OUT for the NpId");
+        check(np_id[0] == 0xAA, "the lever: a refused NpId leaves the buffer untouched");
+        {
+            /* A fresh request: the earlier one was retired above, and an unknown id is
+             * refused before the signed-out answer (the reference's order too). */
+            uint64_t lreq = call6("libSceNpManager", NP_CREATE_REQUEST, 0, 0, 0, 0);
+            check(call6("libSceNpManager", NP_CHECK_AVAILABILITY, lreq,
+                        (uint64_t)(uintptr_t)online_id, 0, 0) == NP_ERR_SIGNED_OUT,
+                  "the lever: availability is SIGNED_OUT");
+            call6("libSceNpManager", NP_DELETE_REQUEST, lreq, 0, 0, 0);
+        }
+        unsetenv("P2_NP_STATE");
+        check(call6("libSceNpManager", NP_GET_NP_ID, 1, (uint64_t)(uintptr_t)np_id, 0, 0) == 0,
+              "the lever: clearing it restores the signed-in model");
     }
     check(call6("libSceNpManager", NP_SET_TITLE_ID, 0, 0, 0, 0) == NP_ERR_INVALID_ARGUMENT,
           "a null title id is refused");
@@ -347,6 +420,6 @@ int main(void)
         printf("%d failure(s)\n", failures);
         return 1;
     }
-    printf("np: callback pump, signed-out answers, add-on inventory OK\n");
+    printf("np: callback pump, signed-in identity, request API, add-on inventory OK\n");
     return 0;
 }

@@ -35,9 +35,9 @@ an overall figure that disagrees with the rows.
 | SELF / ELF loading | 100% | SELF container, 10 program headers, 2 PT_LOADs copied; nothing guessed. | none measured |
 | Container layout | 100% | Base file = guest + 0x67f0 in `eboot.bin`; each PT_LOAD by its own SELF entry. | none measured |
 | Placement + relocations | 100% | Loaded at bias `0x40000000`; 25,596 RELA applied; STT_OBJECT slots get their object. | none measured |
-| Import plumbing | 99% | 347 exports, no wrong NID. | 200 imports unbound; 6 answered-0 calls (Remoteplay, Ssl, Http, NpWebApi, NpMatching2, VoiceQoS) |
+| Import plumbing | 99% | 352 exports, no wrong NID. | 200 imports unbound; 6 answered-0 calls (Remoteplay, Ssl, Http, NpWebApi, NpMatching2, VoiceQoS) |
 | Entry contract | 100% | Params block, 8 MiB guest stack with a 64 KiB TLS pad, exit callback; the import ABI carries the guest's rsp and stack arguments. | none measured |
-| HLE runtime (libc, libkernel) | 100% | 347 exports; 22.67 M calls served, 6 answered 0. | HTTP, SSL, NP web API, save data, trophies |
+| HLE runtime (libc, libkernel) | 100% | 352 exports; 22.67 M calls served, 6 answered 0. | HTTP, SSL, NP web API, save data, trophies |
 | Syscall layer | 10% | seccomp trap armed; ENOSYS answered and logged with arguments. | 0 Orbis syscalls reached yet |
 | GPU (GNM to Vulkan) | 80% | The composition executes the guest's draws, samples its textures and reaches a flip buffer with `P2_GPU_COMPOSE_OFFSCREEN=1`: 6 of 6 captured frames coloured, 1,745 colours, 51.7% lit, 49.1 flips/s, and the frame shows the game's own logo, rainbow, sun and clouds. Every traced draw is one full-target quad with UV `0..1`. | the sprite rectangle is not in the vertex data (consecutive draws are byte-identical in every shader and uconfig word) and the guest's pixel program does not run yet, so nothing maps the atlas to the screen; on the default path no composed frame reaches a flip; the screen manager installs and activates only the intro video screen, and the front-end screen's creation body returns early because no profile is marked active (au); no Vulkan draw; `gpu/` unlinked |
 | Audio, input, save, profile | 84% | The pad is live and the guest polls it: `scePadOpen` -> handle 1, 855 reads in 25 s, a held Cross changes the frame; ATRAC9 163,842 frames decoded, 59.973 s of audio written in 60 s with 0 underruns. | MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used) |
@@ -48,22 +48,21 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (av).** The front-end screen is gated on the NP state this port delivers.
-`sceNpCheckCallback` calls the guest's registered state callback `0x4039de50`, which forwards
-`(userId, state)` to every listener, and the per-user apply `0x403aef20` stores
-`OrbisProfileData+0xbc = 2` only for state 2 (SignedIn) - the single condition the creation body
-`0x402f7d80` tests. The port delivers 1 (SignedOut), which is truthful for a host with no PSN session,
-so `+0xbc` stays 0 and the body returns at `0x402f7ec5`. With `P2_NP_STATE=2` the gate opens (measured:
-`[prof] bc=2 gate=1`, breakpoint `0x2f7dd1` hit), but the parent then cycles its sub-state `+0x48`
-(`5 -> 0 -> 1 -> 4`) and waits on `OrbisProfileData vt[0xc0]`, so the screen allocation `0x402f7be0`
-is never called and `module+0x30` stays 0.
+**Where it stops (ax).** The port now signs in. `src/runtime/modules/libnpmanager.c` models one
+local user that is **signed in** and has an identity (`sceNpGetNpId`/`sceNpGetOnlineId` from the host
+account's name, the reference layouts), plus the request API the profile refresh drives
+(`sceNpCreateRequest`, `sceNpCheckNpAvailability`, `sceNpDeleteRequest`, parental control, plus).
+Measured on a run with **no environment variable at all**: `sceNpCheckCallback` delivers state 2 to
+the guest's own callback `0x4039de50` (registered at `0x4039dbf7`), the per-user apply `0x403aef20`
+stores `OrbisProfileData+0xbc = 2`, and the creation body's continue point `0x2f7dd1` is reached with
+`[prof] bc=2 c5=1 gate=1` - the front-end gate opens through the guest's normal path, not a lever.
 
-**The wait, named (aw).** `vt[0xc0]` is `mov 0xb0(%rdi),%al; and $0x1` and `vt[0xe0]` is the same
-dword with `and $0x20`. The measured flags are `b0 = 0xd`, so the parent waits on bit 0, and bit 0 is set
-by `orb $0x1,0xb0` at `0x403b154a` in the profile's own completion routine.
-
-**Next measurement.** Read `0x403b14be`..`0x403b1560` and name the condition that sets that bit on
-every cycle, which is what keeps `0x402f7be0` (the screen allocation) from running.
+The front end is still not installed, and the run names why. The object exists (`[swst]`:
+`sw+0x90` with vtable `0x40c2f8f0`), but `module+0x30` never holds it: the install is the message
+handler `0x402f7130`'s type-1 path (`0x402f71a3` -> `0x402f7810`), and no type-1 message carrying a
+front-end screen was observed in state 2. Two earlier labels are withdrawn: `0x402f7be0` is the
+`Store_Timeout` screen, and the `+0x48 == 5` branch is an **error-screen chooser**
+(`MpError_NeedPatch`, `MpError_LiveDown`, `Error_AgeGate`), whose bit-0 case is the good path.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 
@@ -117,7 +116,7 @@ diagnostic variables.
 | Area | State |
 | --- | --- |
 | Loading and relocations | The game's image loads at its link addresses with all 25,596 relocations applied. |
-| System calls | 347 exports served, including libSceNet, libSceNetCtl, the libScePosix socket entries, and `libSceErrorDialog`; every remaining answered-0 call belongs to one libstdc++ destructor, HTTP, SSL, NP or the save-data and trophy groups. |
+| System calls | 352 exports served, including libSceNet, libSceNetCtl, the libScePosix socket entries, and `libSceErrorDialog`; every remaining answered-0 call belongs to one libstdc++ destructor, HTTP, SSL, NP or the save-data and trophy groups. |
 | Assets | The game opens `main.rsb` and loads its title-screen resource groups through its own threads. |
 | Frame path | With `P2_GPU_COMPOSE_OFFSCREEN=1` the port composes and presents: 6 of 6 frames coloured, 1,745 colours, 51.7% lit at 49.1 flips/s, against the reference's 1,361 median colours and 100% lit. The stream carries 35-36 draws per command buffer, one launch state and one moving vertex cursor; 607 of 608 quads are the full target, so the picture is the atlas page. |
 | GPU | The composition executes the guest's draws and samples its textures, but `gpu/` is not linked into the boot path and no Vulkan draw runs. |

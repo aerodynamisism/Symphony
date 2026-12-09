@@ -2780,3 +2780,15 @@ state value is measured, and the title's own use of it is documented here rather
 Measured with `P2_NP_STATE=2`: `OrbisProfileData+0xb0 = 0xd`, so the parent takes the wait path. The
 bit is set by `orb $0x1,0xb0(%r14)` at `0x403b154a`, in the profile completion routine that also calls
 the lambda `0x402f7bd0` (`0x403b14be` clears the dword first, and `0x403b173f`/`0x403b182c` set bit 5).
+
+**Follow-up (ax).** The module models the console instead of a session-less host: one local user,
+signed in, with an identity. `sceNpCheckCallback` delivers state 2 by default (`P2_NP_STATE=0/1/2`
+remains the lever and is read on every call); `sceNpGetNpId`/`sceNpGetOnlineId` answer the host
+account's name in the reference layouts (16 bytes, `-1` terminator at `+16`; the 36-byte `NpId`
+repeats those 16 bytes and zeroes its optional blocks); `sceNpCreateRequest`/`sceNpDeleteRequest`
+keep a request table and `sceNpCheckNpAvailability` resolves an online id to the user
+(`USER_NOT_FOUND` for another id, `INVALID_ARGUMENT` for a null pointer or an unknown id,
+`SIGNED_OUT` under the lever); parental control and plus answer zero. Measured on a plain run:
+`[hle] sceNpCheckCallback delivers state 2 for user 1 to 0x4039de50`, `[prof] bc=2 c5=1 gate=1`,
+`module+0x30` still 0 (docs/BOOTLOG.md (ax)). `tests/test_np.c` covers the identity, the request
+lifecycle and the lever.

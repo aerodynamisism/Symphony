@@ -7555,3 +7555,78 @@ pending"` -> NOT COVERED by all 19 checkouts. Recorded in `docs/BLOCKER-REFERENC
 **Next measurement.** Read `0x403b14be`..`0x403b1560` and find the condition that takes the
 `orb $0x1,0xb0` edge on every cycle: that is what keeps the parent from calling `0x402f7be0`, the
 front-end screen allocation.
+
+## 2026-12-09 (ax) - the port signs in, the guest reaches state 2 by its own path, and the front end is still not installed
+
+**What was changed.** `src/runtime/modules/libnpmanager.c` now models the console this port presents
+instead of a session-less host: one local user, **signed in**, with an identity.
+
+- `sceNpCheckCallback` delivers state **2 (SignedIn)** by default, so the guest's own registration
+  path reaches the state its front end tests. `P2_NP_STATE=0/1/2` is still a lever and is now read on
+  every call, not once, so a lever change inside one process takes effect.
+- `sceNpGetNpId` and `sceNpGetOnlineId` answer the signed-in user's identity in the reference layouts:
+  `OrbisNpOnlineId` is 16 bytes terminated by `-1` at `+16`, and the 36-byte `OrbisNpId` begins with
+  the same 16 bytes and zeroes its optional blocks (`third_party/refs/shadPS4` `np_types2.h`). The
+  name comes from the same host account `sceUserServiceGetUserName` reports, so the two agree.
+- The request table the profile refresh drives: `sceNpCreateRequest` hands out an id,
+  `sceNpDeleteRequest` retires it, and `sceNpCheckNpAvailability` resolves an online id back to the
+  user (`np_manager.cpp:200`), answering `USER_NOT_FOUND` (`0x80550007`) for another id,
+  `INVALID_ARGUMENT` (`0x80550003`) for a null pointer or an id it never handed out, and
+  `SIGNED_OUT` (`0x80550006`) under `P2_NP_STATE=1`.
+- `sceNpGetParentalControlInfo` and `sceNpCheckPlus` answer zero for this host (no parental controls,
+  no plus membership), which is what a local account without PSN entitlement reports.
+- `tests/test_np.c` was rewritten to this model with stronger assertions (identity layout, request
+  lifecycle, `USER_NOT_FOUND`, and the lever still answering exactly as before). 18/18 pass.
+- New read-only `[np]` line in the `P2_DRV_GATE` block: the user manager, the profile object behind
+  it and `module+0x30` with its vtable, so a plain run shows the sign-in chain without breakpoints.
+
+**Measured.** Plain run `ax-plain1`/`ax-plain2`, **no environment variable at all**: 52.8 and 52.8
+flips/s, 17,313 and 17,390 draws, 0 unresolvable, 352 exports, exit 0, and the log carries
+`[hle] sceNpCheckCallback delivers state 2 for user 1 to 0x4039de50` - the callback the guest itself
+registered at `0x4039dbf7` (import #185). The state 2 is a property of the port's model, not of a
+lever.
+
+**The gate, with no lever.** Run `ax-proof` (40 s, `P2_APP_STATE`, `P2_DRV_GATE`, two breakpoints,
+no `P2_NP_STATE`): `[trace] break hit guest 0x2f7dd1` and `[prof] data=0x556be81cc210 b8=0 bc=2 c5=1
+c6=0 c7=0 gate=1 m8c=2 m88=0 b0=0x0`. So the profile reports mode 2, the completion flag is set and
+the creation body's continue point is reached through the HLE's own sign-in path.
+
+**Which case holds.** Case **(b)**: the gate now opens on a plain run and the profile completion is
+accepted, but the screen allocation still does not run. `[drvgate]` in state 2 reads
+`holder(0x30)=0x0 holdervt=0x0`, and the `[np]` line reads `module30=0x0 vt=0x0` for the whole of
+state 2; the only object `module+0x30` ever held was the intro video player (`vt=0x40c28880`).
+
+**Two labels corrected by measurement.** `0x402f7d80`'s body names the screen `Store_Timeout`
+(`0x40963aa8`), and the `+0x48 == 5` branch at `0x402f74e0..0x402f7702` is an **error-screen
+chooser**: bit 5 of `+0xb0` gives `MpError_LiveDown` (`0x40963a68`), neither bit gives
+`Error_AgeGate` (`0x40963a8a`), and bit 0 (`MpError_NeedPatch` is the neighbouring `0x40963a44`)
+takes the *good* path by storing `+0x48 = 1`. So `0x402f7be0` is the store-timeout screen, not the
+front end, and bit 0 set means "no error screen", not "waiting".
+
+**The wait, measured with the new HLE.** `P2_WATCH_SCREEN=13` (run `ax-substate`) still reports the
+cycle on the parent's `+0x48`, this time without any NP lever: `0x402f7bd0` = 5, `0x402f75b3` = 0,
+`0x402f7672` = 1, `0x402f6b03`, `0x402f7e43` = 4, and the lambda repeats it the next frame. Since
+`0x402f7672` is the bit-0 branch of the error chooser, bit 0 is set by then: the availability check
+the refresh `0x403b1460` issues is accepted by the new `sceNpCheckNpAvailability`, and the guest then
+re-requests the profile instead of submitting a screen.
+
+**Reference sweep.** `python3 tools/ref_search.py sceNpCheckNpAvailability|sceNpCreateRequest|OrbisNpOnlineId|
+sceNpGetOnlineId` names shadPS4 (`src/core/libraries/np/np_manager.cpp:200`, `:618`, `:1226`, and
+`np_types2.h:465`) and reports "NOT COVERED by" all 19 other checkouts, including `peggle2recomp`.
+
+**Reference comparison.** `python3 scripts/reference_probe.sh` was not run (no reference
+behaviour was in question) and `python3 tools/frame_compare.py` was not run (no rendering changed).
+The delivery model (one stored callback, one pump, SignedIn meaning an identity exists) follows
+shadPS4's `np_manager.cpp`; no reference has a SignedIn fixture, so the *value* this title needs is
+this title's own code (`0x403aef20`), measured here. Copied: nothing.
+
+**Exact stop.** The front-end object exists - `[swst]` in state 2 prints
+`sw+0x90=0x564f7cdd1700 o90vt=0x40c2f8f0` (`o90+0x48=0`, `o90+0x40` changing per frame) - but it is
+never submitted: the install is the message handler `0x402f7130`'s type-1 path
+(`0x402f71a3` -> `0x402f7810`), and no type-1 message carrying a front-end screen was observed.
+`module+0x30` stays 0, so no components are activated. Draws stay above the baseline (17,313 and
+17,390 against 16,478), flips 52.8/s against 52, and `ctest` is 18/18.
+
+**Next measurement.** Break at the message handler `0x402f71a3` and at `0x402f7810` and log the
+message type and `[msg+0x8]` for every dispatch, so the exact message the front end is waiting for is
+named with its values instead of inferred from the sub-state.

@@ -5408,6 +5408,37 @@ void p2_boot_run(p2_image *img, int timeout_seconds)
                         want, seen, missing[0] ? missing : " none");
             }
         }
+        /* P2_SYM_AT=<n,n,...>: name the dynamic-symbol entry at those indices. The GOT index
+         * a stub pushes is the relocation order, and this title's relocations follow the
+         * symbol table for its imports, so the index names the import a guest call site
+         * reaches. That is how a call to a site whose callee never runs (the mode-2 NP
+         * branch) is still named: read the stub, take its push constant, print it here.
+         * Read-only. */
+        {
+            const char *e = getenv("P2_SYM_AT");
+            if (e && *e) {
+                const unsigned total = img->dynlib.syment
+                                           ? (unsigned)(img->dynlib.symtabsz / img->dynlib.syment)
+                                           : 0u;
+                const char *p = e;
+                while (p && *p) {
+                    char *end = NULL;
+                    unsigned long idx = strtoul(p, &end, 10);
+                    char lib[64], nid_text[32];
+                    uint64_t nid = 0;
+                    if (idx < total &&
+                        p2_dynlib_describe_import(&img->dynlib, (unsigned)idx, lib, sizeof(lib),
+                                                  &nid, nid_text, sizeof(nid_text)) == 0) {
+                        const p2_hle_export *ex = p2_hle_lookup(lib, nid);
+                        fprintf(stderr, "[sym] #%lu %s 0x%016llx (%s) %s\n", idx, lib,
+                                (unsigned long long)nid, nid_text, ex ? ex->name : "UNIMPLEMENTED");
+                    } else {
+                        fprintf(stderr, "[sym] #%lu out of range (%u symbols)\n", idx, total);
+                    }
+                    p = (end && *end == ',') ? end + 1 : NULL;
+                }
+            }
+        }
         unsigned tagged = p2_dynlib_patch_got(&img->dynlib, img->base, img->span, g_stub_area,
                                               g_stub_area_size, g_dispatcher);
         gate_log("[boot] %u GOT slot(s) given a self-identifying thunk\n", tagged);

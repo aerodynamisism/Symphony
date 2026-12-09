@@ -1700,3 +1700,24 @@ per-user wait bit that the parent's screen branch tests. The two predicates are 
 a reference behaviour. Nothing was copied.
 
 Copied: nothing.
+
+### 2026-12-09 (ax) - the sign-in model and the request API
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `sceNpCheckNpAvailability` | shadPS4 `src/core/libraries/np/np_manager.cpp:200` | the other 19 checkouts, including peggle2recomp |
+| `sceNpCreateRequest` | shadPS4 `np_manager.cpp:1226` (NID `GpLQDNKICac`) | the other 19 checkouts |
+| `sceNpGetOnlineId` | shadPS4 `np_manager.cpp:618` | the other 19 checkouts |
+| `OrbisNpOnlineId` | shadPS4 `src/core/libraries/np/np_types2.h:465` | the other 19 checkouts |
+
+**What the references say.** shadPS4 keeps a request table and answers an availability check by
+comparing the online id against the signed-in user, returning `SIGNED_OUT` when there is no session
+and `USER_NOT_FOUND` when the id is another user's. Its `OrbisNpOnlineId` is 16 bytes plus a `-1`
+terminator. No reference has a signed-in fixture, so the *value* this title needs (state 2) stays this
+title's own fact, measured at `0x403aef20`.
+
+**What that means for the port.** `src/runtime/modules/libnpmanager.c` follows that model and derives
+the identity from the host account, so `sceNpGetOnlineId` and `sceNpCheckNpAvailability` agree with
+each other and with `sceUserServiceGetUserName`. Copied: nothing (layout and error codes only).
+
+Copied: nothing.

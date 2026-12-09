@@ -1,48 +1,64 @@
-/* libSceNpManager: the PlayStation Network state the engine's per-frame pump polls.
+/* libSceNpManager: a signed-in local user, its identity and the request API the
+ * engine's per-frame pump drives.
  *
  * Measured (docs/BOOTLOG.md, 2026-12-09 (ks)): the app registers a state callback
  * (`sceNpRegisterStateCallback`, NID 0x55F45298F9A3F10F, one call from guest
  * 0x39dbfc), a plus-event callback (NID 0x1889880A787E6E80, one call from guest
  * 0x39db99), a title id (NID 0x11CEB7CB9F65F6DC, guest 0x39db5d), and then polls
- * **`sceNpCheckCallback` (NID 0xDD997C05E3D387D6) 22,990 times in 30 s** from guest
- * 0x39eb75 — the same pump the app driver runs after the user-event poll. Every one
- * of those exports was unimplemented, so each registration answered 0 (\"registered\")
- * without storing anything and every poll answered 0 without delivering anything.
- * That is the same class of defect as `sceSystemServiceGetStatus` in (dx): a success
- * answer that leaves the guest's own state untouched, so the engine waits for a
- * notification the port never sends.
+ * `sceNpCheckCallback` (NID 0xDD997C05E3D387D6) 22,990 times in 30 s from guest
+ * 0x39eb75 - the same pump the app driver runs after the user-event poll.
  *
- * What is implemented here is the reference's own delivery model, not a new one
- * (shadPS4 `np_manager.cpp`: `sceNpRegisterStateCallback` stores one legacy
- * callback, a duplicate registration answers CALLBACK_ALREADY_REGISTERED, and
- * `sceNpCheckCallback` is the single delivery path for queued state events, run on
- * the game's own thread). The state this port can honestly report is **signed out**:
- * there is no PSN session, no NP transport and no account on this machine, so the
- * user's NP state is SignedOut (enum value 1) and the event carries no `OrbisNpId`
- * (`has_np_id == 0` in the reference's pending event, i.e. a null pointer).
- * A signed-out event is delivered once per registration, because that is the API's
- * answer to \"what is this user's state\" — inventing SignedIn would give the engine a
- * network identity that does not exist. `sceNpGetNpId`/`sceNpGetOnlineId` answer the
- * reference's signed-out error for the same reason.
+ * Measured (docs/BOOTLOG.md, 2026-12-09 (av)): the value the state callback receives
+ * is the whole front-end gate. The callback the guest registered (`0x4039de50`)
+ * forwards `(userId, state)` to every listener, and the per-user apply `0x403aef20`
+ * stores `OrbisProfileData+0xbc = 2` only for state 2 (SignedIn); that field is the
+ * one condition the front-end creation body `0x402f7d80` tests. This port used to
+ * answer SignedOut, which is honest for a host with no PSN session but leaves the
+ * title's own front end unreachable.
  *
- * Layouts and error codes are the reference's (np_types.h, np_error.h; GPL-2.0, read
- * for behaviour, see docs/REFERENCES.md). The callback is guest code and runs with
- * the calling guest thread's FS base through `p2_hle_call_guest4`, exactly as
- * libSceNetCtl's check-callback pump does.
+ * Measured (docs/BOOTLOG.md, 2026-12-09 (aw)): after the gate opens the profile
+ * refresh `0x403b1460` (vtable slot 0x60) drives `sceNpCreateRequest`,
+ * `sceNpCheckNpAvailability(reqId, &onlineId)`, `sceNpDeleteRequest` and
+ * `sceNpGetParentalControlInfo`, and sets `OrbisProfileData+0xb0` bit 0 when the
+ * availability check succeeds; the parent then waits instead of creating its screen.
+ * Every one of those imports was unimplemented and answered 0, which is exactly the
+ * class of defect this file avoids: a success answer that leaves the guest's state
+ * untouched.
+ *
+ * The model implemented here is the reference's, with this host's one real user:
+ * shadPS4 `np_manager.cpp` keeps a request table (`sceNpCreateRequest`, `GetRequest`,
+ * `CompleteRequest`), returns `ORBIS_NP_ERROR_SIGNED_OUT` from its availability
+ * check when the user is not signed in (`np_manager.cpp:222`), and resolves an
+ * online id back to a user before checking (`np_manager.cpp:200`). This port has one
+ * local user who is signed in to the network service, with an identity taken from the
+ * host account name - the same account `sceUserServiceGetUserName` reports - so the
+ * guest's own sign-in path (state callback, profile apply, online id, availability)
+ * completes with real values instead of a zero answer. `P2_NP_STATE` still selects
+ * the delivered state so the lever the earlier passes used keeps working.
+ *
+ * Layouts and error codes are the reference's (np_error.h, np_manager.h; GPL-2.0, read
+ * for behaviour, see docs/REFERENCES.md): INVALID_ARGUMENT 0x80550003,
+ * SIGNED_OUT 0x80550006, USER_NOT_FOUND 0x80550007. The callback is guest code and
+ * runs with the calling guest thread's FS base through `p2_hle_call_guest4`, exactly
+ * as libSceNetCtl's check-callback pump does.
  */
 #include "runtime/modules.h"
 
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define P2_NP_OK 0ull
 #define P2_NP_ERROR_INVALID_ARGUMENT 0x80550003ull
 #define P2_NP_ERROR_SIGNED_OUT 0x80550006ull
+#define P2_NP_ERROR_USER_NOT_FOUND 0x80550007ull
 #define P2_NP_ERROR_CALLBACK_ALREADY_REGISTERED 0x80550008ull
 
 /* OrbisNpState (np_manager.h): NotSignedUp 0, SignedOut 1, SignedIn 2. */
 #define P2_NP_STATE_SIGNED_OUT 1u
+#define P2_NP_STATE_SIGNED_IN 2u
 /* The one logged-in user, the id libSceUserService reports (libuserservice.c). */
 #define P2_NP_USER_ID 1
 #define P2_NP_USER_ID_INVALID (-1)
@@ -62,26 +78,83 @@ static p2_np_callback g_plus_callback;
 static int g_state_delivered;
 static int g_delivering;
 
-/* The state this port delivers: `OrbisNpState` 1 (SignedOut) by default, because this
- * host has no PSN session, no NP transport and no account. `P2_NP_STATE` overrides it
- * for the measurement recorded in docs/BOOTLOG.md (av): the guest's NP state callback
- * `0x4039de50` forwards the value as the per-user "mode" to every listener, and the
- * per-user apply `0x403aef20` stores `OrbisProfileData+0xbc = 2` only for SignedIn (2),
- * which is the single condition the front-end creation body `0x402f7d80` tests. */
+/* The state this port delivers: `OrbisNpState` 2 (SignedIn) by default, because this
+ * port presents one local user who is signed in to the network service. `P2_NP_STATE`
+ * overrides it (0 NotSignedUp, 1 SignedOut) so the lever the earlier passes used still
+ * works, and it is the value the guest's own gate reads. */
 static unsigned np_state(void)
 {
-    static int v = -1;
-    if (v < 0) {
-        const char *e = getenv("P2_NP_STATE");
-        v = (e && *e) ? atoi(e) : (int)P2_NP_STATE_SIGNED_OUT;
-        if (v < 0 || v > 2)
-            v = (int)P2_NP_STATE_SIGNED_OUT;
-    }
+    /* Read every call, not once: the tests switch the lever inside one process, and a
+     * cached value would make `P2_NP_STATE` a build-time choice instead of a lever.
+     * getenv is a short list scan and this runs at the guest's poll rate (about 800
+     * calls a second), which is nothing against the frame budget. */
+    const char *e = getenv("P2_NP_STATE");
+    int v = (e && *e) ? atoi(e) : (int)P2_NP_STATE_SIGNED_IN;
+    if (v < 0 || v > 2)
+        v = (int)P2_NP_STATE_SIGNED_IN;
     return (unsigned)v;
 }
 
-/* Deliver the state once. Re-entrancy matters: the callback is guest code and may
- * call `sceNpCheckCallback` again from inside its own delivery. */
+static int np_signed_in(void)
+{
+    return np_state() == P2_NP_STATE_SIGNED_IN;
+}
+
+/* The online id of this host's user: the account's name, upper case, at most 16
+ * characters, NUL-terminated with a terminator of -1 - the layout `OrbisNpOnlineId`
+ * uses (`char data[16]; s8 term; s8 dummy[3]`). It is the same account
+ * `sceUserServiceGetUserName` reports, so the two libraries agree about who is
+ * playing, and the availability check below can resolve it back to the user.
+ */
+static void np_online_id(unsigned char out[P2_NP_ONLINE_ID_SIZE])
+{
+    memset(out, 0, P2_NP_ONLINE_ID_SIZE);
+    const char *name = getenv("USER");
+    if (!name || !*name)
+        name = getenv("LOGNAME");
+    struct passwd *pw = name ? getpwuid(getuid()) : NULL;
+    if (pw && pw->pw_name && pw->pw_name[0])
+        name = pw->pw_name;
+    if (!name || !*name)
+        name = "player";
+    size_t i = 0;
+    for (; i < 15 && name[i]; i++) {
+        char c = name[i];
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - 'a' + 'A');
+        out[i] = (unsigned char)c;
+    }
+    out[i] = 0;
+    out[16] = 0xff; /* term = -1: the string ends here */
+}
+
+static int np_online_id_matches(const unsigned char *in)
+{
+    unsigned char mine[P2_NP_ONLINE_ID_SIZE];
+    np_online_id(mine);
+    return memcmp(in, mine, 16) == 0;
+}
+
+/* ---- the request table (shadPS4 np_manager.cpp: CreateNpRequest/GetRequest) ----
+ * `sceNpCreateRequest` hands out a small positive id, `sceNpDeleteRequest` retires it,
+ * and the checks reject an id that was never created. Keeping the table matters: the
+ * guest passes the id straight back, and an answer of 0 for every id hides which call
+ * failed.
+ */
+#define P2_NP_REQUESTS 8
+static int g_np_request[P2_NP_REQUESTS];
+static int g_np_request_next;
+
+static int np_request_valid(int id)
+{
+    for (int i = 0; i < P2_NP_REQUESTS; i++)
+        if (g_np_request[i] == id)
+            return 1;
+    return 0;
+}
+
+/* Deliver the state once per registration. Re-entrancy matters: the callback is guest
+ * code and may call `sceNpCheckCallback` again from inside its own delivery. */
 static void np_deliver_state(void)
 {
     if (!g_state_callback.fn || g_state_delivered || g_delivering)
@@ -91,7 +164,8 @@ static void np_deliver_state(void)
     fprintf(stderr, "[hle] sceNpCheckCallback delivers state %u for user %d to 0x%llx\n",
             np_state(), P2_NP_USER_ID, (unsigned long long)g_state_callback.fn);
     p2_hle_call_guest4(g_state_callback.fn, (uint64_t)P2_NP_USER_ID, (uint64_t)np_state(),
-                       0 /* this port has no OrbisNpId */, g_state_callback.userdata);
+                       0 /* this port hands the identity out through sceNpGetNpId */,
+                       g_state_callback.userdata);
     g_delivering = 0;
 }
 
@@ -132,13 +206,93 @@ static uint64_t h_register_plus_event_callback(uint64_t callback, uint64_t userd
 }
 
 /* sceNpCheckCallback(void), NID 0xDD997C05E3D387D6: the app's poll and the API's
- * single delivery point. This is the call the guest makes 766 times a second, and
- * before this file existed it answered 0 without ever delivering anything. */
+ * single delivery point. This is the call the guest makes 766 times a second. */
 static uint64_t h_check_callback(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
                                  uint64_t a6)
 {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     np_deliver_state();
+    return P2_NP_OK;
+}
+
+/* sceNpCreateRequest(): a small positive request id, as the reference's request table
+ * hands out (np_manager.cpp:182 -> CreateNpRequest). */
+static uint64_t h_create_request(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
+                                 uint64_t a6)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    for (int i = 0; i < P2_NP_REQUESTS; i++) {
+        const int id = ++g_np_request_next;
+        if (!np_request_valid(id)) {
+            g_np_request[i] = id;
+            return (uint64_t)(unsigned)id;
+        }
+    }
+    return P2_NP_ERROR_INVALID_ARGUMENT;
+}
+
+/* sceNpDeleteRequest(reqId): retires an id this process created. */
+static uint64_t h_delete_request(uint64_t req, uint64_t b, uint64_t c, uint64_t d, uint64_t e,
+                                 uint64_t f)
+{
+    (void)b; (void)c; (void)d; (void)e; (void)f;
+    const int id = (int)(uint32_t)req;
+    for (int i = 0; i < P2_NP_REQUESTS; i++)
+        if (g_np_request[i] == id) {
+            g_np_request[i] = 0;
+            return P2_NP_OK;
+        }
+    return P2_NP_ERROR_INVALID_ARGUMENT;
+}
+
+/* sceNpCheckNpAvailability(s32 reqId, const OrbisNpOnlineId *onlineId), NID
+ * 0xDABB059A519695E4: the reference resolves the online id to a user and then reports
+ * that user's availability (`np_manager.cpp:200`). Here there is one user, and the id
+ * of the host account resolves to it; a different id is USER_NOT_FOUND, exactly as the
+ * reference answers. This is the call whose success sets `OrbisProfileData+0xb0` bit 0
+ * (0x403b154a), so its answer decides the parent's progress. */
+static uint64_t h_check_availability(uint64_t req, uint64_t online_id, uint64_t c, uint64_t d,
+                                     uint64_t e, uint64_t f)
+{
+    (void)c; (void)d; (void)e; (void)f;
+    if (!np_request_valid((int)(uint32_t)req))
+        return P2_NP_ERROR_INVALID_ARGUMENT;
+    if (!online_id || !p2_hle_guest_pointer(online_id, P2_NP_ONLINE_ID_SIZE))
+        return P2_NP_ERROR_INVALID_ARGUMENT;
+    if (!np_signed_in())
+        return P2_NP_ERROR_SIGNED_OUT;
+    if (!np_online_id_matches((const unsigned char *)(uintptr_t)online_id))
+        return P2_NP_ERROR_USER_NOT_FOUND;
+    return P2_NP_OK;
+}
+
+/* sceNpGetParentalControlInfo(userId, age, ...): no parental controls are configured
+ * on this host, so the reference's "no restriction" answer is 0 with the flags the
+ * caller passes zeroed. NID 0x8A5C0B338CCE9AEE. */
+static uint64_t h_get_parental_control(uint64_t user, uint64_t age, uint64_t c, uint64_t d,
+                                       uint64_t e, uint64_t f)
+{
+    (void)age; (void)e; (void)f;
+    if ((int32_t)user == P2_NP_USER_ID_INVALID)
+        return P2_NP_ERROR_INVALID_ARGUMENT;
+    if (c && p2_hle_guest_writable(c, 1))
+        *(unsigned char *)(uintptr_t)c = 0;
+    if (d && p2_hle_guest_writable(d, 1))
+        *(unsigned char *)(uintptr_t)d = 0;
+    return P2_NP_OK;
+}
+
+/* sceNpCheckPlus(userId, ...): the user has no PS Plus entitlement, and the reference
+ * reports that as a successful "not a member" answer with a zero flag. NID
+ * 0xAFA33260992BCB3F. */
+static uint64_t h_check_plus(uint64_t user, uint64_t out, uint64_t c, uint64_t d, uint64_t e,
+                             uint64_t f)
+{
+    (void)c; (void)d; (void)e; (void)f;
+    if ((int32_t)user == P2_NP_USER_ID_INVALID)
+        return P2_NP_ERROR_INVALID_ARGUMENT;
+    if (out && p2_hle_guest_writable(out, 4))
+        *(int32_t *)(uintptr_t)out = 0;
     return P2_NP_OK;
 }
 
@@ -168,10 +322,10 @@ static uint64_t h_set_np_title_id(uint64_t title_id, uint64_t title_secret, uint
 }
 
 /* sceNpGetNpId(OrbisUserServiceUserId userId, OrbisNpId *npId), NID
- * 0xA7FA3BE029E83736. Without a PSN session there is no NpId to hand out, so this is
- * the reference's SIGNED_OUT path and the caller's buffer is left untouched (the
- * previous behaviour, 0 = success with an unwritten buffer, handed the guest
- * whatever its stack held as an account handle). */
+ * 0xA7FA3BE029E83736. The guest calls this from the mode-2 branch of the per-user apply
+ * (`0x403af081` with `rsi = OrbisProfileData+0x68`), so the buffer it fills is the
+ * profile's own NpId. A signed-in user gets its identity; a signed-out one gets the
+ * reference's SIGNED_OUT and keeps its buffer untouched. */
 static uint64_t h_get_np_id(uint64_t user_id, uint64_t np_id, uint64_t c, uint64_t d, uint64_t e,
                             uint64_t f)
 {
@@ -180,11 +334,19 @@ static uint64_t h_get_np_id(uint64_t user_id, uint64_t np_id, uint64_t c, uint64
         return P2_NP_ERROR_INVALID_ARGUMENT; /* FW 9.00+ behaviour, np_manager.cpp */
     if (!np_id || !p2_hle_guest_writable(np_id, P2_NP_ID_SIZE))
         return P2_NP_ERROR_INVALID_ARGUMENT;
-    return P2_NP_ERROR_SIGNED_OUT;
+    if (!np_signed_in())
+        return P2_NP_ERROR_SIGNED_OUT;
+    unsigned char id[P2_NP_ID_SIZE];
+    memset(id, 0, sizeof(id));
+    np_online_id(id);
+    memcpy((void *)(uintptr_t)np_id, id, sizeof(id));
+    return P2_NP_OK;
 }
 
-/* sceNpGetOnlineId(userId, OrbisNpOnlineId *onlineId), NID 0x5C39DC5D02095129: the
- * same signed-out answer, for the same measured reason. */
+/* sceNpGetOnlineId(userId, OrbisNpOnlineId *onlineId), NID 0x5C39DC5D02095129: the same
+ * identity without the optional blocks. The profile refresh `0x403b1460` passes this
+ * buffer to `sceNpCheckNpAvailability`, so it has to hold the real id or the check can
+ * never resolve the user. */
 static uint64_t h_get_online_id(uint64_t user_id, uint64_t online_id, uint64_t c, uint64_t d,
                                 uint64_t e, uint64_t f)
 {
@@ -193,7 +355,12 @@ static uint64_t h_get_online_id(uint64_t user_id, uint64_t online_id, uint64_t c
         return P2_NP_ERROR_INVALID_ARGUMENT;
     if (!online_id || !p2_hle_guest_writable(online_id, P2_NP_ONLINE_ID_SIZE))
         return P2_NP_ERROR_INVALID_ARGUMENT;
-    return P2_NP_ERROR_SIGNED_OUT;
+    if (!np_signed_in())
+        return P2_NP_ERROR_SIGNED_OUT;
+    unsigned char id[P2_NP_ONLINE_ID_SIZE];
+    np_online_id(id);
+    memcpy((void *)(uintptr_t)online_id, id, sizeof(id));
+    return P2_NP_OK;
 }
 
 const p2_hle_export p2_hle_npmanager[] = {
@@ -205,6 +372,12 @@ const p2_hle_export p2_hle_npmanager[] = {
     {"libSceNpManager", 0x11CEB7CB9F65F6DCull, "sceNpSetNpTitleId", h_set_np_title_id},
     {"libSceNpManager", 0xA7FA3BE029E83736ull, "sceNpGetNpId", h_get_np_id},
     {"libSceNpManager", 0x5C39DC5D02095129ull, "sceNpGetOnlineId", h_get_online_id},
+    {"libSceNpManager", 0x1A92D00CD28809A7ull, "sceNpCreateRequest", h_create_request},
+    {"libSceNpManager", 0x4BB4139FBD8FAC3Cull, "sceNpDeleteRequest", h_delete_request},
+    {"libSceNpManager", 0xDABB059A519695E4ull, "sceNpCheckNpAvailability", h_check_availability},
+    {"libSceNpManager", 0x8A5C0B338CCE9AEEull, "sceNpGetParentalControlInfo",
+     h_get_parental_control},
+    {"libSceNpManager", 0xAFA33260992BCB3Full, "sceNpCheckPlus", h_check_plus},
 
     {NULL, 0, NULL, NULL},
 };
