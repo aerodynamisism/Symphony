@@ -7712,3 +7712,73 @@ happens. `controller+0x20` (the screen slot) stays 0 and the builder `0x402f7be0
 `[node+8]` next, `[node+0x20]` state, `[node+0x30]` flag object and its vtable) and add a write watch
 on the node's `+0x20`, so the state 3 -> 1 transition and its writer are named with values instead of
 inferred from `+0x6c`.
+
+## 2026-12-09 (az) - the controller's state machine is message-driven, and one message arrives in thirty seconds
+
+**What was changed.** Read-only instrumentation; no guest-path behaviour changed.
+
+- `[list]` walks the intrusive list at `controller+0x58` the way the guest does (`0x402f7349` loads
+  `[controller+0x58]`, then `[[0x58]]` is the first node; `0x402f734d` follows `[node+8]` until it
+  comes back) and prints each node's address, vtable, its RTTI name, `+0x19`, `+0x20` and the `+0x30`
+  flag object with that object's first qword and byte.
+- The breakpoint reporter now prints `rbxvt` and `rbx20` (the dword at `rbx+0x20`), because the state
+  the controller switches on is read as `mov 0x20(%rbx),%ebx` and `rbx` was previously printed without
+  its class or that field.
+
+**The state machine is in the message handler, not in a per-frame update.** `0x402f7130` forwards the
+message to its children (`+0x28`, `+0x30`, `+0x98`, `+0x20`) and then, from `0x402f7310` on, runs the
+sub-state switch (`0x402f7330`..`0x402f7702`) in the same function. So the controller's `+0x48` can
+only move when a message is delivered. Measured (`az-pump`, 25 s, breakpoints on the message entry and
+on the app job submit): the app's update job is submitted once (`0x40806af0(switch+0x1a8, 8)` at
+`0x402faa9e`, ret of that hit), and `0x402f7130` was entered **zero** times in that run, once in
+`ay-disp` (30 s) and once in `ay-msg` (30 s). The one delivered message is `msg.type=5`,
+`msg10=0`, `msg18=0`, receiver `MainMenuStateController`.
+
+**What the single dispatch did.** Breaking at the selected-node read and at the switch arms
+(`az-node2`, 45 s): `0x2f73d5` (`mov 0x20(%rbx),%ebx`) hit **once** with `rbx20=3`, and `0x2f7441`
+(the case-3 arm that calls the profile job `0x402f7d80`) hit **once**. `0x2f7426`, the only writer of
+`+0x48 = 3`, was **never** hit. So the controller advanced exactly one step from one message and its
+`+0x6c` keeps that 3 for the rest of the run.
+
+**The list is empty in every sample.** `[list]` in run `az-list2` printed
+`box=0x55cd27c3ba40 first=0x55cd27c3ba40` - the container's first qword points at the container, i.e.
+the list holds no selectable node at the sampled instants. The earlier `az-list` run caught two nodes
+(`+0x19=1 +0x20=0` and `+0x19=0 +0x20=1`), so the list is filled and drained, not permanently empty;
+the guest only reads it inside the message handler.
+
+**Where the app sits while it waits.** App state 2 (`0x40300108`) reads
+`MainMenuStateController+0x48` and returns 3 only for 2, 4 only for 3, 5 only for 1. Measured
+`(+0x48=...)` over 40 s (`ay-slot`): `0` in 27 samples, `1` once - so the app stays at 2, and app
+state 4 (the screen push `0x4034aae0(switch->[0x98], name)`) is never entered.
+
+**Reference sweep.** `python3 tools/ref_search.py MainMenuStateController` / `Store_Timeout` /
+`screen push by name`: **NOT COVERED by all 20 checkouts** (recorded in the (ay) section of
+docs/BLOCKER-REFERENCES.md).
+
+**Reference comparison.** `python3 scripts/reference_probe.sh` was not run (no reference behaviour in
+question) and `python3 tools/frame_compare.py` was not run (no rendering changed). The queue model was
+compared against the title's own enqueue (`0x40806af0`) and dispatch (`0x40806aa0` -> `0x408072d0`)
+paths instead.
+
+**Exact stop, with values.** The front-end screen is pushed by app state 4, which app state 2 enters
+only for `MainMenuStateController+0x48 == 3`; `+0x48 = 3` is written only at `0x402f7426`, the arm for
+internal state 1. The controller's state machine is the tail of its message handler (`0x402f7310`), so
+it needs **UI messages** to advance, and a plain or probe run delivers **one** message
+(`msg.type=5`) in 25-30 s. With one message it advanced once, to state 3 (`rbx20=3`, `0x2f73d5` hit
+once, `0x2f7441` hit once), and it stays there. `controller+0x20` (the screen slot) is 0 and the only
+screen builder `0x402f7be0` still gets no hits. The missing input is message traffic to the
+controller, not an HLE return value this pass could name.
+
+**The queue producers, counted.** The queue at `switch+0x1a8` has four enqueue sites in the image
+(`0x402e9a9a`, `0x402faa9e`, `0x403212a0`, `0x4034684f`). Measured: only `0x402faa9e` runs, once, and
+the queue runner `0x40806aa0` was entered **once** in 20 s (run `az-run`, 51.7 flips/s). The other
+three enqueue sites got **zero hits** in 20 s (`az-prod`, 51.1 flips/s). So the deferred-call queue is
+filled once by the app's own update submission and never again: the controller's sub-state machine,
+which is the tail of a queued callable, runs exactly once. That is the condition this pass names: the
+front end waits for UI work that the guest never queues because the three other producers are never
+reached, and `controller+0x48` therefore stays 0.
+
+**Next measurement.** Break inside the enqueue path (`0x40806af0` and the store that appends the
+entry) with the sender's rip and the message type, so every producer of a UI message is named, and
+compare the count against the messages the front-end controller needs; the first producer that is
+silent is the next fix.

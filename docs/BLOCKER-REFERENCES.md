@@ -1736,3 +1736,17 @@ model was compared against the title's own queue instead (`0x40806aa0` / `0x4080
 
 **What that means for the port.** The remaining work is guest-code analysis of the controller's
 internal state, not a reference behaviour. Copied: nothing.
+
+### 2026-12-09 (az) - the message-driven front-end state machine
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `message pump` | none for this title's queue | all 20 checkouts |
+| `controller sub-state` | none | all 20 checkouts |
+
+**What the references say.** Nothing: the sub-state machine inside the message handler is this
+title's own code. The enqueue/dispatch pair (`0x40806af0`, `0x40806aa0` -> `0x408072d0`) was read
+from the title itself.
+
+**What that means for the port.** The next step is naming the UI message producers inside the guest,
+not a reference behaviour. Copied: nothing.

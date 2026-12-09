@@ -2801,3 +2801,9 @@ those names from the live image. The app state machine `0x403000a0` pushes a scr
 `+0x48 == 3`. The controller's own internal state is 3 in every sample, so it runs its profile job
 `0x402f7d80` each frame and `+0x48` stays in the 5/0/1/4 cycle. `P2_VTNAME` and `P2_MEM` were added
 for this (read-only); `[swst]` prints `controller+0x20` and `+0x6c` (docs/BOOTLOG.md (ay)).
+
+**Follow-up (az).** `[list]` walks the intrusive list at `controller+0x58` and prints each node's
+class, `+0x19`, `+0x20` and its `+0x30` flag object; the breakpoint reporter prints `rbxvt`/`rbx20`.
+Measured: the controller's sub-state machine is the tail of its message handler (`0x402f7130`), one
+UI message (type 5) arrives in 25-30 s, and the selected node's `+0x20 = 3` makes the controller run
+its profile job once and stay at internal state 3 (docs/BOOTLOG.md (az)).

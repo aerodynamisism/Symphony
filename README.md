@@ -48,16 +48,14 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (ay).** The port signs in, and the guest's own registration reaches NP state 2
-(`[hle] ... delivers state 2`, `[prof] bc=2 gate=1`). The front end is still not installed, and the
-run now names the exact step. The app's own state machine (`0x403000a0`, switch on `app+0x220`)
-pushes a screen at **state 4** (`0x4034aae0(switch->[0x98], name)`), and it enters state 4 from
-state 2 when `MainMenuStateController+0x48 == 3`. Measured over 40 s: app states 0/1/2/5 are reached
-and state 4 is not; the controller's internal state is **3** in all 94 samples, which runs its
-profile job every frame (`+0x48` cycles 5 -> 0 -> 1 -> 4), so `+0x48 = 3` is never written and
-`controller+0x20` (the screen slot) stays 0. The only screen builder `0x402f7be0` is reachable only
-from the three error branches of the `+0x48 == 5` chooser, so a healthy profile builds no screen at
-all; breakpoints on it got zero hits.
+**Where it stops (az).** The port signs in and the guest reaches NP state 2 by its own path. The
+front-end screen is not installed. The app pushes a screen at **app state 4**
+(`0x4034aae0(switch->[0x98], name)`), and it enters state 4 from state 2 only when
+`MainMenuStateController+0x48 == 3`. That state machine lives in the **tail of the controller's
+message handler** (`0x402f7130`), so it only advances when a UI message arrives. Measured: one message
+(`msg.type=5`) is delivered in 25-30 s; with it the controller advances once to its internal state 3
+(`+0x6c = 3`) and stays there, so `+0x48 = 3` is never written, app state 4 is never entered, and
+`controller+0x20` (the screen slot) stays 0. The only screen builder `0x402f7be0` gets no hits.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

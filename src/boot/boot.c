@@ -2875,6 +2875,20 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
         p2_read_qword(rdi + 0x1c, &rdi1c);
         p2_read_qword(rdi + 0x20, &rdi20);
         p2_read_qword(rdi + 0x40, &rdi40);
+        /* The controller's update takes its internal state from a selected list node's
+         * `+0x20` (`mov 0x20(%rbx),%ebx`), so a hit there is only useful with the node's class
+         * and that dword. `rbx` is not otherwise printed with its vtable, and the node is a heap
+         * object, which `p2_hle_guest_pointer` accepts. Read-only. */
+        uint64_t rbx_ = (uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_RBX];
+        uint64_t rbxvt = 0;
+        unsigned rbx20 = 0;
+        int rbx20ok = 0;
+        if (rbx_ > 0x10000 && p2_hle_guest_pointer(rbx_, 8))
+            memcpy(&rbxvt, (const void *)(uintptr_t)rbx_, sizeof(rbxvt));
+        if (rbx_ > 0x10000 && p2_hle_guest_pointer(rbx_ + 0x24, 4)) {
+            memcpy(&rbx20, (const void *)(uintptr_t)(rbx_ + 0x20), sizeof(rbx20));
+            rbx20ok = 1;
+        }
         uint64_t rdi180 = 0;
         int rdi_b19 = -1;
         if (p2_hle_guest_pointer(rdi + 0x180, 8)) {
@@ -2888,7 +2902,7 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
                  "rcx=0x%llx r8=0x%llx r9=0x%llx rax=0x%llx rbx=0x%llx rsp=0x%llx ret=0x%llx "
                  "msg.type=0x%x msg10=0x%llx msg18=0x%llx rdi68=0x%llx "
                  "rdi.vt=0x%llx rdi180=0x%llx b19=%d rdi18=0x%llx rdi1c=0x%llx rdi20=0x%llx "
-                 "rdi40=0x%llx rdi60=0x%llx rdi88=0x%llx\n",
+                 "rdi40=0x%llx rdi60=0x%llx rdi88=0x%llx rbxvt=0x%llx rbx20=%d(+%d)\n",
                  (unsigned long long)(g_brk[i].host - (uintptr_t)g_image->base),
                  (long)syscall(SYS_gettid), (unsigned long long)rdi, (unsigned long long)rsi,
                  (unsigned long long)uc->uc_mcontext.gregs[REG_RDX],
@@ -2901,7 +2915,8 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
                  (unsigned long long)msg18, (unsigned long long)rdi68,
                  (unsigned long long)rdv, (unsigned long long)rdi180, rdi_b19,
                  (unsigned long long)rdi18, (unsigned long long)rdi1c,                  (unsigned long long)rdi20,
-                 (unsigned long long)rdi40, (unsigned long long)rdi60, (unsigned long long)rdi88);
+                 (unsigned long long)rdi40, (unsigned long long)rdi60, (unsigned long long)rdi88,
+                 (unsigned long long)rbxvt, (int)rbx20, rbx20ok);
         write_str(line);
         /* P2_BREAK_STACK=<n>: scan n qwords above rsp for return addresses inside the
          * image and print them, so the caller chain above a one-shot breakpoint is read

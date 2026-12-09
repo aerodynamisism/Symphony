@@ -19,6 +19,12 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
+- Current stop (az): the front-end controller's sub-state machine is the tail of its message handler
+  (`0x402f7130` -> `0x402f7330`..`0x402f7702`), so `+0x48` moves only when a UI message is delivered.
+  Measured: one message (`msg.type=5`) in 25-30 s. With it the controller advanced once
+  (`0x2f73d5` hit once with `rbx20=3`, `0x2f7441` once) to internal state 3 and stays there; the only
+  writer of `+0x48 = 3` (`0x402f7426`) never runs, so app state 2 stays at 2 and app state 4 (the
+  screen push `0x4034aae0(switch->[0x98], name)`) is never entered.
 - Current stop (ay): the front-end screen is pushed by the app's own state machine at **app state 4**
   (`0x4034aae0(switch->[0x98], name)`, body `0x4030015c`), which state 2 enters only when
   `MainMenuStateController+0x48 == 3`. The measured controller internal state (`controller+0x6c`, from

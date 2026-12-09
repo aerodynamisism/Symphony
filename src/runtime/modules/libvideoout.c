@@ -2451,6 +2451,73 @@ static void app_state_probe(const char *tag)
                     }
                     if (o90 > 0x10000 && p2_hle_guest_pointer(o90 + 0x6c, 4))
                         memcpy(&o90_6c, (const void *)(uintptr_t)(o90 + 0x6c), 4);
+                    /* The controller's update `0x402f7330` walks the intrusive list at
+                     * `controller+0x58` (`rbx = first; rbx = [rbx+8]`), breaks at the first node
+                     * whose `[[rbx+0x30]]` getter `0x403630e0` says yes, then takes its `+0x20`
+                     * dword as the state it switches on (`mov 0x20(%rbx),%ebx`, copied to
+                     * `+0x6c`). Printing the nodes names the object that supplies state 3 and the
+                     * flag object beside it, so the writer of that state can be found without
+                     * guessing which member it is. Read-only. */
+                    if (o90 > 0x10000 && p2_hle_guest_pointer(o90 + 0x58, 8) &&
+                        gate_on) {
+                        /* `0x402f7349` loads `[controller+0x58]` and then `[[0x58]]` as the first
+                         * node, so the container is one level above the nodes; following the
+                         * container's own first qword is the correct start. */
+                        uint64_t box = 0;
+                        memcpy(&box, (const void *)(uintptr_t)(o90 + 0x58), sizeof(box));
+                        uint64_t head = 0;
+                        if (box > 0x10000 && p2_hle_guest_pointer(box, 8))
+                            memcpy(&head, (const void *)(uintptr_t)box, sizeof(head));
+                        fprintf(stderr, "[list] box=0x%llx first=0x%llx:",
+                                (unsigned long long)box, (unsigned long long)head);
+                        uint64_t n = head;
+                        for (unsigned shown = 0; shown < 6 && n > 0x10000 &&
+                             p2_hle_guest_pointer(n, 0x38); shown++) {
+                            uint64_t nvt = 0, nnext = 0, n30 = 0, n30vt = 0, n00 = 0;
+                            uint32_t n20 = 0;
+                            unsigned n19 = 0, n30b = 0;
+                            memcpy(&nvt, (const void *)(uintptr_t)n, sizeof(nvt));
+                            char nname[64] = {0};
+                            {
+                                uint64_t ti = 0, nm = 0;
+                                if (nvt > 0x40000000ull && nvt < 0x41550000ull &&
+                                    p2_hle_guest_pointer(nvt - 8, 8)) {
+                                    memcpy(&ti, (const void *)(uintptr_t)(nvt - 8), sizeof(ti));
+                                    if (ti > 0x40000000ull && ti < 0x41550000ull &&
+                                        p2_hle_guest_pointer(ti + 8, 8))
+                                        memcpy(&nm, (const void *)(uintptr_t)(ti + 8), sizeof(nm));
+                                    if (nm > 0x40000000ull && nm < 0x41550000ull &&
+                                        p2_hle_guest_pointer(nm, 40)) {
+                                        memcpy(nname, (const void *)(uintptr_t)nm, 40);
+                                        for (int k = 0; k < 40; k++)
+                                            if ((unsigned char)nname[k] < 0x20 ||
+                                                (unsigned char)nname[k] > 0x7e)
+                                                nname[k] = 0;
+                                    }
+                                }
+                            }
+                            memcpy(&nnext, (const void *)(uintptr_t)(n + 8), sizeof(nnext));
+                            memcpy(&n20, (const void *)(uintptr_t)(n + 0x20), sizeof(n20));
+                            memcpy(&n30, (const void *)(uintptr_t)(n + 0x30), sizeof(n30));
+                            n19 = ((const unsigned char *)(uintptr_t)n)[0x19];
+                            if (n30 > 0x10000 && p2_hle_guest_pointer(n30, 8)) {
+                                memcpy(&n30vt, (const void *)(uintptr_t)n30, sizeof(n30vt));
+                                n30b = *(const unsigned char *)(uintptr_t)n30;
+                            }
+                            (void)n00;
+                            fprintf(stderr,
+                                    " [0x%llx vt=0x%llx next=0x%llx +0x19=%u +0x20=%u "
+                                    "+0x30=0x%llx fvt=0x%llx fb=%u name=%s]",
+                                    (unsigned long long)n, (unsigned long long)nvt,
+                                    (unsigned long long)nnext, n19, n20,
+                                    (unsigned long long)n30, (unsigned long long)n30vt, n30b,
+                                    nname);
+                            if (nnext == n || nnext == head)
+                                break;
+                            n = nnext;
+                        }
+                        fprintf(stderr, "\n");
+                    }
                     uint64_t o90vt = 0, o90_40 = 0, o90_50 = 0;
                     if (o90 > 0x10000 && p2_hle_guest_pointer(o90, 8))
                         memcpy(&o90vt, (const void *)(uintptr_t)o90, sizeof(o90vt));

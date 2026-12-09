@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(ay) The app's state machine (0x403000a0) pushes the front-end screen at app state 4 via 0x4034aae0(switch->[0x98], name), entered from state 2 only when MainMenuStateController+0x48 == 3. Measured: controller+0x6c is 3 in all 94 samples, so its profile job runs every frame and +0x48 cycles 5/0/1/4; controller+0x20 stays 0 and the only builder 0x402f7be0 got zero hits.",
+ "stop": "(az) The front-end controller's sub-state machine is the tail of its message handler (0x402f7130 -> 0x402f7330..0x402f7702), so +0x48 moves only on a UI message. Measured: one message (type 5) in 25-30 s; it advanced the controller once to internal state 3, and 0x402f7426 (the only +0x48 = 3 writer) never runs, so app state 4 and its screen push are never entered.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,11 +104,11 @@
    "gap": "the front-end screen is still not created: the NP state the runtime delivers (SignedOut, 1) is the value 0x403aef20 tests, and only SignedIn (2) sets OrbisProfileData+0xbc, so the gate stays shut by default; with P2_NP_STATE=2 the gate opens and the parent then waits on OrbisProfileData vt[0xc0] without calling the screen allocation (av); no Vulkan draw"
   }
  ],
- "next_measurement": "Walk the list at controller+0x58 in [swst] (head, [node+8] next, [node+0x20] state, [node+0x30] flag and its vtable) and watch the node's +0x20, so the state 3 -> 1 writer is named.",
+ "next_measurement": "Name the callers of the three silent enqueue sites (0x402e9a9a, 0x403212a0, 0x4034684f) and the condition that stops them; only 0x402faa9e ever enqueues, once, and the queue runner 0x40806aa0 ran once in 20 s.",
  "verified": [
-  "(ay) RTTI names from the live image: 0x40c2f8f0 MainMenuStateController, 0x40c28880 InitScene, 0x40c2ef80 InitStateController",
-  "(ay) the screen push is app state 4 (0x4034aae0(switch->[0x98], name)); app states 0/1/2/5 measured, 4 never",
-  "(ay) controller+0x6c = 3 in all 94 samples and controller+0x20 = 0; builder 0x402f7be0 zero hits at four breakpoints"
+  "(az) the controller's state machine is the tail of its message handler 0x402f7130, so +0x48 moves only when a message arrives",
+  "(az) one message (type 5) in 25-30 s; 0x2f73d5 hit once with rbx20=3, 0x2f7441 once, 0x2f7426 never",
+  "(az) the list at controller+0x58 is empty in the samples (box points to itself); app state 2 stays at 2, state 4 never entered"
  ],
  "phases": [
   {
