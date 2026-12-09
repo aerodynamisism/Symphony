@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-08 (ml)",
+ "updated": "2026-12-08 (mm)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(ml) All four type-0x17 sender sites in the image have 0 hits in 42 s runs and none has a direct caller, so no such message is produced anywhere. The controller's message entry does not forward to the loading model at [ctl+0x68], so the model's owner is the missing link. Direct memory, Fios and NP sign-in were tested and are not the cause.",
+ "stop": "(mm) The dispatch layer is not the cause: there is no JIT and the router's own indirect call works. Draw routing is correct (draw 8 -> buffer 0, gpu_targets.py agrees) and the submitted stream holds only full-screen composition passes. The front end still never starts, so the title is not drawn.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,10 +104,10 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Find the owner of the loading model: read 0x40336760, 0x403367e0 and the map key 0x40c303a8, follow [ctl+0x10], then watch that object's caller over 45 s.",
+ "next_measurement": "Watch the loading subsystem's dispatcher 0x40337020 with P2_CODE_COUNT over 60 s; if it fires, follow its caller, if not, read [app+0x50]'s update path for the missing call.",
  "verified": [
-  "(mk) messenger 0x402e4770 runs (types 2, 0x23); no 0xe producer runs; builder 0x403520e0 gates on model state 0",
-  "(ml) 4 type-0x17 senders: 0 hits in 42 s each; controller does not forward to [ctl+0x68]; direct memory, fios, np clean"
+  "(ml) 4 type-0x17 senders: 0 hits in 42 s each; controller does not forward to [ctl+0x68]; direct memory, fios, np clean",
+  "(mm) no JIT; router indirect call hits; draw 8 routes to presented buffer 0; stream has only composition passes; no 0x4033xxxx thread"
  ],
  "phases": [
   {

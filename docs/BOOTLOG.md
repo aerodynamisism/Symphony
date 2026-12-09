@@ -4578,3 +4578,57 @@ checkout models this title's front-end loading object graph, so the next step is
 **Next measurement.** Find the owner of the model: read the two helpers the controller's `0x1c`/`0x1f` handlers
 use (`0x40336760`, `0x403367e0`) and the map key `0x40c303a8`, and follow `[ctl+0x10]` to the object that holds
 the model; then watch that object's vtable slot at `0x40c33ff8`-relative caller with `P2_CODE_COUNT` over 45 s.
+
+## 2026-12-09 (mm) — the dispatch layer is not the cause; draw routing is correct and the stream holds only composition passes
+
+**No runtime fix landed; the title screen is still not drawn.** This pass tested suspect (1) of the brief —
+a wrong or missing resolution of guest indirect calls — and measured the presentation chain from the guest's own
+command buffers.
+
+**There is no recompiler or JIT to mis-resolve a virtual call.** The port maps the flattened image and executes
+the original x86-64 code (docs/ARCHITECTURE.md, "The decision: run the code, replace the system"). A vtable slot
+in guest memory is therefore an ordinary host call target, and this is measured, not assumed: the router's show
+call `0x408072e4` is itself an indirect call through `call *0x28(%rcx)` and it hits with the slot's value (mj).
+Indirect dispatch works in this run. Suspect (1) is cleared.
+
+**Draw routing is correct.** `P2_GPU_XFORM=1`, 20 s run, then `tools/gpu_targets.py`: draw #8 carries
+`CB_COLOR0_BASE 0x1fc7680`, which `<< 8` gives word `0xfc768000` = registered buffer 0
+(`0x6001fc768000`); the tool re-derives the same buffer and agrees with the run's verdict. Draw #1, earlier,
+names an offscreen allocation; the run's own verdict and the re-derivation agree on both.
+
+**The submitted stream still holds only full-screen composition passes.** The decoded stream for the same run
+prints `IT_DRAW_INDEX_AUTO draw #1: 4 index(es) … primitive 00000006`, with a constant buffer whose scale is
+0.00104167 (a 1920x1080 full-screen rect) and user-data pointers that resolve
+(`600007ffff88`, `600007bffea0`). This matches the (ej) reading: about 14,000 full-screen passes per 20 s, no
+sprite or glyph batch, so no content draw exists for the composition to copy.
+
+**What this means.** The two chains are now measured separately and neither is a dispatch bug:
+
+- The front end never starts (ml): the loading model stays in state 0 because its owner's virtual calls never
+  happen, and the four type-0x17 senders are never entered.
+- The presentation chain is correct as far as it goes: routing, flips, registration and the composition pass all
+  work, and it can only ever present the clear while the front end submits no content.
+
+**Front-end thread count, checked for suspect (3).** The end-of-run thread dump lists twelve threads and none
+of them enters the `0x4033xxxx` family the loading subsystem lives in: bink async ×5 (`0x40907670`),
+decompression (`0x404b9a60`), http (`0x405f2340`), two RakNet threads (`0x406403a0`, `0x40642e70`), and the
+bink sound/io pair, which are gone. No thread is suspended at creation. The loading subsystem is therefore not
+a missing thread; it is guest code that is never called.
+
+**Reference comparison.** `tools/frame_compare.py out/frames --against out/ref-peggle2/frames`: port
+`frames=8 coloured=0 best_colours=1 median_colours=1 median_lit=0.0%`; reference `frames=160 coloured=159
+best_colours=742 median_colours=191 median_lit=100.0%`. 0 coloured frames against 159: the title screen is
+still not drawn.
+
+**Regressions.** `cmake --build build`: warning-clean. `ctest --test-dir build -E pass_commit`: **14/14**.
+`scripts/headless_probe.sh --seconds 20`: 53.2 flips/s, 1010 buffers, 243021 packets, 19272 draws, 0
+unresolvable, 315 exports.
+
+**Reference sweep.** `python3 tools/ref_search.py 'descriptor set'` and `'user data descriptor'`: the GPU
+side is shadPS4's own `descriptor_set.cpp`, which this port already vendors for the paths it covers; the
+loading subsystem's dispatch is NOT COVERED by all 21 checkouts. Nothing was copied.
+
+**Next measurement.** Watch the one address that would prove whether the loading subsystem is entered at all:
+install `P2_CODE_COUNT` on the subsystem's outermost reachable entry, the message dispatcher `0x40337020`, in a
+60 s run, and if it fires, follow the call to its owner; if it does not, the owner is the app's screen object and
+the next step is to read `[app+0x50]`'s update path for the call that should reach it.

@@ -18,11 +18,12 @@ State legend: **done**, **in progress**, **queued**.
   `ctest` 14/14.
 - The presented frame is the game's own black loading frame. The title controller
   never reaches phase 1, so the title screen is never built.
-- Current stop (ml): the controller's message entry does not forward to the loading model
-  at `[ctl+0x68]`, and all four type-0x17 sender sites are vtable-only and never run (0
-  hits each in 42 s). Direct memory, Fios and NP sign-in were tested and are clean. The
-  missing link is the model's owner, not a producer.
-- Next measurement: read `0x40336760`, `0x403367e0`, the key `0x40c303a8` and `[ctl+0x10]`
+- Current stop (mm): not a dispatch bug. The port has no JIT and the router's own indirect
+  call hits; draw 8 routes to the presented buffer 0 and `tools/gpu_targets.py` agrees; the
+  stream holds only full-screen composition passes because the front end never starts
+  (loading model state 0, no owner call).
+- Next measurement: watch `0x40337020` over 60 s; if it fires follow its caller, if not read
+  `[app+0x50]`'s update path (mm).
   to name the model's owner, then watch its caller over a 45 s run (ml).
   45 s runs (mk).
   message goes (mj).

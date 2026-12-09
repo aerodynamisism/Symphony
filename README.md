@@ -42,15 +42,15 @@ an overall figure that disagrees with the rows.
 playability figure. **Gates met: 1 of 3** — the entry runs the game's own code; the present
 path is healthy at the required rate; playing a level at 1:1 is not met.
 
-**Where it stops.** (ml) The front end runs further than the message list suggests. The title controller's
-messenger accepts messages (it takes types 2 and 0x23), its state-2 body and child-screen builder run, and its
-builder exits at its first gate because the loading model at `[ctl+0x68]` stays in state 0. That model is not in
-the controller's message forwarding list, and none of the four type-0x17 sender sites in the image is reached
-(0 hits in 42 s runs each). Direct memory, Fios and NP sign-in were tested and are not the cause. The title
-screen is still not drawn: 0 coloured frames against the reference's 159.
+**Where it stops.** (mm) Two chains are now measured separately. The front end never starts: the loading
+model at `[ctl+0x68]` stays in state 0, its owner's virtual calls never happen, and the four type-0x17 senders are
+never entered. The presentation chain works as far as it goes: there is no JIT to mis-resolve a virtual call
+(the router's own indirect call hits), draw 8 routes to the presented buffer 0 and `tools/gpu_targets.py`
+agrees, and the submitted stream holds only full-screen composition passes, so it can only present the clear.
+The title screen is still not drawn: 0 coloured frames against the reference's 159.
 
-**Next measurement.** Find the owner of the loading model: read the helpers `0x40336760` and `0x403367e0`, the
-map key `0x40c303a8` and `[ctl+0x10]`, then watch that object's caller over a 45 s run.
+**Next measurement.** Watch the loading subsystem's dispatcher `0x40337020` with `P2_CODE_COUNT` over a 60 s
+run; if it fires, follow its caller, if not, read `[app+0x50]`'s update path for the missing call.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

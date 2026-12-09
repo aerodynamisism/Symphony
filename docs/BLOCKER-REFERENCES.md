@@ -1006,3 +1006,13 @@ type-0x17 sender can only be read from this title's image. Nothing was copied.
 | `loading progress callback` | none | all 21 checkouts |
 
 What it says: no checkout models the guest's front-end loading object or its message flow. Nothing was copied.
+
+### 2026-12-09 (mm) — descriptor/user-data mapping and loading-subsystem dispatch
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `descriptor set` | shadPS4 `src/video_core/renderer_vulkan/vk_descriptor_set.cpp` and headers (the port already vendors this path) | EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, uplift |
+| `user data descriptor` | none | all 21 checkouts |
+
+What it says: the guest engine's loading-subsystem dispatch and its user-data descriptor mapping are this
+title's own; nothing was copied.
