@@ -1684,3 +1684,19 @@ honestly (`P2_NP_STATE`); the reference behaviour does not settle which value th
 reference file was changed or vendored.
 
 Copied: nothing.
+
+### 2026-12-09 (aw) - the profile request flag
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `OrbisProfileData flags` | none | all 19 checkouts |
+| `profile request pending` | none | all 19 checkouts |
+
+**What the references say.** No reference carries this title's profile-data flag byte (`+0xb0`) or the
+per-user wait bit that the parent's screen branch tests. The two predicates are this title's own code
+(`0x40849c40`, `0x40849c80`) and were read from the live vtable here.
+
+**What that means for the port.** The next step is a guest-code read of `0x403b14be`..`0x403b1560`, not
+a reference behaviour. Nothing was copied.
+
+Copied: nothing.

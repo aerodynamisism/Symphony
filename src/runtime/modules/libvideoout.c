@@ -2790,9 +2790,9 @@ static void app_state_probe(const char *tag)
                         }
                         fprintf(stderr,
                                 "[prof] %s data=0x%llx b8=%d bc=%u c5=%u c6=%u c7=%u gate=%d "
-                                "m8c=%u m88=%u d0=0x%llx rm=0x%llx rmvt=0x%llx s20=0x%llx s28=0x%llx\n",
+                                "m8c=%u m88=%u b0=0x%x d0=0x%llx rm=0x%llx rmvt=0x%llx s20=0x%llx s28=0x%llx\n",
                                 tag, (unsigned long long)prof, (int)pb8, pbc, q[0xc5], q[0xc6],
-                                q[0xc7], pbc == 2, q[0x8c], q[0x88], (unsigned long long)pd0,
+                                q[0xc7], pbc == 2, q[0x8c], q[0x88], (unsigned)q[0xb0], (unsigned long long)pd0,
                                 (unsigned long long)rm, (unsigned long long)rvt,
                                 (unsigned long long)s20, (unsigned long long)s28);
                         if (gate_watch == 12)

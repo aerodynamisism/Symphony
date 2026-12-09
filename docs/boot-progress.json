@@ -104,11 +104,11 @@
    "gap": "the front-end screen is still not created: the NP state the runtime delivers (SignedOut, 1) is the value 0x403aef20 tests, and only SignedIn (2) sets OrbisProfileData+0xbc, so the gate stays shut by default; with P2_NP_STATE=2 the gate opens and the parent then waits on OrbisProfileData vt[0xc0] without calling the screen allocation (av); no Vulkan draw"
   }
  ],
- "next_measurement": "Read the profile request consumer at 0x403afa49 and the OrbisProfileData vt[0xc0] predicate to name why the parent waits in the +0x48 cycle instead of calling 0x402f7be0.",
+ "next_measurement": "Read 0x403b14be..0x403b1560 and find the condition that sets OrbisProfileData+0xb0 bit 0 (orb $0x1 at 0x403b154a) on every cycle, which keeps the parent from calling the screen allocation 0x402f7be0.",
  "verified": [
-  "(av) 0x403aef20 is reached from the runtime: stack words name p2_hle_call_guest4 and p2_hle_npmanager, and the value 1 is the NP state",
+  "(av) 0x403aef20 is reached from the runtime: p2_hle_call_guest4 and p2_hle_npmanager are on the stack, and the value 1 is the NP state",
   "(av) with P2_NP_STATE=2 the profile gate opens: [prof] bc=2 gate=1 and 0x402f7dd1 (the creation body's continue point) is hit",
-  "(av) after the gate the parent cycles +0x48 (5 -> 0 -> 1 -> 4) and calls 0x402f7be0 zero times, so module+0x30 stays 0"
+  "(aw) the wait is a flag: vt[0xc0] tests OrbisProfileData+0xb0 bit 0, measured b0=0xd, set by orb $0x1 at 0x403b154a"
  ],
  "phases": [
   {

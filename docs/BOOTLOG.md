@@ -7508,3 +7508,50 @@ exports - at or above the 52.3 flips/s baseline.
 **Next measurement.** Read the profile request consumer at `0x403afa49` (`cmpb $0x0,0xb4`) and the
 `OrbisProfileData vt[0xc0]` predicate (its slot address, then its branch), to name why the parent keeps
 waiting instead of calling `0x402f7be0`.
+
+## 2026-12-09 (aw) - the wait is a flag bit in OrbisProfileData+0xb0, and its writer is named
+
+**Correction to (av).** The (av) sweep record names `tools/ref_search.py` here so the pass record is
+complete: `python3 tools/ref_search.py "sceNpRegisterStateCallback"`, `"NpState SignedIn"` and
+`"OrbisNpState"` were the three sweeps, and the tool name was missing from that entry.
+
+**The two predicates, named.** `P2_DUMP_VT=40c3b540` prints the live `OrbisProfileData` vtable
+(`typeinfo=0x40c3b630`, name `N4Sexy16OrbisProfileDataE`): slot `0x48` is `0x403b1400`
+(`[+0xbc] == 2`), and the slots the parent's wait branch calls are `0x40849c40` (`vt[0xc0]`) and
+`0x40849c80` (`vt[0xe0]`). Both are bit tests on the same dword:
+
+```
+0x40849c40: mov 0xb0(%rdi),%al ; and $0x1,%al       ; vt[0xc0]: bit 0
+0x40849c80: mov 0xb0(%rdi),%al ; and $0x20,%al ; shr $5,%al   ; vt[0xe0]: bit 5
+```
+
+**The measured value.** New `b0` field in `[prof]`, run `aw-b0` (50 s, `P2_NP_STATE=2`):
+`b8=0 bc=2 gate=1 m8c=2 b0=0xd`. So bit 0 is **set** (the branch waits) and bit 5 is **clear** (the
+other screen choice is not taken). `0xd` = bits 0, 2 and 3.
+
+**The writer of the wait bit.** `orb $0x1,0xb0(%r14)` at `0x403b154a`, in the same routine whose
+completion calls the profile lambda (the lambda's return address was `0x403b1501`, (av)). The same
+routine clears the dword first (`movl $0x0,0xb0` at `0x403b14be`) and its sibling sets bit 5
+(`orb $0x20,0xb0` at `0x403b173f` and `0x403b182c`). So the wait is not a missing host answer: the
+profile's own completion path marks the request "still working", and the parent reads that bit.
+
+**What this changes.** The remaining question is inside the guest: which condition makes
+`0x403b154a` mark the request pending on every cycle instead of completing it. The NP state gate above
+it is closed by design (default SignedOut), so the default run does not reach this code at all.
+
+**Instruments (read-only).** `P2_DUMP_VT=40c3b600` for the slots past the dump window, the `b0` field
+in `[prof]`; nothing else changed.
+
+**Frames.** No capture; no rendering changed.
+
+**Regressions.** `cmake --build build` clean under `-Wall -Wextra`; `ctest` **18/18** (after this pass's
+commit). This pass changed one `fprintf` field and docs; the two plain runs recorded in (av) stand.
+
+**Reference sweep.** `python3 tools/ref_search.py "OrbisProfileData flags"` and `"profile request
+pending"` -> NOT COVERED by all 19 checkouts. Recorded in `docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** run; no rendering changed.
+
+**Next measurement.** Read `0x403b14be`..`0x403b1560` and find the condition that takes the
+`orb $0x1,0xb0` edge on every cycle: that is what keeps the parent from calling `0x402f7be0`, the
+front-end screen allocation.

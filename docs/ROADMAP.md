@@ -24,7 +24,8 @@ State legend: **done**, **in progress**, **queued**.
   callback `0x4039de50` (registered at `0x4039dbf7`), which forwards `(userId, state)` to the per-user
   apply `0x403aef20`; only state 2 (SignedIn) stores `+0xbc = 2`. The port delivers SignedOut. With
   `P2_NP_STATE=2` the gate opens (breakpoint `0x2f7dd1` hit) and the parent then waits on
-  `OrbisProfileData vt[0xc0]` in its `+0x48` cycle without calling the screen allocation `0x402f7be0`.
+  `OrbisProfileData vt[0xc0]` in its `+0x48` cycle without calling the screen allocation `0x402f7be0`;
+  that slot is `[+0xb0] & 1`, measured `+0xb0 = 0xd`, and the bit is set at `0x403b154a` (aw).
 - Current stop (au): the front-end screen is never selected because no profile is marked active. The
   creation body `0x402f7d80` runs (from `0x402f7444`) and returns at `0x402f7ec5`, because
   `GameProfile->vt[0x88]` -> `OrbisProfileData vt[0x48]` (`return [+0xbc] == 2`) is false. `+0xb8 = 2`

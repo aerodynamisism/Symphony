@@ -2774,3 +2774,9 @@ allocation `0x402f7be0`, which was never hit in a 70 s run. That predicate and t
 
 **Status.** `partial`: registration and one delivery are implemented from the reference's model, the
 state value is measured, and the title's own use of it is documented here rather than assumed.
+
+**Follow-up (aw).** The two slots the parent's wait branch calls are bit tests on the same dword:
+`vt[0xc0]` (`0x40849c40`) is `[+0xb0] & 1` and `vt[0xe0]` (`0x40849c80`) is `[+0xb0] & 0x20 >> 5`.
+Measured with `P2_NP_STATE=2`: `OrbisProfileData+0xb0 = 0xd`, so the parent takes the wait path. The
+bit is set by `orb $0x1,0xb0(%r14)` at `0x403b154a`, in the profile completion routine that also calls
+the lambda `0x402f7bd0` (`0x403b14be` clears the dword first, and `0x403b173f`/`0x403b182c` set bit 5).

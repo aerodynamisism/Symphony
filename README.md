@@ -58,8 +58,12 @@ so `+0xbc` stays 0 and the body returns at `0x402f7ec5`. With `P2_NP_STATE=2` th
 (`5 -> 0 -> 1 -> 4`) and waits on `OrbisProfileData vt[0xc0]`, so the screen allocation `0x402f7be0`
 is never called and `module+0x30` stays 0.
 
-**Next measurement.** Read the profile request consumer `0x403afa49` and the `OrbisProfileData
-vt[0xc0]` predicate to name why the parent keeps waiting instead of creating the screen.
+**The wait, named (aw).** `vt[0xc0]` is `mov 0xb0(%rdi),%al; and $0x1` and `vt[0xe0]` is the same
+dword with `and $0x20`. The measured flags are `b0 = 0xd`, so the parent waits on bit 0, and bit 0 is set
+by `orb $0x1,0xb0` at `0x403b154a` in the profile's own completion routine.
+
+**Next measurement.** Read `0x403b14be`..`0x403b1560` and name the condition that sets that bit on
+every cycle, which is what keeps `0x402f7be0` (the screen allocation) from running.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 
