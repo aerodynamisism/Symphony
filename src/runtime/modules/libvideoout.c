@@ -2299,10 +2299,58 @@ static void app_state_probe(const char *tag)
                             }
                         }
                     }
+                    /* P2_WATCH_SCREEN=6: the pointer at `switch+0x88` itself. The object it
+                     * holds can only ever write 0 to its `+0x1c`, and the function that stores that
+                     * field (`0x4033e3f0`) has no reference anywhere in the image, so the flow can
+                     * only advance if the guest replaces this object with one already at 1. */
+                    if (gate_watch == 6 && p2_hle_guest_pointer(sw + 0x88, 8))
+                        p2_watch_write_obj((uintptr_t)(sw + 0x88), 8);
                     if (gate_watch == 5 && o88 > 0x10000 &&
                         !(o88 >= 0x40000000ull && o88 < 0x41550000ull) &&
                         p2_hle_guest_pointer(o88, 0x40))
                         p2_watch_write_obj((uintptr_t)o88, 0x40);
+                    /* `0x40351070` is the callable the job flow posts. It returns at once when
+                     * `(*(0x40ca8330))->[0x69e]` is zero, and that early return is why no result
+                     * message ever reaches `0x40351370`. The flag and its owner are printed. */
+                    /* `0x4033e3f0` is the only function that stores the flow state
+                     * (`mov %esi,0x1c(%rbx)`), and no direct call to it exists in the image, so it
+                     * is a vtable slot. The loaded image's data range is scanned for the relocated
+                     * pointer: the site that holds it is the vtable, and its offset names the slot
+                     * a caller must dispatch through. */
+                    {
+                        static int scan_done;
+                        if (!scan_done) {
+                            scan_done = 1;
+                            fprintf(stderr, "[svg] scanning vtables for 0x4033e3f0:");
+                            unsigned found = 0;
+                            for (uint64_t a = 0x40c00000ull; a < 0x41550000ull && found < 8; a += 8) {
+                                uint64_t v = 0;
+                                if (!p2_hle_guest_pointer(a, 8))
+                                    continue;
+                                memcpy(&v, (const void *)(uintptr_t)a, 8);
+                                if (v == 0x4033e3f0ull) {
+                                    fprintf(stderr, " 0x%llx", (unsigned long long)a);
+                                    found++;
+                                }
+                            }
+                            if (!found)
+                                fprintf(stderr, " none");
+                            fprintf(stderr, "\n");
+                        }
+                    }
+                    {
+                        uint64_t g = 0, gvt = 0;
+                        int g69e = -1;
+                        if (p2_hle_guest_pointer(0x40ca8330ull, 8))
+                            memcpy(&g, (const void *)(uintptr_t)0x40ca8330ull, sizeof(g));
+                        if (g > 0x10000 && p2_hle_guest_pointer(g, 8)) {
+                            memcpy(&gvt, (const void *)(uintptr_t)g, sizeof(gvt));
+                            if (p2_hle_guest_pointer(g + 0x69e, 1))
+                                g69e = ((const unsigned char *)(uintptr_t)g)[0x69e];
+                        }
+                        fprintf(stderr, "[jobgate] %s g(0x40ca8330)=0x%llx vt=0x%llx +0x69e=%d\n",
+                                tag, (unsigned long long)g, (unsigned long long)gvt, g69e);
+                    }
                     fprintf(stderr,
                             "[swst] %s state=%u sw+0x88=0x%llx(+0x1c=%d) sw+0x90=0x%llx(+0x48=%d) "
                             "sw+0xb0=0x%llx(+0x118=%d +0x19=%d) sw+0xa8=0x%llx(+0x19=%d) "

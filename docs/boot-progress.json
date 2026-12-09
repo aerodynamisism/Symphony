@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(xx) The state-1 object is an async job flow: it waits for a request started in 0x403514a0 (a retry counter over a service call) to report completion. Its +0x1c finished flag stays 0, so the front end never starts.",
+ "stop": "(yy) sceNpSetNpTitleId now takes the reference two-pointer signature and returns 0. The app still waits in state 1 for switch->[0x88]+0x1c == 1; that field's only register-writing setter (0x4033e3f0) has no reference in the image, and switch+0x88 is never replaced.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,7 +104,7 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "Find the caller of vt0 slot 0x68 (0x40351370) and of the service call inside 0x403514a0, and log whether that call is ever answered; the request name built from 0x40968a94 identifies the service.",
+ "next_measurement": "Find what produces the messages 0x40351370 receives (stores of type 0x12 and 0xe into a message's +0x8), because the completion arrives as a message, not as a store to the flag.",
  "verified": [
   "(pp) one DCB holds 35-36 draws and one CCB holds 0: the run's 143,337 draws are 2,950 submissions",
   "(pp) draws #92..#99 change exactly one word each: ctx102, the vertex cursor, step 6",

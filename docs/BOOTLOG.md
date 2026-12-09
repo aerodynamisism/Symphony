@@ -6855,3 +6855,54 @@ liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, 
 report completion. **Next measurement:** find the caller of vt0 slot `0x68` (`0x40351370`) and of the
 service call inside `0x403514a0`, and log whether that call is ever answered - the request name built
 from `0x40968a94` identifies the service.
+
+## 2026-12-09 (yy) - `sceNpSetNpTitleId` fixed to the reference signature; the state-1 wait is not a settable flag
+
+**Implemented: `sceNpSetNpTitleId` takes two pointers, not a string and a size.** This port validated
+`(titleId, size)` and answered `0x80550003` whenever the second register did not look like a length.
+The guest calls it at `0x4039db58` with `(rdi = rbx+0x197, rsi = *(rbx+0x1a8))`, and the second value
+is `0x40c040fc`, a constant in the image - a 128-byte secret block, not a size. Kyty
+`source/emulator/src/Network.cpp:1510` and Ryty `core/libs/prx/libSceNpManager/Export.cpp:204` both
+declare `sceNpSetNpTitleId(const NpTitleId*, const NpTitleSecret*)`; Kyty's `NpTitleId` is
+`char id[13]` + 3 padding = 16 bytes and `NpTitleSecret` is `uint8_t data[128]`
+(`Network.cpp:1447`-`1455`). The handler now checks both pointers and returns 0. Measured:
+`sceNpSetNpTitleId(...) -> 0`. `tests/test_np.c` is updated to the same shape.
+
+**It does not advance the flow.** After the fix the app still reaches state 1 and stops:
+`state(sw+0x220)=0` for eight samples then `1` for four, `switch->[0x88]+0x1c` still 0.
+
+**The job gate is open, so the posted work is not refused.** `0x40351070` is the callable the flow
+posts; it returns early only when `(*(0x40ca8330))->[0x69e]` is zero. Measured: that object is the app
+(vtable `0x40c1ebb0`) and `+0x69e = 1`. So the callable proceeds to `app->[0x40]->vtable[0x18](1)`.
+
+**The only store of the state field is dead code.** `0x4033e3f9: mov %esi,0x1c(%rbx)` (function
+`0x4033e3f0`) is the one place that writes that field from a register. A scan of the whole image finds
+**no** call, **no** `jmp`, **no** `lea`, **no** 32-bit or 64-bit immediate and **no** relocated pointer
+anywhere for `0x4033e3f0`, and a runtime scan of the loaded image (`0x40c00000`-`0x41550000`) finds no
+vtable slot holding it. The base class's other writes to that field are `movl $0x0,0x1c` (`0x4033e26d`)
+and `movl $0x2,0x1c` (`0x4033e290`), neither reachable on this path.
+
+**The flow object is never replaced either.** `P2_WATCH_SCREEN=6` watches `switch+0x88` itself; it
+arms and reports **no** store in 22 s. So the object that state 1 reads is the same one for the whole
+run and its `+0x1c` never becomes 1.
+
+**The flow's lazy init resolves both services through the guest's own lookup.** `0x40350c00`
+(`vtable[0x48]`) stores `registry(0x40c303a8)` into `+0x68` and `registry(0x40c19318)` into `+0x60`;
+`[o88]` shows `+0x60=0x55ea9830ed50`, a heap object. So the descriptor this port's own
+`p2_svc_lookup` fails to find **is** resolved by the guest, which keeps that probe's return under
+suspicion and not the guest's lookup.
+
+**Reference sweep.** `python3 tools/ref_search.py "SetNpTitleId"` (Kyty, Ryty above) and
+`"EVENT_TYPE_LOGIN"` (GPCS4 `SceUserService/sce_userservice_types.h:11`, LOGIN = 0, which this port
+already matches). NOT COVERED by `SetNpTitleId`: ChonkyStation4, EmuFive, Orbital, Peagle
+(`PopCapFramework`), obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp,
+shadPS4, uplift, vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** re-run; no rendering changed.
+The last captured frames in `out/fr-tt` remain single-colour and were not re-opened this pass.
+
+**Stop.** The front end still does not start. State 1 waits on a field whose only live writer sets it
+to 0, on an object that is never replaced, so the completion the flow needs is not produced by the
+code reachable in this image. **Next measurement:** read what `0x40351370`'s message type `0x12` and
+type `0xe` are produced by (search for stores of those values into a message's `+0x8`), because the
+completion arrives as a message, not as a store to the flag.

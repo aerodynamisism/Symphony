@@ -218,9 +218,17 @@ int main(void)
     check(call6("libSceNpManager", NP_SET_TITLE_ID, 0, 0, 0, 0) == NP_ERR_INVALID_ARGUMENT,
           "a null title id is refused");
     {
+        /* `sceNpSetNpTitleId(const OrbisNpTitleId *, const OrbisNpTitleSecret *)`: two pointers,
+         * 16 and 128 bytes (Kyty Network.cpp:1447 and :1510). The old test passed a length in the
+         * second register, which is what this port used to expect and the guest never sends. */
         char title[16] = "CUSA00743";
-        check(call6("libSceNpManager", NP_SET_TITLE_ID, (uint64_t)(uintptr_t)title, 9, 0, 0) == 0,
-              "the title id is accepted");
+        unsigned char secret[128] = {0};
+        check(call6("libSceNpManager", NP_SET_TITLE_ID, (uint64_t)(uintptr_t)title, 9, 0, 0) ==
+                  NP_ERR_INVALID_ARGUMENT,
+              "a title id with no secret pointer is refused");
+        check(call6("libSceNpManager", NP_SET_TITLE_ID, (uint64_t)(uintptr_t)title,
+                    (uint64_t)(uintptr_t)secret, 0, 0) == 0,
+              "a title id and secret are accepted");
     }
 
     /* ---- app content ---------------------------------------------------- */

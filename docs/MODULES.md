@@ -2168,7 +2168,7 @@ measured one (`P2_IMPORT_SUMMARY=1`, `P2_BREAK_GUEST`, `P2_APPCONTENT=1`).
 | `sceNpRegisterStateCallback` | 0x55F45298F9A3F10F | `0x39dbfc` | done | stores the one legacy callback; null -> 0x80550003, second -> 0x80550008 |
 | `sceNpRegisterPlusEventCallback` | 0x1889880A787E6E80 | `0x39db99` | done | stored; no plus event exists here, so it is never invoked |
 | `sceNpCheckCallback` | 0xDD997C05E3D387D6 | `0x39eb75`, **22,990 calls in 30 s** | done | the API's single delivery point: delivers SignedOut (1) for user 1, `npId = NULL`, once per registration, by calling the guest handler with its own FS base |
-| `sceNpSetNpTitleId` | 0x11CEB7CB9F65F6DC | `0x39db5d` | done | validates `(titleId, size)`; nothing to change on this port |
+| `sceNpSetNpTitleId` | 0x11CEB7CB9F65F6DC | `0x39db5d` | done | two pointers (`OrbisNpTitleId` 16 B, `OrbisNpTitleSecret` 128 B), per Kyty `Network.cpp:1510` and Ryty `Export.cpp:204`; both must be readable, then 0. The earlier `(titleId, size)` shape refused the guest's real call with 0x80550003 |
 | `sceNpGetNpId` | 0xA7FA3BE029E83736 | `0x3af43c` | done | SIGNED_OUT (0x80550006), buffer untouched; invalid user -> 0x80550003 |
 | `sceNpGetOnlineId` | 0x5C39DC5D02095129 | `0x3af4a0` | done | SIGNED_OUT, buffer untouched |
 | `sceAppContentInitialize` | 0x47D940F363AB68DB | `0x39b840` | done | writes the boot record's `attr` (u32 at +4) as 0; no other byte is written |

@@ -19,10 +19,10 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
-- Current stop (ww): exactly one switch instance runs the state machine; it waits in state 1 for
-  `switch->[0x88]+0x1c == 1`, and that field has only two writers, both writing 0 (`0x403509a6`,
-  `0x40350cfc`). Next: list the object's second vtable `0x40c37380` and watch which slot runs after
-  `0x40350d56`.
+- Current stop (yy): `sceNpSetNpTitleId` takes two pointers per Kyty/Ryty and now returns 0. The app
+  still waits in state 1. The only register-writing setter of `switch->[0x88]+0x1c`
+  (`0x4033e3f0`) has no reference in the image, and `switch+0x88` is never replaced. Next: find what
+  produces the messages `0x40351370` receives (type `0x12` and `0xe` into a message's `+0x8`).
 - Measured in (ng): the atlas draws are full-screen quads in the guest's own vertex data
   (`(0,0)` to `(1920,1080)`, UV `0..1`), the viewport registers read 0 at those draws, and
   the pixel user data holds no rectangle. The port draws what the guest submitted, so the

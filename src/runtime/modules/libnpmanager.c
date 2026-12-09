@@ -123,15 +123,27 @@ static uint64_t h_check_callback(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t
     return P2_NP_OK;
 }
 
-/* sceNpSetNpTitleId(const char *titleId, size_t size), NID 0x11CEB7CB9F65F6DC.
- * The title id is the application's own (the platform reads it; guest code does
- * not), so there is nothing for this runtime to change - it is accepted and the
- * arguments are checked, which is what the API promises the caller. */
-static uint64_t h_set_np_title_id(uint64_t title_id, uint64_t size, uint64_t c, uint64_t d,
+/* sceNpSetNpTitleId(const OrbisNpTitleId *titleId, const OrbisNpTitleSecret *titleSecret),
+ * NID 0x11CEB7CB9F65F6DC. Both arguments are POINTERS, which this port had wrong: it read the
+ * second register as a size and refused the call with 0x80550003 whenever that register did not
+ * look like a length. The guest passes `(titleId = rbx+0x197, titleSecret = *(rbx+0x1a8))` at
+ * `0x4039db4a`-`0x4039db58`, and the second value is a constant in the image (0x40c040fc), not a
+ * size - which is what a 128-byte secret block looks like. Kyty
+ * `source/emulator/src/Network.cpp:1510` and Ryty
+ * `core/libs/prx/libSceNpManager/Export.cpp:204` both declare
+ * `sceNpSetNpTitleId(const NpTitleId*, const NpTitleSecret*)`; Kyty's `NpTitleId` is
+ * `char id[13]` + `uint8_t padding[3]` = 16 bytes and its `NpTitleSecret` is `uint8_t data[128]`
+ * (`Network.cpp:1447`-`1455`). Both are readable pointers or the call fails; the platform reads
+ * them, so a valid pair returns 0. */
+#define P2_NP_TITLE_ID_SIZE 16u
+#define P2_NP_TITLE_SECRET_SIZE 128u
+static uint64_t h_set_np_title_id(uint64_t title_id, uint64_t title_secret, uint64_t c, uint64_t d,
                                   uint64_t e, uint64_t f)
 {
     (void)c; (void)d; (void)e; (void)f;
-    if (!title_id || !size || !p2_hle_guest_pointer(title_id, size))
+    if (!title_id || !p2_hle_guest_pointer(title_id, P2_NP_TITLE_ID_SIZE))
+        return P2_NP_ERROR_INVALID_ARGUMENT;
+    if (!title_secret || !p2_hle_guest_pointer(title_secret, P2_NP_TITLE_SECRET_SIZE))
         return P2_NP_ERROR_INVALID_ARGUMENT;
     return P2_NP_OK;
 }

@@ -1513,3 +1513,18 @@ Copied: nothing.
 calls and whether the port answers it.
 
 Copied: nothing.
+
+### 2026-12-09 (yy) - the Np title id and the login event type
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `SetNpTitleId` | Kyty `Network.cpp:1510` (`const NpTitleId*, const NpTitleSecret*`), Ryty `Export.cpp:204` (same), GPCS4 `sce_npmanager.h:80` (`int sceNpSetNpTitleId(void)`) | ChonkyStation4, EmuFive, OrbisGL, PopCapFramework, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, shadPS4, uplift, vulkan-ps4 |
+| `EVENT_TYPE_LOGIN` | GPCS4 `SceUserService/sce_userservice_types.h:11` (`LOGIN = 0`) | the other 16 checkouts |
+
+**What the references say.** Two pointers, 16 and 128 bytes, and login is event type 0. The port now
+matches both; the login value already did.
+
+**What that means for the port.** The title-id refusal was a real defect and is fixed. The state-1 wait
+is not caused by it.
+
+Copied: nothing (behaviour only).

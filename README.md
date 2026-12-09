@@ -48,13 +48,14 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (ww).** One switch instance runs a state machine on `switch+0x220`. It reaches state
-1 and waits for `switch->[0x88]+0x1c == 1`. That field's class writes it only with 0, at
-`0x403509a6` and `0x40350cfc`, so the transition never opens.
+**Where it stops (yy).** `sceNpSetNpTitleId` now matches the reference signature (two pointers) and
+returns 0. The app still reaches state 1 and waits for `switch->[0x88]+0x1c == 1`. That field's only
+register-writing setter (`0x4033e3f0`) has no reference anywhere in the image, and `switch+0x88` is
+never replaced, so the completion is not produced by the reachable code.
 
-**Next measurement.** List the slots of the watched object's second vtable `0x40c37380` at runtime and
-watch which slot runs after `0x40350d56`, because the writer of 1 into `+0x1c` is not in the code that
-writes 0.
+**Next measurement.** Find what produces the messages `0x40351370` receives (stores of type `0x12` and
+`0xe` into a message's `+0x8`), because the completion arrives as a message, not as a store to the
+flag.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 
