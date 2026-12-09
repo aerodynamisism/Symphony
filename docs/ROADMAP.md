@@ -21,21 +21,22 @@ State legend: **done**, **in progress**, **queued**.
   `ctl+0x70` and presented from flip 47 to flip 552 (about eight seconds), and
   `loaded(0x6ee)` reaches 1. A baseline build of (mn) shows the same, so the older
   record was stale when it was written, not changed by this pass.
-- Current stop (mr): the per-quad textured stage is on the default path. The guest's
-  own descriptors put position in slot 0, tint in slot 2 (`+0x10`, RGB10A2) and UV in
-  slot 1 (`+0x18`) with stride 32, and every draw is executed into its own target.
-  The frame is still a clear because the surfaces and textures the draws read hold
-  zero bytes: `0x1f8890000` and `0x1f9bf8000` decode to 0 non-black texels and the
-  texture at `0x1e6138000` starts with 16 KiB of zeros.
+- Current stop (ms): the guest's fill layer executes on the default path - the full
+  1920x1080 quad writes 2,074,080 pixels with the guest's own matrix and the black tint
+  it asks for. `P2_GPU_MEM_DUMP` re-measured the earlier "empty memory" claim: the
+  texture at `0xe6138000` holds 483119 non-zero bytes and pool 3 is 13.01% non-zero,
+  while `0xf8890000` and `0xf9bf8000` really are zero. No draw in the captured window
+  samples that texture, so the chain is black over black.
 - Network (mn): `libSceNet` and the `libScePosix` socket entries are real — the guest's
   `sceNetSocket("RakNet", 2, 6, 0)` gets a descriptor (`fd 3`), `bind` succeeds, and
   `sceNetCtlGetInfo` reports this machine's IP, which the engine then converts with
   `sceNetInetPton`. The engine creates and binds that socket but has not entered its receive
   loop in a 60 s run, so no packet has been exchanged yet.
-- Next measurement (mr): follow the zero texels upstream. Name what should write
-  `0x01f9bf80` and the texture at `0x1e6138000`, and whether the engine uploads through a
-  packet the runtime drops (`IT_COPY_DATA`/`IT_WRITE_DATA`) or a compute dispatch. The Vulkan
-  route (`gpu/`) remains the future 60 fps path.
+- Next measurement (ms): find the window in which the engine first draws a coloured
+  layer - arm the per-draw trace on draws whose `T#` is the uploaded texture `0xe6138000`
+  instead of a render surface - and read that window's tint. The Vulkan route (`gpu/`)
+  remains the future 60 fps path, and is the only way to recover the 16% cost the
+  full-screen fill adds to the software stage.
 - GPU composition executes (jc), but no Vulkan draw exists and `gpu/` is not
   linked into `p2boot`, so every frame comes from the runtime's software stages.
 

@@ -5187,6 +5187,26 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
     unsigned w = 0, h = 0, pitch = 0;
     if (p2_vo_surface(&w, &h, &pitch) != 0 || !w || !h)
         return 0;
+    /* A draw with no texture is a solid fill of its own vertex colour, and it has to be handled
+     * here: the source read below needs a T#, so the earlier order returned before any executor
+     * saw these draws, which is why `0x01f9bf80` - the surface the whole chain samples - stayed
+     * zero (measured (ms): `[memdump] 0xf9bf8000` 0 of 1 MiB non-zero at flip 100). */
+    if ((uint32_t)g_xf.sh[0x10] == 0u) {
+        uint8_t *d = NULL;
+        unsigned dp = w * 4u;
+        if (presented >= 0) {
+            uint64_t reg = 0;
+            if (p2_vo_buffer_address(presented, &reg) == 0 && reg) {
+                d = (uint8_t *)(uintptr_t)reg;
+                dp = pitch;
+            }
+        } else {
+            d = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cb, (uint64_t)dp * (uint64_t)h);
+            if (!d)
+                d = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cb, 0x1000u);
+        }
+        return (d && quad_exec(draw_no, d, w, h, dp, NULL, nverts)) ? 1 : 0;
+    }
     struct xf_image im;
     if (!compose_source(&im))
         return 0;
@@ -6841,6 +6861,57 @@ static int paint_budget(void)
  * with the GPU (low-32) word beside the host pointer, which is the form the guest's
  * descriptors carry. Off unless P2_GPU_MEMSCAN is set.
  */
+/* `P2_GPU_MEM_DUMP=<gpu>[,<gpu>...]` writes 1 MiB from each GPU address (given as the low-32
+ * word a descriptor carries, hex) to out/memdump/<word>.bin, once, at the same point as the
+ * memscan. It exists because "the sampler says zero" and "the pool holds bytes" disagreed:
+ * the bytes have to be read and looked at, not inferred from a decode. */
+static void xf_mem_dump(void)
+{
+    static int done;
+    if (done)
+        return;
+    const char *list = getenv("P2_GPU_MEM_DUMP");
+    if (!list || !list[0])
+        return;
+    done = 1;
+    mkdir("out", 0777);
+    mkdir("out/memdump", 0777);
+    const char *p = list;
+    while (*p) {
+        while (*p == ',' || *p == ' ')
+            p++;
+        if (!*p)
+            break;
+        const uint32_t word = (uint32_t)strtoul(p, (char **)&p, 16);
+        const uint64_t want = 0x100000ull;
+        const uint8_t *bytes = xf_resolve_gcn(word, want);
+        if (!bytes) {
+            fprintf(stderr, "[memdump] 0x%08x does not resolve\n", word);
+            continue;
+        }
+        char path[256];
+        snprintf(path, sizeof(path), "out/memdump/%08x.bin", word);
+        FILE *f = fopen(path, "wb");
+        if (!f) {
+            fprintf(stderr, "[memdump] cannot write %s\n", path);
+            continue;
+        }
+        fwrite(bytes, 1, (size_t)want, f);
+        fclose(f);
+        unsigned long nz = 0;
+        for (uint64_t k = 0; k < want; k++)
+            if (bytes[k])
+                nz++;
+        fprintf(stderr, "[memdump] 0x%08x -> %s: %lu of %llu byte(s) non-zero, first %08x %08x "
+                        "%08x %08x\n",
+                word, path, nz, (unsigned long long)want, bytes[0] | (bytes[1] << 8) |
+                (bytes[2] << 16) | ((uint32_t)bytes[3] << 24),
+                bytes[4] | (bytes[5] << 8) | (bytes[6] << 16) | ((uint32_t)bytes[7] << 24),
+                bytes[8] | (bytes[9] << 8) | (bytes[10] << 16) | ((uint32_t)bytes[11] << 24),
+                bytes[12] | (bytes[13] << 8) | (bytes[14] << 16) | ((uint32_t)bytes[15] << 24));
+    }
+}
+
 static void xf_memscan_report(void)
 {
     static int done;
@@ -7474,8 +7545,14 @@ static void xform_draw(unsigned op, uint32_t index_count, uint32_t draw_initiato
         paint_done = 1;
     /* Measured after the frame chain has been painted, so the scan sees everything
      * the guest uploaded and everything this stage wrote. */
-    if (paint_done)
+    /* The scan self-gates on P2_GPU_MEMSCAN and runs once, but it used to sit behind the paint
+     * stage's completion, so a run with only the scan switch on printed nothing at all (measured
+     * (ms)). It now also runs at the first draw after flip 100, which is inside the front-end
+     * screen's window and after the guest has had time to upload. */
+    if (paint_done || p2_vo_flips() >= 100ul) {
         xf_memscan_report();
+        xf_mem_dump();
+    }
     xf_paint_note(g_xf.draws);
 }
 

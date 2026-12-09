@@ -1090,3 +1090,15 @@ this port's own reading of the guest's descriptor at `SH 0x50`.
 What was copied: nothing. The quad stage is this port's own code in
 `src/runtime/modules/libgnmdriver.c`; the two references only name the registers whose values the
 stage reads from the guest's own stream (`CB_BLEND0_CONTROL` enable bit, vertex descriptor fields).
+
+### 2026-12-09 (ms) — the fill draw and the DCB copy packets
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `IT_COPY_DATA` | shadPS4 `src/core/devtools/gcn/gcn_op_names.cpp:90-91` (the opcode's name only) | ChonkyStation4, EmuFive, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift, vulkan-ps4 |
+| `IT_WRITE_DATA` | shadPS4 `src/core/devtools/gcn/gcn_op_names.cpp:30-31` (name only) | ChonkyStation4, EmuFive, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, resogun-recomp, uplift, vulkan-ps4 |
+
+What was copied: nothing. The fill executor (`quad_exec` with no texture) and the two dumps
+(`P2_GPU_MEMSCAN` now reachable from a plain run, `P2_GPU_MEM_DUMP`) are this port's own code. The
+references only name the two packet opcodes that the opcode census already shows this engine never
+emits in the sampled window.

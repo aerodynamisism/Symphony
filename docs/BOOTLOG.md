@@ -5075,3 +5075,83 @@ was not re-run.
 path the runtime drops (a `IT_COPY_DATA`/`IT_WRITE_DATA` packet or a compute dispatch). A surface
 that never holds bytes explains every remaining black frame, whatever the executor does. The Vulkan
 route (`gpu/`) remains the future 60 fps path and is not touched in this pass.
+
+## 2026-12-09 (ms) — the empty-surface claim was wrong in one half: the texture holds 483 KiB and the render surfaces are genuinely zero; the fill that writes the bottom surface never ran because it has no texture, and with that fixed the guest's own fill paints the full screen in its own black
+
+**The claim re-measured independently, not by the old sampler.** `P2_GPU_MEMSCAN` (whose call sat
+behind the paint stage, so a scan-only run printed nothing; it now also runs at the first draw after
+flip 100) reports pool 3 as **66,597 of 512,000 pages non-zero (13.01%)**, first page
+`0x6001e6138000`. A new `P2_GPU_MEM_DUMP=<gpu[,...]>` writes 1 MiB from each address and counts the
+bytes:
+
+```
+[memdump] 0xe6138000 -> out/memdump/e6138000.bin: 483119 of 1048576 byte(s) non-zero
+[memdump] 0xf8890000 -> out/memdump/f8890000.bin: 0 of 1048576 byte(s) non-zero
+[memdump] 0xf9bf8000 -> out/memdump/f9bf8000.bin: 0 of 1048576 byte(s) non-zero
+```
+
+So the (mr) statement "every surface and texture holds zero bytes" was half wrong: the texture the
+draws name **does** hold data (483 KiB), and only the two render surfaces are empty. The earlier
+"first 16 KiB -> 0 non-zero byte(s)" probe sampled before the upload landed.
+
+**The producer, found and fixed.** The surface `0x01f9bf80` is written by draws with **no T#** (`[passes] #1 ... T# 0x00000000`).
+`compose_try` read the draw's source before any executor ran, and a draw without a texture has no
+source, so those draws returned there and were never executed: the bottom of the chain stayed zero
+and every draw above it had an empty input. The fill is now executed as its own quad - geometry,
+matrix, viewport, tint and blend from the guest's stream - before the texture is read.
+
+Traced, on the default path (`P2_FRAME_AFTER=70`, no `P2_GPU_*`):
+
+```
+[quad] draw #1: quad (0.0,0.0)-(1920.0,1080.0) uv slot -1, tint 0.000 0.000 0.000 1.000, blend 0,
+        source 0x0 0x0, 2074080 pixel(s) written
+[quad] draw #1: matrix 0.00104167 0 0 0 0 -0.00185185 0 0 0 0 1 0 -1 1 0 1
+```
+
+The guest's own vertices are the full 1920x1080 surface, the matrix is its own ortho, and the tint
+it asks for is **black**. So the engine clears that surface to black in this window: the fill is
+executed now, and its colour is the guest's, not ours.
+
+**Why the frame is still uncoloured.** Every draw of these frames samples one of the two render
+surfaces (`T# 0x01f9bf80` for the 38 strips, `T# 0x01f88900` for the present copy) and none samples
+the uploaded texture at `0xe6138000`. The strips' own tint is black and the present copy's tint is
+black, so the chain composes black over black. There is no coloured producer in this window to find:
+the guest is drawing a black loading frame here. **Coloured frames: 0 of 4**; `best_colours=1`,
+`median_lit=0.0%` against the reference's `159 / 742 / 100.0%`.
+
+**Measured, default path, no `P2_GPU_*` variables.** 60 s, `P2_APP_STATE=1 P2_IMPORT_SUMMARY=1`:
+**exit 0**, **49.9 flips/s**, **43,004,769** calls served, **347 exports**, **5,350 answered 0**, no
+fault. `scripts/headless_probe.sh --seconds 20`: OK, 54.3 flips/s, 916 buffers, 220,926 packets,
+17,493 draws, 0 unresolvable, 347 exports. `ctest --test-dir build -E pass_commit`: 17/17. Build
+warning-clean.
+
+**Cost, honestly.** 56.0 (mr) -> **49.9 flips/s**. The extra is the full-screen fill executed per
+frame: 2,074,080 pixels through the per-pixel barycentric path, which is the largest single cost in
+the stage; the 38 strips are 1,607 pixels each. Against the pre-fill baseline of 59.5 flips/s this
+is a 16% frame-rate cost for executing the guest's own fill layer. The Vulkan route (`gpu/`) is the
+path to 60 fps with the same work done on a GPU.
+
+**What is proven and what is not.** Proven: the texture content exists; the render surfaces are
+genuinely zero at flip 100; the fill that writes the bottom surface now executes with the guest's
+own geometry and colour; the tint it asks for is black; no draw in this window samples the uploaded
+texture. Not proven: any coloured frame - there is no coloured draw in the stream here, so the
+"picture" cannot be produced by execution alone in this window.
+
+**Regressions.** None: exit 0, 0 unresolvable, 17/17 tests, warning-clean. Frame rate is lower by
+the fill cost above.
+
+**Reference sweep.** `python3 tools/ref_search.py 'IT_COPY_DATA'`: shadPS4
+`src/core/devtools/gcn/gcn_op_names.cpp:90-91` (the opcode's name only); NOT COVERED by 13
+checkouts (ChonkyStation4, EmuFive, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift, vulkan-ps4). `'IT_WRITE_DATA'`:
+shadPS4 `gcn_op_names.cpp:30-31` (name only); NOT COVERED by 14 checkouts. Nothing was copied: the
+fill executor and the two dumps are this port's own code.
+
+**Reference comparison.** `tools/frame_compare.py /tmp/t2 --against out/ref-peggle2/frames`:
+`frames=4 coloured=0 best_colours=1 median_lit=0.0%` against `frames=160 coloured=159
+best_colours=742 median_lit=100.0%`.
+
+**Next measurement.** Find the window in which the engine first draws a coloured layer: arm the
+per-draw trace on the tint attribute for draws whose `T#` is the uploaded texture `0xe6138000`
+rather than a render surface, and read that window's flips. Until such a draw exists, execution
+cannot make the frame coloured, whatever the executor does.

@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (mr)",
+ "updated": "2026-12-09 (ms)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(mr) The per-quad textured stage is on the default path and executes every draw into its own target, with slots, matrix, UV and tint read from the guest's descriptors. The default frame is still a clear because every surface and texture the draws read holds zero bytes: 0x1f8890000 and 0x1f9bf8000 decode to 0 non-black texels, and the texture at 0x1e6138000 starts with 16 KiB of zeros.",
+ "stop": "(ms) The fill that writes the bottom surface now executes on the default path (2,074,080 px, guest geometry and the guest's own black tint). The texture at 0xe6138000 holds 483 KiB of data, the two render surfaces are genuinely zero, and no draw in this window samples the texture: the engine draws a black frame here, so the capture is still 0 of 4 coloured.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "(mr) a per-quad textured stage runs on the default path (slots, matrix, UV and tint read from the guest's descriptors) and executes every draw into its own target; default 60 s at 56.0 flips/s, 6 answered 0",
-   "gap": "the surfaces the draws read hold zero bytes (0x1f8890000 and 0x1f9bf8000 decode to 0 texels, texture 0x1e6138000 starts with 16 KiB of zeros), so no executor can show colour; no Vulkan draw; gpu/ unlinked"
+   "detail": "(ms) the guest's fill layer now executes (full-surface quad, 2,074,080 px, its own black tint); memdump proves texture 0xe6138000 holds 483119 non-zero bytes; default 60 s at 49.9 flips/s, 5,350 answered 0",
+   "gap": "no draw in the captured window samples the uploaded texture, so the chain composes black over black; executing more draws cannot add colour here; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,9 +104,9 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Follow the zero texels upstream: name what should write 0x01f9bf80 and the texture at 0x1e6138000, and whether an IT_COPY_DATA or IT_WRITE_DATA packet is dropped.",
+ "next_measurement": "Find the window where a draw samples the uploaded texture 0xe6138000 with a coloured tint, instead of the two render surfaces, and trace that draw's state.",
  "verified": [
-  "(mp) guest draws reach the frame: raster path 2/4 coloured, 32 levels, 24.8% lit; default path 0/4, copy-only",
+  "(ms) guest fill executes on the default path (2,074,080 px, own black tint); texture 483 KiB, surfaces 0 bytes; 0/4 coloured",
   "(mr) quad stage on the default path: slots 0/2/1 from the descriptors, default 60 s exit 0 at 56.0 flips/s; sources hold 0 texels",
   "(mo) front end starts: screen shown flips 47-552, loaded 0 then 1 also in a (mn) baseline; error-dialog loop fixed"
  ],

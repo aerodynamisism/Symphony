@@ -42,6 +42,12 @@ int main(void)
     /* A sub-rect quad sampling a sub-rect (the ordinary UI sprite). */
     CHECK(p2_compose_copy_kind(0, 1, 0.1f, 0.2f, 0.3f, 0.4f) == QUAD);
 
+    /* No texture at all (2026-12-09 (ms)): the frame's fill draw has no T#, so it is not a copy of
+     * anything and must never reach the identity branch - the source read needs a texture and used
+     * to return before any executor saw the draw, which left the surface the whole chain samples at
+     * zero. A draw with no UV is executed as its own solid fill of its vertex colour. */
+    CHECK(p2_compose_copy_kind(1, 0, 0.0f, 0.0f, 1.0f, 1.0f) == NONE);
+
     /* No UV attribute: not a textured draw. The caller keeps its own path. */
     CHECK(p2_compose_copy_kind(1, 0, 0.0f, 0.0f, 1.0f, 1.0f) == NONE);
     CHECK(p2_compose_copy_kind(0, 0, 0.0f, 0.0f, 1.0f, 1.0f) == NONE);
