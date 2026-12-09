@@ -33,6 +33,7 @@
 #include "runtime/modules.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define P2_NP_OK 0ull
@@ -61,18 +62,36 @@ static p2_np_callback g_plus_callback;
 static int g_state_delivered;
 static int g_delivering;
 
-/* Deliver the signed-out state once. Re-entrancy matters: the callback is guest code
- * and may call `sceNpCheckCallback` again from inside its own delivery. */
+/* The state this port delivers: `OrbisNpState` 1 (SignedOut) by default, because this
+ * host has no PSN session, no NP transport and no account. `P2_NP_STATE` overrides it
+ * for the measurement recorded in docs/BOOTLOG.md (av): the guest's NP state callback
+ * `0x4039de50` forwards the value as the per-user "mode" to every listener, and the
+ * per-user apply `0x403aef20` stores `OrbisProfileData+0xbc = 2` only for SignedIn (2),
+ * which is the single condition the front-end creation body `0x402f7d80` tests. */
+static unsigned np_state(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("P2_NP_STATE");
+        v = (e && *e) ? atoi(e) : (int)P2_NP_STATE_SIGNED_OUT;
+        if (v < 0 || v > 2)
+            v = (int)P2_NP_STATE_SIGNED_OUT;
+    }
+    return (unsigned)v;
+}
+
+/* Deliver the state once. Re-entrancy matters: the callback is guest code and may
+ * call `sceNpCheckCallback` again from inside its own delivery. */
 static void np_deliver_state(void)
 {
     if (!g_state_callback.fn || g_state_delivered || g_delivering)
         return;
     g_delivering = 1;
     g_state_delivered = 1;
-    fprintf(stderr, "[hle] sceNpCheckCallback delivers SignedOut for user %d to 0x%llx\n",
-            P2_NP_USER_ID, (unsigned long long)g_state_callback.fn);
-    p2_hle_call_guest4(g_state_callback.fn, (uint64_t)P2_NP_USER_ID, P2_NP_STATE_SIGNED_OUT,
-                       0 /* no OrbisNpId for a signed-out event */, g_state_callback.userdata);
+    fprintf(stderr, "[hle] sceNpCheckCallback delivers state %u for user %d to 0x%llx\n",
+            np_state(), P2_NP_USER_ID, (unsigned long long)g_state_callback.fn);
+    p2_hle_call_guest4(g_state_callback.fn, (uint64_t)P2_NP_USER_ID, (uint64_t)np_state(),
+                       0 /* this port has no OrbisNpId */, g_state_callback.userdata);
     g_delivering = 0;
 }
 

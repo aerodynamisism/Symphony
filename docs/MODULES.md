@@ -2751,3 +2751,26 @@ is written and no return is stubbed.
 `0x3de50`/`0x3ddd0` fault at an unmapped `0x27ae2867` before the first flip. Both are probe hazards in
 the fan-out/single-step path, not guest behaviour; the fan-out's own arguments are the next thing to
 read another way.
+
+### libSceNpManager and the front-end gate, 2026-12-09 (av)
+
+**The export whose answer decides the front end.** `sceNpCheckCallback` (NID `0xDD997C05E3D387D6`)
+delivers one state event to the callback `sceNpRegisterStateCallback` (NID `0x55F45298F9A3F10F`)
+stored. The guest registered `0x4039de50` at `0x4039dbf7` (import #185). That function forwards
+`(userId, state)` to every entry of a 0x30-byte listener vector, and the per-user apply `0x403aef20`
+stores `OrbisProfileData+0xbc = 2` for state 2 (SignedIn) and `= 0` for state 1 (SignedOut). `+0xbc`
+is the only condition the front-end creation body `0x402f7d80` tests
+(`GameProfile->vt[0x88]` -> `OrbisProfileData vt[0x48]` -> `return [+0xbc] == 2`).
+
+**What the port does now.** It delivers `OrbisNpState` 1 (SignedOut) by default, which is the truthful
+answer for a host with no PSN session, and `P2_NP_STATE` selects 0, 1 or 2 for measurement. With 2 the
+gate opens (measured: `[prof] bc=2 gate=1`, breakpoint `0x2f7dd1` hit). Set 1, unchanged behaviour.
+
+**What still blocks the screen after the gate.** The parent's sub-state `+0x48` cycles
+`5 -> 0 -> 1 -> 4` (`0x402f7bd0`, `0x402f75b3`, `0x402f7672`, `0x402f6b03`, `0x402f7e43`), and the
+5-branch takes the `OrbisProfileData vt[0xc0]()` path that waits instead of calling the screen
+allocation `0x402f7be0`, which was never hit in a 70 s run. That predicate and the request consumer
+`0x403afa49` (`cmpb $0x0,0xb4`) are the next measurement.
+
+**Status.** `partial`: registration and one delivery are implemented from the reference's model, the
+state value is measured, and the title's own use of it is documented here rather than assumed.

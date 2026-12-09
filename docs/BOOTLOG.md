@@ -7432,3 +7432,79 @@ activation gate or this title's user-state apply function. Recorded in `docs/BLO
 listener vector, and the `esi`/`edx` it is called with) from a breakpoint that does not fault, and
 name the caller that chooses mode 2 over mode 1: that is the flag or event the port must satisfy for
 the guest to mark a profile active.
+
+## 2026-12-09 (av) - the NP state the port delivers is what picks mode 1 over mode 2
+
+**The question.** The last pass measured that the guest calls `0x403aef20` once with user 1, mode 1,
+which leaves `OrbisProfileData+0xbc = 0`, so the front-end creation body `0x402f7d80` returns at
+`0x402f7ec5`. Who would choose mode 2, and why does the guest not?
+
+**The caller chain, read from the stack.** `P2_BREAK_GUEST=0x3aef20` with the new `P2_BREAK_STACK=96`
+printed the raw words at the hit: `00=0x4039deca 10=0x4039de50 20=0xc4 28=0x1 30=0x1`, and the frame
+scan gave the same fan-out address. The two ints the apply receives (1, 1) are at `+0x28`/`+0x30`, and
+`0x4039de50` is the listener fan-out that forwards its two arguments to every entry of a 0x30-byte
+listener vector (each `*(entry+0x28)`).
+
+**Who calls the fan-out, named on the host side.** New `P2_BREAK_HOST=1` resolves the same stack words
+through `dladdr`: `40 p2_hle_call_guest4+0xde`, `80 p2_hle_npmanager+0x40`, `98 p2_import_call+0x10c`.
+The saved `rbp` at `+0x38` is a host pointer, which is the second proof that this guest function is
+entered from the runtime, not from guest code. So the call is this port's
+`libSceNpManager`, not a guest path.
+
+**The registration, matched to the reference.** `0x4039de50` is registered at `0x4039dbf7`
+(`call 0x409154a0`, import #185) and the runtime's own log for the (ks) pass already named that site
+as `sceNpRegisterStateCallback` from guest `0x39dbfc`. shadPS4 implements the same registration at
+`src/core/libraries/np/np_manager.cpp:981`; ChonkyStation4, GPCS4, Ryty, bbport, fpPS4, resogun-recomp
+and shadPS4 name the export, and 12 checkouts do not cover it (sweep below).
+
+**The deciding instruction.** `src/runtime/modules/libnpmanager.c: np_deliver_state()` calls
+`p2_hle_call_guest4(callback, P2_NP_USER_ID, P2_NP_STATE_SIGNED_OUT, 0, userdata)`. The guest's
+callback forwards that second value unchanged, and `0x403aef20` compares it: mode 1 stores
+`+0xbc = 0` at `0x403aefd5` (`+0xc7 = 1`), mode 2 stores `+0xbc = 2` at `0x403af06b` (`+0xc7 = 0`).
+`+0xbc == 2` is exactly the front-end gate. So mode 2 over mode 1 is the **OrbisNpState the runtime
+delivers**: 2 = SignedIn, 1 = SignedOut. The guest does not choose it; the HLE's answer does.
+
+**The condition, tested and measured.** New `P2_NP_STATE=<0..2>` overrides the delivered state
+(default 1, unchanged behaviour). Run `av-np4`, 60 s, `P2_NP_STATE=2`: `[hle] sceNpCheckCallback
+delivers state 2 for user 1 to 0x4039de50`; `[prof] gate=1 bc=2 m8c=2 c7=0`; breakpoint `0x2f7dd1`
+- the creation body's *continue* point, never hit in (au) - **hit**. The profile gate opens.
+
+**What holds it after the gate, measured.** Run `av-np6`, 70 s: the profile-completion lambda
+`0x402f7bd0` **hit** (`rdi` = the parent, `ret=0x403b1501`, the profile's own completion path), and
+the allocation `0x402f7be0` was **never hit**. A write watch on the parent's sub-state `+0x48`
+(`P2_WATCH_SCREEN=13`, armed at that lambda) shows a repeating cycle, each writer logged with its PC:
+`0x402f7bd0` sets 5, the update's `0x402f75b3` sets 0, `0x402f7672` sets 1, `0x402f6b03` writes,
+`0x402f7e43` sets 4, then the lambda sets 5 again. The 5-branch
+(`0x402f74a5`..`0x402f7702`) takes its `OrbisProfileData vt[0xc0]()` path, which waits instead of
+calling `0x402f7be0`, so the front-end screen is still not created and `module+0x30` stays `0`.
+
+**Which case this is.** (b): the guest would select the second screen, and one upstream condition -
+the NP state - is wrong for this title's front end. It is not (a): the guest's code path is present and
+runs. It is not (c): no host fault appears in any run. The port's SignedOut answer is truthful for a
+host with no PSN session, so the default is unchanged; the measurement shows the exact lever and what
+still blocks the screen after it.
+
+**Instruments (read-only, off by default).** `P2_BREAK_STACK=<n>` prints the frame chain and the raw
+stack words at a breakpoint; `P2_BREAK_HOST=1` resolves those words through `dladdr`;
+`P2_NP_STATE` and `P2_WATCH_SCREEN=13`; `[eng]` now prints the screen slot's own vtable (`d0vt`), so
+"the guest selected a second screen" is two measured addresses. `P2_CODE_COUNT` at `0x3aef20` and
+breakpoints at `0x3de50`/`0x3ddd0` still fault (`rc=139`), so neither was used.
+
+**Frames.** No capture; no rendering changed. The last measured capture is still three 1920x1080 PNGs
+of one colour.
+
+**Regressions.** `cmake --build build` clean under `-Wall -Wextra`; `ctest` **18/18**. Two plain 20 s
+runs, exit 0: **52.6** and **52.7** flips/s, 17,483 and 16,098 draws, **0** not resolvable, 347
+exports - at or above the 52.3 flips/s baseline.
+
+**Reference sweep.** `sceNpRegisterStateCallback` hits shadPS4 `np_manager.cpp:981`, ChonkyStation4
+`SceNpManager.cpp:19`, GPCS4 `sce_npmanager_export.cpp:26`, Ryty `Export.cpp:192`, bbport
+`runtime_services.c:429`, fpPS4 `known_names.txt:33729`, resogun-recomp `ps4_names.txt:1403`;
+`NpState SignedIn` and `OrbisNpState` are NOT COVERED by all 19 checkouts. Recorded in
+`docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** run; no rendering changed.
+
+**Next measurement.** Read the profile request consumer at `0x403afa49` (`cmpb $0x0,0xb4`) and the
+`OrbisProfileData vt[0xc0]` predicate (its slot address, then its branch), to name why the parent keeps
+waiting instead of calling `0x402f7be0`.

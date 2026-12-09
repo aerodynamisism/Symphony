@@ -48,19 +48,18 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (au).** The front-end screen is never selected, and the reason is one flag. The
-state-2 controller's parent builds the screen in its own job body (`0x402f7d80`, reached from
-`0x402f7444`), and that body returns at `0x402f7ec5` when the active profile reports false:
-`GameProfile->vt[0x88]` -> `OrbisProfileData vt[0x48]` (`0x403b1400`, `return [+0xbc] == 2`). The
-`PROFILE`/`DATA` load is not the failure - `0x403b0f40` runs and `0x3b10a7` stores `+0xb8 = 2` - but a
-write watch over `prof+0xb0..+0xe0` catches seven stores and none at `+0xbc`. The only instruction that
-stores `+0xbc = 2` is `0x403af06b`, in the per-user apply `0x403aef20`, and the one executed call passes
-user 1 with mode 1 (deactivate), from the listener fan-out `0x4039deca`. The engine's own screen slot
-(`+0xd0`, read from the `rax` at `0x402ed024`) is the video screen in all 67 samples of a 100 s run.
+**Where it stops (av).** The front-end screen is gated on the NP state this port delivers.
+`sceNpCheckCallback` calls the guest's registered state callback `0x4039de50`, which forwards
+`(userId, state)` to every listener, and the per-user apply `0x403aef20` stores
+`OrbisProfileData+0xbc = 2` only for state 2 (SignedIn) - the single condition the creation body
+`0x402f7d80` tests. The port delivers 1 (SignedOut), which is truthful for a host with no PSN session,
+so `+0xbc` stays 0 and the body returns at `0x402f7ec5`. With `P2_NP_STATE=2` the gate opens (measured:
+`[prof] bc=2 gate=1`, breakpoint `0x2f7dd1` hit), but the parent then cycles its sub-state `+0x48`
+(`5 -> 0 -> 1 -> 4`) and waits on `OrbisProfileData vt[0xc0]`, so the screen allocation `0x402f7be0`
+is never called and `module+0x30` stays 0.
 
-**Next measurement.** Read the listener fan-out `0x4039de50`'s arguments (`rcx` object and vector,
-`esi`/`edx`) at a breakpoint that does not fault, and name the caller that selects mode 2 for
-`0x403aef20`: that is the flag or event the port must satisfy for the guest to mark a profile active.
+**Next measurement.** Read the profile request consumer `0x403afa49` and the `OrbisProfileData
+vt[0xc0]` predicate to name why the parent keeps waiting instead of creating the screen.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

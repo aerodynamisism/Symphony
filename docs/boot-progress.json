@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(au) The front-end screen is never selected because no profile is marked active: its creation body 0x402f7d80 runs, reads GameProfile->vt[0x88] (OrbisProfileData vt[0x48] = [+0xbc] == 2) and returns early at 0x402f7ec5. The PROFILE/DATA load succeeds (+0xb8 = 2), but a write watch over prof+0xb0..+0xe0 sees no store at +0xbc; the only +0xbc = 2 writer, 0x403af06b, is called only with mode 1.",
+ "stop": "(av) The front-end screen is gated on the NP state the runtime delivers: sceNpCheckCallback calls the guest's callback 0x4039de50, which forwards the value to 0x403aef20, and only SignedIn (2) stores OrbisProfileData+0xbc = 2. With P2_NP_STATE=2 the gate opens ([prof] gate=1) and 0x402f7dd1 is hit, but the parent then waits on OrbisProfileData vt[0xc0] and never reaches 0x402f7be0.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -101,14 +101,14 @@
    "name": "Audio, input, save, profile",
    "value": 84,
    "detail": "(ni) the pad is live and the guest polls it: scePadOpen -> handle 1, 855 reads in 25 s, a held Cross reaches the guest and changes the frame; ATRAC9 163,842 frames decoded, 59.973 s of audio written in 60 s with 0 underruns.",
-   "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
+   "gap": "the front-end screen is still not created: the NP state the runtime delivers (SignedOut, 1) is the value 0x403aef20 tests, and only SignedIn (2) sets OrbisProfileData+0xbc, so the gate stays shut by default; with P2_NP_STATE=2 the gate opens and the parent then waits on OrbisProfileData vt[0xc0] without calling the screen allocation (av); no Vulkan draw"
   }
  ],
- "next_measurement": "Read the listener fan-out 0x4039de50's arguments (rcx, esi, edx) at a breakpoint that does not fault, and name the caller that selects mode 2 for 0x403aef20.",
+ "next_measurement": "Read the profile request consumer at 0x403afa49 and the OrbisProfileData vt[0xc0] predicate to name why the parent waits in the +0x48 cycle instead of calling 0x402f7be0.",
  "verified": [
-  "(au) engine +0xd0 is the video screen in all 67 samples of a 100 s run: no second screen is selected",
-  "(au) the front-end creation body 0x402f7d80 runs and returns early at 0x402f7ec5; the continue point 0x2f7dd1 is never hit",
-  "(au) prof+0xb0..+0xe0 write watch: 7 stores, none at +0xbc; the only writer of +0xbc = 2 (0x403af06b) is called with mode 1"
+  "(av) 0x403aef20 is reached from the runtime: stack words name p2_hle_call_guest4 and p2_hle_npmanager, and the value 1 is the NP state",
+  "(av) with P2_NP_STATE=2 the profile gate opens: [prof] bc=2 gate=1 and 0x402f7dd1 (the creation body's continue point) is hit",
+  "(av) after the gate the parent cycles +0x48 (5 -> 0 -> 1 -> 4) and calls 0x402f7be0 zero times, so module+0x30 stays 0"
  ],
  "phases": [
   {

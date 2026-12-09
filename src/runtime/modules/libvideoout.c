@@ -2730,18 +2730,24 @@ static void app_state_probe(const char *tag)
                     }
                     if (engine && p2_hle_guest_pointer(engine, 0xd8)) {
                         const unsigned char *g = (const unsigned char *)(uintptr_t)engine;
-                        uint64_t gvt = 0, g_c8 = 0, g_d0 = 0, g_d8 = 0;
+                        uint64_t gvt = 0, g_c8 = 0, g_d0 = 0, g_d8 = 0, g_d0vt = 0;
                         memcpy(&gvt, g, 8);
                         memcpy(&g_c8, g + 0xc8, 8);
                         memcpy(&g_d0, g + 0xd0, 8);
                         memcpy(&g_d8, g + 0xd8, 8);
+                        /* The slot's own vtable names the screen it holds: the video screen is
+                         * 0x40c28880 and the front-end screen 0x40c2f8f0, so "the guest selected
+                         * a second screen" is a comparison of two measured addresses rather than
+                         * an inference from the holder. */
+                        if (g_d0 > 0x10000 && p2_hle_guest_pointer(g_d0, 8))
+                            memcpy(&g_d0vt, (const void *)(uintptr_t)g_d0, 8);
                         fprintf(stderr,
-                                "[eng] %s engine=0x%llx vt=0x%llx c8=0x%llx d0=0x%llx d8=0x%llx "
-                                "installed(module+0x30)=0x%llx d0_is_installed=%d\n",
+                                "[eng] %s engine=0x%llx vt=0x%llx c8=0x%llx d0=0x%llx d0vt=0x%llx "
+                                "d8=0x%llx installed(module+0x30)=0x%llx d0_is_installed=%d\n",
                                 tag, (unsigned long long)engine, (unsigned long long)gvt,
                                 (unsigned long long)g_c8, (unsigned long long)g_d0,
-                                (unsigned long long)g_d8, (unsigned long long)mgr,
-                                g_d0 == mgr);
+                                (unsigned long long)g_d0vt, (unsigned long long)g_d8,
+                                (unsigned long long)mgr, g_d0 == mgr);
                         if (gate_watch == 11 && p2_hle_guest_pointer(engine + 0xd0, 8))
                             p2_watch_write_obj((uintptr_t)(engine + 0xd0), 8);
                     }
@@ -2784,9 +2790,9 @@ static void app_state_probe(const char *tag)
                         }
                         fprintf(stderr,
                                 "[prof] %s data=0x%llx b8=%d bc=%u c5=%u c6=%u c7=%u gate=%d "
-                                "d0=0x%llx rm=0x%llx rmvt=0x%llx s20=0x%llx s28=0x%llx\n",
+                                "m8c=%u m88=%u d0=0x%llx rm=0x%llx rmvt=0x%llx s20=0x%llx s28=0x%llx\n",
                                 tag, (unsigned long long)prof, (int)pb8, pbc, q[0xc5], q[0xc6],
-                                q[0xc7], pbc == 2, (unsigned long long)pd0,
+                                q[0xc7], pbc == 2, q[0x8c], q[0x88], (unsigned long long)pd0,
                                 (unsigned long long)rm, (unsigned long long)rvt,
                                 (unsigned long long)s20, (unsigned long long)s28);
                         if (gate_watch == 12)

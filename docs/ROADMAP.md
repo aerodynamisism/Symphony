@@ -19,6 +19,12 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
+- Current stop (av): the front-end creation body returns early because `OrbisProfileData+0xbc` is 0,
+  and that field is set by the NP state the runtime delivers: `sceNpCheckCallback` calls the guest's
+  callback `0x4039de50` (registered at `0x4039dbf7`), which forwards `(userId, state)` to the per-user
+  apply `0x403aef20`; only state 2 (SignedIn) stores `+0xbc = 2`. The port delivers SignedOut. With
+  `P2_NP_STATE=2` the gate opens (breakpoint `0x2f7dd1` hit) and the parent then waits on
+  `OrbisProfileData vt[0xc0]` in its `+0x48` cycle without calling the screen allocation `0x402f7be0`.
 - Current stop (au): the front-end screen is never selected because no profile is marked active. The
   creation body `0x402f7d80` runs (from `0x402f7444`) and returns at `0x402f7ec5`, because
   `GameProfile->vt[0x88]` -> `OrbisProfileData vt[0x48]` (`return [+0xbc] == 2`) is false. `+0xb8 = 2`
@@ -148,7 +154,7 @@ latency cannot be measured until a real pad read is on the frame path. That stop
 route and not a fallback (ah): the app's state-1 branch returns 2 because the
 `MultiplayerModeStateModel` record reads 0, and the only screen the screen manager ever installs
 and activates is the intro video. The front-end screen's creation body also returns early, because no
-profile is marked active ((au): `OrbisProfileData+0xbc` stays 0).
+profile is marked active: `OrbisProfileData+0xbc` stays 0 unless the runtime delivers NP state 2 (av).
 
 ## M5 — Saves, dialogs, content — in progress (10)
 

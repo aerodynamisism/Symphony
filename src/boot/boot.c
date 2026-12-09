@@ -2903,6 +2903,92 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
                  (unsigned long long)rdi18, (unsigned long long)rdi1c,                  (unsigned long long)rdi20,
                  (unsigned long long)rdi40, (unsigned long long)rdi60, (unsigned long long)rdi88);
         write_str(line);
+        /* P2_BREAK_STACK=<n>: scan n qwords above rsp for return addresses inside the
+         * image and print them, so the caller chain above a one-shot breakpoint is read
+         * from the stack instead of guessed. A frame-pointer walk is not used because a
+         * leaf function need not have one; the raw scan also catches the return address
+         * the fan-out loop pushed. Read-only: nothing is written to guest memory. */
+        {
+            const char *sn = getenv("P2_BREAK_STACK");
+            unsigned long want = sn ? strtoul(sn, NULL, 10) : 0ul;
+            if (want) {
+                if (want > 256ul)
+                    want = 256ul;
+                uint64_t base = (uint64_t)(uintptr_t)g_image->base;
+                /* The frame chain first: [rbp] is the saved rbp and [rbp+8] the return
+                 * address, so the chain names the exact call site above the fan-out.
+                 * Functions here are built with frame pointers (the leaf ones are not, so a
+                 * raw stack scan follows as a second list). */
+                uint64_t rbp = (uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
+                unsigned shown = 0;
+                for (unsigned d = 0; d < 10; d++) {
+                    uint64_t ret = 0, next = 0;
+                    /* p2_read_qword, not p2_hle_guest_pointer: the guest stack is
+                     * outside the image, and the pointer check only accepts the
+                     * image, direct memory and the arena. */
+                    if (!p2_read_qword(rbp + 8, &ret) || !p2_read_qword(rbp, &next))
+                        break;
+                    if (ret > base && ret < base + 0x1000000ull) {
+                        char bt[96];
+                        snprintf(bt, sizeof(bt), "[bt] chain %u: guest 0x%llx rbp=0x%llx\n", shown,
+                                 (unsigned long long)(ret - base), (unsigned long long)rbp);
+                        write_str(bt);
+                        shown++;
+                    }
+                    if (next <= rbp || next - rbp > 0x100000ull)
+                        break;
+                    rbp = next;
+                }
+                /* Raw words next: a value the filter above drops (a saved argument, a
+                 * pointer into the arena) is what identifies the frame, so the first words
+                 * are also printed verbatim with their stack offset. */
+                {
+                    char raw[320];
+                    size_t off = 0;
+                    off += (size_t)snprintf(raw + off, sizeof(raw) - off, "[stk]");
+                    for (unsigned long k = 0; k < 12 && off + 24 < sizeof(raw); k++) {
+                        uint64_t v = 0;
+                        if (!p2_read_qword(sp + 8 * k, &v))
+                            break;
+                        off += (size_t)snprintf(raw + off, sizeof(raw) - off, " %02lx=0x%llx",
+                                                k * 8, (unsigned long long)v);
+                    }
+                    snprintf(raw + off, sizeof(raw) - off, "\n");
+                    write_str(raw);
+                }
+                /* P2_BREAK_HOST=1: the same words, resolved through dladdr, name the
+                 * runtime function that called the guest callback. A guest frame whose
+                 * saved rbp is a host pointer means the callback was entered from HLE
+                 * code, and the host caller is what identifies which import did it. */
+                if (getenv("P2_BREAK_HOST")) {
+                    for (unsigned long k = 0; k < 40; k++) {
+                        uint64_t v = 0;
+                        if (!p2_read_qword(sp + 8 * k, &v) || !v)
+                            continue;
+                        Dl_info di;
+                        if (!dladdr((const void *)(uintptr_t)v, &di) || !di.dli_sname)
+                            continue;
+                        char hl[192];
+                        snprintf(hl, sizeof(hl), "[host] %02lx 0x%llx %s+0x%llx\n", k * 8,
+                                 (unsigned long long)v, di.dli_sname,
+                                 (unsigned long long)(v - (uint64_t)(uintptr_t)di.dli_saddr));
+                        write_str(hl);
+                    }
+                }
+                for (unsigned long k = 1; k <= want && shown < 20; k++) {
+                    uint64_t v = 0;
+                    if (!p2_read_qword(sp + 8 * k, &v))
+                        break;
+                    if (v <= base || v >= base + 0x1000000ull)
+                        continue;
+                    char bt[96];
+                    snprintf(bt, sizeof(bt), "[bt] frame %u: guest 0x%llx\n", shown,
+                             (unsigned long long)(v - base));
+                    write_str(bt);
+                    shown++;
+                }
+            }
+        }
         /* P2_GATE_WATCH=1: at the state-0 gate site (guest 0x351c0d, rdi = [ctl+0x60]) arm a write watch on
          * exactly that object's +0x88 byte, so the write that would let the controller leave state 0 is
          * captured live with its guest PC. Arming is host instrumentation; the guest memory is not touched. */
@@ -2911,6 +2997,16 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
          * `+0xbc` dword the front-end selection gate tests is caught in the same frame. The
          * window is wide on purpose: `+0xb8` is the request state and `+0xbc` the flag, and a
          * single guessed offset would miss a writer that lands beside it. */
+        /* P2_WATCH_SCREEN=13: at the profile-completion lambda `0x402f7bd0` (rdi = the
+         * object whose `+0x48` sub-state it sets to 5) arm a write watch on that dword, so
+         * every writer of the sub-state is named with its guest PC. The lambda is one of
+         * them; the report says whether anything else clears it before the update that
+         * would act on it runs. */
+        if ((g_brk[i].host - (uintptr_t)g_image->base) == 0x2f7bd0 && rdi) {
+            const char *ws = getenv("P2_WATCH_SCREEN");
+            if (ws && atoi(ws) == 13)
+                p2_watch_write_obj((uintptr_t)(rdi + 0x48), 4);
+        }
         if (getenv("P2_PROF_WATCH") &&
             (g_brk[i].host - (uintptr_t)g_image->base) == 0x3b0f40 && rdi) {
             p2_watch_write_obj((uintptr_t)(rdi + 0xb0), 0x30);

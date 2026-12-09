@@ -1664,3 +1664,23 @@ passes (mode 1) are guest data.
 reference behaviour. Nothing was copied.
 
 Copied: nothing.
+
+### 2026-12-09 (av) - the NP state that gates the front-end screen
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `sceNpRegisterStateCallback` | shadPS4 `src/core/libraries/np/np_manager.cpp:981`; ChonkyStation4 `OS/Libraries/SceNpManager/SceNpManager.cpp:19`; GPCS4 `SceModules/SceNpManager/sce_npmanager_export.cpp:26`; Ryty `core/libs/prx/libSceNpManager/Export.cpp:192`; bbport `src/runtime_services.c:429`; fpPS4 `tools/ps4libdoc/known_names.txt:33729`; resogun-recomp `tools/ps4_names.txt:1403` | EmuFive, Kyty, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+| `NpState SignedIn` | none | all 19 checkouts |
+| `OrbisNpState` | fpPS4 `tools/ps4libdoc/known_names.txt` (name only) | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, uplift, vulkan-ps4 |
+
+**What the references say.** shadPS4 stores one state callback and delivers a state through its
+check-callback pump, which is the model `src/runtime/modules/libnpmanager.c` already follows. No
+reference records what this title does with the state value, and none has a SignedIn fixture: the
+mapping "state 2 opens the front end" is this title's own code (`0x403aef20`) and was measured here,
+not copied.
+
+**What that means for the port.** The delivered state is the deciding input and the port can set it
+honestly (`P2_NP_STATE`); the reference behaviour does not settle which value this title needs. No
+reference file was changed or vendored.
+
+Copied: nothing.
