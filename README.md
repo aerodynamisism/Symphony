@@ -48,14 +48,14 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (bg).** The port signs in, boots at ~50 flips/s with ~21k draws, and the engine
-walks the guest's own widget: `WidgetManager::AddWidget` (`0x405d4f00`) is called once from `0x40178058`
-with `MainWidget` (vt `0x40c2ffb8`), and `WidgetContainer::UpdateAll` (`0x405d5e00`) walks it every frame.
-Its hooks (`0x40301230`, `0x40301330`) are alpha fades. The front-end state machine `0x403000a0` runs
-(30+ calls) but stays in state 0 in 14 of 14 live samples, because state 0 waits on `[app+0x6ee]` and
-that byte is never set: its only writer is `0x40179012` inside the loading step `0x40178cd0`, which is
-called only from `0x402f5c2d` (the controller's `+0x90` subsystem) and measured 0 hits. So the app never
-finishes loading and no screen is ever requested (`0x402f8c30` and `0x403353d0` 0 hits).
+**Where it stops (bh).** The port signs in, boots at ~50 flips/s with ~20k draws, and the engine
+walks the guest's `MainWidget` every frame. The front-end state machine `0x403000a0` runs but stays in
+state 0, which needs `[app+0x6ee]` (the app's loaded flag). That byte is set only by the loading step
+`0x40178cd0`, entered from the loading screen's `enter` (`0x402f5be0`, slot `0x50` of the screen base
+class `0x40c2f460`), which in turn is reached from the loading bootstrap state `0x40347640` in the
+`+0x98` subsystem's own router. Breakpoints on `0x40178c30` (the loading starter) and `0x402f5be0`
+arm and never fire, so the bootstrap is never reached and `[app+0x6ee]` stays 0. `[controller+0x90]` is
+`MainMenuStateController`; its update slots measured 0 hits.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

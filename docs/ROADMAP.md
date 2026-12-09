@@ -19,11 +19,11 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
-- Current stop (bg): the walk contains the guest's `MainWidget` (vt `0x40c2ffb8`, added at `0x40178058`
-  through `wm->vt[0x20]` = `0x405d4f00`); its hooks `0x40301230`/`0x40301330` are fades. The front-end
-  state machine `0x403000a0` runs 30+ times but stays in state 0 (14/14 live samples): state 0 needs
-  `[app+0x6ee]`, and the only writer, `0x40179012` in the loading step `0x40178cd0`, has 0 hits because
-  its only caller `0x402f5c2d` (the controller's `+0x90` subsystem) is never driven.
+- Current stop (bh): `[controller+0x90]` is `MainMenuStateController` (vt `0x40c2f8f0`), attached but
+  never updated (slots `0x58`/`0x60`/`0x88` = 0 hits). The state table of `0x403000a0` (jump table
+  `0x40300220`) has 8 states, state 4 = the screen push (`0x4030015c` -> `0x4034aae0`). The loading
+  bootstrap is state `0x40347640` of the `+0x98` subsystem's router; it calls the loading starter
+  `0x40178c30`, and breakpoints on it and on the pump `0x402f5be0` never fire, so `[app+0x6ee]` stays 0.
 - Current stop (bf): the frame chain is `GameApp` slot `0x58` -> `0x404ae060` -> `0x404b3600`
   (`SexyAppBase::UpdateFrames`) -> `0x405d78c0` (`WidgetManager::UpdateFrame`) -> slot `0xc0`
   `0x405d5e00` (`UpdateAll`), which walks `[wm+0x10]` and calls `widget->vt[0xc0]`. `UpdateAll` runs

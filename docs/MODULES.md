@@ -2876,3 +2876,14 @@ sets `[+0x220] = 0` and activates entry 0 via `entry->vt[0x28]`. The router's pe
 State 0 of `0x403000a0` needs `[app+0x6ee]` (`0x40178c60`), which is set only by `0x40179012` inside the
 loading step `0x40178cd0`; that step is called only from `0x402f5c2d` (the `+0x90` subsystem) and has 0
 hits, so the machine never leaves state 0.
+
+**Follow-up (bh).** `[controller+0x90]` is `MainMenuStateController` (vt `0x40c2f8f0`, secondary
+`0x40c2f970`); only slot `0x48` (`0x402f7cb0`) runs. The front-end state function `0x403000a0` reads
+`[+0x220]`, clamps to 7 and jumps through the table at `0x40300220`: 0 `0x403000ce`, 1 `0x403000e6`,
+2 `0x40300108`, 3 `0x4030013e`, 4 `0x4030015c` (screen push: `0x4034aae0([+0x98], name)` after
+`0x402df5d0(app, 0x40c303b8)`), 5 `0x403001a4`, 6 `0x403001b2`, 7 `0x403001cf`; it is called from the
+router loop at `0x40807052`. The loading pump is `0x402f5be0`, slot `0x50` of the screen base class
+`0x40c2f460` (ctor `0x402f59f0`, embeds a `WidgetContainer` at `+8`), guarded by the int load state at
+`+0x130`; it passes `[+0x128]` (the app) to `0x40178c70`, whose only callee is the loading step
+`0x40178cd0` that sets `[app+0x6ee] = [app+0x6ef] = 1` at `0x40179012`. Breakpoints at `0x40178c30`
+(loading starter) and `0x402f5be0` arm but never fire.

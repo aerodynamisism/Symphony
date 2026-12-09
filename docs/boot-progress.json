@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(bg) Front-end state machine 0x403000a0 runs but stays in state 0 (14/14 live peeks): state 0 needs [app+0x6ee], which is never set - its only writer 0x40179012 lives in the loading step 0x40178cd0, whose only caller 0x402f5c2d (controller +0x90 subsystem) never runs. The walk itself is fine: the guest's MainWidget (vt 0x40c2ffb8) is registered at 0x40178058 and walked every frame.",
+ "stop": "(bh) The +0x90 subsystem is MainMenuStateController (vt 0x40c2f8f0), attached but never updated. The loading pump 0x402f5be0 (screen base class 0x40c2f460, slot 0x50) and the loading starter 0x40178c30 never fire (breakpoints armed, no hit), so [app+0x6ee] stays 0 and state 0 of 0x403000a0 never advances. The loading bootstrap state 0x40347640 of the +0x98 router is never reached.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,11 +104,11 @@
    "gap": "the front-end screen is still not created: the NP state the runtime delivers (SignedOut, 1) is the value 0x403aef20 tests, and only SignedIn (2) sets OrbisProfileData+0xbc, so the gate stays shut by default; with P2_NP_STATE=2 the gate opens and the parent then waits on OrbisProfileData vt[0xc0] without calling the screen allocation (av); no Vulkan draw"
   }
  ],
- "next_measurement": "Name the +0x90 subsystem class and trace its callers of 0x402f5c2d: that names the loader driver and whether our HLE starves it.",
+ "next_measurement": "Read the +0x98 router index [router+0x220] and find the subsystem start that should call 0x408072d0 for it.",
  "verified": [
-  "(bg) the widget in [wm+0x10] is the guest's MainWidget (vt 0x40c2ffb8), registered once at 0x40178058",
-  "(bg) front-end state machine 0x403000a0 runs 30+ times and is stuck in state 0 (14/14 live peeks)",
-  "(bg) [app+0x6ee] never set: writer 0x40179012 and its caller 0x40178cd0 both 0 hits; sole caller 0x402f5c2d"
+  "(bh) [controller+0x90] = MainMenuStateController (vt 0x40c2f8f0); its update slots measured 0 hits",
+  "(bh) 0x403000a0 jump table 0x40300220 decoded: state 4 = screen push 0x4030015c -> 0x4034aae0",
+  "(bh) breakpoints at 0x40178c30 and 0x402f5be0 arm and never fire; [app+0x6ee]=[app+0x6ef]=0 live"
  ],
  "phases": [
   {

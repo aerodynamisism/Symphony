@@ -1847,3 +1847,16 @@ walk.
 **What that means for the port.** The walk is correct and populated. The stall is `[app+0x6ee]`, the app's
 loading-complete byte, whose only writer sits in a loading step that nothing calls; that step is this
 title's own code and has no reference. Copied: nothing.
+
+### 2026-12-09 (bh) - the screen router and the loading bootstrap
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `state machine router run loop` | none | all twenty checkouts |
+| `LoadingThreadCompleted mLoaded` | none | all twenty checkouts |
+| `ScreenManager push screen` | none | all twenty checkouts |
+
+**What the references say.** Two wordings plus a third after the first miss: every checkout reports
+`NOT COVERED` for the router loop, for the Sexy-app loading latch pair, and for a screen manager push.
+**What that means for the port.** The `0x40300220` jump table, the screen base class `0x40c2f460` and the
+`+0x98` subsystem router are this title's own code; there is nothing to copy. Copied: nothing.

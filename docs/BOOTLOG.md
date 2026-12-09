@@ -8197,3 +8197,78 @@ a loading step that nothing calls.
 trace every caller of its method that contains `0x402f5c2d`: that names the loader driver and decides
 whether it is a guest thread that never runs, an HLE completion callback that never fires
 (`sceFios`/`sceAppContent`/`sceSaveData`), or a state the machine only reaches after loading.
+
+## 2026-12-09 (bh) - `[controller+0x90]` is `MainMenuStateController`; the loading bootstrap is never reached
+
+**The `+0x90` subsystem, named.** `P2_VTNAME=40c2f8f0` reports
+`23MainMenuStateController`; its constructor `0x402f6570` sets `[this] = 0x40c2f8f0` and
+`[this+8] = 0x40c2f970`. Of its slots only `0x48` (`0x402f7cb0`) executed (1 hit); the update-shaped
+slots `0x58` (`0x402f6990`), `0x60` (`0x402f6f60`) and `0x88` (`0x402f6800`) all measured **0 hits**.
+So the menu controller is constructed and attached, but its per-frame work never starts.
+
+**The loading pump is not a menu method.** `0x402f5be0` (the only caller of `0x40178c70`, which is the
+only caller of the loading step `0x40178cd0`) is absent from both menu vtables. `P2_SCAN_FN=402f5f00`
+(its `add $-8` thunk) reports the entry at `0x40c2f588`, and `P2_SCAN_FN=402f5be0` reports the body at
+`0x40c2f4b0` - i.e. in the **screen-controller base class** whose constructor `0x402f59f0` sets
+`[this] = 0x40c2f460`, `[this+8] = 0x40c2f4d0`, and embeds a `WidgetContainer` (`0x405d3500`) at `+8`.
+Slot `0x50` of that class is `0x402f5be0`, and `0x50` is "enter/start" - the screen push at
+`0x402f6494` calls `newScreen->vt[0x50]()` right before it stores state 2 on the manager.
+
+**Its guard is an armed load state.** `0x402f5be0` reads `[this+0x130]` as an int (armed to `1` at
+`0x402e76b4` and `0x402e77cd`, compared to `2` at `0x402e78ac` and `0x402e79dc`, cleared at
+`0x402e7095`) and passes `[this+0x128]` (the app) to `0x40178c70`. So the loading sequence is
+"enter the loading screen -> arm `+0x130` -> pump `0x40178c70(app)` -> `0x40178cd0` sets
+`[app+0x6ee]=[app+0x6ef]=1`".
+
+**The state table of `0x403000a0`, decoded.** The jump table at `0x40300220` holds signed dwords from
+that base: state 0 -> `0x403000ce`, 1 -> `0x403000e6`, 2 -> `0x40300108`, 3 -> `0x4030013e`,
+**4 -> `0x4030015c` (the screen push)**, 5 -> `0x403001a4`, 6 -> `0x403001b2`, 7 -> `0x403001cf`.
+State 4 reads a request singleton (`0x402df5d0(app, 0x40c303b8)`) and, when it is armed, calls
+`0x4034aae0([controller+0x98], name)` and advances to 5. States 5, 6 and 7 wait on `[+0x98]+0x19`,
+`[+0xa8]+0x19` and `[+0xc0]+0x19`. So the machine's own screen push is one state past the one that is
+stuck, and it only fires when a name is already pending.
+
+**Who calls the state function.** Four consecutive `P2_CODE_COUNT` hits on `0x403000a0` all report
+`ret=0x40807052`, the router loop's current-state call `call *0x70(entry+0x48)` at `0x40807050`.
+`Router::run` (`0x408072d0`) has five call sites: `0x402e9b4d`, `0x402e9d38`, `0x402faff6`
+(`MainController::init`), `0x403212ce`, and `0x403470cd` inside the `+0x98` subsystem.
+
+**The loading bootstrap exists and is never reached.** `0x40347640` is registered as a state of the
+`+0x98` subsystem's own router by `0x403467e0` (`0x40806af0(&obj+0xa0, ...)`), the same shape as
+`0x402faa30`. Its first act is `0x40178c30(app)` - the loading starter - after which it formats a name
+from `[result+0xc8]` and calls `0x4034aae0([this+0x68], name)`. That is the bootstrap that should open
+the gate.
+
+**Independent breakpoint confirmation.** `P2_BREAK_GUEST` at `0x40178c30` and at `0x402f5be0` both arm
+(`[trace] break armed at guest 0x178c30 (original byte 0x55)`, `0x2f5be0` likewise) and **neither ever
+fires**. So in a plain run the loading starter and the loading pump do not execute, which is a second
+lever agreeing with `P2_CODE_COUNT`.
+
+**The engine cannot open the gate as a fallback.** The four `[app+0x6ef] = 1` sites
+(`0x4039e2df`, `0x4039e5d7`, `0x4039e7a6`, `0x4039ebda`) sit inside `DoUpdateFrames`-shaped wrappers
+(`0x4039e2c0`: `if (mLoaded && !mLoadingThreadCompleted) { ... app->vt[0x50](); }`) and are gated on
+the same byte. Live read at `0x4039e32b`: `[app+0x6e0..0x6ff]` is all zero except `[app+0x6f8] = 0xf`,
+so `mLoaded = 0` and `mLoadingThreadCompleted = 0`.
+
+**Tool limit, recorded rather than guessed.** `P2_CODE_COUNT` on the pages `0x40346000`, `0x40347000`
+and `0x40178000` aborts the run, because those pages execute from their first byte and the gate treats
+that as a fault. `0x403467e0`, `0x40347640`, `0x403470cd`, `0x40178c30` and `0x40178cd0` are therefore
+*not measurable with that lever*; the breakpoint result above is used instead. Nothing in this entry
+counts an unmeasured link as zero.
+
+**Reference sweep.** `python3 tools/ref_search.py 'state machine router run loop'`, then
+`'LoadingThreadCompleted mLoaded'` and `'ScreenManager push screen'`: all three report **NOT COVERED**
+by all twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). The screen/router machinery is this title's own code.
+
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not run (no
+reference behaviour or rendering in question). Against `bg`/`12d01c3`: `bg` ended at the byte
+`[app+0x6ee]` and its dead caller chain; this pass names the `+0x90` subsystem
+(`MainMenuStateController`), decodes the whole eight-state table of `0x403000a0`, finds the screen push
+at state 4, finds the actual loading bootstrap (`0x40347640` -> `0x40178c30`) inside the `+0x98`
+subsystem's own router, and confirms with a breakpoint that neither the starter nor the pump runs.
+
+**Next measurement.** Read the `+0x98` router's index (`[router+0x220]`) and the subsystem's `+0x130`
+arm at a safe instruction of its `0x403470xx` run path, then find the `+0x98` subsystem's own start
+that should call `0x408072d0` for it and who should call that start.
