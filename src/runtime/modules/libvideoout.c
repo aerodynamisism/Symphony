@@ -2126,6 +2126,26 @@ static void app_state_probe(const char *tag)
             uint64_t sws[8];
             unsigned nsw = collect_engine_objects(app, 0x40c2fd70ull, sws, 8);
             uint64_t sw = nsw ? sws[0] : 0;
+            /* More than one switch instance would mean the state sampled above may not be the
+             * one `0x403000a0` runs on, and the whole "state 1 waits" reading would be about a
+             * stale copy. The count is printed with every sample so that cannot stay ambiguous. */
+            if (gate_on && nsw > 1) {
+                fprintf(stderr, "[swst] %s %u switch instance(s):", tag, nsw);
+                for (unsigned i = 0; i < nsw; i++) {
+                    int st = -1;
+                    uint64_t o = 0;
+                    int f1c = -1;
+                    if (p2_hle_guest_pointer(sws[i] + 0x220, 4))
+                        memcpy(&st, (const void *)(uintptr_t)(sws[i] + 0x220), 4);
+                    if (p2_hle_guest_pointer(sws[i] + 0x88, 8))
+                        memcpy(&o, (const void *)(uintptr_t)(sws[i] + 0x88), 8);
+                    if (o > 0x10000 && p2_hle_guest_pointer(o + 0x1c, 4))
+                        memcpy(&f1c, (const void *)(uintptr_t)(o + 0x1c), 4);
+                    fprintf(stderr, " [%u]0x%llx state=%d o88=0x%llx +0x1c=%d", i,
+                            (unsigned long long)sws[i], st, (unsigned long long)o, f1c);
+                }
+                fprintf(stderr, "\n");
+            }
             uint64_t mod = 0;
             if (sw && p2_hle_guest_pointer(sw + 0x80, 8))
                 memcpy(&mod, (const void *)(uintptr_t)(sw + 0x80), sizeof(mod));

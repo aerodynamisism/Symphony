@@ -1485,3 +1485,17 @@ Copied: nothing.
 question is which port-side service that work waits on, not a reference behaviour.
 
 Copied: nothing.
+
+### 2026-12-09 (ww) - the state-1 wait
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `screen flow` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift, vulkan-ps4 |
+| `state 1` | none | same 16 checkouts |
+
+**What the references say.** Nothing implements this title's screen flow controller.
+
+**What that means for the port.** The unfound writer of `+0x1c` is title code, so the next step is
+guest-byte reading of the object's second vtable, not a reference behaviour.
+
+Copied: nothing.

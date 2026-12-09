@@ -6794,3 +6794,29 @@ vulkan-ps4.
 that field writes 0. **Next measurement:** read what object `switch+0x88` is (vtables `0x40c37300`
 and `0x40c37380`) and follow `0x4017e5f0`, which `0x40350ceb` calls just before it zeroes the field:
 that call starts the work whose completion should store 1 into `+0x1c`.
+
+## 2026-12-09 (ww) - one switch instance, and the field has only two writers, both zero
+
+**The state sample is the live one.** The probe now counts the switch instances by vtable
+`0x40c2fd70` and prints each one's `+0x220` and `switch->[0x88]+0x1c`; the line never appears, so
+`collect_engine_objects` returns **1**. The state that went 0 then 1 in (vv) is the only state
+machine, not a stale copy.
+
+**Only two stores to `+0x1c` exist in the class.** A scan of `0x40350900..0x40351000` for every
+store opcode with displacement `0x1c` finds exactly two, `0x403509a6` (constructor) and `0x40350cfc`
+(reset), and both write **0**. The class never writes 1 to that field.
+
+**A packed-word store does not explain it either.** `+0x18` is written as a single byte at
+`0x4033e6df` (`movb $0x1,0x18(%rbx)`), so it is not the high half of a 64-bit store covering `+0x1c`.
+
+**Reference sweep.** `python3 tools/ref_search.py "screen flow"` and `"state 1"` find nothing.
+NOT COVERED: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift, vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** re-run; this pass changes a
+probe only.
+
+**Stop.** The live switch waits in state 1 on a field that its own class only ever writes 0 to. The
+store that would open the transition has not been found, so the front end still does not start.
+**Next measurement:** the second vtable of that object (`0x40c37380`) - list its slots at runtime and
+watch which one runs after `0x40350d56`, because the writer of 1 is not in the code that writes 0.

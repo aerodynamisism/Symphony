@@ -48,13 +48,13 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (vv).** The app's screen state machine is `switch+0x220` (table at `0x40300220`).
-It moves from state 0 to state 1, then waits in state 1 for `switch->[0x88]+0x1c == 1`, which stays 0;
-the only observed store to that field zeroes it (`0x40350cfb`).
+**Where it stops (ww).** One switch instance runs a state machine on `switch+0x220`. It reaches state
+1 and waits for `switch->[0x88]+0x1c == 1`. That field's class writes it only with 0, at
+`0x403509a6` and `0x40350cfc`, so the transition never opens.
 
-**Next measurement.** Read what `switch+0x88` is (vtables `0x40c37300` and `0x40c37380`) and follow
-`0x4017e5f0`, called at `0x40350ceb` just before the field is zeroed: that call starts the work whose
-completion should store 1 into `+0x1c`.
+**Next measurement.** List the slots of the watched object's second vtable `0x40c37380` at runtime and
+watch which slot runs after `0x40350d56`, because the writer of 1 into `+0x1c` is not in the code that
+writes 0.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 
