@@ -8078,3 +8078,61 @@ named (`0x402ff380`), and the controller state machine with the `+0x48 = 3` site
 message type `1` to `[app+0x180]` every frame. Start from the widget list the controller is registered
 in, break at the send site family (`mov 0x28(%rax),%rax; call *%rax` on `[app+0x180]`) and log which
 type each site sends, then trace back the one that is supposed to send `1`.
+
+## 2026-12-09 (bf) - the per-frame delivery is a widget virtual call, and no screen is in the widget list
+
+**The engine's frame chain is now read end to end, and it is not the message path.** `main` calls
+`GameApp` slot `0x58` each frame (`0x4039ebf5`); `GameApp` slot `0x58` = `0x40179fc0` -> `0x404ae060` ->
+`0x404b3600` = `SexyAppBase::UpdateFrames`, which increments `[app+0x630]`, updates the music interface
+`[app+0x30]` through its slot `0x30`, and calls `0x405d78c0([app+0x3f0])`. `0x405d78c0` is
+`WidgetManager::UpdateFrame`: it bumps `mUpdateCnt` (`+0x58`), sets `mLastWMUpdateCount`, and calls its
+own slot `0xc0`. `P2_VTNAME=40c3fbb0` names the class **`N4Sexy13WidgetManagerE`**, and its slot `0xc0`
+= `0x405d5e00` = `UpdateAll`, which walks the widget list at `[wm+0x10]` and calls
+`widget->vt[0xc0](widget, modalFlags)`.
+
+**`UpdateAll` runs every frame.** `P2_CODE_COUNT=5d5e00` reports **400 hits in 15 s**. So the engine's
+per-frame logic delivery is a **virtual widget call**, not a message. Message type `1` is not how the
+tick arrives at a widget; the type dispatch in `0x402fb300` is the framework's *message* interface
+(`0x402ff380`), which the widget update would trigger only after a widget exists in that list.
+
+**No screen is in the widget list.** The two screen classes were measured:
+`InitStateController` (vt `0x40c2ef80`) has slot `0xc0` = `0x402ed120`, which is a bare `ret`;
+the `0x4030xxxx` screen class (secondary vtable `0x40c2fdf0`) has slot `0xc0` = `0x40302650`, a message
+sender gated by `[app+0x69e]`. Both were probed: `0x402ed120` **0 hits**, `0x40302650` **0 hits**. So
+`UpdateAll` walks other widgets (the engine's own), and neither the init screen nor the front-end
+screen receives a widget update.
+
+**Who sends what, and to whom.** At a `0x40303c70` hit the sender is `r15`, and `[r15+0x180]` is the
+`MainController` (`[+0]=0x40c2fd70`, `[+8]=0x40c2fdf0`, `[+0x10]`=service locator, `[+0x18]=1`, i.e.
+the start latch from `0x4033e6c0` is set). So a screen object forwards messages to its owner through
+`+0x180`. The manager's own per-message state dispatch is `0x402ff510` (it reads `+0x220`, tests
+message types `0xe`, `0x16`, `0xc`, and drives the router at `+0x1a8` with `esi=3`).
+
+**The drive gate is a pending screen name, not a flag.** `0x402ffb40` starts with
+`0x402f9910(&this+0x110)`, which is `mov 0x8(%rdi),%al` - the length byte of a `std::string` at
+`+0x110`. `0x402f9940` is that string's constructor/copy. So the drive proceeds only while a
+**pending screen name** is non-empty; today it is empty, so the drive does its bookkeeping and returns.
+
+**Exact unmet condition.** `WidgetManager::UpdateAll` runs (400 hits/15 s) but the widget list at
+`[wm+0x10]` contains no screen: both screen widget-update slots have 0 calls. A screen enters the list
+only when a screen is pushed, and the push path `0x403353d0` starts the new screen with `vt[0x18]`;
+that needs a pending screen name at `manager+0x118`, which only the transition drive sets. So the loop
+is closed at its first link: no screen widget is registered, therefore no screen update runs, therefore
+nothing requests the next screen. This pass does not install the front end.
+
+**Reference sweep.** `python3 tools/ref_search.py 'UpdateFrame widget message'` was re-run: `PopCapFramework`
+covers the chain (`SexyAppBase.cpp:2201`, `WidgetManager.cpp:474`), and the other 19 checkouts report
+**NOT COVERED**. The vendored `WidgetManager.cpp` walk matches the guest's `0x405d5e00` instruction for
+instruction (modal flags, `mUpdateCnt`, per-widget `Update`), which is what fixes the meaning of slot
+`0xc0` here.
+
+**Reference comparison.** `python3 scripts/reference_probe.sh` was not run (no reference behaviour in
+question) and `python3 tools/frame_compare.py` was not run (no rendering changed). Compared with (be):
+the frame delivery is now proven to be a widget virtual call (`0x405d5e00`, 400 hits) rather than the
+type-1 message, and both screen classes' widget slots are measured at 0 calls, so the missing link is
+screen registration, not the message type.
+
+**Next measurement.** Dump the widget list at `[wm+0x10]` and name every widget in it (vtable,
+`P2_VTNAME`), then find `WidgetManager::AddWidget` (`0x405d4e70`/`0x405d4e80` are slots `0x10`/`0x18`)
+and log every call with its widget and caller: that names which screen is missing from the list and
+which registration the guest never performs.

@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(be) No low-loaded module exists: 0x19b141 is image-relative (0x4019b141 = main, inside load0). main builds GameApp (vt 0x40c1ebb0), which holds the MainController at +0xa98 and starts it once. The controller's message entry 0x402fb300 dispatches by type: 1 = widget-update tick (0x402ff380), 5/4 = start-time messages sent from 0x40303ae0. Only 5 and 4 are ever sent, so the tick chain, the state machine 0x402f9190 and the +0x48=3 writer 0x402f95f0 never run.",
+ "stop": "(bf) Per-frame delivery is a widget virtual call: SexyAppBase::UpdateFrames 0x404b3600 -> WidgetManager::UpdateFrame 0x405d78c0 -> UpdateAll 0x405d5e00 (400 hits/15 s), which walks [wm+0x10] and calls widget->vt[0xc0]. No screen is in that list: InitStateController slot 0xc0 (0x402ed120) is a bare ret and the 0x4030 screen class slot 0xc0 (0x40302650) has 0 calls. The drive 0x402ffb40 also needs a non-empty pending screen name at manager+0x118.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,11 +104,11 @@
    "gap": "the front-end screen is still not created: the NP state the runtime delivers (SignedOut, 1) is the value 0x403aef20 tests, and only SignedIn (2) sets OrbisProfileData+0xbc, so the gate stays shut by default; with P2_NP_STATE=2 the gate opens and the parent then waits on OrbisProfileData vt[0xc0] without calling the screen allocation (av); no Vulkan draw"
   }
  ],
- "next_measurement": "Find the guest's WidgetManager::UpdateAll equivalent: the walk that must send message type 1 to [app+0x180] each frame. Break on the send-site family (mov 0x28(vt), call) and log the type each site sends.",
+ "next_measurement": "Dump the widget list at [wm+0x10] and name each widget (vtable + P2_VTNAME); log every AddWidget call (slots 0x10/0x18 = 0x405d4e70/0x405d4e80) with its widget and caller to name the missing screen registration.",
  "verified": [
-  "(be) 0x19b141 resolves to 0x4019b141 inside load0 (main); no second image is needed",
-  "(be) GameApp (vt 0x40c1ebb0) holds the MainController at +0xa98 and starts it once at 0x40178231",
-  "(be) 0x402fb300 dispatches message type 1 to 0x402ff380; only types 5 and 4 are ever sent, from 0x40303ae0"
+  "(bf) WidgetManager (vt 0x40c3fbb0) UpdateFrame 0x405d78c0 -> UpdateAll 0x405d5e00 runs 400 hits in 15 s",
+  "(bf) screen widget-update slots measured 0 calls: 0x402ed120 (InitStateController) and 0x40302650",
+  "(bf) the drive gate 0x402f9910 is the length byte of a string at manager+0x110 (pending screen name)"
  ],
  "phases": [
   {

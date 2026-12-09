@@ -19,6 +19,12 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
+- Current stop (bf): the frame chain is `GameApp` slot `0x58` -> `0x404ae060` -> `0x404b3600`
+  (`SexyAppBase::UpdateFrames`) -> `0x405d78c0` (`WidgetManager::UpdateFrame`) -> slot `0xc0`
+  `0x405d5e00` (`UpdateAll`), which walks `[wm+0x10]` and calls `widget->vt[0xc0]`. `UpdateAll` runs
+  every frame (400 hits/15 s) but no screen is in the list (both screen slot-`0xc0` functions measured
+  0 calls), so no screen update runs; the drive `0x402ffb40` also needs a non-empty pending screen name
+  at `manager+0x118`.
 - Current stop (be): there is no separate low-loaded module (`0x19b141` = `0x4019b141`, inside
   `load0`; it is `main`). `main` builds `GameApp` (vt `0x40c1ebb0`), which starts the `MainController`
   (stored at `+0xa98`) once. The controller's message entry `0x402fb300` dispatches by type: `1` =

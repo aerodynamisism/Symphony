@@ -2852,3 +2852,13 @@ machine `0x402f9190` (jump table `0x402f9268`, five cases over `[+0x48]-1`); `+0
 (`WidgetManager.cpp:474`) and `UpdateAll` sends the update message; message type `1` is that update.
 `GameApp` (vt `0x40c1ebb0`) holds the controller at `+0xa98` and forwards slots `0x30`/`0x38`/`0x40`/
 `0x48` to it through `0x4017a1d6`/`0x4017a210`/`0x4017a250`/`0x4017a0a0`.
+
+**Follow-up (bf).** The frame chain is: `GameApp` slot `0x58` (`0x40179fc0`) -> `0x404ae060` ->
+`0x404b3600` (`SexyAppBase::UpdateFrames`: `[app+0x630]++`, music `[app+0x30]` slot `0x30`,
+`0x405d78c0([app+0x3f0])`) -> `0x405d78c0` (`WidgetManager::UpdateFrame`, `mUpdateCnt` at `+0x58`,
+`mLastWMUpdateCount` at `+0x50`) -> slot `0xc0` = `0x405d5e00` (`UpdateAll`), which walks `[wm+0x10]` and
+calls `widget->vt[0xc0](widget, modalFlags)`. `P2_VTNAME` names `0x40c3fbb0` as `Sexy::WidgetManager`;
+`P2_CODE_COUNT=5d5e00` measures 400 hits in 15 s. Screen widget slots: `InitStateController`
+(`0x40c2ef80`) slot `0xc0` = `0x402ed120` (`ret`), the `0x4030xxxx` screen class (secondary vt
+`0x40c2fdf0`) slot `0xc0` = `0x40302650` (sends message `0xe` when `[app+0x69e]` is set); both measured
+0 calls, so no screen is in the widget list.

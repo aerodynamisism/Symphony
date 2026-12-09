@@ -1818,3 +1818,17 @@ calls `UpdateAll()`, which sends the framework's update message to every widget.
 of the guest's message type `1` (handler `0x402ff380`) without guessing.
 **What that means for the port.** The missing piece is the guest's `UpdateAll` walk, which is this
 title's own code and is not in any checkout. Copied: nothing.
+
+### 2026-12-09 (bf) - the widget update walk
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `UpdateFrame widget message` | `PopCapFramework/.../SexyAppBase.cpp:2201`, `WidgetManager.cpp:474` | the other 19 checkouts |
+| `WidgetManager UpdateAll widget list` | `PopCapFramework/.../WidgetManager.cpp` (walk + per-widget `Update`) | the other 19 checkouts |
+
+**What the references say.** The vendored `WidgetManager::UpdateFrame`/`UpdateAll` matches the guest's
+`0x405d78c0`/`0x405d5e00` instruction for instruction: modal flags, `mUpdateCnt`, then a per-widget
+virtual update. That is the authority for reading slot `0xc0` as the widget update rather than as a
+message send.
+**What that means for the port.** The missing piece is which widget is absent from `[wm+0x10]` and who
+should add it; both are this title's own code. Copied: nothing.
