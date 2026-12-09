@@ -2862,3 +2862,17 @@ calls `widget->vt[0xc0](widget, modalFlags)`. `P2_VTNAME` names `0x40c3fbb0` as 
 (`0x40c2ef80`) slot `0xc0` = `0x402ed120` (`ret`), the `0x4030xxxx` screen class (secondary vt
 `0x40c2fdf0`) slot `0xc0` = `0x40302650` (sends message `0xe` when `[app+0x69e]` is set); both measured
 0 calls, so no screen is in the widget list.
+
+**Follow-up (bg).** `WidgetManager` (`0x40c3fbb0`) and `MainWidget` (`0x40c2ffb8`) share the
+`WidgetContainer` slots `0x10`..`0xd0` (`0x405d4e70` Add, `0x405d4f00` AddWidget, `0x405d5e00` UpdateAll),
+so `UpdateAll` recurses through the tree. The guest adds one widget: at `0x40178058` it takes
+`[app+0xa98]->vt[0x18]` (thunk `0x4080b4f0` = `lea 0x8(%rdi),%rax; ret`) and calls
+`wm->vt[0x20]`; that widget is `MainWidget`, whose slots `0xb8`/`0xc8` (`0x40301230`, `0x40301330`)
+interpolate fade alphas at `+0x180`/`+0x188`. `MainController::init` (`0x402fa700`) builds nine
+subsystems at `+0x80`..`+0xc0`, `0x402faa30` registers the router states (`0x403000a0`, `0x40300240`,
+`0x40300270`, `0x403002a0`, `0x403002d0`) through `0x40806af0` (8 entries, stride `0x90` at `+0x1b8`),
+sets `[+0x220] = 0` and activates entry 0 via `entry->vt[0x28]`. The router's per-frame update is slot
+`0x60` = `0x402fb020` (`index = [+0x220]`, guards `+0x38`/`+0x48`, handler `+0x58`), measured 0 calls.
+State 0 of `0x403000a0` needs `[app+0x6ee]` (`0x40178c60`), which is set only by `0x40179012` inside the
+loading step `0x40178cd0`; that step is called only from `0x402f5c2d` (the `+0x90` subsystem) and has 0
+hits, so the machine never leaves state 0.

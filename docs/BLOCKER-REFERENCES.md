@@ -1832,3 +1832,18 @@ virtual update. That is the authority for reading slot `0xc0` as the widget upda
 message send.
 **What that means for the port.** The missing piece is which widget is absent from `[wm+0x10]` and who
 should add it; both are this title's own code. Copied: nothing.
+
+### 2026-12-09 (bg) - the widget container walk
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `widget UpdateFrame UpdateAll container` | `PopCapFramework/.../WidgetManager.cpp`, `WidgetContainer.cpp` | the other 19 checkouts |
+| `Widget AddWidget child list` | `PopCapFramework/.../Widget.cpp`, `WidgetContainer.cpp` | the other 19 checkouts |
+
+**What the references say.** `WidgetContainer::UpdateAll` walks a child list and calls each child's
+`Update`, and `AddWidget` appends to that list; this matches the guest's `0x405d5e00` and `0x405d4f00`
+instruction for instruction, and confirms that the guest's one `AddWidget` call puts `MainWidget` in the
+walk.
+**What that means for the port.** The walk is correct and populated. The stall is `[app+0x6ee]`, the app's
+loading-complete byte, whose only writer sits in a loading step that nothing calls; that step is this
+title's own code and has no reference. Copied: nothing.

@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(bf) Per-frame delivery is a widget virtual call: SexyAppBase::UpdateFrames 0x404b3600 -> WidgetManager::UpdateFrame 0x405d78c0 -> UpdateAll 0x405d5e00 (400 hits/15 s), which walks [wm+0x10] and calls widget->vt[0xc0]. No screen is in that list: InitStateController slot 0xc0 (0x402ed120) is a bare ret and the 0x4030 screen class slot 0xc0 (0x40302650) has 0 calls. The drive 0x402ffb40 also needs a non-empty pending screen name at manager+0x118.",
+ "stop": "(bg) Front-end state machine 0x403000a0 runs but stays in state 0 (14/14 live peeks): state 0 needs [app+0x6ee], which is never set - its only writer 0x40179012 lives in the loading step 0x40178cd0, whose only caller 0x402f5c2d (controller +0x90 subsystem) never runs. The walk itself is fine: the guest's MainWidget (vt 0x40c2ffb8) is registered at 0x40178058 and walked every frame.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,11 +104,11 @@
    "gap": "the front-end screen is still not created: the NP state the runtime delivers (SignedOut, 1) is the value 0x403aef20 tests, and only SignedIn (2) sets OrbisProfileData+0xbc, so the gate stays shut by default; with P2_NP_STATE=2 the gate opens and the parent then waits on OrbisProfileData vt[0xc0] without calling the screen allocation (av); no Vulkan draw"
   }
  ],
- "next_measurement": "Dump the widget list at [wm+0x10] and name each widget (vtable + P2_VTNAME); log every AddWidget call (slots 0x10/0x18 = 0x405d4e70/0x405d4e80) with its widget and caller to name the missing screen registration.",
+ "next_measurement": "Name the +0x90 subsystem class and trace its callers of 0x402f5c2d: that names the loader driver and whether our HLE starves it.",
  "verified": [
-  "(bf) WidgetManager (vt 0x40c3fbb0) UpdateFrame 0x405d78c0 -> UpdateAll 0x405d5e00 runs 400 hits in 15 s",
-  "(bf) screen widget-update slots measured 0 calls: 0x402ed120 (InitStateController) and 0x40302650",
-  "(bf) the drive gate 0x402f9910 is the length byte of a string at manager+0x110 (pending screen name)"
+  "(bg) the widget in [wm+0x10] is the guest's MainWidget (vt 0x40c2ffb8), registered once at 0x40178058",
+  "(bg) front-end state machine 0x403000a0 runs 30+ times and is stuck in state 0 (14/14 live peeks)",
+  "(bg) [app+0x6ee] never set: writer 0x40179012 and its caller 0x40178cd0 both 0 hits; sole caller 0x402f5c2d"
  ],
  "phases": [
   {

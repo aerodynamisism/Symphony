@@ -8136,3 +8136,64 @@ screen registration, not the message type.
 `P2_VTNAME`), then find `WidgetManager::AddWidget` (`0x405d4e70`/`0x405d4e80` are slots `0x10`/`0x18`)
 and log every call with its widget and caller: that names which screen is missing from the list and
 which registration the guest never performs.
+
+## 2026-12-09 (bg) - the front-end state machine is alive and stuck in state 0 because the app never finishes loading
+
+**The widget in the walk is the guest's own widget.** At `0x40178058` (app init) the guest calls
+`wm->vt[0x20]` = `0x405d4f00` = `WidgetManager::AddWidget` with the value returned by
+`[app+0xa98]->vt[0x18]`, a thunk at `0x4080b4f0` that is `lea 0x8(%rdi),%rax; ret`. `P2_VTNAME=40c2ffb8`
+names that widget **`MainWidget`**; a live peek at the call site shows `rsi` = the widget, `[rsi]` =
+`0x40c2ffb8`, `rdi` = the manager. So the guest registers exactly one widget and the engine walks it -
+that is why `UpdateAll` (`0x405d5e00`) runs 400 times in 15 s. `0x40c3fbb0` (WidgetManager) and
+`0x40c2ffb8` (MainWidget) share the `WidgetContainer` slots `0x10`..`0xd0`, so the walk recurses through
+the tree. `MainWidget`'s own per-frame hooks, slot `0xb8` = `0x40301230` and slot `0xc8` = `0x40301330`,
+both run (return addresses inside the walk, `0x405d5eab` / `0x405d5fea`), and both are **alpha fades**
+(`vmovss 0x180/0x188(%rdi)` with `vminss`/`vdivss`), not game logic.
+
+**The app has no other per-frame hook.** `SexyAppBase::UpdateFrames` (`0x404b3600`) is `[app+0x630]++`,
+music `[app+0x30]` slot `0x30`, `[app+0x920]` slot `0x18`, then `0x405d78c0([app+0x3f0])`.
+`[app+0x920]` was read live: vtable `0x40c40210`, and every entry of that family (`0x408b5df0`..
+`0x408b5ef0`) is `ret` / `xor %eax,%eax` / `mov $0x1,%al` - a stub app listener. `GameApp` slot `0x50`
+(`0x40179f50`) is also a bare `ret`.
+
+**The front-end state machine runs.** `0x403000a0` is the app state function: it reads `[this+0x220]`,
+clamps it to 7, and jumps through the table at `0x40300220`. It measured **30+ calls** (cap reached), so
+the machine is being pumped. A live peek at every hit shows `[this+0x220] = 0` for **14 of 14** samples:
+it never leaves state 0.
+
+**State 0 waits on the app's loading flag.** State 0 (`0x403000ce`) calls `0x402ece70([this+0x80])` (the
+`InitStateController` step) and only advances when that returns true - the apply tail at `0x403001c9` is
+`test %cl,%cl; je 0x40300212` (keep the current state). `0x402ece70` returns false at its **first** gate:
+`0x402ece8d..0x402ece99` calls `0x40178c60` and `je 0x402eceec`. `0x40178c60` is `mov 0x6ee(%rdi),%al`,
+so the gate is `[app+0x6ee]`. The instruction after the gate, `0x402ece9b`, has **0 hits**.
+
+**`[app+0x6ee]` is never set.** Its writers are `0x40179012` (`movw $0x101,0x6ee(%rax)`, which sets
+`+0x6ee` and `+0x6ef` and clears `[app+0xb8d]`) and `0x4039c1aa` (`movb $0x0`, the reset, **1 hit**).
+`0x40179012` has **0 hits**, and so does `0x4039f82a` (the other setter). The setter lives inside
+`GameApp`'s loading step `0x40178cd0`, which is called only from `0x40178c70`, which is called only from
+**`0x402f5c2d`** - a method of the `MainController`'s `+0x90` subsystem (`0x402f6570`, 0xa0 bytes,
+allocated in `0x402fa700`). `0x40178cd0` itself also has **0 hits**.
+
+**So the ordering is the blocker.** The state machine is correct and alive but waits for
+`[app+0x6ee]`; that flag is set only by the loading step, whose only caller is the `+0x90` subsystem, and
+nothing in the run drives that subsystem. Everything downstream therefore stays at 0 hits: the router's
+per-frame update slot `0x60` = `0x402fb020` (`index = [+0x220]`, `count = ([+0x1c0]-[+0x1b8])/0x90`,
+guards `+0x38`/`+0x48`, handler `+0x58`), the screen build `0x402f8c30` (only caller: the pump at
+`0x402ffd95`) and the install/message entry `0x403353d0`.
+
+**Reference sweep.** `python3 tools/ref_search.py 'widget UpdateFrame UpdateAll container'`:
+`PopCapFramework` covers `WidgetManager.cpp`/`WidgetContainer.cpp`; the other 19 checkouts report **NOT
+COVERED**. `SexyAppBase::UpdateFrames` in the vendored source (`SexyAppBase.cpp:2201`) has exactly the
+shape read at `0x404b3600` (update count, music update, widget update), which confirms that the engine
+offers no other per-frame hook for this title.
+
+**Reference comparison.** `python3 scripts/reference_probe.sh` and `python3 tools/frame_compare.py` were
+not run (no reference behaviour or rendering in question). Against `bf`/`f405536`: `bf` believed no
+screen widget was in the list and that message type 1 was missing; this pass proves the guest's
+`MainWidget` is registered and walked, and that the stall is one byte, `[app+0x6ee]`, whose only writer is
+a loading step that nothing calls.
+
+**Next measurement.** Name the `+0x90` subsystem class (vtable of `[controller+0x90]`, `P2_VTNAME`) and
+trace every caller of its method that contains `0x402f5c2d`: that names the loader driver and decides
+whether it is a guest thread that never runs, an HLE completion callback that never fires
+(`sceFios`/`sceAppContent`/`sceSaveData`), or a state the machine only reaches after loading.

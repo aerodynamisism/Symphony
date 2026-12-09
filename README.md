@@ -48,14 +48,14 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (bf).** The port signs in and the engine boots at ~49 flips/s with ~22k draws.
-The front end is not installed. The per-frame chain is now read end to end: `GameApp` slot `0x58`
-(`0x40179fc0`) -> `0x404ae060` -> `0x404b3600` `SexyAppBase::UpdateFrames` -> `0x405d78c0`
-`WidgetManager::UpdateFrame` -> slot `0xc0` `0x405d5e00` `UpdateAll`, which walks the widget list and
-calls `widget->vt[0xc0]`. `UpdateAll` measurably runs every frame (400 hits in 15 s), but **no screen is
-in that list**: the widget-update slot of `InitStateController` (`0x402ed120`) is a bare `ret`, and the
-`0x4030xxxx` screen class's slot `0xc0` (`0x40302650`) gets 0 calls. So the per-frame delivery is a
-widget virtual call that no screen receives, and the type-1 message path stays unused.
+**Where it stops (bg).** The port signs in, boots at ~50 flips/s with ~21k draws, and the engine
+walks the guest's own widget: `WidgetManager::AddWidget` (`0x405d4f00`) is called once from `0x40178058`
+with `MainWidget` (vt `0x40c2ffb8`), and `WidgetContainer::UpdateAll` (`0x405d5e00`) walks it every frame.
+Its hooks (`0x40301230`, `0x40301330`) are alpha fades. The front-end state machine `0x403000a0` runs
+(30+ calls) but stays in state 0 in 14 of 14 live samples, because state 0 waits on `[app+0x6ee]` and
+that byte is never set: its only writer is `0x40179012` inside the loading step `0x40178cd0`, which is
+called only from `0x402f5c2d` (the controller's `+0x90` subsystem) and measured 0 hits. So the app never
+finishes loading and no screen is ever requested (`0x402f8c30` and `0x403353d0` 0 hits).
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 
