@@ -334,9 +334,18 @@ def render(data: dict) -> Image.Image:
         d.text((row_x + row_w - 18 * SS, y + 10 * SS), f"{lv:.0f}%", font=font(28, True),
                fill=colour, anchor="ra")
         bar(d, row_x + 18 * SS, y + 44 * SS, row_w - 36 * SS, 9 * SS, lv, colour)
-        d.text((row_x + 18 * SS, y + 60 * SS), layer["detail"], font=font(18), fill=MUTED)
-        d.text((row_x + row_w - 18 * SS, y + 60 * SS), layer["gap"], font=font(18),
-               fill=DIM, anchor="ra")
+        # One line of evidence and one line of gap, each wrapped to the row's own width and
+        # refused when it does not fit: a row that overflows used to be drawn straight over its
+        # neighbours, which is how a 305-character detail reached the picture (2026-12-09 (bj)).
+        det = wrap(layer["detail"], font(16), row_w - 36 * SS)
+        gap = wrap("gap: " + layer["gap"], font(16), row_w - 36 * SS)
+        if len(det) > 1 or len(gap) > 1:
+            raise SystemExit(
+                f"{DATA}: layer '{layer['name']}' needs {len(det)} detail line(s) and {len(gap)} "
+                f"gap line(s); a row holds one of each - shorten the text, the long form belongs "
+                f"in docs/BOOTLOG.md")
+        d.text((row_x + 18 * SS, y + 60 * SS), det[0], font=font(16), fill=MUTED)
+        d.text((row_x + 18 * SS, y + 80 * SS), gap[0], font=font(16), fill=DIM)
         y += row_h
 
     # ---- footer: next measurement and verified --------------------------------

@@ -13,7 +13,7 @@
   "of": 3,
   "list": [
    "entry runs the game's own code (met)",
-   "present path healthy at the required rate (40 s window: 50.0 flips/s, 0 unresolvable); the composition executes the guest's draws, but no composited frame reaches a flip buffer on this host today (0 of 1,475 flips written out), so this gate is not met in the current state",
+   "present path: 52.8 flips/s, 0 unresolvable, 1 of 3 frames coloured - median frame black, under 60 fps, so not met",
    "plays a level at 1:1 (not met)"
   ]
  },
@@ -47,68 +47,68 @@
    ]
   ]
  },
- "stop": "(bi) The +0x98 subsystem is constructed and never started: its router registration 0x403467e0 has one caller, 0x40346550 (base vtable 0x40c36800 slot 0x58), the class overrides slot 0x58 with 0x40349150, and both measure 0 hits with the repaired fetch counter, so 0x408072d0 is never entered from the subsystem, 0x40347640 and 0x40178c30 never run, and [app+0x6ee] stays 0.",
+ "stop": "(bj) The frame path's own stall is measured and reduced: the BC3 atlas decode on the presenting frame cost 688.2 ms and costs 137.9 ms now, byte for byte the same output, and 1 of 3 captured frames at flip 500 is coloured where the build before it captured none. The median frame is still black: the app screen switch waits in state 1 for a field its own class only writes 0 to.",
  "layers": [
   {
    "name": "SELF / ELF loading",
    "value": 100,
-   "detail": "SELF container, 10 program headers, 2 PT_LOADs copied; nothing guessed.",
-   "gap": "none measured."
+   "detail": "SELF + 10 headers, 2 PT_LOADs copied",
+   "gap": "none measured"
   },
   {
    "name": "Container layout",
    "value": 100,
-   "detail": "Base file = guest + 0x67f0 in eboot.bin; each PT_LOAD by its own SELF entry (data at 0xc093b0).",
-   "gap": "none: both PT_LOADs come from the entry table."
+   "detail": "base = guest + 0x67f0; PT_LOADs by entry",
+   "gap": "none: both from the entry table"
   },
   {
    "name": "Placement + relocations",
    "value": 100,
-   "detail": "Loaded at bias 0x40000000; 25,596 RELA applied; STT_OBJECT slots get their object (jw).",
-   "gap": "none measured."
+   "detail": "bias 0x40000000; 25,596 RELA applied",
+   "gap": "none measured"
   },
   {
    "name": "Import plumbing",
    "value": 99,
-   "detail": "(nf) 347 exports, no wrong NID",
-   "gap": "200 imports unbound; 6 answered-0 calls (Remoteplay, Ssl, Http, NpWebApi, NpMatching2, VoiceQoS)"
+   "detail": "352 exports, no wrong NID",
+   "gap": "200 unbound; 13 answered 0"
   },
   {
    "name": "Entry contract",
    "value": 100,
-   "detail": "params block, 8 MiB guest stack with a 64 KiB TLS pad, exit callback; import ABI carries the guest's rsp and stack arguments (dm)",
-   "gap": "none measured."
+   "detail": "params, 8 MiB stack, 64 KiB TLS pad",
+   "gap": "none measured"
   },
   {
    "name": "HLE runtime (libc, libkernel)",
    "value": 100,
-   "detail": "(nf) 347 exports; 22.67 M served, 6 answered 0",
-   "gap": "HTTP, SSL, NP web API, save-data and trophy groups"
+   "detail": "352 exports; 21.02 M calls, 13 zero",
+   "gap": "HTTP, SSL, NP, save, trophies"
   },
   {
    "name": "Syscall layer",
    "value": 10,
-   "detail": "seccomp trap armed; ENOSYS answered and logged with arguments.",
-   "gap": "the guest submits no per-sprite geometry because it never leaves the video screen: the front-end screen's creation body 0x402f7d80 runs but returns at 0x402f7ec5 because the active-profile flag OrbisProfileData+0xbc is 0, the PROFILE/DATA load does succeed (+0xb8 = 2), a write watch shows nothing writes +0xbc, and the only writer of +0xbc = 2 (0x403af06b) is reached through a per-user apply that the guest calls only with mode 1 (au); no Vulkan draw; gpu/ unlinked"
+   "detail": "seccomp trap armed; ENOSYS logged",
+   "gap": "0 Orbis syscalls reached"
   },
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "The composition executes the guest's draws, samples its textures and reaches a flip buffer with P2_GPU_COMPOSE_OFFSCREEN=1: 6 of 6 frames coloured, 1,745 colours, 51.7% lit, 49.1 flips/s. The stream carries 35-36 draws per command buffer with one launch state and a moving vertex cursor; 600 census draws have 150 distinct cursors and 607 of 608 quads are the full target, so the picture is the atlas page.",
-   "gap": "the guest submits no per-sprite geometry because its update gate is closed: the only screen it installs is the intro video, the video screen class has no slot that selects another screen, and the install function source object (a service-locator lookup) is not yet identified, so the front-end screen is never selected and the UI draws are absent from the stream, not lost by the port (ah: the install handler 0x402ecff0 does run once, installs the intro video screen and activates its player, while module+0x30 stays that video screen for the whole run); no Vulkan draw; gpu/ unlinked"
+   "detail": "1 of 3 frames coloured; decode 137.9 ms",
+   "gap": "median frame black; no Vulkan draw"
   },
   {
    "name": "Audio, input, save, profile",
    "value": 84,
-   "detail": "(ni) the pad is live and the guest polls it: scePadOpen -> handle 1, 855 reads in 25 s, a held Cross reaches the guest and changes the frame; ATRAC9 163,842 frames decoded, 59.973 s of audio written in 60 s with 0 underruns.",
-   "gap": "the front-end screen is still not created: the NP state the runtime delivers (SignedOut, 1) is the value 0x403aef20 tests, and only SignedIn (2) sets OrbisProfileData+0xbc, so the gate stays shut by default; with P2_NP_STATE=2 the gate opens and the parent then waits on OrbisProfileData vt[0xc0] without calling the screen allocation (av); no Vulkan draw"
+   "detail": "pad live, 561 reads; ATRAC9 clean",
+   "gap": "MP3 undecoded; no save written"
   }
  ],
- "next_measurement": "Find who invokes slot 0x58 (0x40349150) on the +0x98 object: count the MainController start call sites that take [+0x98].",
+ "next_measurement": "Move the atlas decode off the presenting frame: decode each atlas on the first bind that is not a presented draw, then measure the longest single-frame stall.",
  "verified": [
-  "(bi) 0x403467e0's only caller is base vtable 0x40c36800 slot 0x58 (0x40346550); the class overrides that slot with 0x40349150 - both 0 hits",
-  "(bi) 0 hits, armed with summary: 0x403470cd, 0x40347640, 0x40178c30; counter calibrated at 0x405d5e00 (1 hit, ret 0x405d793e)",
-  "(bi) P2_CODE_COUNT takes both address forms now: the biased form used to add the base twice and report NOT armed"
+  "(bj) BC3 atlas decode 137.9 ms for 16,777,216 texels, was 688.2 ms, same checksum 0x7cfe5bb0296a0d79",
+  "(bj) headless probe exit 0: 52.8 flips/s, 0 unresolvable, 352 exports; ctest 18/18",
+  "(bj) 1 of 3 captured frames at flip 500 coloured (1,745 colours) in two runs; median frame black"
  ],
  "phases": [
   {

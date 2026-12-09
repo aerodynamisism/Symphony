@@ -1877,3 +1877,18 @@ slot `0x58`; the `+0x98` class overrides slot `0x58` with `0x40349150`. **Both m
 slot `0x58` — and nothing invokes that slot on this object. Counts on the rest of the chain:
 `0x403470cd` 0, `0x40347640` 0, `0x40178c30` 0. Counter calibrated in the same session at `0x405d5e00`
 (1 hit, `ret=0x405d793e`), so a zero here is a measured zero and not an instrument failure.
+
+## Sweep 2026-12-09 (bj) — the BC3 atlas decode on the presenting frame
+
+| Pattern | Hits (path:line) | Misses |
+| --- | --- | --- |
+| `DXT5` | ChonkyStation4 `GCN/Detiler/bcdec.h:13` (a vendored **bcdec**, "BC3 (also known as DXT5)"); opengnm `src/deps/bcdec.h:13` (the same header); PopCapFramework `source/SexyAppFramework/D3D8Helper.cpp:61` (`D3DFMT_DXT5`); fpPS4 `tools/ps4libdoc/list_from_sdk.txt:12335`, `:14296` (`sce::TextureTool::CompressDxt5`/`DecompressDxt5`); opengnm `docs/guides/textures-and-formats.md:46`; vulkan-ps4 `src/mesa_stubs.c:154-155` | NOT COVERED by EmuFive, GPCS4, OrbisGL, Ryty, bbport, liborbis, obliteration, oosdk_libraries, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, uplift |
+| `BC3` | ChonkyStation4 `GCN/DataFormats.hpp:35` (`FormatBc3 = 37`); fpPS4 `tools/gfx6_chip/si_ci_vi_merged_enum.h:2185` (`IMG_DATA_FORMAT_BC3 = 0x25`), `:4951` (`FMT_BC3 = 0x33`); orbital-qemu `hw/ps4/liverpool/dce/dce_8_0_enum.h:863`; opengnm `docs/guides/textures-and-formats.md:224`; peggle2recomp `runtime/draw.cpp:319` (this title's formats to `DXGI_FORMAT_BC3_UNORM`); resogun-recomp `gpu/shadps4/video_core/texture_cache/host_compatibility.cpp:33`; vulkan-ps4 `src/vk_ps4_command.c:694` | NOT COVERED by EmuFive, GPCS4, OrbisGL, Kyty, liborbis, obliteration, oosdk_libraries, uplift |
+
+**What the sweep changed.** The format number this port already uses (`37`) is confirmed by two
+independent references, and the D3D name the engine's own assets carry (`DXT5`) by a third. Two
+checkouts vendor **bcdec**, which is the candidate to replace the local block decoder if it is ever
+rewritten; it decodes the same block format, so the test a replacement must pass is the one this pass
+recorded: the FNV-1a checksum of the decoded surface (`P2_GPU_ATLAS_SUM=1`), `0x7cfe5bb0296a0d79` for
+the 4096x4096 atlas. Nothing was copied this pass: the change is a local optimisation of the port's own
+decoder, measured byte-identical to the path it replaced.

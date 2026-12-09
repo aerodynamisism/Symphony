@@ -15,16 +15,14 @@ decrypted dump.
 ## Status
 
 **Not playable yet.** Symphony boots the game's own entry point, serves the system calls
-the game makes, reads the game's assets and presents at about 50 flips/s, close to the 60 fps
-floor. The picture is not the title screen. The last measurement (nl) traced 600 draws of one
-front-end frame: 568 of them are 6-vertex textured draws sampling the guest's own 4096 BC3
-atlases and 32 are copies, and **every one of the 600 resolves to the same position buffer and
-the same full-target quad** `(0,0)-(1920,1080)` with UV `0..1`. The VS user data, the kappa V#
-and its matrix are identical for all 341 sprite draws of the frame; only target, texture and
-index count differ. So the per-sprite rectangle is not in any per-draw state the port reads:
-the guest rewrites one shared staging buffer as it builds the frame, and the port reads those
-bytes after the fact. In that state no composited frame reaches the flip buffer on this host
-today: 0 of 1,475 flips were written out at 50.0 flips/s.
+the game makes, reads the game's assets and presents at about 53 flips/s, below the 60 fps
+floor. The picture is not the title screen. The last measurement (bj) fixed a frame-path stall:
+the guest's 4096x4096 BC3 atlas was decoded on the presenting frame in **688.2 ms**, and it is
+**137.9 ms** now, byte for byte the same output (checksum `0x7cfe5bb0296a0d79` both ways). With
+that, 1 of 3 captured frames at flip 500 is coloured (1,745 colours) where the build before it
+captured none, but the median presented frame is still black: the guest's UI draws are absent
+from the stream, because the app's screen switch waits in state 1 for a field its own class only
+writes 0 to, and the only screen the manager installs is the intro video.
 
 The dashboard below is the measured state. `docs/boot-progress.json` holds the data, and
 `scripts/progress_image.py` renders `docs/boot-progress.png` from it; the renderer refuses
@@ -35,29 +33,30 @@ an overall figure that disagrees with the rows.
 | SELF / ELF loading | 100% | SELF container, 10 program headers, 2 PT_LOADs copied; nothing guessed. | none measured |
 | Container layout | 100% | Base file = guest + 0x67f0 in `eboot.bin`; each PT_LOAD by its own SELF entry. | none measured |
 | Placement + relocations | 100% | Loaded at bias `0x40000000`; 25,596 RELA applied; STT_OBJECT slots get their object. | none measured |
-| Import plumbing | 99% | 352 exports, no wrong NID. | 200 imports unbound; 6 answered-0 calls (Remoteplay, Ssl, Http, NpWebApi, NpMatching2, VoiceQoS) |
+| Import plumbing | 99% | 352 exports, no wrong NID. | 200 imports unbound; 13 answered-0 calls across 10 NIDs (Remoteplay, Ssl, Http, NpWebApi, NpMatching2, VoiceQoS) |
 | Entry contract | 100% | Params block, 8 MiB guest stack with a 64 KiB TLS pad, exit callback; the import ABI carries the guest's rsp and stack arguments. | none measured |
-| HLE runtime (libc, libkernel) | 100% | 352 exports; 22.67 M calls served, 6 answered 0. | HTTP, SSL, NP web API, save data, trophies |
+| HLE runtime (libc, libkernel) | 100% | 352 exports; 21.02 M calls served in a 20 s run, 13 answered 0. | HTTP, SSL, NP web API, save data, trophies |
 | Syscall layer | 10% | seccomp trap armed; ENOSYS answered and logged with arguments. | 0 Orbis syscalls reached yet |
-| GPU (GNM to Vulkan) | 80% | The composition executes the guest's draws, samples its textures and reaches a flip buffer with `P2_GPU_COMPOSE_OFFSCREEN=1`: 6 of 6 captured frames coloured, 1,745 colours, 51.7% lit, 49.1 flips/s, and the frame shows the game's own logo, rainbow, sun and clouds. Every traced draw is one full-target quad with UV `0..1`. | the sprite rectangle is not in the vertex data (consecutive draws are byte-identical in every shader and uconfig word) and the guest's pixel program does not run yet, so nothing maps the atlas to the screen; on the default path no composed frame reaches a flip; the screen manager installs and activates only the intro video screen, and the front-end screen's creation body returns early because no profile is marked active (au); no Vulkan draw; `gpu/` unlinked |
-| Audio, input, save, profile | 84% | The pad is live and the guest polls it: `scePadOpen` -> handle 1, 855 reads in 25 s, a held Cross changes the frame; ATRAC9 163,842 frames decoded, 59.973 s of audio written in 60 s with 0 underruns. | MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used) |
+| GPU (GNM to Vulkan) | 80% | (bj) the composition executes the guest's draws and samples its textures: 1 of 3 captured frames at flip 500 is coloured (1,745 colours) in two consecutive runs, the BC3 atlas decode is 137.9 ms for 16,777,216 texels (was 688.2 ms, same checksum), and the run holds 52.8 flips/s with 0 unresolvable draws. | the median presented frame is still black (1 colour, 0.0% lit) because the guest's UI draws are absent from the stream: the app screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video (ah); the atlas decode is still a 137.9 ms stall inside a presented frame; no Vulkan draw; `gpu/` unlinked |
+| Audio, input, save, profile | 84% | The pad is live and the guest polls it: `scePadOpen` -> handle 1, 855 reads in 25 s, a held Cross changes the frame; ATRAC9 163,842 frames decoded, 59.973 s of audio written in 60 s with 0 underruns; (bj) 561 pad reads in 20 s, 0 button-mask changes, last mask 0x0000. | MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used); no save written, because the guest never reaches the save path |
 
 **Overall layer coverage: 85.9%.** This figure is the mean of the rows above. It is not a
 playability figure. **Gates met: 1 of 3** — the entry runs the game's own code; the present path
-runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame in the current
-state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
-80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
+holds 52.8 flips/s with 0 unresolvable draws and composes one frame in three, but the median
+presented frame is black and the rate is under the 60 fps floor, so that gate is not met; playing a
+level at 1:1 is not met. The GPU row fell from 88% to 80% in (nl) because the coloured capture
+recorded in (nf) did not re-measure; (bj) re-measured a coloured capture (1 of 3 frames) and left the
+row at 80%, because the median frame is still black.
 
-**Where it stops (bi).** The port signs in, boots at ~50 flips/s with ~20k draws, and the engine
-walks the guest's `MainWidget` every frame. The front-end state machine `0x403000a0` runs but stays in
-state 0, which needs `[app+0x6ee]` (the app's loaded flag). That byte is set only by the loading step
-`0x40178cd0`, entered from the loading screen's `enter` (`0x402f5be0`, slot `0x50` of the screen base
-class `0x40c2f460`), which in turn is reached from the loading bootstrap state `0x40347640` in the
-`+0x98` subsystem's own router. That subsystem is **constructed and never started**: the state
-registration `0x403467e0` has one caller, `0x40346550` — vtable `0x40c36800` slot `0x58`, the base
-class's method — and the class overrides that slot with `0x40349150`; both measure 0 hits with the
-repaired fetch counter, and nothing in the loaded image holds `0x403467e0`. So the router loop
-`0x408072d0` is never entered from the subsystem, the bootstrap never runs and `[app+0x6ee]` stays 0.
+**Where it stops (bj).** The port signs in, boots at ~53 flips/s with ~26k draws, and the engine
+walks the guest's `MainWidget` every frame. This pass measured the frame path itself and found a
+single-frame stall: the guest's 4096x4096 BC3 atlas was decoded on the presenting frame in 688.2 ms,
+because the decoder rebuilt the block's two palettes for each of its sixteen texels. It is 137.9 ms
+now, with the same bytes (checksum `0x7cfe5bb0296a0d79`), and the composed frame reaches the flip
+buffer at least once per run (1 of 3 captured frames coloured, 1,745 colours). The median frame is
+still black: the app's screen switch `0x403000a0` sits in state 1, waiting for `[switch+0x88]+0x1c == 1`,
+and that class writes only 0 to the field; the only screen the manager installs is the intro video
+(ah). 137.9 ms is still eight frames of stall, so the decode must move off the presenting frame.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 
@@ -113,8 +112,8 @@ diagnostic variables.
 | Loading and relocations | The game's image loads at its link addresses with all 25,596 relocations applied. |
 | System calls | 352 exports served, including libSceNet, libSceNetCtl, the libScePosix socket entries, and `libSceErrorDialog`; every remaining answered-0 call belongs to one libstdc++ destructor, HTTP, SSL, NP or the save-data and trophy groups. |
 | Assets | The game opens `main.rsb` and loads its title-screen resource groups through its own threads. |
-| Frame path | With `P2_GPU_COMPOSE_OFFSCREEN=1` the port composes and presents: 6 of 6 frames coloured, 1,745 colours, 51.7% lit at 49.1 flips/s, against the reference's 1,361 median colours and 100% lit. The stream carries 35-36 draws per command buffer, one launch state and one moving vertex cursor; 607 of 608 quads are the full target, so the picture is the atlas page. |
-| GPU | The composition executes the guest's draws and samples its textures, but `gpu/` is not linked into the boot path and no Vulkan draw runs. |
+| Frame path | (bj) 52.8 flips/s, 0 unresolvable draws, 1 of 3 captured frames coloured (1,745 colours) at flip 500; the median frame is black, against the reference's 1,361 median colours and 100% lit. The stream carries 35-36 draws per command buffer, one launch state and one moving vertex cursor; 607 of 608 quads are the full target, so the picture is the atlas page. |
+| GPU | The composition executes the guest's draws and samples its textures; the BC3 atlas decode is 137.9 ms per atlas (was 688.2 ms). `gpu/` is not linked into the boot path and no Vulkan draw runs. |
 | Audio | ATRAC9 decodes and reaches an ALSA device; MP3 is not decoded. |
 | Input, save, profile | Dialogs and the user service are modelled; the game never opens a pad. |
 

@@ -19,6 +19,14 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
+- Current stop (bj): the frame path's own stall is measured and reduced. The guest's 4096x4096 BC3 atlas
+  was decoded on the presenting frame in **688.2 ms** (the decoder rebuilt the block's two palettes for
+  each of its sixteen texels); it is **137.9 ms** now, byte for byte the same output (checksum
+  `0x7cfe5bb0296a0d79`, 173,784 non-black samples both ways). With that, **1 of 3** captured frames at
+  flip 500 is coloured (1,745 colours) in two consecutive runs, where the build before it captured none;
+  the median presented frame is still black. `scripts/headless_probe.sh --seconds 20`: exit 0,
+  52.8 flips/s, 0 unresolvable, 352 exports. 137.9 ms is still eight frames of stall, so the decode has
+  to move off the presenting frame.
 - Current stop (bi): the `+0x98` subsystem is **constructed and never started**. Its router states are
   registered by `0x403467e0`, whose only caller is `0x40346550` — vtable `0x40c36800` slot `0x58`, the
   base class's method — while the `+0x98` class overrides slot `0x58` with `0x40349150`. Both are measured
@@ -190,8 +198,10 @@ phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
 
-State: the runtime decodes the guest's command buffers and presents the buffer
-the guest names, and the presented frame is now the guest's own art. Three faults
+State (bj): the composition's own BC3 atlas decode was a 688.2 ms stall inside a presented frame and is
+137.9 ms now, with identical output; one captured frame in three is coloured, the median frame is black.
+The runtime decodes the guest's command buffers and presents the buffer the guest names, and the
+presented frame is now the guest's own art. Three faults
 stood between the composite and the flip buffer and each was measured in (nf): the
 compose time budget refused every draw whose target is a registered flip buffer
 (199,923 of 200,000 draws skipped, 0 writes into the flip buffers); the 10-format

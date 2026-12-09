@@ -3364,6 +3364,76 @@ static void xf_bc3_block(const uint8_t *blk, unsigned px, unsigned py, float out
     out[3] = alpha[idx];
 }
 
+/* One BC3 block's sixteen texels as RGBA bytes, with both palettes built once.
+ *
+ * `xf_bc3_block` answers one texel and rebuilds the two palettes (eight alpha values and four
+ * colours) for each of the sixteen, and it converts each texel through floats: a 4096x4096 BC3
+ * atlas is 1,048,576 blocks, and the decode took **688.2 ms** on the presenting frame
+ * (measured 2026-12-09, pass (bj)) - a frame-path stall, not a warm-up. The palettes depend on
+ * the block's endpoints only, so they belong outside the texel loop. The arithmetic below is
+ * `xf_bc3_block`'s, in the same order and with the same float rounding, so the bytes are
+ * identical; the decode line prints an FNV-1a checksum of the RGBA output so that claim is
+ * checkable against the per-texel path's. */
+static void xf_bc3_decode_block(const uint8_t *blk, uint8_t out[16][4])
+{
+    const unsigned a0 = blk[0], a1 = blk[1];
+    float alpha[8];
+    alpha[0] = (float)a0 / 255.0f;
+    alpha[1] = (float)a1 / 255.0f;
+    if (a0 > a1) {
+        for (unsigned i = 0; i < 6u; i++)
+            alpha[2 + i] = ((float)(6u - i) * alpha[0] + (float)(1u + i) * alpha[1]) / 7.0f;
+    } else {
+        for (unsigned i = 0; i < 4u; i++)
+            alpha[2 + i] = ((float)(4u - i) * alpha[0] + (float)(1u + i) * alpha[1]) / 5.0f;
+        alpha[6] = 0.0f;
+        alpha[7] = 1.0f;
+    }
+    const unsigned c0 = (unsigned)blk[8] | ((unsigned)blk[9] << 8);
+    const unsigned c1 = (unsigned)blk[10] | ((unsigned)blk[11] << 8);
+    float e0[3], e1[3];
+    xf_rgb565(c0, e0);
+    xf_rgb565(c1, e1);
+    float col[4][3];
+    for (unsigned c = 0; c < 3u; c++) {
+        col[0][c] = e0[c];
+        col[1][c] = e1[c];
+        if (c0 > c1)
+            col[2][c] = (2.0f * e0[c] + e1[c]) / 3.0f;
+        else
+            col[2][c] = (e0[c] + e1[c]) / 2.0f;
+        col[3][c] = c0 > c1 ? (e0[c] + 2.0f * e1[c]) / 3.0f : 0.0f;
+    }
+    uint64_t abits = 0;
+    for (unsigned k = 0; k < 6u; k++)
+        abits |= (uint64_t)blk[2 + k] << (8u * k);
+    const uint32_t cbits = (uint32_t)blk[12] | ((uint32_t)blk[13] << 8) |
+                           ((uint32_t)blk[14] << 16) | ((uint32_t)blk[15] << 24);
+    /* The two palettes as bytes, with the same float arithmetic and the same +0.5 rounding
+     * `xf_bc3_block` applies per texel: a texel is then four byte copies, so the 16.7 M texels
+     * of a 4096x4096 atlas cost no float work beyond the endpoints. */
+    uint8_t cpal[4][3];
+    for (unsigned ci = 0; ci < 4u; ci++)
+        for (unsigned c = 0; c < 3u; c++) {
+            const float v = col[ci][c] * 255.0f + 0.5f;
+            cpal[ci][c] = (uint8_t)(v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v));
+        }
+    uint8_t apal[8];
+    for (unsigned i = 0; i < 8u; i++) {
+        const float v = alpha[i] * 255.0f + 0.5f;
+        apal[i] = (uint8_t)(v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v));
+    }
+    for (unsigned t = 0; t < 16u; t++) {
+        const unsigned idx = (unsigned)((abits >> (t * 3u)) & 7u);
+        const unsigned ci = (unsigned)((cbits >> (2u * t)) & 3u);
+        uint8_t *p = out[t];
+        p[0] = cpal[ci][0];
+        p[1] = cpal[ci][1];
+        p[2] = cpal[ci][2];
+        p[3] = apal[idx];
+    }
+}
+
 static unsigned xf_isqrt(unsigned v)
 {
     unsigned r = 0;
@@ -4601,6 +4671,8 @@ static unsigned compose_atlas_decode_into(const struct xf_image *im, unsigned ti
                     continue;
                 }
                 const uint8_t *blk = surf + boff;
+                uint8_t texels[16][4];
+                xf_bc3_decode_block(blk, texels);
                 for (unsigned py = 0; py < 4u; py++) {
                     const unsigned y = by * 4u + py;
                     if (y >= im->height)
@@ -4609,13 +4681,8 @@ static unsigned compose_atlas_decode_into(const struct xf_image *im, unsigned ti
                         const unsigned x = bx * 4u + px;
                         if (x >= im->width)
                             break;
-                        float f[4];
-                        xf_bc3_block(blk, px, py, f);
                         uint8_t *p = rgba + ((size_t)y * im->width + x) * 4u;
-                        for (unsigned c = 0; c < 4u; c++) {
-                            const float v = f[c] * 255.0f + 0.5f;
-                            p[c] = (uint8_t)(v < 0.0f ? 0.0f : (v > 255.0f ? 255.0f : v));
-                        }
+                        memcpy(p, texels[py * 4u + px], 4u);
                         if ((y & 7u) == 0u && (x & 7u) == 0u && (p[0] | p[1] | p[2]))
                             non_black++;
                     }
@@ -4741,6 +4808,18 @@ static int compose_atlas_prepare(const struct xf_image *im)
     const double ms = xform_now_ms() - t0;
     g_atlas_ms += ms;
     g_compose_ms_in_sec += ms;
+    if (getenv("P2_GPU_ATLAS_SUM")) {
+        /* FNV-1a over the decoded RGBA surface: the one number that says a decode change kept
+         * every byte, on a frame whose pixels are otherwise all black. */
+        uint64_t h = 1469598103934665603ull;
+        const size_t n = (size_t)im->width * (size_t)im->height * 4u;
+        for (size_t k = 0; k < n; k++) {
+            h ^= rgba[k];
+            h *= 1099511628211ull;
+        }
+        fprintf(stderr, "[compose] atlas 0x%llx: %zu byte(s) decode to checksum 0x%016llx\n",
+                (unsigned long long)im->addr, n, (unsigned long long)h);
+    }
     fprintf(stderr,
             "[compose] decoded the guest's %ux%u texture at 0x%llx once (data_format %u, tiling "
             "%u, %u non-black sample(s)): %u texel(s) in %.1f ms\n",

@@ -8328,3 +8328,93 @@ the instrument that had been producing those false "unmeasurable" readings.
 **Next measurement.** Find who invokes slot `0x58` (`0x40349150`) on the `+0x98` object: arm
 `P2_CODE_COUNT` on the `MainController` start/call sites that take `[+0x98]` (`0x402fa700`'s callers) and
 on `0x40348c10`'s result, and check whether the app's service-start step ran before the frame loop.
+
+## 2026-12-09 (bj) — the atlas decode on the presenting frame cost 688 ms; it is 137.9 ms now, with the same bytes
+
+**Why this pass.** (bi) ended with a guest-side instruction (who starts the `+0x98` subsystem). Before
+following it, this pass measured the frame path itself, because the project floor is a property of every
+frame: `P2_PROFILE=1` on a 20 s run put the hottest samples in the guest's decompressor and the presenting
+thread's last import in `sceGnmSubmitAndFlipCommandBuffers`, and the composition's own log named a
+**688.2 ms** decode of the guest's 4096x4096 BC3 atlas inside a presented frame:
+
+```
+[compose] decoded the guest's 4096x4096 texture at 0x1e6138000 once (data_format 37, tiling 13,
+          173784 non-black sample(s)): 16777216 texel(s) in 688.2 ms
+```
+
+That is a single-frame stall of two thirds of a second, which the floor rule forbids ("a single-frame stall
+is a bug, not a warm-up"), and it is charged to the composition budget (`g_compose_ms_in_sec`), so it also
+starves the composition for the second it lands in.
+
+**The cause, from the code.** `compose_atlas_decode_into` walked the atlas block by block and called
+`xf_bc3_block(blk, px, py, f)` for each of the 16 texels of each block. That function rebuilds the block's
+eight alpha values and four colours **per texel** (both palettes depend only on the block's endpoints), and
+converts each texel through floats. A 4096x4096 atlas is 1,048,576 blocks, so the palettes were rebuilt
+16.7 M times.
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`: a new `xf_bc3_decode_block` builds both
+palettes once per block, converts them to bytes with the same `v * 255 + 0.5` clamp `xf_bc3_block` uses, and
+then writes each texel as four byte copies. `compose_atlas_decode_into` calls it once per block. The
+per-texel path was deleted after the comparison below, not kept beside it. `P2_GPU_ATLAS_SUM=1` prints an
+FNV-1a checksum of the decoded RGBA surface, so "the decode changed and every byte stayed" is a number in
+the log rather than a claim.
+
+**Measured: the same bytes.** With the per-texel path selected by a temporary switch
+(`P2_GPU_ATLAS_LEGACY=1`, removed after this measurement) and the block path beside it, the same run
+conditions give:
+
+| surface | per-texel checksum | block checksum |
+| --- | --- | --- |
+| `0x1e6138000` 4096x4096 BC3 (67,108,864 B) | `0x7cfe5bb0296a0d79` | `0x7cfe5bb0296a0d79` |
+| `0x1f9bf8000` 1920x1080 (8,294,400 B) | `0x0f7752776a1bc383` | `0x0f7752776a1bc383` |
+| `0x1f8890000` 1920x1080 (8,294,400 B) | `0xdecbfa2cb28384d6` | `0xdecbfa2cb28384d6` |
+
+The non-black sample count is unchanged too (`173,784` on the 4096 atlas). The two 1920x1080 surfaces decode
+to one of two checksums depending on when in the run they are first sampled, and both runs produce both
+values, so the pair is a timing difference between runs, not a decoder difference.
+
+**Measured: the cost.** `16777216 texel(s) in 736.6 ms` with the per-texel path, `159.0 ms` with the block
+palettes, and **137.9 ms** in the final build (the same run also decodes the two 1920x1080 surfaces in
+6.6-10.4 ms each). That is a 5.3x reduction of the stall, and the decode is still a stall: 137.9 ms is over
+eight frames at 60 fps, so this pass reduces the defect and does not close it.
+
+**Measured: the frame path after the change.** `scripts/headless_probe.sh --seconds 20`: **exit 0**,
+`flips=52.8/s buffers=1040 packets=285628 draws=26239 unresolvable=0 exports=352`, no regression. Two
+consecutive 22 s runs with `P2_FRAME_DUMP=3 P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=500` each capture **1 of 3
+frames coloured, best 1,745 colours** (`tools/frame_compare.py`), where the same capture window on the
+build before this pass was `frames=2 coloured=0 best_colours=1` at flip 400. The median presented frame is
+still black (`median_colours=1`, `median_lit=0.0%`), so the picture is not fixed; what changed is that the
+composed frame now reaches the flip buffer at least once in a run instead of never.
+
+**Measured: the export census, for the record.** `P2_IMPORT_SUMMARY=1` on a 20 s run: **352 exports**,
+21,019,241 calls served, **13 answered 0** across ten NIDs - `libSceRemoteplay` 1, `libSceSsl` 1,
+`libSceHttp` 1, `libSceNpWebApi` 6 (four NIDs), `libSceNpMatching2` 1, `libSceVoiceQoS` 1. The documents
+that said "6 answered 0" counted six *groups*; the call count is 13 and the NID count is 10.
+
+**Reference sweep.** `python3 tools/ref_search.py 'DXT5'` and `'BC3'`. Hits that matter: two vendored copies
+of **bcdec** - `ChonkyStation4/GCN/Detiler/bcdec.h:13` and `opengnm/src/deps/bcdec.h:13` - plus the format
+number itself (`ChonkyStation4/GCN/DataFormats.hpp:35` `FormatBc3 = 37`, `fpPS4/tools/gfx6_chip/
+si_ci_vi_merged_enum.h:2185` `IMG_DATA_FORMAT_BC3 = 0x25`, `orbital-qemu/hw/ps4/liverpool/dce/
+dce_8_0_enum.h:863` `FMT_BC3 = 0x33`, `opengnm/docs/guides/textures-and-formats.md:46`), the D3D name the
+engine's own assets use (`PopCapFramework/source/SexyAppFramework/D3D8Helper.cpp:61` `D3DFMT_DXT5`), and
+`peggle2recomp/runtime/draw.cpp:319`, which maps this title's texture formats to `DXGI_FORMAT_BC3_UNORM`.
+NOT COVERED by: EmuFive, GPCS4, OrbisGL, Ryty, bbport, liborbis, obliteration, oosdk_libraries,
+opengnm-stack, orbital-qemu (for `DXT5`), peggle2recomp, resogun-recomp, uplift. **Nothing was copied**: the
+change is in this port's own decoder, and the two `bcdec.h` copies are recorded as the candidate to vendor
+if the decode is ever replaced (they decode the same block format, so the checksum above is the test a
+replacement must pass).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run (no reference behaviour is in question;
+this pass changes a decoder, not a rendering decision). `tools/frame_compare.py /tmp/fr-bj --against
+out/ref-reference/frames` reads: port `frames=3 coloured=1 best_colours=1745 median_colours=1
+median_lit=0.0%`; reference `frames=180 coloured=173 best_colours=1449 median_colours=1361
+median_lit=100.0%`; `colour_ratio 0.001`, `median_lit +100.0 pp`, and the tool's own verdict "both sides
+presented a rendered image (colours > 1)". The reference side is the capture recorded in (nf) and is not
+re-run here.
+
+**Exact stop.** Timeout after 20 s, exit 0, 352 exports, 21,019,241 calls served, 13 answered 0, 0
+unresolvable, 52.8 flips/s, `ctest` 18/18.
+
+**Next measurement.** Move the atlas decode off the presenting frame: decode each atlas on the first bind
+that is not a presented draw (or split it across frames), then measure the longest single-frame stall with
+`P2_GPU_ATLAS_SUM=1` and the flip rate, because 137.9 ms is still eight frames of stall.
