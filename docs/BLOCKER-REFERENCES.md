@@ -1120,3 +1120,13 @@ guard and the fill-target fix are this port's own code. `docs/REFERENCES.md` cov
 
 Copied: nothing. Both hits only name the register the port already reads at index `0x318`; the write
 registry and the copy test are this port's own code.
+
+### 2026-12-09 (mv) — BC3 atlas decoding
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `DXT5 BC3`, `bc3_decode` | none | all 19 checkouts |
+| `BC3` | resogun-recomp `gpu/shadps4/video_core/texture_cache/host_compatibility.cpp:33` (`BC3 = 1 << 13`), `:102`; vulkan-ps4 `src/vk_ps4_command.c:694,707` | EmuFive, OrbisGL, obliteration, opengnm-stack, uplift |
+
+Copied: nothing this pass. The local `resogun-recomp` checkout carries vendored shadPS4 texture-cache
+code and is the reference the next pass reads for the 4096-wide BC3 block walk.

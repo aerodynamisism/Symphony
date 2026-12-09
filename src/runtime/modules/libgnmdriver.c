@@ -4993,12 +4993,17 @@ static void quad_dump_attrs(unsigned long draw_no)
             continue;
         float f[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         const int got = xf_fetch(g_xf_attr_tab, slot, 0u, f);
+        /* The raw record bytes beside the decoded value: whether the colour is black is decided by
+         * the guest's own bytes and dfmt word, not by the value this file prints (measured (mv)). */
+        const uint8_t *rec = xf_fetch_record(&vs, 0u);
         fprintf(stderr,
-                "[quad] draw #%lu: attr %u dfmt %u nfmt %u stride %u base 0x%llx -> %s "
-                "(%g %g %g %g)\n",
-                draw_no, slot, vs.dfmt, vs.nfmt, vs.stride, (unsigned long long)vs.base,
-                got ? "resolves" : "no record", (double)f[0], (double)f[1], (double)f[2],
-                (double)f[3]);
+                "[quad] draw #%lu: attr %u dfmt %u nfmt %u stride %u base 0x%llx sel %u %u %u %u "
+                "bytes %02x %02x %02x %02x %02x %02x %02x %02x -> %s (%g %g %g %g)\n",
+                draw_no, slot, vs.dfmt, vs.nfmt, vs.stride, (unsigned long long)vs.base, vs.sel[0],
+                vs.sel[1], vs.sel[2], vs.sel[3], rec ? rec[0] : 0u, rec ? rec[1] : 0u,
+                rec ? rec[2] : 0u, rec ? rec[3] : 0u, rec ? rec[4] : 0u, rec ? rec[5] : 0u,
+                rec ? rec[6] : 0u, rec ? rec[7] : 0u, got ? "resolves" : "no record",
+                (double)f[0], (double)f[1], (double)f[2], (double)f[3]);
     }
 }
 
@@ -5132,7 +5137,11 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
     /* The detail dump also runs for the first two textured draws, which is where the picture would
      * be: the fills were already understood and used the earlier budget (measured (mt): draws #1..#3
      * took the detail block and the first textured draw got none). */
-    if (told <= 2u || (textured && told_tex++ < 2u)) {
+    /* The first draws that sample the uploaded texture, which is where the picture's colour can
+     * come from (measured (mv): 49,154 of 150,000 draws sample 0x01e61380). */
+    static unsigned told_pic;
+    const int pic = textured && (uint32_t)im->base_field == 0x01e61380u && told_pic++ < 3u;
+    if (told <= 2u || (textured && told_tex++ < 2u) || pic) {
         fprintf(stderr, "[quad] draw #%lu: matrix", draw_no);
         for (unsigned k = 0; k < 16u; k++)
             fprintf(stderr, " %g", (double)mat[k]);
@@ -5239,10 +5248,30 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
         seen++;
         const char *tg = getenv("P2_GPU_TARGETS");
         const int want_targets = tg && tg[0] == '1';
+        /* The sampled surface beside the target: the picture's colour can only come from a
+         * texture the draws sample, so which addresses are sampled is the decisive census. */
+        static struct { uint32_t t; unsigned long n; } ts[16];
+        static unsigned nts;
+        unsigned j;
+        const uint32_t tsrc = (uint32_t)g_xf.sh[0x10];
+        for (j = 0; j < nts; j++)
+            if (ts[j].t == tsrc)
+                break;
+        if (j == nts && nts < 16u) {
+            ts[nts].t = tsrc;
+            ts[nts].n = 0;
+            nts++;
+        }
+        if (j < nts)
+            ts[j].n++;
         if (want_targets && seen % 50000ul == 0ul) {
-            fprintf(stderr, "[targets] after %lu compose call(s), draw %lu:", seen, g_xf.draws);
+            fprintf(stderr, "[targets] after %lu compose call(s), draw %lu: targets", seen,
+                    g_xf.draws);
             for (i = 0; i < ntc; i++)
                 fprintf(stderr, " 0x%08x:%lu", tc[i].cb, tc[i].n);
+            fprintf(stderr, "; samples");
+            for (j = 0; j < nts; j++)
+                fprintf(stderr, " 0x%08x:%lu", ts[j].t, ts[j].n);
             fprintf(stderr, "\n");
         }
     }

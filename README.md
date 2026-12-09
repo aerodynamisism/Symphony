@@ -35,7 +35,7 @@ an overall figure that disagrees with the rows.
 | Entry contract | 100% | Params block, 8 MiB guest stack with a 64 KiB TLS pad, exit callback; the import ABI carries the guest's rsp and stack arguments. | none measured |
 | HLE runtime (libc, libkernel) | 100% | 347 exports; 44.43 M calls served, 5,545 answered 0 (96% one C++ destructor). | libstdc++ `~ios_base`, HTTP, SSL, NP web API, save data, trophies |
 | Syscall layer | 10% | seccomp trap armed; ENOSYS answered and logged with arguments. | 0 Orbis syscalls reached yet |
-| GPU (GNM to Vulkan) | 80% | The guest does render into `0x01f88900` (49,371 of 100,000 draws). A write registry now lets the copy into it run even though the guest's clear is `(0,0,0)`, so the chain executes end to end. Default 60 s at 49.5 flips/s. | every draw in the window carries vertex colour `0xff800000` (`0,0,0,3`), and the pixel shader's own colour constant is not evaluated, so the picture is black; no Vulkan draw; `gpu/` unlinked |
+| GPU (GNM to Vulkan) | 80% | Both colour readings are decided from guest bytes: the draws' colour word is `0x000000ff` (opaque black under either format), and 124,245 of 150,000 draws do sample the BC3 atlases at `0x1e61380`/`0x1e71380`. Default 60 s at 49.1 flips/s. | the 4096x4096 BC3 atlas holds 483,119 non-zero bytes but decodes to 0 non-black samples in tilings 13, 0 and 10, so the block walk loses the colour; no Vulkan draw; `gpu/` unlinked |
 | Audio, input, save, profile | 82% | NP state callback and 5 add-ons; dialogs; ATRAC9 163,842 frames decoded. | MP3 undecoded; `scePadOpen` never called |
 
 **Overall layer coverage: 85.7%.** This figure is the mean of the rows above. It is not a
@@ -109,7 +109,7 @@ diagnostic variables.
 | Loading and relocations | The game's image loads at its link addresses with all 25,596 relocations applied. |
 | System calls | 347 exports served, including libSceNet, libSceNetCtl, the libScePosix socket entries, and `libSceErrorDialog`; every remaining answered-0 call belongs to one libstdc++ destructor, HTTP, SSL, NP or the save-data and trophy groups. |
 | Assets | The game opens `main.rsb` and loads its title-screen resource groups through its own threads. |
-| Frame path | The flip buffer is presented at about 49.5 flips/s. The whole chain - fill, copy into `0x01f88900`, present - now executes with the guest's own geometry and colours. It is still black because the guest asks for black here: the capture is 0 of 4 coloured against the reference's 159. |
+| Frame path | The flip buffer is presented at about 49 flips/s. The whole chain executes, and the draws sample real BC3 atlases, but the decoded texels carry no colour, so the capture is 0 of 4 coloured against the reference's 159. |
 | GPU | The composition is measured, but `gpu/` is not linked into the boot path and no Vulkan draw runs. |
 | Audio | ATRAC9 decodes and reaches an ALSA device; MP3 is not decoded. |
 | Input, save, profile | Dialogs and the user service are modelled; the game never opens a pad. |

@@ -5297,3 +5297,77 @@ median_colours=191 median_lit=100.0%`.
 names (the descriptor at V# `0x54`, base `0x07e0183c`) and print the float it passes as the fragment
 colour. The reference frame's field is (204,0,1) = 0.8,0.0,0.004, so a `3f4ccccd` there is the
 producer of the picture and the vertex colour is not.
+
+## 2026-12-09 (mv) — both colour interpretations are decided from guest bytes, and neither is the producer: the draws' own colour word is 0x000000ff (8_8_8_8 = opaque black), and the draws do sample real textures - 0x01e61380 in 49,154 of 150,000 - a 4096x4096 BC3 atlas whose decode yields no colour
+
+**Interpretation 1, decided from the guest's own attribute declaration.** The colour attribute is
+`dfmt 10 nfmt 0 stride 32 base 0x1fb9f8010 sel 4 5 6 7`; this port's own format table
+(`xf_dfmt_channels` case 10) and its docs say dfmt 10 is 8_8_8_8, not 10_10_10_2. The record bytes at
+the composite draws:
+
+```
+[quad] draw #1: attr 2 dfmt 10 nfmt 0 stride 32 base 0x1fb9f8010 sel 4 5 6 7
+        bytes 00 00 00 ff 00 00 00 00 -> resolves (0 0 0 1)
+[quad] draw #2: attr 2 dfmt 10 nfmt 0 ... bytes 00 00 00 ff ... -> (0 0 0 1)
+```
+
+The word the guest stores is **0x000000ff**, so 8_8_8_8 gives `(0, 0, 0, 1)` and 10_10_10_2 gives
+`(0, 0, 0, 3)` — black under both readings. The `0xff800000` seen in an earlier dump is a different
+record (`00 00 80 ff`), not the composite draws, and reading it as 8_8_8_8 would give `(0,0,0.5,1)`.
+So the choice of format does not decide the picture, and the vertex colour is not its producer.
+
+**Interpretation 2, from the sample census.** Counting the sampled `T#` per draw over 45 s:
+
+```
+[targets] after 150000 compose call(s), draw 150000: targets 0x01f9bf80:74081 0x01f88900:74028
+          0x01fc7680:1003 0x01fb1600:884 ...; samples 0x00000000:7 0x01f9bf80:12952
+          0x01f88900:12796 0x01e61380:49154 0x01e71380:75091
+```
+
+The draws **do** sample the uploaded textures — `0x01e61380` in 49,154 draws and `0x01e71380` in
+75,091. The (mu) statement that no draw samples the uploaded texture is superseded by this census.
+
+What those textures hold is the next problem:
+
+```
+[compose] atlas 0x1e6138000 4096x4096 data_format 37: tiling 13 decodes to 0 non-black sample(s)
+[compose] atlas 0x1e6138000 4096x4096 data_format 37: tiling 0  decodes to 0 non-black sample(s)
+[compose] atlas 0x1e6138000 4096x4096 data_format 37: tiling 10 decodes to 0 non-black sample(s)
+```
+
+`data_format 37` is BC3, the atlas is 4096x4096 (16 MB), and the probe finds no colour in it under any
+of the three tilings, while `P2_GPU_MEM_DUMP` shows 483,119 non-zero bytes in the first MiB of the same
+address. Data present, decode empty: the block/tile walk for a 4096-wide BC3 surface is the suspect.
+
+**An experiment that was refused.** Promoting a tinted whole-surface draw from the identity copy to
+the quad stage was tried to see whether the vertex colour carried colour: it cost
+**50.8 -> 47.5 flips/s** (then 6.8 with a whole-surface fast copy for every covering draw, because the
+strips also "cover" after the viewport fallback), the picture stayed black, and the probe reported
+REGRESSION. The change was reverted; the tree keeps the committed executor.
+
+**Measured, default path, no `P2_GPU_*` variables.** 60 s: **exit 0**, **49.1 flips/s**,
+**44,442,419** calls, 347 exports, **5731 answered 0**. `headless_probe.sh --seconds 20`: **OK**,
+52.7 flips/s, 951 buffers, 229,099 packets, 18,194 draws, 0 unresolvable, 347 exports. Capture at
+flips 70..73: `frames=4 coloured=0 best_colours=1 median_colours=1 median_lit=0.0%`.
+
+**Cost.** 49.5 (mu) -> **49.1 flips/s**, within noise. Time still goes to the 2,074,080-pixel
+full-screen fill; the two censuses are gated behind `P2_GPU_TARGETS`.
+
+**Tests.** `ctest --test-dir build -E pass_commit`: 17/17 (unchanged; this pass added no colour path).
+Build warning-clean, 0 unresolvable exports.
+
+**Reference sweep.** `python3 tools/ref_search.py 'DXT5 BC3'` and `'bc3_decode'`: NOT COVERED by all
+19 checkouts. `'BC3'`: resogun-recomp `gpu/shadps4/video_core/texture_cache/host_compatibility.cpp:33`
+(`BC3 = 1 << 13`) and `:102`, vulkan-ps4 `src/vk_ps4_command.c:694,707`; NOT COVERED by EmuFive,
+OrbisGL, obliteration, opengnm-stack, uplift. Nothing copied; the hits only name the format.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot drive a reference emulator on this
+machine (no Vulkan device for the shadPS4 build), so the comparison is the reference frame set:
+`python3 tools/frame_compare.py /tmp/mv7 --against out/ref-peggle2/frames` gives `frames=4
+coloured=0 best_colours=1 median_colours=1 median_lit=0.0%` against `frames=160 coloured=159
+best_colours=742 median_colours=191 median_lit=100.0%`.
+
+**Next measurement.** Decode that atlas with the vendored shadPS4 tile code in resogun-recomp
+(`gpu/shadps4/video_core/texture_cache/`) and compare block for block with this port's `xf_texel` for
+a 4096-wide BC3 surface: 483,119 non-zero bytes that decode to zero colour is a layout disagreement,
+and it is the only thing left between the sampled texture and the frame.

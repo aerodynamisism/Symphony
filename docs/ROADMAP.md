@@ -21,19 +21,13 @@ State legend: **done**, **in progress**, **queued**.
   `ctl+0x70` and presented from flip 47 to flip 552 (about eight seconds), and
   `loaded(0x6ee)` reaches 1. A baseline build of (mn) shows the same, so the older
   record was stale when it was written, not changed by this pass.
-- Current stop (mu): the guest does render into `0x01f88900` - 49,371 of 100,000 draws
-  bind it as `CB_COLOR0_BASE`. The copy into it was refused because the guest's own
-  clear is `(0,0,0)` and a byte probe cannot tell black from unwritten; a 64-entry write
-  registry now records the surfaces this stage executed, so the chain runs end to end.
-  The picture is still black: every draw carries vertex colour `0xff800000` (0,0,0,3), and
-  the pixel shader's own colour constant is not evaluated.
-- Network (mn): `libSceNet` and the `libScePosix` socket entries are real — the guest's
-  `sceNetSocket("RakNet", 2, 6, 0)` gets a descriptor (`fd 3`), `bind` succeeds, and
-  `sceNetCtlGetInfo` reports this machine's IP, which the engine then converts with
-  `sceNetInetPton`. The engine creates and binds that socket but has not entered its receive
-  loop in a 60 s run, so no packet has been exchanged yet.
-- Next measurement (mu): read the pixel shader's colour constant from the PS constant
-  buffer (descriptor at V# `0x54`, base `0x07e0183c`) and print the fragment colour it
+- Current stop (mv): both colour readings are decided from guest bytes. The draws' colour word is
+  `0x000000ff`, opaque black under 8_8_8_8 and under 10_10_10_2, so the vertex colour is not the
+  picture. The draws do sample the BC3 atlases at `0x01e61380` (49,154 of 150,000 draws) and
+  `0x01e71380` (75,091), but the 4096x4096 BC3 decode finds no colour in them, so the frame is black.
+- Next measurement (mv): decode the 4096-wide BC3 atlas with resogun-recomp's vendored shadPS4
+  texture-cache tile code and compare block for block with this port's `xf_texel`. The Vulkan route
+  (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.
   passes; the reference field is (204,0,1), i.e. `3f4ccccd` in the constant. The Vulkan
   route (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.
 - GPU composition executes (jc), but no Vulkan draw exists and `gpu/` is not

@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (mu)",
+ "updated": "2026-12-09 (mv)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(mu) The guest does render into 0x01f88900 (49,371 of 100,000 draws); the copy was refused because the guest's own clear is (0,0,0) and the byte probe cannot tell black from unwritten. A write registry now lets the chain execute end to end. The frame is still black because every draw's own vertex colour is 0xff800000 (0,0,0,3).",
+ "stop": "(mv) Both colour readings are decided from guest bytes: the draws' colour word is 0x000000ff, opaque black under 8_8_8_8 and under 10_10_10_2, so the vertex colour is not the picture. The draws do sample the BC3 atlases at 0x01e61380 (49,154 of 150,000 draws) and 0x01e71380 (75,091), but the 4096x4096 BC3 decode finds no colour in them, so the frame is still black.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "(mu) the guest binds 0x01f88900 in 49,371 of 100,000 draws; a write registry now lets the chain copy into it despite the guest's black clear; default 60 s at 49.5 flips/s, 2479 answered 0",
-   "gap": "every draw in the window carries vertex colour 0xff800000 (0,0,0,3), so the chain composes black; the shader's own colour constant is not evaluated; no Vulkan draw; gpu/ unlinked"
+   "detail": "(mv) the draws sample BC3 atlases 0x01e61380/0x01e71380 in 124,245 of 150,000 draws and their colour word is 0x000000ff; default 60 s at 49.1 flips/s, 5731 answered 0",
+   "gap": "the atlas holds 483,119 non-zero bytes but decodes to 0 non-black samples in tilings 13, 0 and 10; the block walk loses the colour; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,10 +104,10 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Read the pixel shader's colour constant from the PS constant buffer (V# 0x54, base 0x07e0183c) and print the fragment colour it passes.",
+ "next_measurement": "Decode the 4096-wide BC3 atlas with resogun-recomp's vendored shadPS4 texture-cache tile code and compare block for block with this port's xf_texel.",
  "verified": [
-  "(mu) guest binds 0x01f88900 in 49,371/100,000 draws; chain executes into it; vertex colour is 0xff800000; 0/4 coloured",
-  "(mr) quad stage on the default path: slots 0/2/1 from the descriptors, default 60 s exit 0 at 56.0 flips/s; sources hold 0 texels",
+  "(mv) colour word is 0x000000ff and 124,245/150,000 draws sample the BC3 atlases; decode yields 0 colour; 0/4 coloured",
+  "(mv) colour word 0x000000ff and 124,245/150,000 draws sample the BC3 atlases; decode yields 0 colour; 0/4 coloured",
   "(mo) front end starts: screen shown flips 47-552, loaded 0 then 1 also in a (mn) baseline; error-dialog loop fixed"
  ],
  "phases": [
