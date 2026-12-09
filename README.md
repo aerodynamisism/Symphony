@@ -35,7 +35,7 @@ an overall figure that disagrees with the rows.
 | Entry contract | 100% | Params block, 8 MiB guest stack with a 64 KiB TLS pad, exit callback; the import ABI carries the guest's rsp and stack arguments. | none measured |
 | HLE runtime (libc, libkernel) | 100% | 347 exports; 44.43 M calls served, 5,545 answered 0 (96% one C++ destructor). | libstdc++ `~ios_base`, HTTP, SSL, NP web API, save data, trophies |
 | Syscall layer | 10% | seccomp trap armed; ENOSYS answered and logged with arguments. | 0 Orbis syscalls reached yet |
-| GPU (GNM to Vulkan) | 82% | A 256-byte-unit GPU base carries the aperture in bit 32; masking it makes the 4096 BC3 atlas resolve to 2,140,403 non-zero bytes and decode to 173,548 non-black texels, where before every T# landed in an empty page. 48.1 flips/s against a 48.2 baseline. | the draws that sample the atlas are not dispatched through `compose_try`, so the flip stays black; no Vulkan draw; `gpu/` unlinked |
+| GPU (GNM to Vulkan) | 80% | The per-quad sampler stage already consumes the guest's atlas and writes 98,177 non-black pixels into the composite surface `0x1f9bf80` with tint `1 1 1 1`. Flips 47.3 at baseline and 47.3 after. | the next layer samples the scene surface `0x1f88900`, which nothing fills, so it paints black over the atlas layer before the present copy; no Vulkan draw; `gpu/` unlinked |
 | Audio, input, save, profile | 82% | NP state callback and 5 add-ons; dialogs; ATRAC9 163,842 frames decoded. | MP3 undecoded; `scePadOpen` never called |
 
 **Overall layer coverage: 85.7%.** This figure is the mean of the rows above. It is not a
@@ -109,7 +109,7 @@ diagnostic variables.
 | Loading and relocations | The game's image loads at its link addresses with all 25,596 relocations applied. |
 | System calls | 347 exports served, including libSceNet, libSceNetCtl, the libScePosix socket entries, and `libSceErrorDialog`; every remaining answered-0 call belongs to one libstdc++ destructor, HTTP, SSL, NP or the save-data and trophy groups. |
 | Assets | The game opens `main.rsb` and loads its title-screen resource groups through its own threads. |
-| Frame path | The flip buffer is presented near 48 flips/s. The guest's atlas now decodes to real colour, but the draws that use it do not run in the present path yet, so the capture is 0 of 4 coloured against the reference's 159. |
+| Frame path | The flip buffer is presented near 47 flips/s. The UI atlas layer writes real guest colour into the composite, but the scene layer overwrites it with black, so the capture is 0 of 4 coloured against the reference's 159. |
 | GPU | The composition is measured, but `gpu/` is not linked into the boot path and no Vulkan draw runs. |
 | Audio | ATRAC9 decodes and reaches an ALSA device; MP3 is not decoded. |
 | Input, save, profile | Dialogs and the user service are modelled; the game never opens a pad. |

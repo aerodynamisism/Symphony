@@ -1193,3 +1193,11 @@ span this port computes, not a reference routine.
 
 Copied: nothing. The rule comes from the guest's own words: `0x01e71380 << 8` has bit 32 set and the
 masked value names the pool page that holds the atlas.
+
+### 2026-12-09 (nd) — composite layer overwrite
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `layer overwrite composite surface` | none | all 19 checkouts |
+
+Copied: nothing. The layer order is the guest's own draw order, read from its command stream.

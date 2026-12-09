@@ -21,12 +21,12 @@ State legend: **done**, **in progress**, **queued**.
   `ctl+0x70` and presented from flip 47 to flip 552 (about eight seconds), and
   `loaded(0x6ee)` reaches 1. A baseline build of (mn) shows the same, so the older
   record was stale when it was written, not changed by this pass.
-- Current stop (nc): the mapping bug is fixed. A 256-byte-unit base carries the aperture in bit 32, so
-  every T# resolved into an empty page; masking it lets the 4096 BC3 atlas resolve to 2,140,403 non-zero
-  bytes and decode to 173,548 non-black texels. The flip is still black because the draws that sample the
-  atlas never reach `compose_try`.
-- Next measurement (nc): trace the caller of `compose_atlas_prepare` and route that dispatch through
-  the tinted sampler path into the surface the flip samples, so the decoded atlas reaches the frame.
+- Current stop (nd): the atlas layer already writes colour into the composite surface (`quad_exec`
+  measured 98,177 non-black pixels, tint `1 1 1 1`). The layer after it samples the scene surface
+  `0x1f88900`, which nothing fills, so it paints black over the atlas layer before the present copy.
+- Next measurement (nd): find the draw that should fill the scene surface `0x1f88900` and route it
+  through the same sampler stage; the atlas layer already lands colour in the composite.
+  The Vulkan route (`gpu/`) remains the future 60 fps path.
   The Vulkan route (`gpu/`) remains the future 60 fps path.
   an empty page, so the address form is the next thing to settle.
   The Vulkan route (`gpu/`) remains the future 60 fps path.

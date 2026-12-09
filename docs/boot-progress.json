@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (nc)",
+ "updated": "2026-12-09 (nd)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(nc) The mapping bug is fixed: a 256-byte-unit base carries the aperture in bit 32, so every T# resolved into an empty page. Masked, the 4096 atlas resolves to 2,140,403 non-zero bytes and decodes to 173,548 non-black texels. The flip is still black because the draws that sample it do not pass compose_try.",
+ "stop": "(nd) The atlas layer already writes colour: quad_exec writes 98,177 non-black pixels into 0x1f9bf80 with tint 1 1 1 1. The next layer, which samples the scene surface 0x1f88900 that nothing fills, paints black over it, so the present copy reads 0 non-black.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "(nc) aperture mask in the resolver: atlas resolves and decodes 173,548 non-black texels; baseline 48.2 flips/s, after 48.1; 6 answered 0",
-   "gap": "the atlas-sampling draws are not dispatched through compose_try, so the flip stays black; no Vulkan draw; gpu/ unlinked"
+   "detail": "(nd) atlas layer measured writing 98,177 non-black pixels into 0x1f9bf80 (tint 1 1 1 1); flips 47.3 baseline and 47.3 after, 6 answered 0",
+   "gap": "the scene surface 0x1f88900 is never filled, so its layer paints black over the atlas layer before the present copy; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,10 +104,10 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Trace the caller of compose_atlas_prepare: the atlas-sampling draws never reach compose_try with SH 0x10 = 0x1e61380, so route that dispatch through the tinted sampler path.",
+ "next_measurement": "Find the draw that should fill the scene surface 0x1f88900 and route it through the same sampler stage; the atlas layer already lands colour in the composite.",
  "verified": [
   "(mv) colour word is 0x000000ff and 124,245/150,000 draws sample the BC3 atlases; decode yields 0 colour; 0/4 coloured",
-  "(nc) aperture mask pinned by ctest; atlas now 173,548 non-black texels; frame still 0/4",
+  "(nd) atlas layer writes colour into the composite; scene layer overwrites it; frame 0/4",
   "(mo) front end starts: screen shown flips 47-552, loaded 0 then 1 also in a (mn) baseline; error-dialog loop fixed"
  ],
  "phases": [

@@ -4833,6 +4833,12 @@ static int compose_blit(unsigned long draw_no, uint8_t *dst, unsigned dw, unsign
                     probes, (unsigned long long)im->addr, nz, nonempty, probes);
         }
     }
+    if (getenv("P2_GPU_UI_TRACE") && im->dfmt == 37u) {
+        static unsigned told_blit;
+        if (told_blit++ < 6u)
+            fprintf(stderr, "[ui] compose_blit draw #%lu samples atlas T# %08x %08x %08x %08x\n",
+                    draw_no, im->raw[0], im->raw[1], im->raw[2], im->raw[3]);
+    }
     const int idx = compose_atlas_prepare(im);
     if (idx < 0) {
         if (told++ < 6u)
@@ -5260,6 +5266,12 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
         }
     }
     if (textured) {
+        if (getenv("P2_GPU_UI_TRACE") && im->dfmt == 37u) {
+            static unsigned told;
+            if (told++ < 6u)
+                fprintf(stderr, "[ui] quad_exec draw #%lu samples atlas T# %08x %08x %08x %08x\n",
+                        draw_no, im->raw[0], im->raw[1], im->raw[2], im->raw[3]);
+        }
         const int idx = compose_atlas_prepare(im);
         if (idx < 0) {
             static unsigned told;
@@ -5343,6 +5355,40 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
         }
     }
     g_compose_ms_in_sec += xform_now_ms() - t0;
+    if (getenv("P2_GPU_UI_TRACE") && (uint32_t)g_xf.ctx[0x318] == 0x01fc7680u) {
+        static unsigned told_flip;
+        if (told_flip++ < 6u) {
+            unsigned long nz = 0;
+            for (int y = by0; y < by1; y += 16) {
+                const uint8_t *row = dst + (size_t)y * dpitch;
+                for (int x = bx0; x < bx1; x++)
+                    if (row[(size_t)x * 4u] | row[(size_t)x * 4u + 1u] | row[(size_t)x * 4u + 2u])
+                        nz++;
+            }
+            fprintf(stderr,
+                    "[ui] flip-target draw #%lu: cb 0x%08x dst %p %ux%u written %lu, %lu non-black "
+                    "on every 16th row, source T# 0x%08x\n",
+                    draw_no, (unsigned)g_xf.ctx[0x318], (const void *)dst, dw, dh, written, nz,
+                    im ? (unsigned)(uint32_t)im->base_field : 0u);
+        }
+    }
+    if (getenv("P2_GPU_UI_TRACE") && textured && im->dfmt == 37u) {
+        static unsigned told_atlas;
+        if (told_atlas++ < 6u) {
+            unsigned long nz = 0;
+            for (int y = by0; y < by1; y += 16) {
+                const uint8_t *row = dst + (size_t)y * dpitch;
+                for (int x = bx0; x < bx1; x++)
+                    if (row[(size_t)x * 4u] | row[(size_t)x * 4u + 1u] | row[(size_t)x * 4u + 2u])
+                        nz++;
+            }
+            fprintf(stderr,
+                    "[ui] quad_exec draw #%lu wrote %lu pixel(s) into a %ux%u target, %lu non-black "
+                    "on every 16th row (tint %g %g %g %g)\n",
+                    draw_no, written, dw, dh, nz, (double)q.c[0][0], (double)q.c[0][1],
+                    (double)q.c[0][2], (double)q.c[0][3]);
+        }
+    }
     static unsigned told, told_tex;
     if (told++ < 8u)
         fprintf(stderr,
@@ -5723,6 +5769,41 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
      * and never reached the textured stage). */
     if (kind == 1 && !p2_same_surface((uint32_t)im.base_field, (uint32_t)cb))
         kind = 2;
+    if (getenv("P2_GPU_UI_TRACE") && (uint32_t)cb == 0x01f9bf80u) {
+        static unsigned told_comp;
+        if (told_comp++ < 20u) {
+            const uint8_t *sp = im.base_field ? xf_resolve_gcn((uint32_t)im.base_field, 16u) : NULL;
+            fprintf(stderr,
+                    "[ui] composite draw #%lu: cb 0x01f9bf80, kind %d, source T# 0x%08x (%s), "
+                    "covers %d, uv %d, dfmt %u\n",
+                    draw_no, kind, (unsigned)(uint32_t)im.base_field, sp ? "resolves" : "no bytes",
+                    covers, have_uv, dfmt);
+        }
+    }
+    if (getenv("P2_GPU_UI_TRACE") && presented >= 0) {
+        /* A draw whose target is a registered flip buffer: what does its source hold at this moment?
+         * The flip reads 0 non-black, so either this copy runs before the composite is filled or it
+         * reads another surface (measured (nd)). */
+        static unsigned told_pres;
+        if (told_pres++ < 8u) {
+            const uint8_t *sp = im.base_field ? xf_resolve_gcn((uint32_t)im.base_field, 16u) : NULL;
+            unsigned long nz = 0;
+            if (sp) {
+                const unsigned stride = im.width ? im.width * 4u : 4u;
+                for (unsigned y = 0; y < im.height; y += 16u) {
+                    const uint8_t *row = sp + (size_t)y * stride;
+                    for (unsigned x = 0; x < im.width; x++)
+                        if (row[(size_t)x * 4u] | row[(size_t)x * 4u + 1u] | row[(size_t)x * 4u + 2u])
+                            nz++;
+                }
+            }
+            fprintf(stderr,
+                    "[ui] present draw #%lu: cb 0x%08x (buffer %d), kind %d, source T# 0x%08x "
+                    "-> %s, %lu non-black on every 16th row\n",
+                    draw_no, (unsigned)cb, presented, kind, (unsigned)(uint32_t)im.base_field,
+                    sp ? "resolves" : "no bytes", nz);
+        }
+    }
     if (getenv("P2_GPU_UI_TRACE") &&
         ((uint32_t)im.base_field == 0x1e61380u || (uint32_t)im.base_field == 0x1e71380u)) {
         static unsigned told;

@@ -5835,3 +5835,57 @@ Vulkan device for the shadPS4 build); the comparison is the reference frame set 
 `compose_try` with `SH 0x10 = 0x1e61380`, yet the decode runs, so trace the caller of
 `compose_atlas_prepare` and route that draw through the tinted sampler path into the surface the flip
 samples.
+
+## 2026-12-09 (nd) — the dispatch is not missing after all: the atlas draws do reach compose_try and quad_exec and write 98,177 non-black pixels into the composite surface; the next layer, drawn from the scene surface 0x1f88900, then paints black over it before the present copy
+
+**Baseline first, on this tree at `c3bebed`.** `./build/src/p2boot Game/CUSA00743 --timeout 60`: exit 0,
+**47.3 flips/s**, **22,533,887** calls, 347 exports, 6 answered 0.
+
+**The dispatch, traced.** The (nc) trace window was too short: the atlas draws start at about draw
+#17,220, so a 15-second run never reached them. With `P2_GPU_UI_TRACE=1`:
+
+```
+[ui] draw #17220: compose_try sees T# 0x01e61380, cb 0x01f88900
+[ui] draw #43050: T# 0x01e61380 -> kind 2, cb 0x01f9bf80, covers 1, uv 1, quad (0.0,0.0)-(1.0,1.0),
+        src 4096x4096 dfmt 37
+[ui] quad_exec draw #43050 samples atlas T# 01e61380 02500000 03ffcfff 94d00fac
+[ui] quad_exec draw #36092 wrote 2074080 pixel(s) into a 1920x1080 target, 98177 non-black on every
+        16th row (tint 1 1 1 1)
+```
+
+So the per-quad sampler path already consumes the atlas and **writes colour**: 98,177 non-black
+pixels on every 16th row of a 2,074,080-pixel target, tint `1 1 1 1`. No dispatch change was needed;
+the missing piece is later in the frame.
+
+**The overwrite, traced.** The composite surface `0x1f9bf80` is written twice per frame:
+
+```
+[ui] composite draw #96885: cb 0x01f9bf80, kind 2, source T# 0x01e61380 (resolves)   <- atlas layer
+[ui] composite draw #103351: cb 0x01f9bf80, kind 2, source T# 0x01f88900 (resolves)  <- scene layer
+[ui] present draw #58414: cb 0x01fc7680 (buffer 0), kind 2, source T# 0x01f9bf80 -> resolves,
+        0 non-black on every 16th row
+```
+
+The second layer samples `0x1f88900`, a 1920x1080 surface that no draw of ours ever fills (it is the
+scene target), so it paints black over the atlas layer. The present copy therefore reads 0 non-black.
+That is the blocker now, and it is one layer down from where (nc) placed it.
+
+**Measured after the change, same command.** 60 s: **exit 0**, **47.3 flips/s**, **22,532,808** calls,
+347 exports, 6 answered 0. The traces cost nothing with the variable unset (47.3 -> 47.3). Capture at
+flips 70..73: `frames=4 coloured=0 best_colours=1 median_colours=1 median_lit=0.0%` against
+`frames=160 coloured=159 best_colours=742 median_colours=191 median_lit=100.0%`.
+
+**Tests.** `ctest --test-dir build -E pass_commit`: 17/17, including the aperture, copy-versus-sample and
+tint-times-sample cases. Build warning-clean, 0 unresolvable exports.
+
+**Dashboard.** The GPU row goes back to 80 %: no capture with more than one distinct colour exists.
+
+**Reference sweep.** `python3 tools/ref_search.py 'layer overwrite composite surface'`: NOT COVERED by
+all 19 checkouts.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot drive a reference emulator here (no Vulkan
+device for the shadPS4 build); the comparison is the reference frame set above.
+
+**Next measurement.** Find which draw is supposed to fill `0x1f88900` (the scene surface the second
+composite layer samples) and route it through the same sampler stage: the atlas layer already writes
+colour into `0x1f9bf80`, so filling that one surface should put the picture on the flip buffer.
