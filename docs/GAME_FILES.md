@@ -6,9 +6,10 @@ numbers after a dump changes.
 
 ## Layout
 
-`Game/` holds the user's own data: the dump under `cusa/`, the add-ons under
+`Game/` holds the user's own data: the dump under `CUSA00743/`, the add-ons under
 `DLC/`. The runtime takes the game folder as its argument, so the paths below
-are relative to that folder.
+are relative to that folder. `Game/` is tracked as a folder with only `Game/README.md` in it;
+`.gitignore` ignores everything else inside it, so no dump content is committed.
 
 ```text
 Game/CUSA00743/

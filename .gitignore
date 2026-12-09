@@ -28,9 +28,11 @@ logs/
 imgui.ini
 shader_cache/
 
-# The user's own game dump and derived data (never committed)
-# Game/cusa holds the dump, Game/DLC the add-ons: the layout the runtime expects.
-Game/
+# The user's own game dump and derived data (never committed).
+# Game/ itself is tracked so the layout a clone expects is visible; everything inside it is
+# ignored, so no dump content can be committed. Game/README.md is the one tracked file there.
+Game/*
+!Game/README.md
 CUSA00743/
 DLC/
 addcont/
