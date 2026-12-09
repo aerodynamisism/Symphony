@@ -19,6 +19,13 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
+- Current stop (bi): the `+0x98` subsystem is **constructed and never started**. Its router states are
+  registered by `0x403467e0`, whose only caller is `0x40346550` — vtable `0x40c36800` slot `0x58`, the
+  base class's method — while the `+0x98` class overrides slot `0x58` with `0x40349150`. Both are measured
+  **0 hits** with the repaired fetch counter (which now accepts the biased address form, the reason five
+  functions used to read as "not measurable"), and `P2_SCAN_FN` finds no live pointer to `0x403467e0`. So
+  `0x408072d0` is never entered from that subsystem, `0x40347640` and `0x40178c30` never run and
+  `[app+0x6ee]` stays 0. A stuck router would still execute `0x403470cd`; it does not.
 - Current stop (bh): `[controller+0x90]` is `MainMenuStateController` (vt `0x40c2f8f0`), attached but
   never updated (slots `0x58`/`0x60`/`0x88` = 0 hits). The state table of `0x403000a0` (jump table
   `0x40300220`) has 8 states, state 4 = the screen push (`0x4030015c` -> `0x4034aae0`). The loading

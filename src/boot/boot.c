@@ -359,6 +359,26 @@ uintptr_t p2_code_count_last(void)
     return (uintptr_t)g_code_count_last_rdi;
 }
 
+/* The repeatable fetch probe's summary line, formatted in one place. Both the report and the
+ * late-fault path below need it: a guest thread still executing inside the fetch-protected page
+ * while the timeout report runs reaches that path, which used to exit before the count was
+ * written, so "the function never ran" and "the run ended before the count could be written"
+ * looked the same (2026-12-09: pages 0x40346000, 0x40347000 and 0x40178000 all reported no
+ * summary at all). A zero must always be printed: that is what makes it a measured zero. */
+int p2_code_count_format(char *out, size_t cap, unsigned hits, unsigned long long guest,
+                         unsigned limit, unsigned long long last_rdi)
+{
+    if (!out || cap == 0)
+        return 0;
+    int n = snprintf(out, cap,
+                     "[gate] code count summary: %u hit(s) at guest 0x%llx (limit %u, last rdi "
+                     "0x%llx)\n",
+                     hits, guest, limit, last_rdi);
+    if (n < 0)
+        return 0;
+    return (size_t)n < cap ? n : (int)(cap - 1);
+}
+
 static volatile sig_atomic_t g_watch_step;
 static volatile unsigned g_watch_reports;
 
@@ -3599,6 +3619,17 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
             "[boot] a guest thread faulted while the harness was ending the run; the run's stop is "
             "the timeout above\n";
         write_str(late);
+        /* The count belongs to the run that just ended, and this path is exactly where it used to
+         * be lost: the thread that faults here is usually executing inside the armed page, which
+         * is the code under measurement. Print it before exiting so the number is never silent. */
+        if (g_code_count_target) {
+            char cl[192];
+            p2_code_count_format(cl, sizeof(cl), g_code_count_hits,
+                                 (unsigned long long)(g_code_count_target -
+                                      (g_image ? (uint64_t)(uintptr_t)g_image->base : 0)),
+                                 g_code_count_max, (unsigned long long)g_code_count_last_rdi);
+            write_str(cl);
+        }
         _exit(0);
     }
 
@@ -3621,6 +3652,15 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                           : sig == SIGTRAP ? "SIGTRAP" : sig == SIGSYS ? "SIGSYS"
                           : sig == SIGALRM ? "SIGALRM" : "signal";
     if (sig == SIGALRM) {
+        /* Counting is over once the alarm fires, so give the armed page its execute permission
+         * back before the report walks the guest state. Leaving it fetch-protected made a guest
+         * thread that is still running inside the measured page fault during the report, and that
+         * fault replaced the whole report (2026-12-09: P2_CODE_COUNT on 0x403470cd ended with
+         * "a guest thread faulted while the harness was ending the run" and no summary). */
+        if (g_code_count_page)
+            mprotect((void *)g_code_count_page, 0x1000, PROT_READ | PROT_EXEC);
+        if (g_code_probe_page)
+            mprotect((void *)g_code_probe_page, 0x1000, PROT_READ | PROT_EXEC);
         /* The timeout says where the guest still is: a loop that stops calling
          * imports looks exactly like a hang, and its rip names the spin. */
         p2_guest_label(g_image, ip, ipwhere, sizeof(ipwhere));
@@ -4529,13 +4569,10 @@ static void report_hle_stats(void)
      * measured zero (2026-12-07: the title scene's state-2 handler is only reached ~10 s in,
      * so every 8-9 s probe of the front end reported a false zero). */
     if (g_code_count_target) {
-        snprintf(line, sizeof(line),
-                 "[gate] code count summary: %u hit(s) at guest 0x%llx (limit %u, last rdi "
-                 "0x%llx)\n",
-                 g_code_count_hits,
-                 (unsigned long long)(g_code_count_target -
-                                      (g_image ? (uint64_t)(uintptr_t)g_image->base : 0)),
-                 g_code_count_max, (unsigned long long)g_code_count_last_rdi);
+        p2_code_count_format(line, sizeof(line), g_code_count_hits,
+                             (unsigned long long)(g_code_count_target -
+                                  (g_image ? (uint64_t)(uintptr_t)g_image->base : 0)),
+                             g_code_count_max, (unsigned long long)g_code_count_last_rdi);
         write_str(line);
     }
     const char *summary = getenv("P2_IMPORT_SUMMARY");
@@ -5608,6 +5645,15 @@ void p2_boot_run(p2_image *img, int timeout_seconds)
         if (c && *c) {
             char probe_line[160];
             uintptr_t target = (uintptr_t)strtoull(c, NULL, 16);
+            /* Both address forms are accepted, the same two P2_BREAK_GUEST accepts: the image
+             * offset (0x3470cd) and the biased address every log and document prints
+             * (0x403470cd). Without this the biased form had the image base added a second time,
+             * the page landed at 0x80347000 where nothing is mapped, and mprotect failed with
+             * ENOMEM for every protection — so the run said "NOT armed" and the missing summary
+             * read as "the function never ran" (2026-12-09: 0x403470cd, 0x403467e0, 0x40178c30). */
+            if (img->base && target >= (uintptr_t)img->base &&
+                target < (uintptr_t)img->base + img->span)
+                target -= (uintptr_t)img->base;
             uintptr_t page = (uintptr_t)(img->base + (target & ~(uintptr_t)0xfff));
             const char *m = getenv("P2_CODE_COUNT_MAX");
             if (m && *m)
@@ -5616,15 +5662,34 @@ void p2_boot_run(p2_image *img, int timeout_seconds)
              * away made every host-side read of the page (an HLE string or table the guest
              * passes in) take the same fault, and the resume path then set TF on a host frame.
              * Measured: arming any hot page this way killed the run with exit 139 before the
-             * count could be reported (2026-12-08 (kw), pages 0x40304000 and 0x40352000). */
-            int arm_rc = target ? mprotect((void *)page, 0x1000, PROT_READ) : -1;
+             * count could be reported (2026-12-08 (kw), pages 0x40304000 and 0x40352000).
+             *
+             * The first protection that the kernel accepts wins: on this image the text pages
+             * refuse a PROT_READ downgrade with ENOMEM while the same page takes RWX (that is
+             * how P2_BREAK_GUEST writes its INT3 into it), so one fixed request left every
+             * page 0x80346000/0x80347000/0x80178000 unarmed and the run reported no summary at
+             * all — which read as "the function never ran" (2026-12-09). Dropping execute is
+             * the whole requirement, and no-write is preferred so no host-side store to the
+             * page can fault. */
+            static const int prot_modes[] = {PROT_READ, PROT_READ | PROT_WRITE, PROT_WRITE, 0};
+            static const char *prot_names[] = {"read", "read+write", "write", "none"};
+            int arm_rc = -1;
+            int arm_mode = -1;
+            for (unsigned k = 0; target && k < sizeof(prot_modes) / sizeof(prot_modes[0]); k++) {
+                errno = 0;
+                if (mprotect((void *)page, 0x1000, prot_modes[k]) == 0) {
+                    arm_rc = 0;
+                    arm_mode = (int)k;
+                    break;
+                }
+            }
             if (arm_rc == 0) {
                 g_code_count_page = page;
                 g_code_count_target = (uintptr_t)(img->base + target);
                 snprintf(probe_line, sizeof(probe_line),
-                         "[gate] code count armed at guest 0x%llx (page 0x%llx), max %u\n",
+                         "[gate] code count armed at guest 0x%llx (page 0x%llx, %s), max %u\n",
                          (unsigned long long)target, (unsigned long long)page,
-                         g_code_count_max);
+                         arm_mode >= 0 ? prot_names[arm_mode] : "?", g_code_count_max);
                 fputs(probe_line, stderr);
             } else {
                 /* A page that cannot be taken away silently disables the instrument, which
@@ -5642,6 +5707,15 @@ void p2_boot_run(p2_image *img, int timeout_seconds)
         if (c && *c) {
             char probe_line[160];
             uintptr_t target = (uintptr_t)strtoull(c, NULL, 16);
+            /* Both address forms are accepted, the same two P2_BREAK_GUEST accepts: the image
+             * offset (0x3470cd) and the biased address every log and document prints
+             * (0x403470cd). Without this the biased form had the image base added a second time,
+             * the page landed at 0x80347000 where nothing is mapped, and mprotect failed with
+             * ENOMEM for every protection — so the run said "NOT armed" and the missing summary
+             * read as "the function never ran" (2026-12-09: 0x403470cd, 0x403467e0, 0x40178c30). */
+            if (img->base && target >= (uintptr_t)img->base &&
+                target < (uintptr_t)img->base + img->span)
+                target -= (uintptr_t)img->base;
             uintptr_t page = (uintptr_t)(img->base + (target & ~(uintptr_t)0xfff));
             if (target && mprotect((void *)page, 0x1000, PROT_READ) == 0) {
                 g_code_probe_page = page;

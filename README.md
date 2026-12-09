@@ -48,14 +48,16 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (bh).** The port signs in, boots at ~50 flips/s with ~20k draws, and the engine
+**Where it stops (bi).** The port signs in, boots at ~50 flips/s with ~20k draws, and the engine
 walks the guest's `MainWidget` every frame. The front-end state machine `0x403000a0` runs but stays in
 state 0, which needs `[app+0x6ee]` (the app's loaded flag). That byte is set only by the loading step
 `0x40178cd0`, entered from the loading screen's `enter` (`0x402f5be0`, slot `0x50` of the screen base
 class `0x40c2f460`), which in turn is reached from the loading bootstrap state `0x40347640` in the
-`+0x98` subsystem's own router. Breakpoints on `0x40178c30` (the loading starter) and `0x402f5be0`
-arm and never fire, so the bootstrap is never reached and `[app+0x6ee]` stays 0. `[controller+0x90]` is
-`MainMenuStateController`; its update slots measured 0 hits.
+`+0x98` subsystem's own router. That subsystem is **constructed and never started**: the state
+registration `0x403467e0` has one caller, `0x40346550` — vtable `0x40c36800` slot `0x58`, the base
+class's method — and the class overrides that slot with `0x40349150`; both measure 0 hits with the
+repaired fetch counter, and nothing in the loaded image holds `0x403467e0`. So the router loop
+`0x408072d0` is never entered from the subsystem, the bootstrap never runs and `[app+0x6ee]` stays 0.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

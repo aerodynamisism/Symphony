@@ -1860,3 +1860,20 @@ title's own code and has no reference. Copied: nothing.
 `NOT COVERED` for the router loop, for the Sexy-app loading latch pair, and for a screen manager push.
 **What that means for the port.** The `0x40300220` jump table, the screen base class `0x40c2f460` and the
 `+0x98` subsystem router are this title's own code; there is nothing to copy. Copied: nothing.
+
+## Sweep 2026-12-09 (bi) — the `+0x98` subsystem's start
+
+Patterns: `python3 tools/ref_search.py 'subsystem start virtual slot'`, then
+`'service manager start all subsystems'`. Both report **NOT COVERED** by all twenty checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). Nothing upstream starts a per-title service subsystem, so the loader
+below is this game's own code.
+
+Finding recorded with the repaired fetch counter (armed, summary printed, 14 s, exit 0): `0x403467e0`
+(the `+0x98` router registration) has exactly one caller, `0x40346550`, which is vtable `0x40c36800`
+slot `0x58`; the `+0x98` class overrides slot `0x58` with `0x40349150`. **Both measure 0 hits**, and
+`P2_SCAN_FN=403467e0` finds no live pointer to it in the image, so the path is only reachable through
+slot `0x58` — and nothing invokes that slot on this object. Counts on the rest of the chain:
+`0x403470cd` 0, `0x40347640` 0, `0x40178c30` 0. Counter calibrated in the same session at `0x405d5e00`
+(1 hit, `ret=0x405d793e`), so a zero here is a measured zero and not an instrument failure.

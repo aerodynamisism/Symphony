@@ -2887,3 +2887,22 @@ router loop at `0x40807052`. The loading pump is `0x402f5be0`, slot `0x50` of th
 `+0x130`; it passes `[+0x128]` (the app) to `0x40178c70`, whose only callee is the loading step
 `0x40178cd0` that sets `[app+0x6ee] = [app+0x6ef] = 1` at `0x40179012`. Breakpoints at `0x40178c30`
 (loading starter) and `0x402f5be0` arm but never fire.
+
+### `P2_CODE_COUNT` address form, 2026-12-09 (bi) — the biased form was doubling the base
+
+The repeatable fetch counter took its argument as an image offset and added `img->base` (0x40000000)
+itself. Every log and document prints the **biased** address (`0x403470cd`), and that form had the base
+added twice, so the page became `0x80347000`, where nothing is mapped: `mprotect` then failed with
+`ENOMEM` for every protection, the run printed `code count NOT armed` and no summary, and the missing
+summary read as "the function never ran". Three changes, all in `src/boot/boot.c`:
+
+- both address forms are accepted, exactly as `P2_BREAK_GUEST` already accepted them;
+- the arm tries `PROT_READ`, `PROT_READ|PROT_WRITE`, `PROT_WRITE`, `PROT_NONE` and prints which one the
+  kernel accepted (this image refuses a `PROT_READ`-only downgrade on its text pages);
+- the summary is formatted by `p2_code_count_format()` and printed on the late-fault path as well, and
+  an alarm gives the armed page its execute permission back before the report runs, because a guest
+  thread still executing inside the measured page used to fault during the report and replace it.
+
+`tests/test_scan.c` asserts the zero case, the wording, a short buffer and a NULL buffer. Pages
+`0x40346000`, `0x40347000` and `0x40178000` now all arm; on those pages the chain above measures
+0 hits instead of "not measurable".

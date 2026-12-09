@@ -8272,3 +8272,59 @@ subsystem's own router, and confirms with a breakpoint that neither the starter 
 **Next measurement.** Read the `+0x98` router's index (`[router+0x220]`) and the subsystem's `+0x130`
 arm at a safe instruction of its `0x403470xx` run path, then find the `+0x98` subsystem's own start
 that should call `0x408072d0` for it and who should call that start.
+
+## 2026-12-09 (bi) — the fetch counter is repaired; the `+0x98` subsystem is never started
+
+**What was changed.** `P2_CODE_COUNT` took its value as an image offset and added `img->base` (0x40000000)
+itself, so the biased address every log and document prints (`0x403470cd`) had the base added twice: the
+page landed at `0x80347000`, where nothing is mapped, and `mprotect` failed with `ENOMEM` for every
+protection, including `PROT_NONE`. The run printed `code count NOT armed ... Cannot allocate memory` and
+no summary at all, which read as "the function never ran". Three fixes in `src/boot/boot.c`:
+(1) both address forms are accepted, the same two `P2_BREAK_GUEST` already accepted (offset, or biased);
+(2) the arm asks for `PROT_READ`, then `PROT_READ|PROT_WRITE`, then `PROT_WRITE`, then `PROT_NONE`, and
+prints which one the kernel accepted — dropping execute is the whole requirement;
+(3) the summary is formatted by `p2_code_count_format()` and printed **also** on the late-fault path, and
+an alarm gives the armed page its execute permission back before the report runs, because a guest thread
+still executing inside the measured page used to fault during the report and replace it.
+`tests/test_scan.c` now asserts the summary for the zero case, the wording, a short buffer and a NULL
+buffer (strengthened, not loosened: nothing in it was relaxed, and `ctest` stays 18/18).
+
+**The counter is now calibrated.** `P2_CODE_COUNT=405d5e00` (`WidgetContainer::UpdateAll`) reports
+`code count 1 at 0x405d5e00 ... ret=0x405d793e`, i.e. the widget walk's call, so a non-zero count is
+proven reachable before any zero below is believed.
+
+**Measured zeros (armed, summary printed, 14 s, exit 0).** `0x403470cd` → **0 hits** (page 0x40347000,
+`read`), `0x403467e0` → **0**, `0x40347640` → **0**, `0x40178c30` → **0**, `0x40349150` → **0**. The three
+pages this pass was asked to make measurable (0x40346000, 0x40347000, 0x40178000) all arm now, so
+"never reached" and "not measurable" are finally different statements.
+
+**The cause, from the call graph plus those counts.** `0x403467e0` (register the `+0x98` router's states
+with `0x40806af0` and then run `0x408072d0`) has exactly one caller, `0x40346550`, and that caller is
+vtable `0x40c36800` slot `0x58` — the **base** class's method. The `+0x98` class overrides slot `0x58`
+with `0x40349150` (its own setup: clears `+0x30`, sets `+0x1c = -1`, builds the `+0x258` object and
+allocates a `0x60`-byte object through `0x403055e0`). That override is measured **0 hits**, and so is the
+base method. `P2_SCAN_FN` agrees: nothing in the loaded image holds `0x403467e0` at all, so it can only
+be reached through the base method. **The `+0x98` subsystem is constructed and never started**: no
+executed code calls slot `0x58` on it, so its router is never configured, `0x408072d0` is never entered
+from it, `0x40347640` never runs, `0x40178c30` never runs, and `[app+0x6ee]` stays 0. That is the whole
+chain, and it is one missing start call rather than a stuck index or a wrong HLE value: a stuck router
+would still show the run loop's `0x403470cd` executing, and it shows 0.
+
+**What this rules out.** The state machine `0x403000a0` is *not* the reason the gate is shut (it is
+polled from `0x40807052` and sits at state 0 because `0x40178c60` is false, which is downstream); the
+loading push at state 4 is not skipped by a bad name; and `[app+0x6ee]` has no writer other than
+`0x40179012`. The missing piece is upstream of all of them.
+
+**Reference sweep.** `python3 tools/ref_search.py 'subsystem start virtual slot'` and
+`'service manager start all subsystems'`: **NOT COVERED** by all twenty checkouts, as the two earlier
+sweeps of this blocker were. The subsystem start is this title's own code.
+
+**Reference comparison.** `scripts/reference_probe.sh`/`tools/frame_compare.py` not run (no rendering or
+reference behaviour in question). Against `bg`/`12d01c3`: `bg` ended at the unresolvable byte `[app+0x6ee]`;
+this pass replaces a "not measurable" claim with measured zeroes on all five functions, names the exact
+caller edge that never happens (base vtable `0x40c36800` slot `0x58` on the `+0x98` object), and repairs
+the instrument that had been producing those false "unmeasurable" readings.
+
+**Next measurement.** Find who invokes slot `0x58` (`0x40349150`) on the `+0x98` object: arm
+`P2_CODE_COUNT` on the `MainController` start/call sites that take `[+0x98]` (`0x402fa700`'s callers) and
+on `0x40348c10`'s result, and check whether the app's service-start step ran before the frame loop.

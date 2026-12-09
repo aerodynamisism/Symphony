@@ -16,6 +16,9 @@ unsigned p2_scan_guest_words(uint64_t lo, uint64_t hi, uint64_t want,
                              int (*read)(uint64_t, uint64_t *, void *), void *ctx,
                              uint64_t *hits, unsigned max);
 
+int p2_code_count_format(char *out, size_t cap, unsigned hits, unsigned long long guest,
+                         unsigned limit, unsigned long long last_rdi);
+
 #define BASE 0x1000u
 #define LEN  0x80u
 
@@ -78,6 +81,27 @@ int main(void)
     /* A NULL hit array measures without recording. */
     n = p2_scan_guest_words(BASE, BASE + LEN, 0x40353960ull, read_buf, NULL, NULL, 0);
     CHECK(n == 3, "counting works without a hit array");
+
+    /* The repeatable fetch probe's summary must always state its count, zero included: a run that
+     * ends while a thread is still executing inside the fetch-protected page used to lose the
+     * summary entirely, and a lost summary reads exactly like a function that never ran
+     * (2026-12-09, pages 0x40346000 and 0x40347000). The wording is what the log is read for. */
+    {
+        char buf[192];
+        int n2 = p2_code_count_format(buf, sizeof(buf), 0u, 0x3470cdull, 4096u, 0x7f00ull);
+        CHECK(n2 > 0, "a zero is still a reportable count");
+        CHECK(strstr(buf, "[gate] code count summary: 0 hit(s) at guest 0x3470cd") != NULL,
+              "the count and the guest address are stated");
+        CHECK(strstr(buf, "(limit 4096, last rdi 0x7f00)") != NULL,
+              "the limit and the last rdi are stated");
+        CHECK(buf[strlen(buf) - 1] == '\n', "the line ends with a newline");
+        char small[8];
+        CHECK(p2_code_count_format(small, sizeof(small), 1u, 0x1ull, 1u, 0x0ull) >= 0 &&
+                  strlen(small) < sizeof(small),
+              "a short buffer is truncated, not overrun");
+        CHECK(p2_code_count_format(NULL, 16u, 1u, 0x1ull, 1u, 0x0ull) == 0,
+              "no buffer writes nothing");
+    }
 
     if (!fail)
         printf("scan: ok\n");

@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(bh) The +0x90 subsystem is MainMenuStateController (vt 0x40c2f8f0), attached but never updated. The loading pump 0x402f5be0 (screen base class 0x40c2f460, slot 0x50) and the loading starter 0x40178c30 never fire (breakpoints armed, no hit), so [app+0x6ee] stays 0 and state 0 of 0x403000a0 never advances. The loading bootstrap state 0x40347640 of the +0x98 router is never reached.",
+ "stop": "(bi) The +0x98 subsystem is constructed and never started: its router registration 0x403467e0 has one caller, 0x40346550 (base vtable 0x40c36800 slot 0x58), the class overrides slot 0x58 with 0x40349150, and both measure 0 hits with the repaired fetch counter, so 0x408072d0 is never entered from the subsystem, 0x40347640 and 0x40178c30 never run, and [app+0x6ee] stays 0.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,11 +104,11 @@
    "gap": "the front-end screen is still not created: the NP state the runtime delivers (SignedOut, 1) is the value 0x403aef20 tests, and only SignedIn (2) sets OrbisProfileData+0xbc, so the gate stays shut by default; with P2_NP_STATE=2 the gate opens and the parent then waits on OrbisProfileData vt[0xc0] without calling the screen allocation (av); no Vulkan draw"
   }
  ],
- "next_measurement": "Read the +0x98 router index [router+0x220] and find the subsystem start that should call 0x408072d0 for it.",
+ "next_measurement": "Find who invokes slot 0x58 (0x40349150) on the +0x98 object: count the MainController start call sites that take [+0x98].",
  "verified": [
-  "(bh) [controller+0x90] = MainMenuStateController (vt 0x40c2f8f0); its update slots measured 0 hits",
-  "(bh) 0x403000a0 jump table 0x40300220 decoded: state 4 = screen push 0x4030015c -> 0x4034aae0",
-  "(bh) breakpoints at 0x40178c30 and 0x402f5be0 arm and never fire; [app+0x6ee]=[app+0x6ef]=0 live"
+  "(bi) 0x403467e0's only caller is base vtable 0x40c36800 slot 0x58 (0x40346550); the class overrides that slot with 0x40349150 - both 0 hits",
+  "(bi) 0 hits, armed with summary: 0x403470cd, 0x40347640, 0x40178c30; counter calibrated at 0x405d5e00 (1 hit, ret 0x405d793e)",
+  "(bi) P2_CODE_COUNT takes both address forms now: the biased form used to add the base twice and report NOT armed"
  ],
  "phases": [
   {
