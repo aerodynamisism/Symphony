@@ -106,6 +106,13 @@ add_test(NAME libnet COMMAND test_libnet)
 # reference-emulator comparison did. This case fails while any of that is
 # missing, so the commit, the sweep and the comparison are part of the
 # checklist instead of an afterthought.
+# libSceErrorDialog's status model: the engine polls UpdateStatus until FINISHED, and the
+# unimplemented path answered 0 (NONE) forever - 21,471 calls in one 60 s run.
+add_executable(test_errordialog test_errordialog.c)
+target_link_libraries(test_errordialog PRIVATE p2core)
+p2_warnings(test_errordialog)
+add_test(NAME errordialog COMMAND test_errordialog)
+
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME pass_commit
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/check_pass_commit.py)

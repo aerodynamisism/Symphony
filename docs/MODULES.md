@@ -1414,7 +1414,10 @@ their role; they are registered by number and documented as inferred, not as nam
 - **Dumping.** `P2_FRAME_DUMP` writes the flipped buffer as a PNG; the dump opens only after a present
   composition has written a registered buffer (`p2_gpu_present_composed()`), skips flips whose buffer
   holds no pixel, and `P2_FRAME_DUMP_ALL=1` dumps those empty flips deliberately. `P2_FRAME_SKIP`,
-  `P2_FRAME_DIR` unchanged.
+  `P2_FRAME_DIR` unchanged. `P2_FRAME_AFTER=<flips>` opens the dump only after that many flips, for a
+  window late in the run (the front-end screen, 2026-12-09 (mo)); `P2_FRAME_DUMP` alone starts at
+  flip 0, so a 6-frame cap misses it. Measured use:
+  `scripts/headless_probe.sh --seconds 20 --frames 6 --env P2_FRAME_AFTER=70`.
 
 ### libSceGnmDriver: the present program's operand is the vertex program's export (2026-12-07, hh)
 
@@ -2307,6 +2310,7 @@ implementation is the C library's own function but the guest has not called it i
 | `fmodf`, `fmod`, `pow` | `0xF3C56FFC0CC7563F`, `0xA4AC2C96C3149929`, `0xF4B0A3A56C90E597` | xmm0, xmm1 | partial |
 | `ldexp`, `ldexpf` | `0x26BC0520CCCA36BD`, `0x927D32898784C600` | x in xmm0, exponent in rdi | partial |
 | `_Stoul` | `0xCE57C41FC166C940` | `strtoul(s, end, base)`; writes the end pointer only into a writable guest word | done |
+| `_Stolx` | `0x11CC2277AC093216` | `strtol(s, end, base)` with the conversion's errno written to the caller's own `int*` (0, or `ERANGE` past `LONG_MIN`/`LONG_MAX`); the end pointer only into a writable guest word. 1,673 calls in one 60 s sample from guest `0x781368`, all previously answered 0 so every parsed number read as zero with no error (2026-12-09 (mo)) | done |
 | `strcat`, `strncat`, `strcspn` | `0x2ECE2DCF38629AA4`, `0x907838E6A3C2E9FD`, `0xAB417AC92FEB0A6B` | both guest buffers validated; `strncat` copies at most `n` units | partial |
 | `wcscpy`, `wcsncpy`, `wcsncmp` | `0x14CE4D3E72EA05CF`, `0xD27576D498D8087F`, `0x13CC02A1411B7F39` | 16-bit units, the guest's wchar_t width in this image | partial |
 | `puts` | `0x610D276AFA7E6087` | the line goes to this port's stdout, bounded by the guest mapping | done |
@@ -2314,6 +2318,30 @@ implementation is the C library's own function but the guest has not called it i
 
 `ldexpl` (`0x697F07DBE0419561`) stays **unknown**: a long double argument arrives on the x87 stack,
 which this dispatcher does not capture, and answering 0 would be a fabricated value.
+`_ZNSt8ios_baseD2Ev` (`0x3FC176A1ABD95ED6`, 5,532 calls in 60 s from guest `0x264481`) also stays
+**unknown** on purpose: libstdc++'s `~ios_base()` runs the `erase_event` callbacks and tears down
+its iword/pword store, and this port cannot reproduce that without the guest's own
+`ios_base::_Impl` layout. Answering 0 would be an empty success recorded as done.
+
+## libSceErrorDialog (2026-12-09 (mo))
+
+The frame tail opens an error dialog and polls `sceErrorDialogUpdateStatus` until the API's
+FINISHED value (3). The unimplemented path answered 0 - the API's NONE - so the poll could never
+end: **21,471 calls in a 60 s run**, and 30,838 answers of 0 in total. The parameter every open
+carries is error `0x80550006` (`SCE_NP_ERROR_SIGNED_OUT`) for user 1, the value this port's own
+`libSceNpManager` answers, so the engine is reporting the truth (there is no PSN session) and can
+only continue once the dialog finishes.
+
+| Export | NID | Behaviour |
+| --- | --- | --- |
+| `sceErrorDialogInitialize` | `0x23CF0A0A19729D2B` | 0 on the first call; `ALREADY_INITIALIZED` `0x80B80004` after |
+| `sceErrorDialogOpen` | `0x336645FC294B8606` | `ARG_NULL` `0x80B8000D` without a parameter, `NOT_INITIALIZED` `0x80B80003` before Initialize, else 0 and the dialog finishes at once (a port with no dialog UI, resogun-recomp `src/runtime_np.c:100-146`); the parameter is `{size +0, errorCode +4, userId +8, reserved +12}`, printed once with the code and user |
+| `sceErrorDialogUpdateStatus` | `0x596886BA1F577E04` | the status, without advancing it: NONE 0 / INITIALIZED 1 / FINISHED 3 (shadPS4 `system/commondialog.h:14-19`) |
+| `sceErrorDialogTerminate` | `0xF570312B63CCC24F` | 0 and back to NONE; `NOT_INITIALIZED` if it was not initialized |
+
+Measured effect: a 60 s run answers 0 for 5,545 calls instead of 30,838, with 8 opens, each
+finished at once. Unit-tested in `tests/test_errordialog.c` (every transition, both error values,
+Open before Initialize, Terminate twice).
 
 **libkernel / libScePosix.** `libScePosix.usleep` (`0x41CB5E4706EC9D5D`) and
 `libScePosix.pthread_self` (`0x128B51F1ADC049FE`) are the implementations the `sceKernel`/

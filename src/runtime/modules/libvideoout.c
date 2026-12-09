@@ -421,6 +421,16 @@ static long dump_frame(const p2_vo_port *p, uint32_t index)
         if (g_flips_total <= skip)
             return 0;
     }
+    /* P2_FRAME_AFTER=<flips>: start at a later flip, so a window the run passes through
+     * once (the loading screen, which is presented for a few seconds and then replaced)
+     * can be captured at all. The cap alone always takes the first N flips, which are
+     * the frames before that window. */
+    {
+        const char *after_env = getenv("P2_FRAME_AFTER");
+        unsigned long after = after_env && after_env[0] ? strtoul(after_env, NULL, 0) : 0ul;
+        if (g_flips_total < after)
+            return 0;
+    }
     const char *dir = getenv("P2_FRAME_DIR");
     if (!dir || !dir[0])
         dir = "out/frames";

@@ -16,6 +16,7 @@
 #include "runtime/modules.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <math.h>
 
 #include <execinfo.h>
@@ -1814,6 +1815,34 @@ static uint64_t h_strtoul(uint64_t str, uint64_t end, uint64_t base, uint64_t d,
     return (uint64_t)v;
 }
 
+/* _Stolx(const char *s, char **end, int base, int *errno_out) -> long, libc NID
+ * 0x11CC2277AC093216.
+ *
+ * Called from guest 0x781368 - the front end's own number parser - 1,673 times in one
+ * 60 s run (5,031 in a longer sample), and answered 0 by the unimplemented path, so
+ * every value it parsed came back as zero with no error. It is the libstdc++/libc++abi
+ * internal form of `strtol`: the same conversion, with the conversion's errno reported
+ * through the caller's own `int*` instead of the thread's. The pointer is written 0 for
+ * a clean parse and ERANGE for an out-of-range one (which is the condition glibc sets
+ * errno for), and `end` is the guest's `char**` the way the sibling handlers write it. */
+static uint64_t h_stolx(uint64_t str, uint64_t end, uint64_t base, uint64_t err, uint64_t e,
+                        uint64_t f)
+{
+    (void)e; (void)f;
+    if (!str || !p2_hle_guest_pointer(str, 1))
+        return 0;
+    if (err && p2_hle_guest_writable(err, sizeof(int32_t)))
+        *(int32_t *)(uintptr_t)err = 0;
+    char *endp = NULL;
+    errno = 0;
+    long v = strtol((const char *)(uintptr_t)str, &endp, (int)base);
+    if (errno == ERANGE && err && p2_hle_guest_writable(err, sizeof(int32_t)))
+        *(int32_t *)(uintptr_t)err = ERANGE;
+    if (end && p2_hle_guest_writable(end, sizeof(uint64_t)))
+        *(uint64_t *)(uintptr_t)end = (uint64_t)(uintptr_t)endp;
+    return (uint64_t)(int64_t)v;
+}
+
 /* strcat(char *dst, const char *src) -> char*. The guest buffer is checked at both
  * ends before anything is written: every one of these string calls is reachable
  * from the loader's own path parsing, where a pointer register can be a leftover. */
@@ -2427,6 +2456,7 @@ const p2_hle_export p2_hle_libc[] = {
     {"libc", 0xD4F934A99406796Aull, "sscanf", h_sscanf},
     {"libc", 0x9979718662CD30F8ull, "strtol", h_strtol},
     {"libc", 0xCE57C41FC166C940ull, "_Stoul", h_strtoul},
+    {"libc", 0x11CC2277AC093216ull, "_Stolx", h_stolx},
     {"libc", 0x9226525C859DF6F8ull, "strcpy", h_strcpy},
     {"libc", 0xEAC256896491BAA9ull, "strncpy", h_strncpy},
     {"libc", 0x3AF6F675224E02E1ull, "strcmp", h_strcmp},

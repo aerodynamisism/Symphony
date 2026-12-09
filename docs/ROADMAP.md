@@ -12,26 +12,29 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- The game's own entry point runs, the runtime serves **342 exports**, the guest
+- The game's own entry point runs, the runtime serves **347 exports**, the guest
   reads its asset bundle, opens its RakNet socket and presents at the 1080p60
-  target rate. Measured in (mn): 59.1 flips/s over 60 s, 22.96 M calls, 6 answered
-  0, exit 0, `ctest` 15/15.
-- The presented frame is the game's own black loading frame. The title controller
-  never reaches phase 1, so the title screen is never built.
-- Current stop (mm): not a dispatch bug. The port has no JIT and the router's own indirect
-  call hits; draw 8 routes to the presented buffer 0 and `tools/gpu_targets.py` agrees; the
-  stream holds only full-screen composition passes because the front end never starts
-  (loading model state 0, no owner call).
+  target rate. Measured in (mo): 59.4 flips/s over 60 s, 44.43 M calls, 5,545
+  answered 0, exit 0, `ctest` 16/16.
+- Broadcast (mo): the front end **does** start, and the claim that it never does is
+  withdrawn. The loading model leaves state 0, the 0x198-byte screen is built at
+  `ctl+0x70` and presented from flip 47 to flip 552 (about eight seconds), and
+  `loaded(0x6ee)` reaches 1. A baseline build of (mn) shows the same, so the older
+  record was stale when it was written, not changed by this pass.
+- Current stop (mo): the guest never submits its UI draws. The decoded command
+  stream is identical with and without the front-end screen (1,179 six-index and
+  68 four-index instanced quads in 14 s), so the presented buffer is a clear plus the
+  composition pass. The engine's signed-out error dialog (`0x80550006`) used to spin
+  on `sceErrorDialogUpdateStatus` forever; it finishes now.
 - Network (mn): `libSceNet` and the `libScePosix` socket entries are real — the guest's
   `sceNetSocket("RakNet", 2, 6, 0)` gets a descriptor (`fd 3`), `bind` succeeds, and
   `sceNetCtlGetInfo` reports this machine's IP, which the engine then converts with
   `sceNetInetPton`. The engine creates and binds that socket but has not entered its receive
   loop in a 60 s run, so no packet has been exchanged yet.
-- Next measurement: watch `0x40337020` over 60 s; if it fires follow its caller, if not read
-  `[app+0x50]`'s update path (mm).
-  to name the model's owner, then watch its caller over a 45 s run (ml).
-  45 s runs (mk).
-  message goes (mj).
+- Next measurement (mo): the screen's per-frame entry. Arm `P2_CODE_COUNT` on the
+  screen's vtable update slot and on `0x40625960` in a 20 s run; if neither fires, read the
+  controller's forward at `0x40351370`. `0x40337020` was measured again and gives 0 hits in
+  60 s, so the dispatcher really is never entered (mo).
 - GPU composition executes (jc), but no Vulkan draw exists and `gpu/` is not
   linked into `p2boot`, so every frame comes from the runtime's software stages.
 

@@ -4706,3 +4706,109 @@ were measured.
 **Next measurement.** Unchanged from (mm): install `P2_CODE_COUNT` on the loading subsystem's
 dispatcher `0x40337020` in a 60 s run; if it fires, follow its caller, and if it does not, read
 `[app+0x50]`'s update path for the call that should reach it.
+
+## 2026-12-09 (mo) — the front end does start (the recorded claim was stale), and the reason nothing is drawn is the missing guest draw submission; the signed-out error dialog's poll loop is fixed
+
+**Two results, and one correction of the record.** The dispatcher `0x40337020` was measured
+first, as (mm) asked: `P2_CODE_COUNT=0x337020` over 60 s gives **0 hits**, so the loading
+subsystem's message dispatcher is never entered. While reading that run's own state output, the
+loading model turned out to be **advancing**, which contradicts (mk), (ml) and (mm). The baseline
+build of (mn) was then rebuilt from its commit and measured with the same probe, and it shows the
+same behaviour: the claim was already stale when it was recorded.
+
+**Measured, both builds, same conditions (`P2_APP_STATE=1`, 20 s and 60 s runs):**
+
+| Sample | (mn) build, 20 s | (mo) build, 60 s |
+| --- | --- | --- |
+| child screen at `ctl+0x70` | allocated at flip 57, vtable `0x40c41170`, callback `0x40625960` | allocated at flip 47, same vtable and callback |
+| loading screen presented | flips 57 to 440 | flips 47 to 552 |
+| `[app+0x6ee]` finish-load pair | 0 in every sample of that run | 0 while the screen is up, **1 after it is released** |
+| app gates `A`/`E` | 0 then 1 | 0 then 1 |
+
+So `0x403520e0`'s early return at model state 0 is no longer what happens in a run: the model is
+non-zero, the 0x198-byte child screen is built, and the screen is shown for about eight seconds.
+(kk)/(mk)'s chain is superseded from its first link. Nothing in this pass changed that behaviour;
+it was already true before it, and the docs said otherwise.
+
+**Why no coloured frame appears, measured.** The guest's command stream was decoded for a 14 s
+run of the (mo) build and for a 14 s run of the (mn) build, with `P2_GPU_DUMP=1` and
+`tools/gpu_dump.py`: both produce exactly **1,179 `IT_DRAW_INDEX_AUTO` with 6 indices and 68 with
+4 indices**, every one of them `2 instance(s)` — the full-screen composition passes. The front-end
+screen's own UI draws are not in the stream at all, so the flip buffer the guest presents is the
+clear plus composition it always was. Frames captured in the screen's window
+(`P2_FRAME_AFTER=70`, `P2_FRAME_DUMP_ALL=1`, 6 frames) are still cleared: `coloured=0`,
+`best_colours=1`, `median_lit=0.0%` against the reference's `coloured=159`.
+
+**What was wrong and is now fixed: the signed-out error dialog.** A 60 s run of the (mn) build
+answered 0 for **30,838** import calls, and three of the new groups were `libSceSaveData`,
+`libSceNpTrophy` and `libSceErrorDialog`. `sceErrorDialogUpdateStatus` alone was called **21,471
+times**: the engine opens an error dialog and polls it until the API's FINISHED value (3), and the
+unimplemented path answered 0 - the API's NONE - so that loop could never end. `P2_WATCH_NID` on
+the group printed nothing, so the parameter was read by the new handler instead: every open carries
+**error `0x80550006`, `SCE_NP_ERROR_SIGNED_OUT`** (the value this port's own `libSceNpManager`
+answers, Ryty `libSceNpManager/Export.cpp:15`), for user 1. That is the engine reporting that there
+is no PSN session - true here - and it can only continue once the dialog finishes.
+
+`src/runtime/modules/liberrordialog.c` now serves the four imported exports with the API's state
+model: NONE 0 / INITIALIZED 1 / FINISHED 3, `ALREADY_INITIALIZED` `0x80B80004`,
+`NOT_INITIALIZED` `0x80B80003`, `ARG_NULL` `0x80B8000D`, the parameter `{size, errorCode, userId,
+reserved}` at `+0/+4/+8`, and Open completing the dialog at once for a port with no dialog UI. The
+lifecycle is resogun-recomp `src/runtime_np.c:100-146` (the same headless choice, with its own
+note "finished at once (offline, no dialog UI)"), the status values are shadPS4
+`system/commondialog.h:14-19`, the parameter layout and error set are shadPS4
+`ime/error_dialog.cpp:126-131, 120-205`. Measured effect: a 60 s run answers 0 for **5,545**
+calls instead of 30,838, and the dialog loop is gone (8 opens, each finished at once; the device
+console shows the code once per open).
+
+**Also implemented: `_Stolx`.** `libc` NID `0x11CC2277AC093216`, called from guest `0x781368`
+1,673 times in one 60 s sample and answered 0 by the unimplemented path, so every number the front
+end's parser read came back as zero with no error. It is the libstdc++ internal form of `strtol`:
+same conversion, with the conversion's errno written to the caller's own `int*` (0 for a clean
+parse, `ERANGE` for an out-of-range one). Registered and measured: the NID no longer appears in
+the unimplemented list.
+
+**One gap is recorded, not fixed.** `_ZNSt8ios_baseD2Ev` (libc `0x3FC176A1ABD95ED6`, 5,532 calls
+in 60 s from guest `0x264481`) stays `unknown`: libstdc++'s `~ios_base()` runs `erase_event`
+callbacks and tears down its iword/pword store, and this port cannot reproduce that without the
+guest's own `ios_base::_Impl` layout. It is left in the unimplemented list on purpose instead of
+being served as an empty success and called done.
+
+**Measured (final build, 60 s, `P2_APP_STATE=1 P2_IMPORT_SUMMARY=1`).** **Exit 0**, **59.4
+flips/s**, **44,425,566** calls served, **347 exports**, **5,545 answered 0** (5,532 of them the
+`ios_base` destructor; the other 13 are one call each, spread across the remaining imports). Loading screen flips 47-552, `loaded` 0 then 1,
+no fault, no trap.
+
+**Regressions.** `cmake --build build`: warning-clean. `ctest --test-dir build -E pass_commit`:
+**16/16**, including the new `errordialog` case, which drives the four exports through
+`p2_hle_lookup` and asserts every status and error value (a second Initialize, a null parameter, Open
+before Initialize, Open to FINISHED, Terminate to NONE, Terminate twice).
+`scripts/headless_probe.sh --seconds 20 --frames 6`: 53.0 flips/s, 972 buffers, 234,327 packets,
+18,613 draws, 0 unresolvable, 346 exports (the run before `_Stolx`), 6 frames written.
+
+**Reference sweep.** `python3 tools/ref_search.py 'sceErrorDialogUpdateStatus'`: resogun-recomp
+`src/runtime_np.c:214` and `src/import_names.inc:595`, shadPS4 `ime/error_dialog.cpp:189,208`; NOT
+COVERED by EmuFive, Kyty, OrbisGL, PopCapFramework, bbport, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4.
+`'SIGNED_OUT dialog'`: NOT COVERED by all 21 checkouts, so what the engine does *after* dismissing
+the signed-out dialog is read from the image. `_Stolx` is this port's own reading of the libstdc++
+internal helper; no checkout names it.
+
+**Reference comparison.** `tools/frame_compare.py out/frames --against out/ref-peggle2/frames` on
+the frames captured inside the screen's window (`P2_FRAME_AFTER=70`): port `frames=6 coloured=0
+best_colours=1 median_colours=1 median_lit=0.0%`; reference `frames=160 coloured=159
+best_colours=742 median_colours=191 median_lit=100.0%`; DIFF `median_colours +190 colour_ratio
+0.005 median_lit +100.0 pp`. The tool's verdict: "A presented only cleared frames". The
+`scripts/reference_probe.sh` harness was not re-run this pass because the change touches no
+rendering path; the capture in `out/ref-peggle2/frames` is the one (mj)/(mk) recorded.
+
+**Next measurement.** The front-end screen is alive but submits no draws. Measure its own per-frame
+entry: the object at `ctl+0x70` (vtable `0x40c41170`, callback `0x40625960`) is what the controller
+forwards every tick to, so arm `P2_CODE_COUNT` on the vtable's update slot and on `0x40625960` in a
+20 s run, and if they fire, follow the call until the command buffer the screen should submit. If
+they do not fire, the controller's forward at `0x40351370` is the place to read: its `+0x70` target
+is the screen and the message type that reaches it is measurable there.
+
+**What differs from (mn).** Exports 346 to 347, answered-0 calls 6,717 to 5,545 in a 60 s run (the
+earlier 30,838 of the same build before the dialog fix), and the record of the front end is
+corrected: it starts, allocates its child screen and presents it, and the missing link is the
+guest's own draw submission rather than the loading model.

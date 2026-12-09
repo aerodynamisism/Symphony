@@ -91,6 +91,10 @@ int p2_guest_fd_drop(int fd);
  * sceNetGetMacAddress and sceNetCtlGetInfo's ETHER_ADDR so they cannot disagree. */
 int p2_host_mac(uint8_t mac[6]);
 
+/* libSceErrorDialog: the dialog the engine opens when something fails, whose status
+ * poll must reach FINISHED (see liberrordialog.c). */
+extern const p2_hle_export p2_hle_errordialog[];
+
 /* libSceNet and the socket half of libScePosix (see libnet.c). */
 extern const p2_hle_export p2_hle_libnet[];
 

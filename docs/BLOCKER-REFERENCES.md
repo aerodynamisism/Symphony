@@ -1033,3 +1033,23 @@ table with a `fail()` that records the errno and answers `-1` from Ryty. The cod
 runtime requires, and the two references' behaviour is re-expressed rather than transcribed. What is
 this port's own: the shared guest descriptor table between files and sockets, and serving the P2P
 types as plain host sockets with the virtual port recorded but unused (no relay exists here).
+
+### 2026-12-09 (mo) — the signed-out error dialog and the libstdc++ `_Stolx` helper
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `sceErrorDialogUpdateStatus` | shadPS4 `src/core/libraries/ime/error_dialog.cpp:189` (the status query) and `:208` (its export table), `system/commondialog.h:14-19` (the status values); resogun-recomp `src/runtime_np.c:214` (the export list) and `:100-146` (the lifecycle, with its "finished at once (offline, no dialog UI)" note), `src/import_names.inc:595` | EmuFive, Kyty, OrbisGL, PopCapFramework, bbport, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+| `SIGNED_OUT dialog` (what the engine does after dismissing it) | none | all 21 checkouts |
+| `_Stolx` | none | all 21 checkouts |
+| `_ZNSt8ios_baseD2Ev` | none | all 21 checkouts |
+
+What was copied: the status values (NONE 0 / INITIALIZED 1 / FINISHED 3), the error set
+(`0x80B80003` not initialized, `0x80B80004` already initialized, `0x80B8000D` null argument) and the
+headless "finish at once" lifecycle from shadPS4 and resogun-recomp, and the parameter layout
+`{size +0, errorCode +4, userId +8}` from shadPS4 `ime/error_dialog.cpp`. The code is C in
+`src/runtime/modules/liberrordialog.c`, re-expressed rather than transcribed. What is this port's
+own: answering `sceErrorDialogUpdateStatus` without advancing the state, so a poll loop that reads
+before it opens sees NONE, and the once-per-open print of the error code and user that named
+`0x80550006` in the run. `_Stolx` is this port's own reading of the libstdc++ internal helper - no
+checkout names it, and its errno pointer is written 0 or `ERANGE` for the conditions glibc sets
+`errno` for.
