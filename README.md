@@ -48,15 +48,14 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (af).** Measured with `P2_BREAK_GUEST=0x2f61a0,0x2f62d0,0x2f6360` over a 30 s run that
-sits in state 2 for 9 samples: **zero** guest hits. The controller's two "become active" entries
-(`0x4033e5d0` slot 0x30, `0x402f61a0` slot 0x18) are never called, and its `+0x10` owner is non-zero, so
-either call would succeed. Guest threads are not the gap (19 create calls, all listed ALIVE with real
-entries), and the message bus is walked (the type-5 message reaches the parent).
+**Where it stops (ag).** The attach chain runs and ends on a no-op. The switch base-inits the parent with
+`call *0x30` at `0x402fa856`, base init tail-calls the parent's slot `0x48` (`0x402f7cb0`, measured
+executing), and that forwards to the controller's slot `0x30`. The controller's own slot `0x48` is
+`0x40802070`, which is a bare `ret`, so the chain returns without setting `+0x18`. Only the controller's
+slot `0x18` (`0x402f61a0`) would set it, and no executed instruction calls it.
 
-**Next measurement.** Find a class that owns a `+0x98` member and inits it (`call *0x30` right after the
-store, the pattern the switch uses at `0x402fa84c`) and compare that owner with `0x402f6570`: the call it
-makes and this container does not is the missing step.
+**Next measurement.** The parent's activate (`0x402f6990`) calls slot `0x18` on its `+0x28` member
+(`0x402f6ac9`) but not on `+0x98`: breakpoint the `+0x28` member's activate target and read that object.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

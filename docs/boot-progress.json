@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(af) A 30 s run with P2_BREAK_GUEST=0x2f61a0,0x2f62d0,0x2f6360 produces zero guest hits while state 2 holds for 9 samples: no guest instruction reaches the controller init (0x4033e5d0, slot 0x30) or activation (0x402f61a0, slot 0x18), though its +0x10 owner is non-zero so either call would succeed. Threads and the listener list are excluded by measurement.",
+ "stop": "(ag) The attach chain runs and ends on a no-op: switch call *0x30 at 0x402fa856 base-inits the parent (0x4033e5d0), base init tail-calls the parent slot 0x48 (0x402f7cb0, measured executing with the parent as rdi), and that forwards to the controller slot 0x30; the controller slot 0x48 is 0x40802070, a bare ret, so +0x10 is set to the app and +0x18 stays 0. Only slot 0x18 (0x402f61a0) would set it.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,7 +104,7 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "Find a class that owns a +0x98 member and inits it (call *0x30 right after the store, as the switch does at 0x402fa84c) and compare that owner with 0x402f6570: the call it makes and this container does not is the missing step.",
+ "next_measurement": "The parent activate (0x402f6990) calls slot 0x18 on its +0x28 member at 0x402f6ac9 but not on +0x98: breakpoint the +0x28 member activate target and read that object.",
  "verified": [
   "(pp) one DCB holds 35-36 draws and one CCB holds 0: the run's 143,337 draws are 2,950 submissions",
   "(pp) draws #92..#99 change exactly one word each: ctx102, the vertex cursor, step 6",

@@ -19,11 +19,10 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
-- Current stop (af): a 30 s run with `P2_BREAK_GUEST=0x2f61a0,0x2f62d0,0x2f6360` produces zero guest
-  hits while state 2 holds for 9 samples, so no guest instruction reaches the controller's init
-  (`0x4033e5d0`, slot 0x30) or activation (`0x402f61a0`, slot 0x18). Its `+0x10` owner is non-zero, so
-  either call would succeed. Threads and the message bus are excluded by measurement. Next: compare the
-  constructor with an owner class that inits its `+0x98` member.
+- Current stop (ag): the attach chain runs - switch `call *0x30` at `0x402fa856` -> base init
+  `0x4033e5d0` -> parent slot `0x48` `0x402f7cb0` (measured executing with the parent as `rdi`) ->
+  controller slot `0x30` - and stops because the controller's slot `0x48` (`0x40802070`) is a bare `ret`.
+  Its `+0x10` is set to the app, `+0x18` stays 0, and only slot `0x18` (`0x402f61a0`) would set it.
 - Measured in (ng): the atlas draws are full-screen quads in the guest's own vertex data
   (`(0,0)` to `(1920,1080)`, UV `0..1`), the viewport registers read 0 at those draws, and
   the pixel user data holds no rectangle. The port draws what the guest submitted, so the

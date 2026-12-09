@@ -2546,6 +2546,28 @@ static void app_state_probe(const char *tag)
                             fprintf(stderr, "\n");
                         }
                     }
+                    /* The chain that would activate the controller is
+                     * `switch ctor -> call *0x30 on sw+0x90 -> base init 0x4033e5d0(parent, app)`,
+                     * whose tail calls the parent's slot 0x48 (`0x402f7cb0`); that forwards to the
+                     * controller's slot 0x30 with `rsi = *(parent+0x10)`. Base init returns early
+                     * when `this+0x18` is already set or when the owner is null, so the parent's
+                     * `+0x10` and `+0x18` decide whether the controller is ever reached. */
+                    if (o90 > 0x10000 && p2_hle_guest_pointer(o90 + 0x20, 8)) {
+                        static uint64_t par_prev;
+                        uint64_t p10 = 0, p18 = 0;
+                        memcpy(&p10, (const void *)(uintptr_t)(o90 + 0x10), 8);
+                        memcpy(&p18, (const void *)(uintptr_t)(o90 + 0x18), 8);
+                        uint64_t sig = p10 ^ (p18 << 1) ^ (o10 << 2) ^ app;
+                        if (sig != par_prev) {
+                            par_prev = sig;
+                            fprintf(stderr,
+                                    "[par] %s parent=0x%llx +0x10=0x%llx +0x18=0x%llx sw+0x10=0x%llx"
+                                    " app=0x%llx\n",
+                                    tag, (unsigned long long)o90, (unsigned long long)p10,
+                                    (unsigned long long)p18, (unsigned long long)o10,
+                                    (unsigned long long)app);
+                        }
+                    }
                     if (gate_watch == 9 && o90 > 0x10000 &&
                         p2_hle_guest_pointer(o90 + 0x98, 8)) {
                         uint64_t ch = 0;

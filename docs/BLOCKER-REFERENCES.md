@@ -1614,3 +1614,16 @@ Copied: nothing.
 reference behaviour.
 
 Copied: nothing.
+
+### 2026-12-09 (ag) - virtual attach hook
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `attach hook` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, shadPS4, uplift, vulkan-ps4 |
+| `virtual no-op` | none that model this engine's `+0x48` slot | same 16 checkouts |
+
+**What the references say.** The attach/activate split is guest code in this title.
+
+**What that means for the port.** The next step is a guest-code trace of the parent's `+0x28` member.
+
+Copied: nothing.

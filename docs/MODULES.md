@@ -378,6 +378,14 @@ that consecutive draws change nothing was that probe's blind spot, not the guest
 quads are the full target. So the port receives the per-draw state and the geometry it selects is one quad: the
 sprite rectangles are absent from the stream, and the reason is the update gate below.
 
+### The state-2 controller's attach chain ends on a no-op (2026-12-09 (ag))
+
+The switch constructor base-inits each member with `call *0x30` (`0x402fa834`, `0x402fa845`,
+`0x402fa856` for `+0x80`, `+0x88`, `+0x90`), passing `*(switch+0x10)` as the owner. Base init
+`0x4033e5d0` sets `+0x10 = owner` and tail-calls `vt[0x48]`. The parent's `vt[0x48]` is `0x402f7cb0`,
+which tail-calls the controller's `vt[0x30]`; the controller's `vt[0x48]` is `0x40802070`, a bare `ret`.
+So the chain completes without setting `+0x18`. Only `0x402f61a0` (slot 0x18) sets it, and it never runs.
+
 ### The state-2 controller is never initialised (2026-12-09 (af))
 
 A 30 s run with `P2_BREAK_GUEST=0x2f61a0,0x2f62d0,0x2f6360` records zero hits while state 2 holds for 9

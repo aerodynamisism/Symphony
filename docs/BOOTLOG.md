@@ -7223,3 +7223,51 @@ orbital-peggle2recomp, shadPS4, uplift, vulkan-ps4.
 **Next measurement.** Find a class that owns a `+0x98` member and inits it (`call *0x30` right after the
 store, the pattern the switch uses at `0x402fa84c`), and compare that owner with `0x402f6570`: the
 difference between the two constructors is the call this container is missing.
+
+## 2026-12-09 (ag) - the attach chain runs to the controller and ends on a no-op `ret`
+
+**The switch base-inits the parent in its constructor.** `0x402fa826: mov 0x10(%r14),%rsi;
+0x402fa84c: mov 0x90(%r14),%rdi; mov (%rdi),%rax; 0x402fa856: call *0x30(%rax)`. The owner passed is
+`*(switch+0x10)`, and the same `call *0x30` is repeated for `+0x80`, `+0x88`, `+0xa0`, `+0x98`, `+0xa8`.
+This corrects (af): base init `0x4033e5d0` **does** run - on the parent, from this site.
+
+**What base init does.** `0x4033e5dd: cmpb $0x0,0x18(%rbx); jne ret` (already active), then
+`cmpq $0x0,0x10(%rbx); je 0x4033e5fb`; if `+0x10` is non-zero it calls `vt[0x50]` and zeroes `+0x10`
+(`0x4033e5f3`), then `if (owner == 0) ret`, then `+0x10 = owner` and a tail call to `vt[0x48]`
+(`0x4033e60e: jmp *0x48(%rax)`).
+
+**The chain reaches the controller.** The parent's slot 0x48 is `0x402f7cb0`:
+`mov 0x10(%rdi),%rsi; mov 0x98(%rdi),%rdi; mov (%rdi),%rax; mov 0x30(%rax),%rax; jmp *%rax` - it takes
+the parent's owner and tail-calls the controller's slot 0x30. Measured: `[par] parent=0x55a6a59ade80
++0x10=0x55a6a574aa50 +0x18=0x0 sw+0x10=0x55a6a574aa50` (the owner really is the app), and
+`[trace] break hit guest 0x2f7cb0 rdi=0x55a6a59ade80` - the forwarding slot executes on this parent.
+
+**And stops on an empty function.** The controller's vtable (`0x40c2f830`) has `30=0x4033e5d0` (base init),
+`38=0x4033e670`, `40=0x4033e690`, **`48=0x40802070`**, `50=0x40801ff0`, `58=0x402f61d0`, `60=0x402f62c0`.
+`0x40802070` is `ret` - base init's tail call lands on it and returns. So the controller's `+0x10` is set
+and then the chain ends; nothing sets `+0x18`.
+
+**Only slot 0x18 would set it.** `0x402f61a0` is the controller's activate: `if (+0x10 != 0) {
+vt[0x58](this); *(u8*)(this+0x18) = 1; }`. Measured over 30 s in (af): it never runs. `[ch]` still reads
+`+0x18=0 +0x10=0x55a6a574aa50 +0x50=0`.
+
+**Mechanism verdict, from executed code.** The three candidates are all excluded by measurement, not
+argument: guest threads run (19 create calls, all listed ALIVE with entries), the listener walk
+`0x40729240` executes and delivers the type-5 message, and no import sits between the message and the
+controller. The guest's own init chain completes and returns. So the missing step is the guest's own
+activate call for this member, and no port-side primitive is missing on this path.
+
+**Frames.** No capture this pass. The last measured capture is still flips 260-262, three 1920x1080 PNGs
+of one colour each, (0,0,0). I did not open an image this pass.
+
+**Reference sweep.** `python3 tools/ref_search.py "attach hook"` and `"virtual no-op"` find no engine
+component model for this title. NOT COVERED: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-peggle2recomp,
+shadPS4, uplift, vulkan-ps4.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** run; no rendering changed.
+
+**Next measurement.** The parent's activate (`0x402f6990`) calls slot 0x18 on its `+0x28` member at
+`0x402f6ac9` but not on `+0x98`. Breakpoint the `+0x28` member's activate target and read that object:
+if it is the screen scene that owns the controller's work, the activate it performs is the call the
+`+0x98` member never gets.
