@@ -21,11 +21,13 @@ State legend: **done**, **in progress**, **queued**.
   `ctl+0x70` and presented from flip 47 to flip 552 (about eight seconds), and
   `loaded(0x6ee)` reaches 1. A baseline build of (mn) shows the same, so the older
   record was stale when it was written, not changed by this pass.
-- Current stop (nb): a byte diff taken in the same run and at the same draw shows the sampled range is
-  0 of 4,194,304 bytes non-zero, so the guest never wrote those textures. The earlier "33-43 non-black
-  texels" was a tiling walk that left the surface; it is bounded now and the figure is retracted.
-- Next measurement (nb): print the mapping each T# base resolves through beside the mapping that
-  covers `host 0x6001e5138000`; the guest's art is in pool 3 while every binding in the window points at
+- Current stop (nc): the mapping bug is fixed. A 256-byte-unit base carries the aperture in bit 32, so
+  every T# resolved into an empty page; masking it lets the 4096 BC3 atlas resolve to 2,140,403 non-zero
+  bytes and decode to 173,548 non-black texels. The flip is still black because the draws that sample the
+  atlas never reach `compose_try`.
+- Next measurement (nc): trace the caller of `compose_atlas_prepare` and route that dispatch through
+  the tinted sampler path into the surface the flip samples, so the decoded atlas reaches the frame.
+  The Vulkan route (`gpu/`) remains the future 60 fps path.
   an empty page, so the address form is the next thing to settle.
   The Vulkan route (`gpu/`) remains the future 60 fps path.
   atlas dump, so the black is located in the guest's own upload rather than in this port.

@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (nb)",
+ "updated": "2026-12-09 (nc)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(nb) The byte diff settles it: at the moment of the atlas draw the resolved range is 0 of 4,194,304 non-zero, and the standing 1 MiB dump of the same word is 0 too, so the guest never wrote those bytes. The old \"33-43 non-black texels\" was a tiling walk leaving the surface; it is bounded now and the figure is retracted.",
+ "stop": "(nc) The mapping bug is fixed: a 256-byte-unit base carries the aperture in bit 32, so every T# resolved into an empty page. Masked, the 4096 atlas resolves to 2,140,403 non-zero bytes and decodes to 173,548 non-black texels. The flip is still black because the draws that sample it do not pass compose_try.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "(nb) sampled-range dump at the draw: 0 of 4,194,304 bytes non-zero; tiling walk now bounded by the surface span; 60 s at 48.3 flips/s, 6 answered 0",
-   "gap": "every texture binding in the window resolves to an empty page while the guest's data sits in pool 3 (14.93% non-zero from host 0x6001e5138000); no Vulkan draw; gpu/ unlinked"
+   "detail": "(nc) aperture mask in the resolver: atlas resolves and decodes 173,548 non-black texels; baseline 48.2 flips/s, after 48.1; 6 answered 0",
+   "gap": "the atlas-sampling draws are not dispatched through compose_try, so the flip stays black; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,10 +104,10 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Print the mapping a T# base resolves through beside the one covering host 0x6001e5138000: the guest's art is in pool 3 while every binding in the window points at an empty page.",
+ "next_measurement": "Trace the caller of compose_atlas_prepare: the atlas-sampling draws never reach compose_try with SH 0x10 = 0x1e61380, so route that dispatch through the tinted sampler path.",
  "verified": [
   "(mv) colour word is 0x000000ff and 124,245/150,000 draws sample the BC3 atlases; decode yields 0 colour; 0/4 coloured",
-  "(nb) sampled range is empty in guest memory; walk bound in place; frame still 0/4 coloured",
+  "(nc) aperture mask pinned by ctest; atlas now 173,548 non-black texels; frame still 0/4",
   "(mo) front end starts: screen shown flips 47-552, loaded 0 then 1 also in a (mn) baseline; error-dialog loop fixed"
  ],
  "phases": [

@@ -32,6 +32,22 @@
 #include <sys/stat.h>
 
 /* Exported for the compose test: the stage's two colour rules (pass na). */
+int p2_unit_has_aperture(uint32_t unit);
+uint64_t p2_unit_byte_address(uint32_t unit);
+/* The guest's 256-byte-unit GPU bases carry the peer aperture in bit 32 of the shifted value, and its
+ * pools are addressed by the low 32 bits (measured (nc): 0x01e71380 -> 0x1e7138000 -> 0xe7138000, the
+ * host page 0x6001e7138000 that holds the atlas; 0x01fc7680 -> 0xfc768000, the flip buffer's host).
+ * Exported so a test pins the arithmetic. */
+int p2_unit_has_aperture(uint32_t unit)
+{
+    return (((uint64_t)unit << 8) & 0x100000000ull) != 0ull;
+}
+
+uint64_t p2_unit_byte_address(uint32_t unit)
+{
+    return (uint64_t)(uint32_t)((uint64_t)unit << 8);
+}
+
 int p2_same_surface(uint32_t tex_base, uint32_t color_base);
 int p2_tint_times_sample(float out[4], const float sample[4], const float tint[4]);
 
@@ -443,6 +459,29 @@ static uint64_t xf_watch_bytes(void)
 /* The stage that answers a descriptor base, named. The order is the sampler's own, not a new one. */
 static const uint8_t *xf_resolve_gcn_ex(uint32_t base, uint64_t len, const char **how)
 {
+    /* The aperture bit. A 256-byte-unit GPU base shifts to a value whose bit 32 is set; that bit is
+     * the guest's peer aperture and its pools are addressed by the low 32 bits. Measured (nc): T#
+     * base 0x01e71380 shifts to 0x1e7138000; masking to 0xe7138000 lands inside pool 3, whose host
+     * base is 0x6001e5138000, while the unmasked value maps nowhere and the raw word maps into the
+     * empty page 0x600001e71380. The flip buffer has the same shape: 0x01fc7680 -> host
+     * 0x6001fc768000. So when bit 32 is set, the masked form is the address and the raw word is not
+     * a byte address. */
+    {
+        if (p2_unit_has_aperture(base)) {
+            const uint32_t low = (uint32_t)p2_unit_byte_address(base);
+            const uint8_t *p = xf_resolve(low, len);
+            if (!p) {
+                const uint64_t tag = xf_map_tag();
+                if (tag)
+                    p = xf_resolve((uint64_t)low | tag, len);
+            }
+            if (p) {
+                if (how)
+                    *how = "the 256-byte-unit base with the aperture bit cleared";
+                return p;
+            }
+        }
+    }
     const uint8_t *p = p2_direct_resolve(base, len);
     if (p) {
         if (how)
@@ -5463,6 +5502,13 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
 {
     if (!compose_mode())
         return 0;
+    if (getenv("P2_GPU_UI_TRACE") &&
+        ((uint32_t)g_xf.sh[0x10] == 0x1e61380u || (uint32_t)g_xf.sh[0x10] == 0x1e71380u)) {
+        static unsigned told;
+        if (told++ < 6u)
+            fprintf(stderr, "[ui] draw #%lu: compose_try sees T# 0x%08x, cb 0x%08x\n", draw_no,
+                    (unsigned)g_xf.sh[0x10], (unsigned)g_xf.ctx[0x318]);
+    }
     const uint64_t cb = (uint64_t)g_xf.ctx[0x318];
     const int presented = xform_scanout_of(cb);
     /* The learned set holds the sampled surface addresses, which carry the mapping tag; the raw
@@ -5677,6 +5723,16 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
      * and never reached the textured stage). */
     if (kind == 1 && !p2_same_surface((uint32_t)im.base_field, (uint32_t)cb))
         kind = 2;
+    if (getenv("P2_GPU_UI_TRACE") &&
+        ((uint32_t)im.base_field == 0x1e61380u || (uint32_t)im.base_field == 0x1e71380u)) {
+        static unsigned told;
+        if (told++ < 10u)
+            fprintf(stderr,
+                    "[ui] draw #%lu: T# 0x%08x -> kind %d, cb 0x%08x, covers %d, uv %d, "
+                    "quad (%.1f,%.1f)-(%.1f,%.1f), src %ux%u dfmt %u\n",
+                    draw_no, (unsigned)(uint32_t)im.base_field, kind, (unsigned)cb, covers, have_uv,
+                    qu0, qv0, qu1, qv1, im.width, im.height, im.dfmt);
+    }
     if (kind != 1 || dfmt != 10u) {
         /* The textured quad is the ordinary path for every draw of this frame that is not a true
          * full-surface copy. The sampling blit stays as the fallback for a draw whose geometry does

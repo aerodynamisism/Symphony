@@ -1184,3 +1184,12 @@ through this port's existing `xf_ps_scalars`, so no reference covers it and none
 
 Copied: nothing. The instrument is the port's own; the bound on the tiling walk follows the resolved
 span this port computes, not a reference routine.
+
+### 2026-12-09 (nc) — aperture bit in a 256-byte-unit base
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `aperture bit GPU address` | none | all 19 checkouts |
+
+Copied: nothing. The rule comes from the guest's own words: `0x01e71380 << 8` has bit 32 set and the
+masked value names the pool page that holds the atlas.

@@ -17,6 +17,8 @@ int p2_compose_copy_kind(int quad_covers_target, int have_uv, float u0, float v0
                          float v1);
 int p2_vport_sane(float xs, float xo, float ys, float yo, unsigned tw, unsigned th);
 int p2_target_was_written(const void *p);
+int p2_unit_has_aperture(uint32_t unit);
+uint64_t p2_unit_byte_address(uint32_t unit);
 int p2_same_surface(uint32_t tex_base, uint32_t color_base);
 int p2_tint_times_sample(float out[4], const float sample[4], const float tint[4]);
 const void *p2_resolve_word(uint32_t word, uint64_t len);
@@ -158,6 +160,16 @@ int main(void)
                 CHECK(fabsf(same[0] - sample[0]) < 1e-6f && fabsf(same[2] - sample[2]) < 1e-6f);
             }
         }
+    }
+
+    {
+        /* The aperture rule (pass nc): the atlas and flip-buffer bases the guest binds shift into bit
+         * 32 and must be masked to the pool address, or the sampler reads an empty page. */
+        CHECK(p2_unit_has_aperture(0x01e71380u) == 1);
+        CHECK(p2_unit_byte_address(0x01e71380u) == 0xe7138000ull);
+        CHECK(p2_unit_has_aperture(0x01fc7680u) == 1);
+        CHECK(p2_unit_byte_address(0x01fc7680u) == 0xfc768000ull);
+        CHECK(p2_unit_has_aperture(0x0abcdefu) == 0);
     }
 
     printf("compose_quad: all checks passed\n");

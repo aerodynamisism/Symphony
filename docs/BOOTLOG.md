@@ -5777,3 +5777,61 @@ machine (no Vulkan device for the shadPS4 build); the comparison is the referenc
 **Next measurement.** Print, for one UI draw, the mapping the T# base resolves through, beside the
 mapping that covers `host 0x6001e5138000`, and take the T# base whose resolved bytes are non-zero: the
 guest's art is in pool 3 and every binding in the window points at an empty page.
+
+## 2026-12-09 (nc) — the mapping bug is found and fixed: the guest's 256-byte-unit bases carry the aperture in bit 32, so every T# resolved into an empty page; the atlas now resolves to 2,140,403 non-zero bytes and decodes to 173,548 non-black texels, but the flip is still black
+
+**Baseline taken first, on this tree at `4df6b88`.** `./build/src/p2boot Game/CUSA00743 --timeout 60`:
+exit 0, **48.2 flips/s**, **22,561,872** calls, 347 exports, 6 answered 0.
+
+**The mapping work the pass asked for.** `T# 0x01e71380` shifts to `0x1e7138000`. Bit 32 of that value
+is the guest's peer aperture; the pools it writes are addressed by the low 32 bits. Masking gives
+`0xe7138000`, which lies inside pool 3 (host base `0x6001e5138000`), where `P2_GPU_MEMSCAN` found the
+guest's data. The unmasked value maps nowhere, and the raw word as a byte address maps into
+`0x600001e71380` — the empty page `P2_GPU_SAMPLE_DUMP` proved. The same shape holds for the flip
+buffer: `0x01fc7680` shifts to `0x1fc768000`, masked `0xfc768000`, host `0x6001fc768000`, which is
+exactly the address the flip reports.
+
+`xf_resolve_gcn_ex` now applies that rule first: when `unit << 8` has bit 32 set, the address is the
+masked low-32 form (with the mapping tag restored as a fallback). `xf_resolve_gcn_sized`'s
+length-from-the-address-only contract is untouched.
+
+**Measured effect, same instrument, same run:**
+
+```
+[compose] atlas 0x1e6138000 4096x4096 data_format 37: tiling 13 decodes to 173548 non-black
+          sample(s) on the 1-in-64 texels checked
+[sample-dump] draw #36215: T# 0x01e61380 4096x4096 dfmt 37 tile 13 -> host 0x6001e6138000,
+          first 4194304 byte(s): 2140403 non-zero
+```
+
+The sampled range carries the guest's bytes now, so the (nb) blocker is closed: the decode was never
+the problem, the base form was.
+
+**The flip is still black, and the trace says why.** With `P2_GPU_UI_TRACE=1`, `compose_try` prints
+**no** draw whose `SH 0x10` is `0x1e61380`/`0x1e71380`, and no `[quad]` line names them as a source
+either, yet the atlas decode runs — so the draws that sample the atlas are not dispatched through
+`compose_try` in the window that fills the flip buffer. The flip keeps `1 distinct colour(s), most
+common 00000000`. That dispatch site is the next thing to find, not the decode.
+
+**Measured after the change, same command.** 60 s: **exit 0**, **48.1 flips/s**, **22,582,608**
+calls, 347 exports, 6 answered 0. Capture at flips 70..73: `frames=4 coloured=0 best_colours=1
+median_colours=1 median_lit=0.0%` against `frames=160 coloured=159 best_colours=742 median_colours=191
+median_lit=100.0%`. Where the time goes: the full-screen fill and one cached atlas decode per atlas
+(the 4 MiB decode is cached, so the steady-state cost is unchanged: 48.2 -> 48.1 is inside this host's
+46.9-53.4 spread).
+
+**Tests.** New case pins the aperture arithmetic: `p2_unit_has_aperture(0x01e71380) == 1`,
+`p2_unit_byte_address(0x01e71380) == 0xe7138000`, `0x01fc7680 -> 0xfc768000`, and a non-aperture word
+returns 0. The (na) case still pins `p2_same_surface` and `p2_tint_times_sample` against a non-black
+sample. `ctest --test-dir build -E pass_commit`: 17/17, build warning-clean, 0 unresolvable exports.
+
+**Reference sweep.** `python3 tools/ref_search.py 'aperture bit GPU address'`: NOT COVERED by all 19
+checkouts. The mask is read from the guest's own words, not copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot drive a reference emulator here (no
+Vulkan device for the shadPS4 build); the comparison is the reference frame set above.
+
+**Next measurement.** Find the dispatch site that runs the atlas-sampling draws: they do not pass
+`compose_try` with `SH 0x10 = 0x1e61380`, yet the decode runs, so trace the caller of
+`compose_atlas_prepare` and route that draw through the tinted sampler path into the surface the flip
+samples.
