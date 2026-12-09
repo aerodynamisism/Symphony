@@ -41,6 +41,7 @@ the change in `gpu/VENDOR.txt` or next to the file.
 | `liborbis` | no top-level licence file in the checkout | orbisdev homebrew libraries and samples | Real client-side call shapes (`liborbisPad/source/orbisPad.c` calls `scePadOpen` and fills the pad data struct) |
 | `oosdk_libraries` | per-subproject (zlib, libpng, libogg/vorbis); no top-level file | OpenOrbis SDK: ported open-source libraries built for Orbis | Build/link conventions for Orbis user libraries. **Not** an HLE source: it is what a title links, not what the system provides |
 | `EmuFive` | GPL-2.0 | PS4 emulator | Second emulator opinion for HLE; no Pad/SaveDataDialog coverage found in the sweep |
+| `peggle2-nx` (ChanseyIsTheBest, outside `third_party/refs/`) | GPL-3.0 | Native Nintendo Switch port of the Xbox 360 build of the same game, with the PS4 content converted into it | **Read-only, no code**: the PS4 texture layout (`lib/conv/ptx.js`, `tools/ps4_dlc/ptx.py`: 8x8-block Morton tiles) and the archive/atlas notes in `docs/peggle2-notes.md`. GPL-3.0 against this project's GPL-2.0, so behaviour only, reimplemented |
 
 `Ryty`, `Kyty`, `GPCS4`, `resogun-recomp` and `peggle2recomp` are copyleft: behaviour is read and
 reimplemented, code is only copied where the licence is honoured and the notice travels with it.

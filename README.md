@@ -15,12 +15,11 @@ decrypted dump.
 ## Status
 
 **Not playable yet.** Symphony boots the game's own entry point, serves the system calls
-the game makes, reads the game's assets and presents a flip buffer at about 58 flips/s,
-close to the 60 fps floor. The
-front end then stops in its own code before it builds the title screen, so the presented
-picture is the game's own black loading frame. The stall is measured, not guessed: the
-front end's screen router holds its eight records, its per-frame sync runs and advances the
-screen id, but the sync never reaches its show call, so no screen is ever shown.
+the game makes, reads the game's assets and presents the game's own art at about 50 flips/s,
+close to the 60 fps floor. The flip buffer now carries the title screen's atlas art — the
+Peggle 2 logo, the rainbow, the clouds — decoded from the guest's own BC3 texture with the
+PS4 tile order. The picture is not the title screen yet: each sprite is drawn at its atlas
+position instead of its screen position, and the background fill is black.
 
 The dashboard below is the measured state. `docs/boot-progress.json` holds the data, and
 `scripts/progress_image.py` renders `docs/boot-progress.png` from it; the renderer refuses
@@ -31,29 +30,30 @@ an overall figure that disagrees with the rows.
 | SELF / ELF loading | 100% | SELF container, 10 program headers, 2 PT_LOADs copied; nothing guessed. | none measured |
 | Container layout | 100% | Base file = guest + 0x67f0 in `eboot.bin`; each PT_LOAD by its own SELF entry. | none measured |
 | Placement + relocations | 100% | Loaded at bias `0x40000000`; 25,596 RELA applied; STT_OBJECT slots get their object. | none measured |
-| Import plumbing | 99% | 347 exports, no wrong NID. | 200 imports unbound; 5,545 answered-0 calls, 5,532 of them `_ZNSt8ios_baseD2Ev` and 13 single calls |
+| Import plumbing | 99% | 347 exports, no wrong NID. | 200 imports unbound; 6 answered-0 calls (Remoteplay, Ssl, Http, NpWebApi, NpMatching2, VoiceQoS) |
 | Entry contract | 100% | Params block, 8 MiB guest stack with a 64 KiB TLS pad, exit callback; the import ABI carries the guest's rsp and stack arguments. | none measured |
-| HLE runtime (libc, libkernel) | 100% | 347 exports; 44.43 M calls served, 5,545 answered 0 (96% one C++ destructor). | libstdc++ `~ios_base`, HTTP, SSL, NP web API, save data, trophies |
+| HLE runtime (libc, libkernel) | 100% | 347 exports; 22.67 M calls served, 6 answered 0. | HTTP, SSL, NP web API, save data, trophies |
 | Syscall layer | 10% | seccomp trap armed; ENOSYS answered and logged with arguments. | 0 Orbis syscalls reached yet |
-| GPU (GNM to Vulkan) | 80% | The composite chain is traced: `0x1f88900` is not a scene target but the other half of a full-surface copy ping-pong with `0x1f9bf80`. The route decision is now one function `p2_compose_route` pinned by ctest. Flips 47.3 baseline, 47.8 after. | the ping-pong restores a stale surface after the atlas layer writes colour, so the present copy reads 0 non-black; no Vulkan draw; `gpu/` unlinked |
+| GPU (GNM to Vulkan) | 88% | The presented draws execute and carry the guest's own colour: 4 of 4 captured frames coloured, 1,745 colours, 51.7% lit, 50.1 flips/s. The PS4 BC3 tile order (8x8-block Morton) is pinned by ctest. | sprites land at their atlas positions, not their screen positions; background fill black; no Vulkan draw; `gpu/` unlinked |
 | Audio, input, save, profile | 82% | NP state callback and 5 add-ons; dialogs; ATRAC9 163,842 frames decoded. | MP3 undecoded; `scePadOpen` never called |
 
-**Overall layer coverage: 85.7%.** This figure is the mean of the rows above. It is not a
+**Overall layer coverage: 86.6%.** This figure is the mean of the rows above. It is not a
 playability figure. **Gates met: 1 of 3** — the entry runs the game's own code; the present
 path is healthy at the required rate; playing a level at 1:1 is not met.
 
-**Where it stops.** (mm) Two chains are now measured separately. The front end never starts: the loading
-model at `[ctl+0x68]` stays in state 0, its owner's virtual calls never happen, and the four type-0x17 senders are
-never entered. The presentation chain works as far as it goes: there is no JIT to mis-resolve a virtual call
-(the router's own indirect call hits), draw 8 routes to the presented buffer 0 and `tools/gpu_targets.py`
-agrees. The guest submits about 19 draws per frame into surfaces of its own, but the default path
-only composes copies and executes none of them, so it can present only the clear. With the software
-raster engaged the guest's own draws do reach the frame: 2 of 4 captured frames are coloured, 32
-levels, 24.8% lit. The title screen is still not drawn: the geometry lands in one quadrant because
-the guest's constant buffers are never fetched.
+**Where it stops.** (nf) The presented frame is the guest's own art at last. Three faults stood between the
+composite and the flip buffer, and each was measured: the compose time budget was refusing every draw whose
+target is a registered flip buffer (199,923 of 200,000 draws skipped, 0 writes into the flip buffers); the
+10-format sampler re-decoded the whole 8.3 MB source surface for every copy (9.3 flips/s); and the offscreen
+write path took its row stride from the source's width, so a 4096-wide atlas drew diagonal bands into the
+1920-wide composite. The atlas itself was decoded with the wrong tile order: the PS4 layout is a row-major grid
+of 8x8-block tiles in Morton order, and with that walk the guest's 16 MB atlas decodes to the title screen's own
+art. What is left is placement: each sprite is drawn at its atlas position instead of its screen position, the
+background fill is black, and a white region covers the lower right.
 
-**Next measurement.** Watch the loading subsystem's dispatcher `0x40337020` with `P2_CODE_COUNT` over a 60 s
-run; if it fires, follow its caller, if not, read `[app+0x50]`'s update path for the missing call.
+**Next measurement.** Print each of the 38 UI draws' own quad rectangle beside the UV rectangle it samples, and
+compare that pair with the sprite rectangle the atlas holds: the art is on screen at the wrong place, so the
+placement is the next thing to measure.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 
@@ -73,7 +73,7 @@ The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 ```bash
 cmake -S . -B build -G Ninja
 cmake --build build
-ctest --test-dir build --output-on-failure   # 14 cases, including the pass-commit check
+ctest --test-dir build --output-on-failure   # 17 cases, including the pass-commit check
 ```
 
 ## Run
@@ -109,8 +109,8 @@ diagnostic variables.
 | Loading and relocations | The game's image loads at its link addresses with all 25,596 relocations applied. |
 | System calls | 347 exports served, including libSceNet, libSceNetCtl, the libScePosix socket entries, and `libSceErrorDialog`; every remaining answered-0 call belongs to one libstdc++ destructor, HTTP, SSL, NP or the save-data and trophy groups. |
 | Assets | The game opens `main.rsb` and loads its title-screen resource groups through its own threads. |
-| Frame path | The flip buffer is presented near 48 flips/s. The UI atlas layer writes real guest colour into the composite, but the copy ping-pong restores a stale surface before the present copy, so the capture is 0 of 4 coloured against the reference's 159. |
-| GPU | The composition is measured, but `gpu/` is not linked into the boot path and no Vulkan draw runs. |
+| Frame path | The flip buffer is presented near 50 flips/s and carries the guest's own art: 4 of 4 captured frames coloured, 1,745 colours, 51.7% lit, against the reference's 1,361 median colours and 100% lit. |
+| GPU | The composition executes the guest's draws and samples its textures, but `gpu/` is not linked into the boot path and no Vulkan draw runs. |
 | Audio | ATRAC9 decodes and reaches an ALSA device; MP3 is not decoded. |
 | Input, save, profile | Dialogs and the user service are modelled; the game never opens a pad. |
 

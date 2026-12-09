@@ -2425,3 +2425,43 @@ answers codes 1, 2, 3, 4, 11, 12, 14, 15, 16, 17, 18, 19, 20 and 21 from this ma
 is shadPS4's `network/netctl.h:26-79`. Before this, `GetInfo` answered success and wrote nothing, so
 the caller's buffer kept whatever it held and the engine handed a garbage hostname to
 `sceNetResolverStartNtoa` (observed: a two-byte name of `0xbc 0x20`).
+
+## libSceGnmDriver: the presented frame executes, and the PS4 tile order (2026-12-09 (nf))
+
+**Status: partial.** The composition stage now executes the draws whose target is a registered flip
+buffer and samples the guest's textures with the PS4's own layout. Measured: 4 of 4 captured frames
+coloured, 1,745 colours, 51.7 % lit, 50.1 flips/s, 0 unresolvable (docs/BOOTLOG.md (nf)).
+
+Three behaviours changed, each from a measured fault:
+
+- **The compose time budget no longer governs a presented draw.** `P2_GPU_COMPOSE_BUDGET_MS`
+  (default 120 ms per second) exists to stop offscreen work from eating the frame path. It was
+  checked for every draw, so 199,923 of 200,000 draws were skipped and no write ever reached a
+  registered flip buffer, while the guest named those buffers as a target 2,325 times. A draw whose
+  `CB_COLOR0_BASE` is a registered flip buffer is the presented frame and always runs.
+- **A 10-format source is sampled from guest memory, not through the atlas cache.** Every write this
+  port makes into an 8_8_8_8 surface uses that surface's own linear pitch, so the sampler reads the
+  same layout. The cache decoded the whole 1920x1080 surface (8.3 MB, ~120 ms) per copy and put the
+  presented frame at 9.3 flips/s. A quad that covers the whole target, samples a same-size surface at
+  UV 0..1 and has no blend is a row copy.
+- **An offscreen target's row stride is the target's width.** It was the source's width, which is
+  right only when both are the same size: a 4096-wide atlas drawing into the 1920-wide composite
+  wrote its rows 16 KB apart and the picture arrived as diagonal bands.
+
+**The tile order.** `xf_surface_offset_bc()` walks a block-compressed surface as a row-major grid of
+8x8-block tiles (32x32 texels, 1024 bytes), each tile in Morton order with the index bits
+x0, y0, x1, y1, x2, y2 from the lowest. The layout is read from peggle2-nx's `lib/conv/ptx.js`
+(`MORTON = [0, 3, 1, 4, 2, 5]`, `ps4Untile`) and its `tools/ps4_dlc/ptx.py`; both are GPL-3.0, so the
+behaviour was read and reimplemented, and no code was copied. The guest's own 4096x4096 atlas decodes
+to the title screen's art with this walk (vertical neighbour difference 0.88, against 2.53 for the
+best 4 KB-block tile and 17.18 linear). `tests/test_compose_quad.c` pins it: a white block at block
+(8, 0) of a 128x32-texel surface decodes at texel (32, 0), not at byte 128.
+
+**The tiling is the descriptor's.** The decoder used to try tilings 13, 0 and 10 and keep the one with
+the most non-black texels; that count chose the linear walk over the guest's own Thin1DThin (176,445
+against 173,784) and the picture arrived as diagonal bands. An uploaded texture is decoded with its
+own `TILING_INDEX`; a 10-format surface this port writes is decoded linearly.
+
+**Still open.** The sprites are drawn at their atlas positions instead of their screen positions, the
+background fill is black, and a white region covers the lower right. The sampling is right; the
+placement is the next measurement.

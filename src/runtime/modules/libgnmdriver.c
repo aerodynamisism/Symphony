@@ -3359,6 +3359,27 @@ static size_t xf_surface_offset(unsigned tile, unsigned pitch_px, unsigned x, un
     return xf_surface_offset_e(tile, pitch_px, 4u, x, y);
 }
 
+/* The tiling walk for a block-compressed surface, in block units. The PS4's texture layout for a
+ * block-compressed surface is a row-major grid of 8x8-block tiles (32x32 texels, 1024 bytes), each
+ * tile in Morton order with the index bits x0, y0, x1, y1, x2, y2 from the lowest. Read from
+ * peggle2-nx's `lib/conv/ptx.js` (MORTON = [0, 3, 1, 4, 2, 5], `ps4Untile`, and the matching
+ * `tools/ps4_dlc/ptx.py`; GPL-3.0, read for behaviour and reimplemented here). Measured (nf): this
+ * walk decodes the guest's own 4096x4096 UI atlas into the title screen's own art (vertical
+ * neighbour difference 0.88), where the generic walk above gives stripes (2.53 for its best tile,
+ * 17.18 linear). A surface whose block row is not a whole number of tiles is read linearly, because
+ * the tile walk cannot address it. */
+static size_t xf_surface_offset_bc(unsigned tile, unsigned blocks_per_row, unsigned bx, unsigned by)
+{
+    if (tile == 0u || !blocks_per_row || (blocks_per_row % 8u))
+        return ((size_t)by * blocks_per_row + bx) * 16u;
+    const unsigned tiles_per_row = blocks_per_row / 8u;
+    const unsigned inside = (bx & 1u) | ((by & 1u) << 1) | (((bx >> 1) & 1u) << 2) |
+                            (((by >> 1) & 1u) << 3) | (((bx >> 2) & 1u) << 4) |
+                            (((by >> 2) & 1u) << 5);
+    const size_t t = (size_t)(by / 8u) * tiles_per_row + (bx / 8u);
+    return (t * 64u + inside) * 16u;
+}
+
 /* One reader for a GCN/Orbis image resource descriptor (T#), field for field from the vendored
  * reference (third_party/refs/shadPS4/src/video_core/amdgpu/resource.h, struct Image):
  *   [37:0] BASE_256B, [39:38] MTYPE_L2, [51:40] MIN_LOD, [57:52] DATA_FORMAT, [61:58] NUM_FORMAT,
@@ -3409,7 +3430,7 @@ static int xf_texel(unsigned dfmt, unsigned tile, const uint8_t *surf, unsigned 
          * as 16-byte block units against 130.7 as texels, and a texel sample reads a real
          * (148, 72, 74)). The block's first texel is the block corner, so the offset is taken there. */
         const unsigned bx = (unsigned)x & ~3u, by = (unsigned)y & ~3u;
-        const uint8_t *blk = surf + xf_surface_offset_e(tile, w, 1u, bx, by);
+        const uint8_t *blk = surf + xf_surface_offset_bc(tile, w / 4u, bx / 4u, by / 4u);
         xf_bc3_block(blk, (unsigned)x & 3u, (unsigned)y & 3u, out);
         return 1;
     }
@@ -4527,7 +4548,7 @@ static unsigned compose_atlas_decode_into(const struct xf_image *im, unsigned ti
         const unsigned bw = (im->width + 3u) / 4u, bh = (im->height + 3u) / 4u;
         for (unsigned by = 0; by < bh; by++) {
             for (unsigned bx = 0; bx < bw; bx++) {
-                const size_t boff = xf_surface_offset_e(tile, bw, 16u, bx, by);
+                const size_t boff = xf_surface_offset_bc(tile, bw, bx, by);
                 if ((uint64_t)boff + 16ull > span) {
                     outside++;
                     continue;
@@ -4651,27 +4672,18 @@ static int compose_atlas_prepare(const struct xf_image *im)
                 raw ? raw[9] : 0, raw ? raw[10] : 0, raw ? raw[11] : 0, raw ? raw[12] : 0,
                 raw ? raw[13] : 0, raw ? raw[14] : 0, raw ? raw[15] : 0);
     }
-    const unsigned cand[3] = {im->tile, 0u, 10u};
-    unsigned best = 0;
-    unsigned best_tile = im->tile;
-    for (unsigned k = 0; k < 3u; k++) {
-        if (k && cand[k] == best_tile)
-            continue;
-        /* An empty atlas is cached anyway (the guest's own bytes say so), so the decode is
-         * reported without being repeated for every draw of the run. */
-        const unsigned non_black = compose_atlas_decode_into(im, cand[k], rgba);
-        fprintf(stderr,
-                "[compose] atlas 0x%llx %ux%u data_format %u: tiling %u decodes to %u non-black "
-                "sample(s) on the 1-in-64 texels checked\n",
-                (unsigned long long)im->addr, im->width, im->height, im->dfmt, cand[k], non_black);
-        if (non_black > best) {
-            best = non_black;
-            best_tile = cand[k];
-        } else if (non_black < best) {
-            /* A worse variant overwrote the buffer: re-decode the best one. */
-            (void)compose_atlas_decode_into(im, best_tile, rgba);
-        }
-    }
+    /* One tiling, and it is the guest's own: the descriptor's TILING_INDEX for an uploaded texture,
+     * and linear for a 10-format colour surface because every write this port makes into one is
+     * linear. Choosing between candidate tilings by counting non-black texels picked the linear walk
+     * over the guest's Thin1DThin for the UI atlas (176,445 against 173,784 samples) and the picture
+     * arrived as diagonal bands (measured (nf)): a count cannot tell a decoded image from noise, so no
+     * count decides the layout. */
+    const unsigned best_tile = im->dfmt == 37u ? im->tile : 0u;
+    const unsigned best = compose_atlas_decode_into(im, best_tile, rgba);
+    fprintf(stderr,
+            "[compose] atlas 0x%llx %ux%u data_format %u: tiling %u decodes to %u non-black "
+            "sample(s) on the 1-in-64 texels checked\n",
+            (unsigned long long)im->addr, im->width, im->height, im->dfmt, best_tile, best);
     g_atlas[g_atlas_used].addr = im->addr;
     g_atlas[g_atlas_used].w = im->width;
     g_atlas[g_atlas_used].h = im->height;
@@ -5268,6 +5280,25 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
         }
     }
     if (textured) {
+        /* A 10-format source is a colour surface, and every write this port makes into one uses its
+         * own linear pitch (the composition writes rows of width*4). Sampling it in that same layout
+         * is the consistent reading, and it costs one row stride instead of a whole-surface decode:
+         * the decode allocates and walks 8.3 MB per draw, which put the presented frame at 9.3 flips/s
+         * when the present copies first ran (measured (nf)). Block-compressed sources (dfmt 37) still
+         * go through the decoded atlas. */
+        if (im->dfmt == 10u) {
+            const uint64_t need = (uint64_t)im->width * (uint64_t)im->height * 4u;
+            const uint8_t *surf = xf_resolve_gcn((uint32_t)im->base_field, need);
+            if (!surf)
+                surf = xf_resolve_gcn((uint32_t)im->base_field, 0x1000u);
+            if (surf) {
+                aw = im->width;
+                ah = im->height;
+                atlas = surf;
+            }
+        }
+    }
+    if (textured && !atlas) {
         if (getenv("P2_GPU_UI_TRACE") && im->dfmt == 37u) {
             static unsigned told;
             if (told++ < 6u)
@@ -5286,6 +5317,41 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
         aw = g_atlas[idx].w;
         ah = g_atlas[idx].h;
         atlas = g_atlas[idx].rgba;
+        /* The decoded atlas as this stage sees it, so a stripe in the picture can be traced to the
+         * decode or ruled out of it from the image itself. P2_GPU_SURFACE_DUMP=1, first two atlases. */
+        if (getenv("P2_GPU_SURFACE_DUMP") && atlas) {
+            static unsigned dumped_atlas;
+            if (dumped_atlas < 2u) {
+                mkdir("out", 0777);
+                char path[128];
+                snprintf(path, sizeof(path), "out/atlas-%08x-%ux%u.rgba",
+                         (unsigned)(uint32_t)im->base_field, aw, ah);
+                FILE *fp = fopen(path, "wb");
+                if (fp) {
+                    fwrite(atlas, 1, (size_t)aw * (size_t)ah * 4u, fp);
+                    fclose(fp);
+                }
+                fprintf(stderr, "[surfacedump] atlas decode 0x%08x %ux%u -> %s\n",
+                        (unsigned)(uint32_t)im->base_field, aw, ah, path);
+                /* The guest's own bytes for the same texture, so a block layout can be tried on
+                 * them offline without a second run. */
+                const uint64_t raw_need = xf_texel_bytes(im->dfmt, im->width, im->height);
+                const uint8_t *raw = xf_resolve_gcn((uint32_t)im->base_field, raw_need);
+                if (raw) {
+                    snprintf(path, sizeof(path), "out/atlas-raw-%08x.bin",
+                             (unsigned)(uint32_t)im->base_field);
+                    FILE *rf = fopen(path, "wb");
+                    if (rf) {
+                        fwrite(raw, 1, (size_t)raw_need, rf);
+                        fclose(rf);
+                        fprintf(stderr, "[surfacedump] atlas bytes 0x%08x %llu -> %s\n",
+                                (unsigned)(uint32_t)im->base_field,
+                                (unsigned long long)raw_need, path);
+                    }
+                }
+                dumped_atlas++;
+            }
+        }
     }
     int bx0 = (int)floorf(q.x0), by0 = (int)floorf(q.y0);
     int bx1 = (int)ceilf(q.x1), by1 = (int)ceilf(q.y1);
@@ -5300,6 +5366,40 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
     if (bx1 <= bx0 || by1 <= by0)
         return 0;
     const int blend = (int)(g_xf.ctx[0x1E0] & 1u); /* CB_BLEND0_CONTROL.enable */
+    /* A quad that covers the whole target and samples a same-size surface at UV 0..1 without blend
+     * is that surface: copy the rows. The barycentric loop costs about 20 ms for 2,073,600 pixels and
+     * the composite chain issues several of these per frame (measured (nf): the presented frame at
+     * 9.3 flips/s with the decode and the loop on every copy). */
+    if (textured && atlas && !blend && aw == dw && ah == dh && bx0 == 0 && by0 == 0 &&
+        bx1 == (int)dw && by1 == (int)dh) {
+        float umin = 1.0e30f, umax = -1.0e30f, vmin = 1.0e30f, vmax = -1.0e30f;
+        int unit_tint = 1;
+        for (unsigned i = 0; i < q.n; i++) {
+            if (q.u[i] < umin)
+                umin = q.u[i];
+            if (q.u[i] > umax)
+                umax = q.u[i];
+            if (q.v[i] < vmin)
+                vmin = q.v[i];
+            if (q.v[i] > vmax)
+                vmax = q.v[i];
+            for (unsigned k = 0; k < 4u; k++)
+                if (q.c[i][k] < 0.999f || q.c[i][k] > 1.001f)
+                    unit_tint = 0;
+        }
+        const float ueps = 1.0f / 1024.0f;
+        if (unit_tint && umin <= ueps && vmin <= ueps && umax >= 1.0f - ueps &&
+            vmax >= 1.0f - ueps) {
+            const double t0c = xform_now_ms();
+            for (unsigned y = 0; y < dh; y++)
+                memcpy(dst + (size_t)y * dpitch, atlas + (size_t)y * (size_t)aw * 4u,
+                       (size_t)dw * 4u);
+            g_compose_ms_in_sec += xform_now_ms() - t0c;
+            g_compose_calls++;
+            g_compose_pixels += (unsigned long)dw * (unsigned long)dh;
+            return 1;
+        }
+    }
     unsigned long written = 0;
     const double t0 = xform_now_ms();
     for (unsigned tri = 0; tri + 2u < q.n; tri++) {
@@ -5559,6 +5659,33 @@ int p2_target_was_written(const void *p)
     return 0;
 }
 
+/* Every write this stage makes into a registered flip buffer, in draw order. The question the
+ * present chain left open (ne): the present copy samples colour (measured: 3,914 non-black on the
+ * sampled rows) yet the flip dumps 0, so some later write into the same buffer erases it. The ring
+ * answers that with the guest's own draw numbers instead of a guess, and it prints in the same
+ * stream as the flip line, so the order is the log's order. Behind P2_GPU_UI_TRACE. */
+void p2_flip_write_note(unsigned long draw_no, int kind, const uint8_t *dst, unsigned w,
+                        unsigned h, unsigned pitch);
+void p2_flip_write_note(unsigned long draw_no, int kind, const uint8_t *dst, unsigned w,
+                        unsigned h, unsigned pitch)
+{
+    if (!getenv("P2_GPU_UI_TRACE") || !dst || !w || !h)
+        return;
+    unsigned long non_black = 0;
+    for (unsigned y = 0; y < h; y += 16u) {
+        const uint8_t *row = dst + (size_t)y * pitch;
+        for (unsigned x = 0; x < w; x += 1u)
+            if (row[(size_t)x * 4u] | row[(size_t)x * 4u + 1u] | row[(size_t)x * 4u + 2u])
+                non_black++;
+    }
+    static unsigned told;
+    if (told++ < 120u)
+        fprintf(stderr,
+                "[flipw] draw #%lu: kind %d wrote the flip buffer, %lu non-black on every 16th "
+                "row\n",
+                draw_no, kind, non_black);
+}
+
 /* Executes one draw of the guest's own copy chain. Returns 1 when it copied or blitted. */
 static int compose_try(unsigned long draw_no, unsigned nverts)
 {
@@ -5573,6 +5700,17 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
     }
     const uint64_t cb = (uint64_t)g_xf.ctx[0x318];
     const int presented = xform_scanout_of(cb);
+    const int presented_ok = presented >= 0;
+    /* A draw whose target is a registered flip buffer is the one that puts the picture on screen;
+     * the flip dump reads 0 with no write of ours into it, so what these draws carry has to be named
+     * (measured: 2,325 of them in one run, 0 written). Behind P2_GPU_UI_TRACE. */
+    if (presented >= 0 && getenv("P2_GPU_UI_TRACE")) {
+        static unsigned told_flip;
+        if (told_flip++ < 40u)
+            fprintf(stderr,
+                    "[flipdraw] draw #%lu: target buffer %d, T# 0x%08x, %u vert(s)\n", draw_no,
+                    presented, (unsigned)g_xf.sh[0x10], nverts);
+    }
     /* The learned set holds the sampled surface addresses, which carry the mapping tag; the raw
      * CB register does not, so the comparison restores it. Without this the set never matched and
      * no filler was ever composed (measured: 0 naming a known present source over 120,000 draws). */
@@ -5698,7 +5836,12 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
             return 0;
         offscreen = 1;
     }
-    if (!compose_budget_ok()) {
+    /* The budget exists to stop the offscreen work from eating the frame path. It must not govern a
+     * draw whose target is a registered flip buffer: that draw is the presented frame, and refusing it
+     * is how every flip of this title dumped 0 non-black while the composition reported the writes
+     * (measured (nf): 199,923 of 200,000 draws skipped, 0 writes into the flip buffers, while the
+     * guest named the flip buffers as a target 2,325 times). */
+    if (!presented_ok && !compose_budget_ok()) {
         g_compose_skipped++;
         return 0;
     }
@@ -5733,6 +5876,8 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
         }
         if (d && quad_exec(draw_no, d, w, h, dp, NULL, nverts)) {
             p2_target_note(d);
+            if (presented >= 0)
+                p2_flip_write_note(draw_no, 0, d, w, h, dp);
             return 1;
         }
         return 0;
@@ -5752,10 +5897,13 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
             return 0;
         dst = (uint8_t *)(uintptr_t)reg;
     } else {
-        /* An offscreen target's pitch is its own width in texels (the guest's colour-buffer
-         * pitch register is not written by this engine's stream), so the source's width fixes it
-         * for the identity copies and the atlas writes alike. */
-        pitch = sw * 4u;
+        /* An offscreen target's pitch is its own width in texels: the guest's colour-buffer pitch
+         * register is not written by this engine's stream, and the presentation surface sets the
+         * target geometry. The source's width was used here, which is right only when source and
+         * target are the same size: a 4096-wide atlas drawing into the 1920-wide composite wrote
+         * its rows 16 KB apart and the picture arrived as diagonal bands (measured (nf)). */
+        (void)sw;
+        pitch = w * 4u;
         dst = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cb, (uint64_t)pitch * h);
         if (!dst)
             dst = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cb, 0x1000u);
@@ -5805,7 +5953,7 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
         const uint32_t cbw = (uint32_t)cb;
         static unsigned told_chain;
         if ((cbw == 0x01f9bf80u || cbw == 0x01f88900u || cbw == 0x01fc7680u) &&
-            told_chain++ < 60u && draw_no > 39500ul && draw_no < 41000ul)
+            told_chain++ < 60u)
             fprintf(stderr,
                     "[ui] #%lu: cb 0x%08x <- T# 0x%08x kind %d covers %d uv %d dfmt %u %ux%u "
                     "quad (%.1f,%.1f)-(%.1f,%.1f)\n",
@@ -5821,6 +5969,30 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
                     "covers %d, uv %d, dfmt %u\n",
                     draw_no, kind, (unsigned)(uint32_t)im.base_field, sp ? "resolves" : "no bytes",
                     covers, have_uv, dfmt);
+        }
+    }
+    if (presented >= 0 && getenv("P2_GPU_SURFACE_DUMP")) {
+        /* The composite surface as the present copy reads it, in guest bytes, so a stride or layout
+         * question is answered from the picture instead of from the arithmetic. `P2_GPU_SURFACE_DUMP=1`
+         * writes out/surface-<word>.rgbx once. */
+        static unsigned dumped;
+        if (dumped < 2u && im.base_field && p2_vo_flips() >= 900u) {
+            const uint64_t need = (uint64_t)im.width * (uint64_t)im.height * 4u;
+            const uint8_t *surf = xf_resolve_gcn((uint32_t)im.base_field, need);
+            if (surf) {
+                mkdir("out", 0777);
+                char path[128];
+                snprintf(path, sizeof(path), "out/surface-%08x.rgbx", (unsigned)(uint32_t)im.base_field);
+                FILE *fp = fopen(path, "wb");
+                if (fp) {
+                    fwrite(surf, 1, (size_t)need, fp);
+                    fclose(fp);
+                }
+                fprintf(stderr, "[surfacedump] draw #%lu: T# 0x%08x %ux%u -> %s (%llu byte(s))\n",
+                        draw_no, (unsigned)(uint32_t)im.base_field, im.width, im.height, path,
+                        (unsigned long long)need);
+                dumped++;
+            }
         }
     }
     if (getenv("P2_GPU_UI_TRACE") && presented >= 0) {
@@ -5861,18 +6033,26 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
         /* The textured quad is the ordinary path for every draw of this frame that is not a true
          * full-surface copy. The sampling blit stays as the fallback for a draw whose geometry does
          * not resolve, so no draw is silently dropped where the old code could execute it. */
-        if (kind == 2 && quad_exec(draw_no, dst, w, h, pitch, &im, nverts))
+        if (kind == 2 && quad_exec(draw_no, dst, w, h, pitch, &im, nverts)) {
+            if (presented >= 0)
+                p2_flip_write_note(draw_no, 2, dst, w, h, pitch);
             return 1;
+        }
         /* No UV attribute: this is a solid fill of the draw's own vertex colour, which is what
          * the surface at the bottom of the chain is filled with. Executed here so the default path
          * builds that surface instead of leaving it zero (measured (mr): every surface the frame
          * samples decoded to 0 non-black texels because nothing executed the fills). */
         if (kind == 0 && quad_exec(draw_no, dst, w, h, pitch, NULL, nverts)) {
             p2_target_note(dst);
+            if (presented >= 0)
+                p2_flip_write_note(draw_no, 0, dst, w, h, pitch);
             return 1;
         }
-        if (compose_blit(draw_no, dst, w, h, pitch, &im, nverts))
+        if (compose_blit(draw_no, dst, w, h, pitch, &im, nverts)) {
+            if (presented >= 0)
+                p2_flip_write_note(draw_no, 3, dst, w, h, pitch);
             return 1;
+        }
         g_compose_refused++;
         return 0;
     }
@@ -5933,6 +6113,8 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
             g_present_buffer = presented;
         }
     }
+    if (presented >= 0)
+        p2_flip_write_note(draw_no, 1, dst, w, h, pitch);
     /* Every composed copy teaches the next one: the surface this draw wrote is what a later draw
      * samples, so its own source joins the set too and the chain is walked one link per copy. */
     xf_present_learn(saddr);

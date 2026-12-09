@@ -1209,3 +1209,22 @@ Copied: nothing. The layer order is the guest's own draw order, read from its co
 | `ping-pong composite copy chain` | none | all 19 checkouts |
 
 Copied: nothing. The chain is read from the guest's own draw stream.
+
+### 2026-12-09 (nf) — PS4 block-compressed texture tile order
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `micro tile 4KB block compressed BC3` | none | all 19 checkouts |
+| `Thin1DThin\|Display2DThin` | none reported by the tool | all 19 checkouts (the shadPS4 checkout does hold `src/video_core/amdgpu/tiling.h`, which names both modes; the tool's pattern did not reach it) |
+| `GetTiledAddress\|ComputeTiledAddress\|tile_manager` | none | all 19 checkouts |
+
+**Found outside `third_party/refs/`:** `peggle2-nx` (ChanseyIsTheBest), `lib/conv/ptx.js` and
+`tools/ps4_dlc/ptx.py`. `MORTON = [0, 3, 1, 4, 2, 5]` and `ps4Untile` give the layout: a row-major
+grid of 8x8-block tiles (32x32 texels, 1024 bytes), each tile in Morton order with the index bits
+x0, y0, x1, y1, x2, y2 from the lowest. The same repository's notes state it plainly: "Textures are
+BC3 on both, 720 art on the 360 and 1080 on the PS4 (in 8x8-block Morton tiles)".
+
+Copied: nothing. Both files are GPL-3.0 and this project is GPL-2.0, so the behaviour was read and
+reimplemented in `xf_surface_offset_bc()`; the walk was then checked against the guest's own dumped
+atlas before it was used (vertical neighbour difference 0.88 against 2.53 and 17.18 for the two
+candidate walks this port had).

@@ -12,6 +12,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 int p2_compose_copy_kind(int quad_covers_target, int have_uv, float u0, float v0, float u1,
                          float v1);
@@ -126,6 +127,26 @@ int main(void)
         CHECK(t[0] > 0.9f && t[1] > 0.9f && t[2] > 0.9f);
         CHECK(p2_texel_sample(37, 0, black, 4, 4, 0, 0, t) == 1);
         CHECK(t[0] == 0.0f && t[1] == 0.0f && t[2] == 0.0f);
+    }
+
+    {
+        /* The PS4 texture tile order (2026-12-09 (nf), from peggle2-nx's lib/conv/ptx.js): an
+         * 8x8-block tile holds its blocks in Morton order. A white block written at block (8, 0) of
+         * a 128x32-texel surface is the first block of the second tile, so it decodes at texel
+         * (32, 0), which the linear walk would put at byte 128. This pins the walk, so a decode that
+         * drifts back to a linear or a 4x4-block micro tile fails here rather than in a frame. */
+        enum { BW = 32, BH = 8, TEXELS_W = BW * 4, TEXELS_H = BH * 4 };
+        static uint8_t surf[BW * BH * 16];
+        static const uint8_t white_block[16] = {255, 255, 0, 0, 0, 0, 0, 0,
+                                                0xff, 0xff, 0x00, 0x00, 0, 0, 0, 0};
+        float t[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        memcpy(surf + 64u * 16u, white_block, 16u); /* tile 1, Morton index 0 */
+        CHECK(p2_texel_sample(37, 13, surf, TEXELS_W, TEXELS_H, 32, 0, t) == 1);
+        CHECK(t[0] > 0.9f && t[1] > 0.9f && t[2] > 0.9f);
+        CHECK(p2_texel_sample(37, 13, surf, TEXELS_W, TEXELS_H, 4, 0, t) == 1);
+        CHECK(t[0] == 0.0f && t[1] == 0.0f && t[2] == 0.0f);
+        /* And the tile walk is not the linear one: block (8, 0) is not at byte 128. */
+        CHECK(surf[128] == 0);
     }
 
     {

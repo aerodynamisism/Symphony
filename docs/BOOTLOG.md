@@ -5939,3 +5939,72 @@ device for the shadPS4 build); the comparison is the reference frame set above.
 **Next measurement.** Run with `P2_GPU_UI_TRACE=1` for 60 s and read the printed present chain: it names
 the last writes to `0x1f9bf80`, `0x1f88900` and `0x1fc7680` before each present copy, which identifies
 the write that restores black. Then fix that mechanism (order or surface aliasing), not the decode.
+
+## 2026-12-09 (nf) — the flip buffer carries the game's own art: the compose budget was refusing every presented draw, the 10-format sampler re-decoded 8.3 MB per copy, and the PS4 BC3 tile order is 8x8-block Morton tiles. 4 of 4 captured frames coloured, 1,745 colours, 51.7% lit, 49.5 flips/s
+
+**Baseline first, on this tree at `02ee194`.** `./build/src/p2boot Game/CUSA00743 --timeout 60`: exit 0,
+**46.7 flips/s**, **22,516,818** calls, 347 exports, 6 answered 0, 249,122 draws. Capture at flips 70..73:
+`frames=4 coloured=0 best_colours=1 median_lit=0.0%`.
+
+**The ring trace named the write, and the write was refused.** With `P2_GPU_UI_TRACE=1` the present chain
+printed `#236222 cb 0x01fc7680 <- T# 0x01f9bf80 kind 2` and the source held 3,914 non-black samples, yet the
+flip dumped 0. A new `[flipw]` note on every write into a registered flip buffer printed **nothing in the whole
+run**, and a `[flipdraw]` note showed the guest naming the flip buffers 2,325 times. The reason was one line
+above the executor: `compose_budget_ok()` (120 ms per second) was checked for every draw, and the counter line
+said `199,923 skipped` of 200,000. The budget exists to stop the offscreen work from eating the frame path; it
+must not govern a draw whose target is a registered flip buffer, because that draw is the presented frame.
+
+**Then the presented frame cost 9.3 flips/s, and that was a second bug.** With the budget out of the way the
+present copies ran, and every one of them decoded the whole 1920x1080 source surface into RGBA (8.3 MB, ~120 ms)
+before sampling it, because a 10-format source went through the atlas cache. A 10-format surface is one this
+port writes itself, always at its own linear pitch, so it is now sampled straight from guest memory. The
+barycentric loop then cost about 20 ms per full-screen copy, so a quad that covers the whole target and samples
+a same-size surface at UV 0..1 with no blend is a row copy. Measured after both: **49.5 flips/s**.
+
+**The picture was diagonal bands, and that was a third bug.** The offscreen write path took its destination
+pitch from the *source's* width (`sw * 4`), which is right only when source and target are the same size: a
+4096-wide atlas drawing into the 1920-wide composite wrote its rows 16 KB apart. The pitch is now the target's
+own width. `P2_GPU_SURFACE_DUMP=1` writes the composite surface and the decoded atlas as raw bytes, and the
+dump showed the composite was a scaled copy of a striped atlas, so the decode was the next suspect.
+
+**The atlas decode was wrong, and the reference named the layout.** `peggle2-nx`'s
+`lib/conv/ptx.js` (`MORTON = [0, 3, 1, 4, 2, 5]`, `ps4Untile`) and its `tools/ps4_dlc/ptx.py` record the PS4
+texture layout: a row-major grid of **8x8-block tiles (32x32 texels, 1024 bytes), each tile in Morton order**
+with the index bits x0, y0, x1, y1, x2, y2 from the lowest. Tried on the guest's own dumped 16 MB atlas, that
+walk decodes to the title screen's art (vertical neighbour difference 0.88 against 2.53 for the best 4 KB-block
+tile and 17.18 linear). `xf_surface_offset_bc()` now implements it, and `xf_texel` and the atlas decode both use
+it. The decoder also no longer chooses a tiling by counting non-black texels: that count picked the linear walk
+over the guest's own Thin1DThin (176,445 against 173,784) and the picture arrived as diagonal bands. The tiling
+now comes from the descriptor for an uploaded texture and is linear for a 10-format surface this port writes.
+
+**Measured after, same command.** 60 s: **exit 0**, **50.1 flips/s**, **22,673,865** calls, 266,807 draws, 347
+exports, 6 answered 0, 0 unresolvable. Capture at flips 1000..1003 (`P2_FRAME_AFTER=1000`):
+`frames=4 coloured=4 best_colours=1745 median_colours=1745 median_lit=51.7%`, 1,074,420 non-black pixels per
+frame. Against `out/ref-reference/frames` (180 frames, 173 coloured, 1,449 best, 1,361 median, 100.0% lit):
+`both sides presented a rendered image (colours > 1)`, colour ratio 0.78, lit 48.3 pp lower. The frame shows
+the title screen's own atlas art — the Peggle 2 logo, the rainbow, the clouds — so the sampled colour is the
+guest's, but each sprite is drawn at its atlas position instead of its screen position, the background fill is
+black, and a white region covers the lower right.
+
+**Tests.** New case in `tests/test_compose_quad.c` pins the tile walk: a white BC3 block at block (8, 0) of a
+128x32-texel surface decodes at texel (32, 0) and not at byte 128, so a drift back to a linear or 4x4-block
+micro tile fails there. `ctest --test-dir build -E pass_commit`: 17/17, build warning-clean, 0 unresolvable.
+
+**Dashboard.** The GPU row goes 80 -> 88 %: the present chain now carries the guest's own colour at 49.5 flips/s
+with 4 of 4 captured frames coloured, and the remaining gap is the per-sprite placement, not the sampling.
+
+**Reference sweep.** `python3 tools/ref_search.py 'micro tile 4KB block compressed BC3'`: NOT COVERED by all 19
+checkouts. Second wording `'Thin1DThin\|Display2DThin'` and `'GetTiledAddress\|ComputeTiledAddress\|tile_manager'`:
+NOT COVERED by all 19 (the shadPS4 checkout does hold `amdgpu/tiling.h`, which names the modes; the tool's
+pattern did not reach it). The layout that fixed the decode came from `peggle2-nx`'s
+`lib/conv/ptx.js` and `tools/ps4_dlc/ptx.py`, which are outside `third_party/refs/`; both are GPL-3.0, so the
+behaviour was read and reimplemented, and no code was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` ran: `out/ref-reference/frames` 180 frames, 173 coloured,
+1,449 best colours, 1,361 median, 100.0% lit; `tools/frame_compare.py out/frames --against
+out/ref-reference/frames` reports both sides rendered, colour ratio 0.78.
+
+**Next measurement.** For the 38 UI draws that build the composite, print each draw's own quad rectangle (its
+vertex positions through its matrix and viewport) beside the UV rectangle it samples, and compare that pair with
+the sprite rectangle the atlas holds: the art is on screen at the wrong place, so the placement, not the sample,
+is the next thing to measure.

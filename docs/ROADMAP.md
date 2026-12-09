@@ -10,39 +10,22 @@ State legend: **done**, **in progress**, **queued**.
 
 ## Current state
 
-- M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
+- M1 and M2 are done. M3 is in progress (88 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
 - The game's own entry point runs, the runtime serves **347 exports**, the guest
-  reads its asset bundle, opens its RakNet socket and presents at the 1080p60
-  target rate. Measured in (mo): 59.4 flips/s over 60 s, 44.43 M calls, 5,545
-  answered 0, exit 0, `ctest` 16/16.
-- Broadcast (mo): the front end **does** start, and the claim that it never does is
-  withdrawn. The loading model leaves state 0, the 0x198-byte screen is built at
-  `ctl+0x70` and presented from flip 47 to flip 552 (about eight seconds), and
-  `loaded(0x6ee)` reaches 1. A baseline build of (mn) shows the same, so the older
-  record was stale when it was written, not changed by this pass.
-- Current stop (ne): `0x1f88900` is not a scene target but the other half of a full-surface copy
-  ping-pong with `0x1f9bf80`; the atlas layer writes colour and the copies then restore a stale surface.
-  The route decision is one function, `p2_compose_route`, pinned by a ctest case on the chain itself.
-- Next measurement (ne): read the present-chain ring trace, which names the last writes to
-  `0x1f9bf80`, `0x1f88900` and `0x1fc7680` before each present copy, and fix that write order or aliasing.
-  The Vulkan route (`gpu/`) remains the future 60 fps path.
-  The Vulkan route (`gpu/`) remains the future 60 fps path.
-  The Vulkan route (`gpu/`) remains the future 60 fps path.
-  an empty page, so the address form is the next thing to settle.
-  The Vulkan route (`gpu/`) remains the future 60 fps path.
-  atlas dump, so the black is located in the guest's own upload rather than in this port.
-  The Vulkan route (`gpu/`) remains the future 60 fps path.
-  passes black through the vertex attribute, so that constant is the only remaining source of colour.
-  The Vulkan route (`gpu/`) remains the future 60 fps path.
-  The Vulkan route (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.
-  path and the way to recover the fill's cost.
-  route (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.
-  (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.
-  passes; the reference field is (204,0,1), i.e. `3f4ccccd` in the constant. The Vulkan
-  route (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.
-- GPU composition executes (jc), but no Vulkan draw exists and `gpu/` is not
-  linked into `p2boot`, so every frame comes from the runtime's software stages.
+  reads its asset bundle, opens its RakNet socket and presents at about 50 flips/s.
+  Measured in (nf): 50.1 flips/s over 60 s, 22.67 M calls, 6 answered 0, exit 0,
+  `ctest` 17/17.
+- The flip buffer now carries the guest's own art: 4 of 4 captured frames coloured,
+  1,745 colours, 51.7 % lit, 1,074,420 non-black pixels, against the reference's
+  1,361 median colours and 100 % lit. The frame shows the title screen's atlas art.
+- Current stop (nf): the sprites are drawn at their atlas positions instead of their
+  screen positions, the background fill is black, and a white region covers the lower
+  right. The sampling is right; the placement is not.
+- Next measurement (nf): print each of the 38 UI draws' own quad rectangle beside the UV
+  rectangle it samples, and compare that pair with the sprite rectangle the atlas holds.
+- The Vulkan route (`gpu/`) remains the future 60 fps path: no Vulkan draw runs and
+  `gpu/` is not linked into `p2boot`.
 
 ## M0 — Scaffold — done
 
@@ -84,7 +67,7 @@ platform entry points that belong to M5/M6 ([MODULES.md](MODULES.md)). The
 runtime is plain C; the only C++ translation unit is the guest exception
 forwarder.
 
-## M3 — GPU: first frame — in progress (80)
+## M3 — GPU: first frame — in progress (88)
 
 `gpu/`: command processor, GCN decode, shader translation, textures, presenter,
 plus `libSceVideoOut`, `libSceGnm`, `libSceGnmDriver`, `libSceGpuAddress` and
@@ -97,17 +80,19 @@ hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
 
 State: the runtime decodes the guest's command buffers and presents the buffer
-the guest names. A frame is now read from the stream: solid fills into
-`0x01f9bf80`, 38 textured draws into `0x01f88900`, one present copy into the flip
-buffer. The guest's constants and transform are correct (scale 1/960 and 1/540,
-translation -1/1, 4/4 vertices inside the view volume), and with the software
-raster engaged the fill layer reaches the flip buffer (2 of 4 captured frames
-coloured, 32 levels, 24.8% lit). The gap is the executor for the 38 textured
-draws: they sample a full-size surface, so the copy stage takes them for
-whole-surface copies, and there is no per-quad path (quad rect, UV rect, vertex
-tint, blend). No Vulkan draw runs and `gpu/` is not linked into `p2boot`.
-Texture upload is the measured gap: the
-direct-memory pool holds 4 of 512,000 non-zero pages (jc).
+the guest names, and the presented frame is now the guest's own art. Three faults
+stood between the composite and the flip buffer and each was measured in (nf): the
+compose time budget refused every draw whose target is a registered flip buffer
+(199,923 of 200,000 draws skipped, 0 writes into the flip buffers); the 10-format
+sampler re-decoded the whole 8.3 MB source surface for every copy (9.3 flips/s); and
+the offscreen write path took its row stride from the source's width, so a 4096-wide
+atlas drew diagonal bands into the 1920-wide composite. The atlas decode uses the PS4
+tile order now — a row-major grid of 8x8-block tiles in Morton order, read from
+peggle2-nx's `lib/conv/ptx.js` — and the guest's 16 MB atlas decodes to the title
+screen's own art. Measured: 4 of 4 captured frames coloured, 1,745 colours, 51.7 % lit,
+50.1 flips/s. The gap is placement: each sprite is drawn at its atlas position instead
+of its screen position, the background fill is black, and a white region covers the
+lower right. No Vulkan draw runs and `gpu/` is not linked into `p2boot`.
 
 ## M4 — Input and audio — in progress (70)
 
