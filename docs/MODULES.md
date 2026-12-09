@@ -2719,3 +2719,35 @@ own `TILING_INDEX`; a 10-format surface this port writes is decoded linearly.
 **Still open.** The sprites are drawn at their atlas positions instead of their screen positions, the
 background fill is black, and a white region covers the lower right. The sampling is right; the
 placement is the next measurement.
+
+### The front-end selection gate, 2026-12-09 (au)
+
+**The three cases resolved.** The pair `[swst]` + `[eng]` (engine from the `rax` at `0x402ed024`) reads
+the scenery object's screen slot once a second. Over 100 s (67 samples) `+0xd0` is the intro video
+screen in every sample, and `module+0x30` is that screen then 0 after the release. The guest never
+selects a second screen; the install never mis-targets. The remaining case - "selects but the install
+never fires" - is answered one level up: the selection code itself returns early.
+
+**The code path.** `0x402f7d80` is the screen-building job body of the state-2 controller's parent,
+reached from the dispatcher at `0x402f7444`. Its first gate fetches `A = app->[0x900]->vt[0x70]()`
+(the `GameProfile`, vtable `0x40c1f630`, RTTI name printed by `P2_DUMP_VT`) and returns at
+`0x402f7ec5` when `A->vt[0x88]()` is 0. `GameProfile::vt[0x88]` (`0x405d3270`) forwards to
+`[+0x58]->vt[0x48]`; `[+0x58]` is a `Sexy::OrbisProfileData` (vtable `0x40c3b540`), and its slot
+`0x48` is `0x403b1400` = `mov 0xbc(%rdi),%eax; cmp $0x2; sete`.
+
+**Why the flag is 0.** The loader `0x403b0f40` runs, resolves the `PROFILE`/`DATA` resource through
+`app->[0x48]` and stores `+0xb8 = 2`; the object write watch armed at that entry catches seven stores
+in `+0xb0..+0xe0` and none at `+0xbc`. The only instructions that store `+0xbc = 2` are `0x403af06b`
+and `0x403af47b`, both inside `0x403aef20` - a per-user apply `(this, index, mode)` where mode 1
+stores 0 and mode 2 stores 2. The guest calls it exactly once, with user 1 and mode 1, from the
+listener fan-out at `0x4039deca`.
+
+**Read-only, off by default.** `[eng]`, `[prof]`, `P2_DUMP_VT=<hex>`, `P2_WATCH_SCREEN=11` (engine
+`+0xd0`) and `=12` (profile `+0xb0`, 0x30 bytes), `P2_PROF_WATCH=1` (arm the watch at the load entry),
+and the `p2_break_rax_at`/`p2_break_rdi_at` capture fields in the breakpoint reporter. No guest field
+is written and no return is stubbed.
+
+**Probe sites that fault.** `P2_CODE_COUNT=3aef20` dies in 1 s (`rc=139`), and breakpoints at
+`0x3de50`/`0x3ddd0` fault at an unmapped `0x27ae2867` before the first flip. Both are probe hazards in
+the fan-out/single-step path, not guest behaviour; the fan-out's own arguments are the next thing to
+read another way.

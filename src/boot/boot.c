@@ -2350,6 +2350,31 @@ static struct {
 } g_brk[P2_BREAK_MAX];
 static int g_brk_armed;
 
+/* The rax each armed address was entered with, kept after the one-shot trap has fired.
+ * A module probe cannot call guest code from the present path, so a value the guest computes
+ * at a known instruction (the engine object at `0x402ed024`) is handed over from here instead
+ * of being guessed or re-derived with a lookup the probe cannot run. Read-only: the table is
+ * filled from the register state the trap already captures. */
+static volatile uintptr_t g_brk_seen_addr[P2_BREAK_MAX];
+static volatile unsigned long long g_brk_seen_rax[P2_BREAK_MAX];
+static volatile unsigned long long g_brk_seen_rdi[P2_BREAK_MAX];
+
+unsigned long long p2_break_rax_at(unsigned long long guest)
+{
+    for (int i = 0; i < P2_BREAK_MAX; i++)
+        if (g_brk_seen_addr[i] == (uintptr_t)guest)
+            return g_brk_seen_rax[i];
+    return 0;
+}
+
+unsigned long long p2_break_rdi_at(unsigned long long guest)
+{
+    for (int i = 0; i < P2_BREAK_MAX; i++)
+        if (g_brk_seen_addr[i] == (uintptr_t)guest)
+            return g_brk_seen_rdi[i];
+    return 0;
+}
+
 /* ---- chooser probe (P2_CHOOSER=1) ----------------------------------------------
  * The screen chooser 0x40806f90 builds a candidate vector with 0x408070e0 and then walks
  * it, testing each 0x68-byte entry. A per-call-site breakpoint can only show the first
@@ -2881,6 +2906,16 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
         /* P2_GATE_WATCH=1: at the state-0 gate site (guest 0x351c0d, rdi = [ctl+0x60]) arm a write watch on
          * exactly that object's +0x88 byte, so the write that would let the controller leave state 0 is
          * captured live with its guest PC. Arming is host instrumentation; the guest memory is not touched. */
+        /* P2_PROF_WATCH=1: at the profile-data load `0x403b0f40` (rdi = the OrbisProfileData
+         * instance) arm the object watch over `+0xb0..+0xe0`, so the store that fills the
+         * `+0xbc` dword the front-end selection gate tests is caught in the same frame. The
+         * window is wide on purpose: `+0xb8` is the request state and `+0xbc` the flag, and a
+         * single guessed offset would miss a writer that lands beside it. */
+        if (getenv("P2_PROF_WATCH") &&
+            (g_brk[i].host - (uintptr_t)g_image->base) == 0x3b0f40 && rdi) {
+            p2_watch_write_obj((uintptr_t)(rdi + 0xb0), 0x30);
+            write_str("[gate] object watch armed on the profile data +0xb0..+0xe0\n");
+        }
         if (getenv("P2_GATE_WATCH") &&
             (g_brk[i].host - (uintptr_t)g_image->base) == 0x351c0d && rdi) {
             p2_watch_write_obj((uintptr_t)(rdi + 0x88), 1);
@@ -2958,6 +2993,16 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
                      (unsigned long long)sel, sel == rbxv, (unsigned long long)rbx0, (unsigned long long)sel0,
                      (unsigned long long)r14_80, (unsigned long long)r14_88, (unsigned long long)r14_c8);
             write_str(line);
+        }
+        for (int k = 0; k < P2_BREAK_MAX; k++) {
+            if (!g_brk_seen_addr[k]) {
+                g_brk_seen_addr[k] = g_brk[i].host - (uintptr_t)g_image->base;
+                g_brk_seen_rax[k] =
+                    (unsigned long long)(uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_RAX];
+                g_brk_seen_rdi[k] =
+                    (unsigned long long)(uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_RDI];
+                break;
+            }
         }
         uc->uc_mcontext.gregs[REG_RIP] = (greg_t)g_brk[i].host;
         g_brk[i].hits++;

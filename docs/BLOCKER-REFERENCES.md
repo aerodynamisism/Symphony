@@ -1646,3 +1646,21 @@ current screen, the type-1 install message, the `vt[0x30]` component activate) o
 behaviour. Nothing was copied.
 
 Copied: nothing.
+
+### 2026-12-09 (au) - profile activation gate
+
+| Pattern | Hits in the tree | NOT COVERED |
+| --- | --- | --- |
+| `OrbisProfileData` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4 |
+| `SetActive profile user` | none | same 19 checkouts |
+| `active profile index` | none | same 19 checkouts |
+
+**What the references say.** No reference implements a per-user profile apply function (`0x403aef20`),
+the `OrbisProfileData` active flag (`+0xbc`) or the listener fan-out (`0x4039de50`) that calls it. The
+gate that keeps the front-end screen from being created is guest logic, and the registers the guest
+passes (mode 1) are guest data.
+
+**What that means for the port.** The next step is a guest-code trace of the fan-out's inputs, not a
+reference behaviour. Nothing was copied.
+
+Copied: nothing.

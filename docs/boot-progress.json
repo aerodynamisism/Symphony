@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(ag) The attach chain runs and ends on a no-op: switch call *0x30 at 0x402fa856 base-inits the parent (0x4033e5d0), base init tail-calls the parent slot 0x48 (0x402f7cb0, measured executing with the parent as rdi), and that forwards to the controller slot 0x30; the controller slot 0x48 is 0x40802070, a bare ret, so +0x10 is set to the app and +0x18 stays 0. Only slot 0x18 (0x402f61a0) would set it.",
+ "stop": "(au) The front-end screen is never selected because no profile is marked active: its creation body 0x402f7d80 runs, reads GameProfile->vt[0x88] (OrbisProfileData vt[0x48] = [+0xbc] == 2) and returns early at 0x402f7ec5. The PROFILE/DATA load succeeds (+0xb8 = 2), but a write watch over prof+0xb0..+0xe0 sees no store at +0xbc; the only +0xbc = 2 writer, 0x403af06b, is called only with mode 1.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -89,7 +89,7 @@
    "name": "Syscall layer",
    "value": 10,
    "detail": "seccomp trap armed; ENOSYS answered and logged with arguments.",
-   "gap": "0 Orbis syscalls reached yet."
+   "gap": "the guest submits no per-sprite geometry because it never leaves the video screen: the front-end screen's creation body 0x402f7d80 runs but returns at 0x402f7ec5 because the active-profile flag OrbisProfileData+0xbc is 0, the PROFILE/DATA load does succeed (+0xb8 = 2), a write watch shows nothing writes +0xbc, and the only writer of +0xbc = 2 (0x403af06b) is reached through a per-user apply that the guest calls only with mode 1 (au); no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "GPU (GNM to Vulkan)",
@@ -104,11 +104,11 @@
    "gap": "MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used)"
   }
  ],
- "next_measurement": "The parent activate (0x402f6990) calls slot 0x18 on its +0x28 member at 0x402f6ac9 but not on +0x98: breakpoint the +0x28 member activate target and read that object.",
+ "next_measurement": "Read the listener fan-out 0x4039de50's arguments (rcx, esi, edx) at a breakpoint that does not fault, and name the caller that selects mode 2 for 0x403aef20.",
  "verified": [
-  "(pp) one DCB holds 35-36 draws and one CCB holds 0: the run's 143,337 draws are 2,950 submissions",
-  "(pp) draws #92..#99 change exactly one word each: ctx102, the vertex cursor, step 6",
-  "(pp) 600 draws: 150 distinct cursors, 607 of 608 quads the full target: distinct state, one geometry"
+  "(au) engine +0xd0 is the video screen in all 67 samples of a 100 s run: no second screen is selected",
+  "(au) the front-end creation body 0x402f7d80 runs and returns early at 0x402f7ec5; the continue point 0x2f7dd1 is never hit",
+  "(au) prof+0xb0..+0xe0 write watch: 7 stores, none at +0xbc; the only writer of +0xbc = 2 (0x403af06b) is called with mode 1"
  ],
  "phases": [
   {

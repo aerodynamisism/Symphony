@@ -7346,3 +7346,89 @@ reference implements this title's screen-manager install or its message types. R
 is the rax at `0x402ed024`. Take that pointer from a breakpoint and print it, then read its `+0xd0`
 once a second for the whole run: the field says whether the app ever selects a second screen after
 the video, which is the event that would install the front-end screen.
+
+## 2026-12-09 (au) - the front end waits for an active profile, and the guest leaves it inactive
+
+**The question.** The (ah) pass installed the intro video screen and left `module+0x30` on it. Three
+cases could explain why the front-end screen is never installed: the guest never selects a second
+screen, it selects one and the install handler never fires, or the install fires and stores the video
+screen by mistake. This pass measures which one holds, and follows it to its cause.
+
+**The engine's screen slot, sampled all run.** `P2_WATCH_SCREEN=11` and the new `[eng]` line take the
+engine object from the `rax` at `0x402ed024` (the load that the type-1 install reads) and print its
+`+0xc8`, `+0xd0` and `+0xd8` once a second. Run `ai-eng`, 100 s, 67 samples: `+0xd0` is the video
+screen in **all 67** samples. `module+0x30` (`b3c=1`) is that same screen at sample 2, then `0` from
+about 26 s (the release clears the holder, it does not clear `+0x3c`). No second screen is ever put
+in the slot, so **case one holds: the guest never selects a second screen.**
+
+**The selection code, found and measured executing.** The screen is not selected by a message: the
+state-2 controller's parent builds the front-end screen in its own job body. `0x402f7d80` is that
+body; it calls `new 0x198` at `0x402f7be0` and then submits it. Breakpoints on the executed path:
+`0x2f6bd0` (job submit) hit, `0x2f7ce0` hit with `ret=0x402f6e5c`, and `0x2f7d80` hit with
+`ret=0x402f7444`. So the job that would create the screen does run, and so does its body.
+
+**Where the body stops.** `0x402f7d80` first fetches `A = app->[0x900]->vt[0x70]()` and returns at
+`0x402f7ec5` when `A` is null or `A->vt[0x88]()` is 0. Measured: break at `0x2f7dc3` (the `vt[0x88]`
+call) hit with `rdi=0x55...ca210`, `rdi.vt=0x40c3b540`; `P2_DUMP_VT=0x40c3b540` prints
+`N4Sexy16OrbisProfileDataE` (class `Sexy::OrbisProfileData`). Break at `0x2f7ec5` **hit**; the
+continue point `0x2f7dd1` was **never hit** in the same runs. The front-end screen creation is behind
+one predicate: the profile data's `vt[0x48]`, which is `0x403b1400`, `mov 0xbc(%rdi),%eax; cmp $0x2`
+- `return [+0xbc] == 2`. That dword reads 0 in every `[prof]` sample.
+
+**The load is not the failure.** `0x403b0f40` is the profile resource load (resource `PROFILE`/`DATA`
+through `app->[0x48]`, the resource manager). Break at `0x3b0f40` hit once, from `0x40351e0c` (the
+title controller's frame); the group handle it stores at `+0xd0` is non-null; `0x3b10a7` stored
+`+0xb8 = 2` (file load succeeded). The failure is one field further on.
+
+**Nothing writes `+0xbc`.** New `P2_PROF_WATCH=1` arms the object write watch on `rdi+0xb0` (0x30
+bytes) at the load entry, so the store lands in the same frame. Run `aq-profwatch`, 60 s: `[gate]
+watching object 0x55af04a082c0..0x55af04a082f0` and seven stores, `+0x20` at `0x3b0fe9` (the handle),
+`+0x15` at `0x3b109f` (`+0xc5`), `+0x8` at `0x3b10a7` (`+0xb8 = 2`), `+0x28` at `0x3af924`, `+0x8`
+at `0x3af994`, `+0x8` at `0x3afb99`, `+0x15` at `0x3afba4`. **No store at `+0xc`** - the gated dword
+is never written in the window that includes the load and the whole 60 s run.
+
+**Who can write it, and what they were called with.** A scan of the whole image finds the only
+`movl $0x2,0xbc(...)` stores at `0x403af06b` and `0x403af47b`, both in `0x403aef20`, a per-user
+apply function: `(this, index, mode)`; mode 1 stores `+0xbc = 0` at `0x403aefd5` and sets `+0xc7 = 1`,
+mode 2 stores `+0xbc = 2` at `0x403af06b` and clears `+0xc7`. Break at `0x3aef20` **hit once** with
+`rsi=0x1` (user index), `rdx=0x1` (**mode 1**), `ret=0x4039deca`, the listener fan-out `0x4039de50`
+that walks a 0x30-byte listener vector and calls each `*(entry+0x28)`. So the title asks for user 1
+being *deactivated*, never activated.
+
+**What this means.** The front end is not gated on the video or on a missing screen message: it is
+gated on `OrbisProfileData[+0xbc] == 2`, which only the mode-2 call to `0x403aef20` sets, and the
+registers the guest passes say mode 1. The chain now ends on a guest-side question the probe can
+answer: which code broadcasts the user state and what selects the mode, and whether the mode comes
+from a system/user event that the port synthesizes.
+
+**Instruments (read-only, off by default).** `P2_BREAK_GUEST` capture fields `p2_break_rax_at` /
+`p2_break_rdi_at` (a breakpoint can print the registers of an earlier hit, which the present path
+cannot recompute); `[eng]` (engine `+0xc8/+0xd0/+0xd8`, `d0_is_installed`); `[prof]` (`b8`, `bc`,
+`c5/c6/c7`, `d0`, `rm`, `rmvt`, `s20`, `s28`); `P2_DUMP_VT`; `P2_WATCH_SCREEN=11/12`;
+`P2_PROF_WATCH`. Two of the probe sites could not be measured: `P2_CODE_COUNT=3aef20` faults
+(`rc=139` in 1 s) and breakpoints at `0x3de50`/`0x3ddd0` fault at `0x27ae2867` before the first flip,
+so the fan-out's own arguments were not read. The mode-1 call above comes from a one-shot break at
+`0x3aef20`, and the write watch is what proves no mode-2 call followed.
+
+**Frames.** No capture this pass; no rendering changed. The last measured capture is still (zz):
+three 1920x1080 PNGs of one colour, (0,0,0).
+
+**Regressions.** `cmake --build build` clean under `-Wall -Wextra`; `ctest` **18/18**. Plain 20 s runs,
+exit 0: 58.0, 48.5, 7.9 and 0.0 flips/s with 1,167, 4,289, 207 and 0 draws, **0** not resolvable, 347
+exports. The spread is host load, not this change: the load average was **16.7** during the sequence
+(other processes, no `p2boot`), and a plain run sets no probe variable, so none of the new code is
+reached. The best plain run (58.0 flips/s) is above the 52.3 flips/s baseline; the draw counts of the
+slow runs are not comparable because the frame path stalled under load.
+
+**Reference sweep.** `python3 tools/ref_search.py "OrbisProfileData"`, `"SetActive profile user"`,
+`"active profile index"` -> NOT COVERED by ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4. No reference has a profile
+activation gate or this title's user-state apply function. Recorded in `docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `python3 tools/frame_compare.py` was **not** run; no rendering changed.
+
+**Next measurement.** Read the arguments of the listener fan-out `0x4039de50` (its `rcx` object, the
+listener vector, and the `esi`/`edx` it is called with) from a breakpoint that does not fault, and
+name the caller that chooses mode 2 over mode 1: that is the flag or event the port must satisfy for
+the guest to mark a profile active.

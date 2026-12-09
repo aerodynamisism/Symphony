@@ -39,7 +39,7 @@ an overall figure that disagrees with the rows.
 | Entry contract | 100% | Params block, 8 MiB guest stack with a 64 KiB TLS pad, exit callback; the import ABI carries the guest's rsp and stack arguments. | none measured |
 | HLE runtime (libc, libkernel) | 100% | 347 exports; 22.67 M calls served, 6 answered 0. | HTTP, SSL, NP web API, save data, trophies |
 | Syscall layer | 10% | seccomp trap armed; ENOSYS answered and logged with arguments. | 0 Orbis syscalls reached yet |
-| GPU (GNM to Vulkan) | 80% | The composition executes the guest's draws, samples its textures and reaches a flip buffer with `P2_GPU_COMPOSE_OFFSCREEN=1`: 6 of 6 captured frames coloured, 1,745 colours, 51.7% lit, 49.1 flips/s, and the frame shows the game's own logo, rainbow, sun and clouds. Every traced draw is one full-target quad with UV `0..1`. | the sprite rectangle is not in the vertex data (consecutive draws are byte-identical in every shader and uconfig word) and the guest's pixel program does not run yet, so nothing maps the atlas to the screen; on the default path no composed frame reaches a flip; the screen manager installs and activates only the intro video screen, and the front-end screen is never installed (ah); no Vulkan draw; `gpu/` unlinked |
+| GPU (GNM to Vulkan) | 80% | The composition executes the guest's draws, samples its textures and reaches a flip buffer with `P2_GPU_COMPOSE_OFFSCREEN=1`: 6 of 6 captured frames coloured, 1,745 colours, 51.7% lit, 49.1 flips/s, and the frame shows the game's own logo, rainbow, sun and clouds. Every traced draw is one full-target quad with UV `0..1`. | the sprite rectangle is not in the vertex data (consecutive draws are byte-identical in every shader and uconfig word) and the guest's pixel program does not run yet, so nothing maps the atlas to the screen; on the default path no composed frame reaches a flip; the screen manager installs and activates only the intro video screen, and the front-end screen's creation body returns early because no profile is marked active (au); no Vulkan draw; `gpu/` unlinked |
 | Audio, input, save, profile | 84% | The pad is live and the guest polls it: `scePadOpen` -> handle 1, 855 reads in 25 s, a held Cross changes the frame; ATRAC9 163,842 frames decoded, 59.973 s of audio written in 60 s with 0 underruns. | MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used) |
 
 **Overall layer coverage: 85.9%.** This figure is the mean of the rows above. It is not a
@@ -48,14 +48,19 @@ runs at the required rate (50.0 flips/s, 0 unresolvable) but composes no frame i
 state, so that gate is not met; playing a level at 1:1 is not met. The GPU row fell from 88% to
 80% in (nl) because the coloured capture recorded in (nf) did not re-measure.
 
-**Where it stops (ag).** The attach chain runs and ends on a no-op. The switch base-inits the parent with
-`call *0x30` at `0x402fa856`, base init tail-calls the parent's slot `0x48` (`0x402f7cb0`, measured
-executing), and that forwards to the controller's slot `0x30`. The controller's own slot `0x48` is
-`0x40802070`, which is a bare `ret`, so the chain returns without setting `+0x18`. Only the controller's
-slot `0x18` (`0x402f61a0`) would set it, and no executed instruction calls it.
+**Where it stops (au).** The front-end screen is never selected, and the reason is one flag. The
+state-2 controller's parent builds the screen in its own job body (`0x402f7d80`, reached from
+`0x402f7444`), and that body returns at `0x402f7ec5` when the active profile reports false:
+`GameProfile->vt[0x88]` -> `OrbisProfileData vt[0x48]` (`0x403b1400`, `return [+0xbc] == 2`). The
+`PROFILE`/`DATA` load is not the failure - `0x403b0f40` runs and `0x3b10a7` stores `+0xb8 = 2` - but a
+write watch over `prof+0xb0..+0xe0` catches seven stores and none at `+0xbc`. The only instruction that
+stores `+0xbc = 2` is `0x403af06b`, in the per-user apply `0x403aef20`, and the one executed call passes
+user 1 with mode 1 (deactivate), from the listener fan-out `0x4039deca`. The engine's own screen slot
+(`+0xd0`, read from the `rax` at `0x402ed024`) is the video screen in all 67 samples of a 100 s run.
 
-**Next measurement.** The parent's activate (`0x402f6990`) calls slot `0x18` on its `+0x28` member
-(`0x402f6ac9`) but not on `+0x98`: breakpoint the `+0x28` member's activate target and read that object.
+**Next measurement.** Read the listener fan-out `0x4039de50`'s arguments (`rcx` object and vector,
+`esi`/`edx`) at a breakpoint that does not fault, and name the caller that selects mode 2 for
+`0x403aef20`: that is the flag or event the port must satisfy for the guest to mark a profile active.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

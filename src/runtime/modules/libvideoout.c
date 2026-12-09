@@ -30,6 +30,11 @@
 /* The `this` the boot harness's repeatable fetch probe last saw (P2_CODE_COUNT), so a probe can
  * name the object a guest method is called on without hard-coding a heap address. */
 extern uintptr_t p2_code_count_last(void);
+/* The rax an armed P2_BREAK_GUEST address was entered with (src/boot/boot.c). A probe cannot
+ * call the guest's own service lookup from the present path, so a value the guest computes at
+ * a known instruction is taken from the trap instead of guessed. */
+extern unsigned long long p2_break_rax_at(unsigned long long guest);
+extern unsigned long long p2_break_rdi_at(unsigned long long guest);
 
 #include <time.h>
 #include "runtime/runtime.h"
@@ -1244,6 +1249,53 @@ static void app_state_probe(const char *tag)
                 fprintf(stderr, "[scan] fn 0x%llx: %u live slot(s) in 0x40b00000..0x41500000\n",
                         (unsigned long long)want, n);
                 done = 1;
+            }
+        }
+    }
+    /* P2_DUMP_VT=<hex>: print one image vtable as it is loaded, once. The loader applies the
+     * RELA relocations, so the file leaves the slots zero and only a live read names the
+     * functions a class really holds; the type_info word at `[vt-8]` is printed with the name
+     * string it points at, which names the class without a symbol table. Read-only. */
+    {
+        static int done = 0;
+        if (!done) {
+            const char *e = getenv("P2_DUMP_VT");
+            if (e && *e) {
+                done = 1;
+                uint64_t vt = strtoull(e, NULL, 16);
+                if (vt < 0x40000000ull || vt >= 0x41550000ull ||
+                    !p2_hle_guest_pointer(vt, 0xa8)) {
+                    fprintf(stderr, "[vt] 0x%llx is not a readable image vtable\n",
+                            (unsigned long long)vt);
+                } else {
+                    const uint64_t *s = (const uint64_t *)(uintptr_t)vt;
+                    uint64_t ti = 0;
+                    if (p2_hle_guest_pointer(vt - 8, 8))
+                        memcpy(&ti, (const void *)(uintptr_t)(vt - 8), 8);
+                    fprintf(stderr, "[vt] 0x%llx typeinfo=0x%llx slots:",
+                            (unsigned long long)vt, (unsigned long long)ti);
+                    for (unsigned i = 0; i < 0x15; i++)
+                        fprintf(stderr, " %02x=0x%llx", i * 8u,
+                                (unsigned long long)s[i]);
+                    fprintf(stderr, "\n");
+                    if (ti > 0x40000000 && ti < 0x41550000 &&
+                        p2_hle_guest_pointer(ti + 8, 8)) {
+                        uint64_t name = 0;
+                        memcpy(&name, (const void *)(uintptr_t)(ti + 8), 8);
+                        if (name > 0x40000000 && name < 0x41550000 &&
+                            p2_hle_guest_pointer(name, 96)) {
+                            char text[97];
+                            memcpy(text, (const void *)(uintptr_t)name, 96);
+                            text[96] = 0;
+                            for (int k = 0; k < 96; k++)
+                                if ((unsigned char)text[k] < 0x20 || (unsigned char)text[k] > 0x7e)
+                                    text[k] = 0;
+                            fprintf(stderr, "[vt] 0x%llx name=%s\n",
+                                    (unsigned long long)vt, text + (text[0] >= '0' && text[0] <= '9' ?
+                                        strspn(text, "0123456789") : 0));
+                        }
+                    }
+                }
             }
         }
     }
@@ -2659,6 +2711,88 @@ static void app_state_probe(const char *tag)
                         tag, appst, (unsigned long long)sw, (unsigned long long)mod, b3c,
                         (unsigned long long)mgr, (unsigned long long)mvt,
                         (unsigned long long)cur, (unsigned long long)cvt, e88, p[0xb8e]);
+                /* The object the type-1 install reads. `0x402ed01f` looks descriptor
+                 * `0x40c19318` up in `module->[0x10]` and `0x402ed024` loads its `+0xd0`, so a
+                 * breakpoint at `0x402ed024` (P2_BREAK_GUEST=0x2ed024) enters with that engine
+                 * object in rax. The port's own copy of the guest lookup does not find the
+                 * instance, so the pointer comes from the trap instead of a second guess.
+                 * Sampling the slot once a second separates three cases: the guest never selects
+                 * a second screen (`+0xd0` stays the video screen), it selects one and the
+                 * install never fires (`+0xd0` moves, `module+0x30` does not), or the install
+                 * fires and stores the wrong screen. Read-only unless P2_WATCH_SCREEN=11 arms the
+                 * write watch, which is host instrumentation. */
+                {
+                    static uint64_t engine = 0;
+                    if (!engine) {
+                        unsigned long long e = p2_break_rax_at(0x2ed024ull);
+                        if (e > 0x10000 && !(e >= 0x40000000ull && e < 0x41550000ull))
+                            engine = e;
+                    }
+                    if (engine && p2_hle_guest_pointer(engine, 0xd8)) {
+                        const unsigned char *g = (const unsigned char *)(uintptr_t)engine;
+                        uint64_t gvt = 0, g_c8 = 0, g_d0 = 0, g_d8 = 0;
+                        memcpy(&gvt, g, 8);
+                        memcpy(&g_c8, g + 0xc8, 8);
+                        memcpy(&g_d0, g + 0xd0, 8);
+                        memcpy(&g_d8, g + 0xd8, 8);
+                        fprintf(stderr,
+                                "[eng] %s engine=0x%llx vt=0x%llx c8=0x%llx d0=0x%llx d8=0x%llx "
+                                "installed(module+0x30)=0x%llx d0_is_installed=%d\n",
+                                tag, (unsigned long long)engine, (unsigned long long)gvt,
+                                (unsigned long long)g_c8, (unsigned long long)g_d0,
+                                (unsigned long long)g_d8, (unsigned long long)mgr,
+                                g_d0 == mgr);
+                        if (gate_watch == 11 && p2_hle_guest_pointer(engine + 0xd0, 8))
+                            p2_watch_write_obj((uintptr_t)(engine + 0xd0), 8);
+                    }
+                }
+                /* The front-end selection gate, read from the guest's own branch. `0x402f7d80`
+                 * creates the front-end screen only when `[app+0x900]->vt[0x70]()` (a
+                 * GameProfile) answers `vt[0x88]` true, and that slot forwards to
+                 * `OrbisProfileData+0xbc == 2`. The profile object is the rdi at `0x5d3278`
+                 * (P2_BREAK_GUEST=0x5d3278); its request state is `+0xb8` (0/-1 idle, 2 for a
+                 * successful `PROFILE`/`DATA` resource load, 3 for the network path) and the
+                 * flags `+0xc5/+0xc6/+0xc7`. Read-only unless P2_WATCH_SCREEN=12 arms the
+                 * watch over `+0xb0..+0xe0`, which catches the store that fills `+0xbc`. */
+                {
+                    static uint64_t prof = 0;
+                    if (!prof) {
+                        unsigned long long p = p2_break_rdi_at(0x5d3278ull);
+                        if (p > 0x10000 && !(p >= 0x40000000ull && p < 0x41550000ull))
+                            prof = p;
+                    }
+                    if (prof && p2_hle_guest_pointer(prof, 0xe0)) {
+                        const unsigned char *q = (const unsigned char *)(uintptr_t)prof;
+                        unsigned pb8 = 0xffffffffu, pbc = 0xffffffffu;
+                        memcpy(&pb8, q + 0xb8, 4);
+                        memcpy(&pbc, q + 0xbc, 4);
+                        /* `+0xd0` is the handle the `PROFILE` group lookup returned and `+0xb8`
+                         * the state `0x403b0f40`/`0x403b1150` write, so a null handle names the
+                         * group lookup as the failing call rather than the item lookup. The
+                         * resource manager is `app+0x48`; its `vt[0x20]` (group) and `vt[0x28]`
+                         * (item) are the two calls that decide whether the profile loads. */
+                        uint64_t pd0 = 0, rm = 0, rvt = 0, s20 = 0, s28 = 0;
+                        memcpy(&pd0, q + 0xd0, 8);
+                        if (p2_hle_guest_pointer(app + 0x48, 8))
+                            memcpy(&rm, p + 0x48, 8);
+                        if (rm > 0x10000 && p2_hle_guest_pointer(rm, 8)) {
+                            memcpy(&rvt, (const void *)(uintptr_t)rm, 8);
+                            if (rvt > 0x40000000 && p2_hle_guest_pointer(rvt + 0x30, 8)) {
+                                memcpy(&s20, (const void *)(uintptr_t)(rvt + 0x20), 8);
+                                memcpy(&s28, (const void *)(uintptr_t)(rvt + 0x28), 8);
+                            }
+                        }
+                        fprintf(stderr,
+                                "[prof] %s data=0x%llx b8=%d bc=%u c5=%u c6=%u c7=%u gate=%d "
+                                "d0=0x%llx rm=0x%llx rmvt=0x%llx s20=0x%llx s28=0x%llx\n",
+                                tag, (unsigned long long)prof, (int)pb8, pbc, q[0xc5], q[0xc6],
+                                q[0xc7], pbc == 2, (unsigned long long)pd0,
+                                (unsigned long long)rm, (unsigned long long)rvt,
+                                (unsigned long long)s20, (unsigned long long)s28);
+                        if (gate_watch == 12)
+                            p2_watch_write_obj((uintptr_t)prof + 0xb0, 0x30);
+                    }
+                }
                 /* The video screen's own factory (`0x40259230`) creates its player from
                  * `app->[0x928]->vtable[0x20](name, 0)` with the name
                  * `video\\wordmark_bjorn_sound.bk2`, and the destructor (`0x40259370`) tells

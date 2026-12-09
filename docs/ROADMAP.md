@@ -19,6 +19,12 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
+- Current stop (au): the front-end screen is never selected because no profile is marked active. The
+  creation body `0x402f7d80` runs (from `0x402f7444`) and returns at `0x402f7ec5`, because
+  `GameProfile->vt[0x88]` -> `OrbisProfileData vt[0x48]` (`return [+0xbc] == 2`) is false. `+0xb8 = 2`
+  proves the `PROFILE`/`DATA` load succeeded, a write watch over `prof+0xb0..+0xe0` sees no store at
+  `+0xbc`, and the only `+0xbc = 2` store (`0x403af06b`) sits in the per-user apply `0x403aef20`, which
+  the guest calls once with user 1, mode 1.
 - Current stop (ag): the attach chain runs - switch `call *0x30` at `0x402fa856` -> base init
   `0x4033e5d0` -> parent slot `0x48` `0x402f7cb0` (measured executing with the parent as `rdi`) ->
   controller slot `0x30` - and stops because the controller's slot `0x48` (`0x40802070`) is a bare `ret`.
@@ -141,7 +147,8 @@ calls `scePadOpen`: it stops in the front end before a menu exists, and input
 latency cannot be measured until a real pad read is on the frame path. That stop is the normal
 route and not a fallback (ah): the app's state-1 branch returns 2 because the
 `MultiplayerModeStateModel` record reads 0, and the only screen the screen manager ever installs
-and activates is the intro video.
+and activates is the intro video. The front-end screen's creation body also returns early, because no
+profile is marked active ((au): `OrbisProfileData+0xbc` stays 0).
 
 ## M5 — Saves, dialogs, content — in progress (10)
 
