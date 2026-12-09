@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (nf)",
+ "updated": "2026-12-09 (ng)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(nf) The flip buffer carries the guest's own art: 4 of 4 captured frames coloured, 1,745 colours, 51.7% lit, 1,074,420 non-black pixels, at 50.1 flips/s. The title screen's sprites are drawn at their atlas positions instead of their screen positions, the background fill is black, and a white region covers the lower right.",
+ "stop": "(ng) The flip buffer carries the guest's own art: 4 of 4 captured frames coloured, 1,745 colours, 51.7% lit, 1,074,420 non-black pixels, at 50.1 flips/s. The atlas draws the port executes are full-screen quads in the guest's own vertex data, so the sprite rectangle is not in the draw state the port reads; the background fill is black and a white region covers the lower right. The audio path is clean: 59.973 s of audio in a 60 s run, 0 underruns, 0 failed writes.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -100,11 +100,11 @@
   {
    "name": "Audio, input, save, profile",
    "value": 82,
-   "detail": "(ks) NP state callback + 5 add-ons; (ko) dialogs; (er) ATRAC9 163842 frames",
+   "detail": "(ng) ATRAC9 163,842 frames decoded; 60 s ALSA run wrote 59.973 s of audio, 0 underruns, 0 failed writes; the captured stream has no gap after its 21.4 s lead-in. (ks) NP state callback + 5 add-ons; (ko) dialogs.",
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Print each of the 38 UI draws' own quad rectangle beside the UV rectangle it samples, and compare that pair with the sprite rectangle the atlas holds: the art is on screen at the wrong place, so the placement is the next thing to measure.",
+ "next_measurement": "Disassemble the vertex program at its SH register with tools/gpu_shader.py and find the constant buffer it reads (an S_BUFFER_LOAD whose descriptor is in the user data): that buffer is the only remaining candidate for the sprite rectangle.",
  "verified": [
   "(mv) colour word is 0x000000ff and 124,245/150,000 draws sample the BC3 atlases; decode yields 0 colour; 0/4 coloured",
   "(nf) presented draws execute; 4/4 frames coloured, 1,745 colours, 51.7% lit at 50.1 flips/s; PS4 BC3 Morton tile walk pinned by ctest",

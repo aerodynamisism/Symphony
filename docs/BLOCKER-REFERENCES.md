@@ -1228,3 +1228,26 @@ Copied: nothing. Both files are GPL-3.0 and this project is GPL-2.0, so the beha
 reimplemented in `xf_surface_offset_bc()`; the walk was then checked against the guest's own dumped
 atlas before it was used (vertical neighbour difference 0.88 against 2.53 and 17.18 for the two
 candidate walks this port had).
+
+### 2026-12-09 (ng) — where a sprite's screen rectangle comes from
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `PA_CL_VPORT_XSCALE\|viewport scale offset` | `shadPS4/src/video_core/amdgpu/regs_primitive.h`, `GPCS4/Graphics/Gnm/GnmRenderState.h`, `Kyty/.../HardwareContext.h` | — |
+| `SPI_SHADER_USER_DATA_VS\|user_data_vs` | `GPCS4/Graphics/Gnm/GnmConstant.h`, `orbital-qemu/.../gfx_7_2_d.h` | — |
+| `sprite rect from draw state` | none | all 19 checkouts |
+
+**What the references do.** Every one of them executes the guest's own vertex program and applies the
+viewport registers to its output; none derives a sprite rectangle from the draw state, because none needs
+to. `shadPS4` reads the viewport from `PA_CL_VPORT_XSCALE` and its neighbours
+(`src/video_core/amdgpu/regs_primitive.h`) and hands it to the shader as a uniform, which is what this
+port does.
+
+**What that means for the port.** The port does not execute the vertex program; it approximates it with a
+pixel-to-NDC matrix read from the V# at SH `0x54`. The measurement in (ng) shows that approximation is
+complete for the draws the guest submits (a full-target quad with unit UVs), so the rectangle the sprite
+needs is produced by the vertex program itself, not by any state the port can read beside it. The
+references are therefore not a source for this: the answer is in the guest's shader, and the next step is
+to disassemble it.
+
+Copied: nothing.

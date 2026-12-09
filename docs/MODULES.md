@@ -2457,6 +2457,19 @@ to the title screen's art with this walk (vertical neighbour difference 0.88, ag
 best 4 KB-block tile and 17.18 linear). `tests/test_compose_quad.c` pins it: a white block at block
 (8, 0) of a 128x32-texel surface decodes at texel (32, 0), not at byte 128.
 
+**The sprite rectangle is not in the draw state the port reads (ng).** The `[place]` trace behind
+`P2_GPU_UI_TRACE` prints the quad rectangle, the UV rectangle, the tint, the source size, both staging
+tables, the attribute table, the V# base, the pixel program's user data, the viewport registers, all four
+vertices and the VS/PS user-data registers. Every atlas draw into `0x1f9bf80` and `0x1f88900` binds a
+vertex buffer of `(0,0,0,1) (1920,0,0,1) (0,1080,0,1) (1920,1080,0,1)` with UVs `(0,0) (1,0) (0,1) (1,1)`,
+and the vertex constants hold the same pixel-to-NDC matrix (`1/960`, `-1/540`, translate `-1, 1`) for every
+draw. The viewport registers `0x210F..0x2112` read 0, the pixel user data holds the T# and two addresses
+but no rectangle, and the VS/PS user-data registers read 0. The vertex buffer base does change between
+draws, so the guest writes a fresh buffer each time, and its first vertex is `(0,0)` every time. The port
+therefore draws what the guest submitted: a full-target quad that samples the whole atlas. The rectangle
+has to come from the vertex program's own arithmetic, which reads a constant buffer the port does not yet
+resolve.
+
 **The tiling is the descriptor's.** The decoder used to try tilings 13, 0 and 10 and keep the one with
 the most non-black texels; that count chose the linear walk over the guest's own Thin1DThin (176,445
 against 173,784) and the picture arrived as diagonal bands. An uploaded texture is decoded with its

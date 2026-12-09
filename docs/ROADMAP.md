@@ -19,11 +19,19 @@ State legend: **done**, **in progress**, **queued**.
 - The flip buffer now carries the guest's own art: 4 of 4 captured frames coloured,
   1,745 colours, 51.7 % lit, 1,074,420 non-black pixels, against the reference's
   1,361 median colours and 100 % lit. The frame shows the title screen's atlas art.
-- Current stop (nf): the sprites are drawn at their atlas positions instead of their
+- Current stop (ng): the sprites are drawn at their atlas positions instead of their
   screen positions, the background fill is black, and a white region covers the lower
   right. The sampling is right; the placement is not.
-- Next measurement (nf): print each of the 38 UI draws' own quad rectangle beside the UV
-  rectangle it samples, and compare that pair with the sprite rectangle the atlas holds.
+- Measured in (ng): the atlas draws are full-screen quads in the guest's own vertex data
+  (`(0,0)` to `(1920,1080)`, UV `0..1`), the viewport registers read 0 at those draws, and
+  the pixel user data holds no rectangle. The port draws what the guest submitted, so the
+  sprite rectangle must come from the vertex program's own constants.
+- Measured in (ng): the audio path is clean. A 60 s ALSA run wrote 59.973 s of audio with
+  0 underruns and 0 failed writes, and the captured stream has no gap after its 21.4 s
+  lead-in, so the choppiness heard on the host is not an underrun.
+- Next measurement (ng): disassemble the vertex program at its SH register with
+  `tools/gpu_shader.py` and find the constant buffer it reads (`S_BUFFER_LOAD` with a
+  descriptor in the user data); that buffer is the remaining candidate for the rectangle.
 - The Vulkan route (`gpu/`) remains the future 60 fps path: no Vulkan draw runs and
   `gpu/` is not linked into `p2boot`.
 

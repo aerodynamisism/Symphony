@@ -51,9 +51,16 @@ of 8x8-block tiles in Morton order, and with that walk the guest's 16 MB atlas d
 art. What is left is placement: each sprite is drawn at its atlas position instead of its screen position, the
 background fill is black, and a white region covers the lower right.
 
-**Next measurement.** Print each of the 38 UI draws' own quad rectangle beside the UV rectangle it samples, and
-compare that pair with the sprite rectangle the atlas holds: the art is on screen at the wrong place, so the
-placement is the next thing to measure.
+**Next measurement.** (ng) The placement question is now measured from the other side: every atlas draw the
+port executes is a full-screen quad in the guest's *own* vertex data (`(0,0)` to `(1920,1080)`, UV `0..1`), the
+viewport registers read 0 at those draws, and the pixel program's user data holds no rectangle. So the port draws
+what the guest submitted, and the sprite rectangle has to come from the vertex program's own constants. The next
+measurement is to disassemble that program at its SH register with `tools/gpu_shader.py` and find the constant
+buffer it reads.
+
+The audio path was measured in the same pass: a 60 s ALSA run wrote 59.973 s of audio in 2,836 writes with 0
+recovered errors and 0 failed writes, and a WAV capture of the guest's stream has no gap after its 21.4 s lead-in.
+The choppiness heard on the host is therefore not an underrun and not a gap in the guest's stream.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

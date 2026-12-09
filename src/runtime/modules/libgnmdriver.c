@@ -5919,8 +5919,9 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
     float qu0 = 0.0f, qv0 = 0.0f, qu1 = 0.0f, qv1 = 0.0f;
     int have_uv = compose_uv_rect(nverts, &qu0, &qv0, &qu1, &qv1) >= 0;
     int covers = 0;
+    struct p2_quad qq;
+    memset(&qq, 0, sizeof(qq));
     {
-        struct p2_quad qq;
         float mm[16];
         if (quad_prepare(nverts, &qq, mm, w, h) && quad_attributes(&qq, nverts, NULL))
             covers = p2_compose_quad_covers(qq.x, qq.y, qq.n, w, h);
@@ -5959,6 +5960,120 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
                     "quad (%.1f,%.1f)-(%.1f,%.1f)\n",
                     draw_no, cbw, (unsigned)(uint32_t)im.base_field, kind, covers, have_uv, dfmt,
                     im.width, im.height, qu0, qv0, qu1, qv1);
+    }
+    if (getenv("P2_GPU_UI_TRACE") &&
+        ((uint32_t)cb == 0x01f9bf80u || (uint32_t)cb == 0x01f88900u) && im.dfmt == 37u) {
+        /* The placement question (nf): a sprite's own quad rectangle beside the UV rectangle it
+         * samples. If the quad is the atlas rectangle, the transform is not placing the sprite; if it
+         * is a screen rectangle, the placement is right and the sample is not. */
+        static unsigned told_place;
+        if (told_place++ < 40u)
+            fprintf(stderr,
+                    "[place] draw #%lu: cb 0x%08x quad (%.1f,%.1f)-(%.1f,%.1f) "
+                    "uv (%.4f,%.4f)-(%.4f,%.4f) tint %.3f %.3f %.3f %.3f src %ux%u\n",
+                    draw_no, (unsigned)(uint32_t)cb, (double)qq.x0, (double)qq.y0, (double)qq.x1,
+                    (double)qq.y1,
+                    (double)qu0, (double)qv0, (double)qu1, (double)qv1, (double)qq.c[0][0],
+                    (double)qq.c[0][1], (double)qq.c[0][2], (double)qq.c[0][3], im.width,
+                    im.height);
+        fprintf(stderr, "[place] draw #%lu: viewport x %g %g y %g %g\n", draw_no,
+                (double)xf_ctx_float(0x210Fu), (double)xf_ctx_float(0x2110u),
+                (double)xf_ctx_float(0x2111u), (double)xf_ctx_float(0x2112u));
+        /* The vertex data is a unit quad, so a sprite's rectangle has to come from the draw's own
+         * constants. Print the first 32 floats at the V# base the matrix is read from, so the rect
+         * is found in the guest's numbers rather than assumed. */
+        if (told_place <= 4u) {
+            /* Both staging buffers the tally names, read at this draw: if the sprite quads live in
+             * the one this draw does not use, the table selection is the fault. */
+            static const uint64_t tables[2] = {0x1fb9f8000ull, 0x1fa3f0000ull};
+            for (unsigned ti = 0; ti < 2u; ti++) {
+                const uint8_t *b = xf_resolve(tables[ti], 64u);
+                if (!b)
+                    continue;
+                fprintf(stderr, "[place] draw #%lu: table 0x%llx first 16 floats:", draw_no,
+                        (unsigned long long)tables[ti]);
+                for (unsigned k = 0; k < 16u; k++) {
+                    float f;
+                    memcpy(&f, b + (size_t)k * 4u, 4u);
+                    fprintf(stderr, " %g", (double)f);
+                }
+                fprintf(stderr, "\n");
+            }
+            fprintf(stderr, "[place] draw #%lu: attr table in use 0x%llx, V# base 0x%llx\n",
+                    draw_no, (unsigned long long)(uintptr_t)g_xf_attr_tab,
+                    (unsigned long long)xf_read_sharp(&g_xf.sh[0x54]).base);
+            /* The position descriptor this draw binds, and the bytes it points at: whether the
+             * guest's own vertex buffer changes per draw is the question the placement turns on. */
+            {
+                xf_vsharp vs;
+                if (xf_vsharp_at(g_xf_attr_tab, 0u, &vs)) {
+                    const uint8_t *vb = vs.base ? xf_resolve(vs.base, 128u) : NULL;
+                    fprintf(stderr,
+                            "[place] draw #%lu: position V# base 0x%llx stride %u dfmt %u sel %u %u "
+                            "%u %u; first 8 floats:",
+                            draw_no, (unsigned long long)vs.base, vs.stride, vs.dfmt, vs.sel[0],
+                            vs.sel[1], vs.sel[2], vs.sel[3]);
+                    for (unsigned k = 0; k < 8u && vb; k++) {
+                        float f;
+                        memcpy(&f, vb + (size_t)k * 4u, 4u);
+                        fprintf(stderr, " %g", (double)f);
+                    }
+                    fprintf(stderr, "\n");
+                }
+            }
+            /* The pixel program's own user data: a sprite rectangle that the shader adds to the
+             * unit-quad UV would be here, as a scale and an offset. */
+            {
+                const uint8_t *code = xform_program(0x08u, NULL);
+                if (code) {
+                    uint32_t sg[P2_PS_SGPRS];
+                    xf_ps_scalars(code, 0x100u, sg);
+                    fprintf(stderr, "[place] draw #%lu: pixel user data:", draw_no);
+                    for (unsigned k = 0; k < 16u; k++) {
+                        float f;
+                        memcpy(&f, &sg[k], 4u);
+                        fprintf(stderr, " %08x(%g)", sg[k], (double)f);
+                    }
+                    fprintf(stderr, "\n");
+                }
+            }
+            /* All four vertices of the draw, and the buffer the pixel program's user data names at
+             * s8: a sprite rectangle the shader adds to the unit-quad UV would be in one of them. */
+            {
+                xf_vsharp vs;
+                if (xf_vsharp_at(g_xf_attr_tab, 0u, &vs) && vs.base) {
+                    const uint8_t *vb = xf_resolve(vs.base, (uint64_t)vs.stride * 4u + 32u);
+                    fprintf(stderr, "[place] draw #%lu: vertices", draw_no);
+                    for (unsigned v = 0; v < 4u && vb; v++) {
+                        float f[4];
+                        memcpy(f, vb + (size_t)v * vs.stride, 16u);
+                        fprintf(stderr, " (%g,%g,%g,%g)", (double)f[0], (double)f[1], (double)f[2],
+                                (double)f[3]);
+                    }
+                    fprintf(stderr, "\n");
+                }
+                /* SPI_SHADER_USER_DATA_VS_0..15 (0x2C4) and _PS_0..15 (0x2E4): the registers a
+                 * shader reads its per-draw constants from. A sprite rectangle would be here. */
+                fprintf(stderr, "[place] draw #%lu: VS user data", draw_no);
+                for (unsigned k = 0; k < 16u; k++)
+                    fprintf(stderr, " %08x", g_xf.ctx[0x2C4u + k]);
+                fprintf(stderr, "\n[place] draw #%lu: PS user data", draw_no);
+                for (unsigned k = 0; k < 16u; k++)
+                    fprintf(stderr, " %08x", g_xf.ctx[0x2E4u + k]);
+                fprintf(stderr, "\n");
+                const uint8_t *cb = xf_resolve_gcn(0x01ffe000u, 64u);
+                if (cb) {
+                    fprintf(stderr, "[place] draw #%lu: buffer 0x01ffe000 first 16 floats:",
+                            draw_no);
+                    for (unsigned k = 0; k < 16u; k++) {
+                        float f;
+                        memcpy(&f, cb + (size_t)k * 4u, 4u);
+                        fprintf(stderr, " %g", (double)f);
+                    }
+                    fprintf(stderr, "\n");
+                }
+            }
+        }
     }
     if (getenv("P2_GPU_UI_TRACE") && (uint32_t)cb == 0x01f9bf80u) {
         static unsigned told_comp;

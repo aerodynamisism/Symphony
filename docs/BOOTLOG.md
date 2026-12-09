@@ -6008,3 +6008,38 @@ out/ref-reference/frames` reports both sides rendered, colour ratio 0.78.
 vertex positions through its matrix and viewport) beside the UV rectangle it samples, and compare that pair with
 the sprite rectangle the atlas holds: the art is on screen at the wrong place, so the placement, not the sample,
 is the next thing to measure.
+
+## 2026-12-09 (ng) — the sprite rectangle is not in the draw state the port reads; the audio path is clean
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`: the `[place]` trace behind `P2_GPU_UI_TRACE`
+now prints, for each atlas draw, the quad rectangle, the UV rectangle, the tint, the source size, both
+staging tables, the attribute table in use, the V# base, the pixel program's user data, the viewport
+registers, all four vertices of the bound vertex buffer, and the VS/PS user-data registers. No drawing
+behaviour changed; this pass is a measurement.
+
+**Measured: the guest submits a full-screen quad.** Every atlas draw into `0x1f9bf80` and `0x1f88900`
+binds a vertex buffer whose four vertices are `(0,0,0,1) (1920,0,0,1) (0,1080,0,1) (1920,1080,0,1)` with
+UVs `(0,0) (1,0) (0,1) (1,1)`. The vertex constants at the V# base (`0x7a005c4` / `0x7e005cc`) hold the
+same pixel-to-NDC matrix for every draw (`1/960`, `-1/540`, translate `-1, 1`), so those vertices map to
+the whole target. The viewport registers `0x210F..0x2112` read 0 at those draws, the pixel program's user
+data holds the T# and two addresses but no rectangle, and the VS/PS user-data registers read 0. The
+vertex buffer base does change between draws (`0x1fb9f8000`, `0x1fa3f0000`), so the guest does write a
+fresh buffer per draw, and its first vertex is `(0,0)` every time.
+
+**What that means.** The port draws exactly what the guest submitted: a quad that covers the target and
+samples the whole atlas. The sprite rectangle is therefore not in the vertex data, the viewport, or the
+pixel user data. It has to come from the vertex program's own arithmetic, which reads a constant buffer
+the port does not yet resolve.
+
+**Measured: the audio path is clean.** A 60 s run with `P2_AUDIO_DEVICE=alsa` wrote 2,878,720 frames
+(59.973 s of audio) in 2,836 writes with **0 recovered errors, 0 failed writes**, drain ok; the device
+buffer is 4,800 frames (100 ms) with a 1,200-frame period. A 40 s run with `P2_AUDIO_WAV` captured
+2,057,472 frames (42.9 s) of 8-channel 32-bit float: the first 21.4 s are silent, and after that there is
+no silent run of 20 ms or longer and no periodic discontinuity at a buffer boundary. So the choppiness
+heard on the host is not an underrun and not a gap in the guest's stream.
+
+**Exact stop.** Timeout after 40 s, exit 0, 50 flips/s, no crash. `ctest` 17/17.
+
+**Next measurement.** Disassemble the vertex program at its SH register with `tools/gpu_shader.py` and
+find the constant buffer it reads (an `S_BUFFER_LOAD` whose descriptor is in the user data). That buffer
+is the only remaining candidate for the sprite rectangle.
