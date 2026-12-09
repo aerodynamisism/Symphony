@@ -21,12 +21,14 @@ State legend: **done**, **in progress**, **queued**.
   `ctl+0x70` and presented from flip 47 to flip 552 (about eight seconds), and
   `loaded(0x6ee)` reaches 1. A baseline build of (mn) shows the same, so the older
   record was stale when it was written, not changed by this pass.
-- Current stop (mz): the atlas cache decided "empty" from an atlas's first 16 KiB, so this sparse
-  atlas never decoded; a spread sweep once a second now finds the bytes and evicts the empty decode on
-  two surfaces. The copy-versus-sample rule was tried and withdrawn: it cost 3-5 flips/s, gave no
-  colour, and the guest's own colour word on those draws is black.
-- Next measurement (mz): read the pixel shader constant buffer for the frame's last writer and print
-  the vec4 it loads as the fragment colour (V# at `SH 0x54`, base `0x07e0183c`); every draw in the window
+- Current stop (na): the copy-versus-sample rule is landed as the guest's own rule (T# base against
+  `CB_COLOR0_BASE`), and the tint comes from the draw's own pixel program, whose colour multiply field
+  reads `1 1 1 1`, not from the black `PARAM0` attribute. The capture is still 0/4 coloured, which proves
+  the sampled texel itself is black.
+- Next measurement (na): read the pixel program of the flip's own writer and print the fields it
+  multiplies; then dump the bytes it samples at a UI draw and diff them byte-for-byte against the 1 MiB
+  atlas dump, so the black is located in the guest's own upload rather than in this port.
+  The Vulkan route (`gpu/`) remains the future 60 fps path.
   passes black through the vertex attribute, so that constant is the only remaining source of colour.
   The Vulkan route (`gpu/`) remains the future 60 fps path.
   The Vulkan route (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.

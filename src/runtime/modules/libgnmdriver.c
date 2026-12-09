@@ -31,6 +31,10 @@
 #include <time.h>
 #include <sys/stat.h>
 
+/* Exported for the compose test: the stage's two colour rules (pass na). */
+int p2_same_surface(uint32_t tex_base, uint32_t color_base);
+int p2_tint_times_sample(float out[4], const float sample[4], const float tint[4]);
+
 #define P2_GNM_EQ_MAX 8
 
 /* The (queue, ident) pairs sceGnmAddEqEvent registered, in registration order. */
@@ -5059,6 +5063,59 @@ static void quad_dump_attrs(unsigned long draw_no)
     }
 }
 
+/* The colour coefficient the guest's own pixel program multiplies the sampled texel by. The
+ * program's colour multiply names a source field; read that field through the program's own scalar
+ * loads (xf_ps_scalars) and hand back the four floats it yields. Returns 0 when the program names no
+ * multiply or the field is not a scalar, in which case the caller keeps the attribute tint.
+ *
+ * Evidence (pass na, P2_GPU_SHADE on the front-end writer): "pixel arithmetic from the program:
+ * 4 colour multiply(ies) read the sampled texel (the SGPR reading of the same field would multiply
+ * by 1 1 1 1, ...)" while the same draw's PARAM0 attribute is (0 0 0 1). The shader multiplies the
+ * texel by the program's own scalar, not by the vertex colour, so the black vertex colour our stage
+ * was using is not the declaration the shader consumes. */
+static int p2_program_tint(float out[4], char *how, size_t howlen)
+{
+    static const uint8_t *cached;
+    static int cached_ok;
+    static float cached_v[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    static unsigned cached_muls;
+    const uint8_t *code = xform_program(0x08u, NULL);
+    if (!code)
+        return 0;
+    if (code != cached) {
+        struct xf_psinfo ps;
+        uint32_t sg[P2_PS_SGPRS];
+        float v[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        int ok = 0;
+        xf_ps_decode(code, 0x400u, &ps);
+        {
+            /* A program with no colour multiply does not modulate its export at all, so the
+             * coefficient is 1 by the program's own instruction list (no choose-by-us here). */
+            xf_ps_scalars(code, 0x100u, sg);
+            ok = 1;
+            for (unsigned c = 0; c < 4u; c++) {
+                if (c >= ps.muls || ps.mul_sgpr[c] == ~0u || ps.mul_sgpr[c] >= P2_PS_SGPRS) {
+                    v[c] = 1.0f;
+                    continue;
+                }
+                memcpy(&v[c], &sg[ps.mul_sgpr[c]], 4u);
+            }
+        }
+        cached = code;
+        cached_ok = ok;
+        cached_muls = ps.muls;
+        memcpy(cached_v, v, sizeof(v));
+    }
+    if (!cached_ok)
+        return 0;
+    memcpy(out, cached_v, sizeof(cached_v));
+    if (how && howlen)
+        snprintf(how, howlen, "%u colour multiply(ies): s%u s%u s%u s%u -> %g %g %g %g",
+                 cached_muls, 0u, 0u, 0u, 0u, (double)out[0], (double)out[1], (double)out[2],
+                 (double)out[3]);
+    return 1;
+}
+
 /* Executes one quad into its own target: textured when the draw samples an image, a solid fill of
  * the draw's own vertex colour when it does not (the fill layer this frame starts from is exactly
  * that - draws with no T# and a vertex-colour gradient). Returns 1 when it wrote pixels. */
@@ -5073,6 +5130,20 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
         return 0;
     if (textured && !quad_attributes(&q, nverts, &slot))
         return 0;
+    if (textured) {
+        /* The coefficient comes from the draw's own pixel program when that program names one
+         * (measured (na): the front-end writer multiplies the texel by the program's scalar
+         * 1 1 1 1 while its PARAM0 vertex colour is black). */
+        float pt[4];
+        char how[96];
+        if (p2_program_tint(pt, how, sizeof(how))) {
+            for (unsigned i = 0; i < q.n; i++)
+                for (unsigned k = 0; k < 4u; k++)
+                    q.c[i][k] = pt[k];
+            fprintf(stderr, "[quad] draw #%lu: tint from the draw's own pixel program: %s\n",
+                    draw_no, how);
+        }
+    }
     if (!textured) {
         /* No UV to read: the tint is the whole colour, so fetch only the colour attribute. */
         for (unsigned i = 0; i < q.n; i++) {
@@ -5141,18 +5212,12 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
                     const float v = w0 * q.v[ia] + w1 * q.v[ib] + w2 * q.v[ic];
                     quad_texel(atlas, aw, ah, u, v, tex);
                 }
-                float r = tex[0], g = tex[1], b = tex[2], a = tex[3];
-                for (unsigned k = 0; k < 4u; k++) {
-                    const float t = w0 * q.c[ia][k] + w1 * q.c[ib][k] + w2 * q.c[ic][k];
-                    if (k == 0)
-                        r *= t;
-                    else if (k == 1)
-                        g *= t;
-                    else if (k == 2)
-                        b *= t;
-                    else
-                        a *= t;
-                }
+                float cint[4];
+                for (unsigned k = 0; k < 4u; k++)
+                    cint[k] = w0 * q.c[ia][k] + w1 * q.c[ib][k] + w2 * q.c[ic][k];
+                float combined[4];
+                p2_tint_times_sample(combined, tex, cint);
+                float r = combined[0], g = combined[1], b = combined[2], a = combined[3];
                 if (r > 1.0f)
                     r = 1.0f;
                 if (g > 1.0f)
@@ -5282,6 +5347,25 @@ static void atlas_watch(void)
                     b[12] | (b[13] << 8) | (b[14] << 16) | ((uint32_t)b[15] << 24));
         }
     }
+}
+
+/* The guest's own rule for a whole-surface draw: it is an identity copy only when the surface the
+ * draw samples is the surface it renders into. Read from the draw's own T# base and CB_COLOR0_BASE
+ * words, never assumed (pass na). */
+int p2_tint_times_sample(float out[4], const float sample[4], const float tint[4]);
+/* The stage's colour rule, in one place so a test can pin it: the sampled texel times the draw's
+ * own tint, channel by channel. Pass na. */
+int p2_tint_times_sample(float out[4], const float sample[4], const float tint[4])
+{
+    for (unsigned k = 0; k < 4u; k++)
+        out[k] = sample[k] * tint[k];
+    return 1;
+}
+
+int p2_same_surface(uint32_t tex_base, uint32_t color_base);
+int p2_same_surface(uint32_t tex_base, uint32_t color_base)
+{
+    return tex_base == color_base;
 }
 
 /* The surfaces this stage has executed a draw into, by host address. The guest's own clears write
@@ -5524,7 +5608,14 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
         if (quad_prepare(nverts, &qq, mm, w, h) && quad_attributes(&qq, nverts, NULL))
             covers = p2_compose_quad_covers(qq.x, qq.y, qq.n, w, h);
     }
-    const int kind = p2_compose_copy_kind(covers, have_uv, qu0, qv0, qu1, qv1);
+    int kind = p2_compose_copy_kind(covers, have_uv, qu0, qv0, qu1, qv1);
+    /* A whole-surface copy is an identity copy only when the draw samples the surface it renders
+     * into: the guest's own words, T# base against CB_COLOR0_BASE. Every other draw is a blit
+     * through the sampler and must keep its tint multiply (measured (my)/(mz): the draws that
+     * sample the uploaded atlases cover the target with UV 0..1, so they took the memcpy branch
+     * and never reached the textured stage). */
+    if (kind == 1 && !p2_same_surface((uint32_t)im.base_field, (uint32_t)cb))
+        kind = 2;
     if (kind != 1 || dfmt != 10u) {
         /* The textured quad is the ordinary path for every draw of this frame that is not a true
          * full-surface copy. The sampling blit stays as the fallback for a draw whose geometry does

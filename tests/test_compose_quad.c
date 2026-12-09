@@ -9,6 +9,7 @@
  * The rule now is a function of the guest's own data: an identity copy needs BOTH a quad that
  * covers the target AND UVs that span 0..1. Anything else with UVs is a textured quad.
  */
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -16,6 +17,8 @@ int p2_compose_copy_kind(int quad_covers_target, int have_uv, float u0, float v0
                          float v1);
 int p2_vport_sane(float xs, float xo, float ys, float yo, unsigned tw, unsigned th);
 int p2_target_was_written(const void *p);
+int p2_same_surface(uint32_t tex_base, uint32_t color_base);
+int p2_tint_times_sample(float out[4], const float sample[4], const float tint[4]);
 const void *p2_resolve_word(uint32_t word, uint64_t len);
 int p2_texel_sample(unsigned dfmt, unsigned tile, const uint8_t *surf, unsigned w, unsigned h,
                     int x, int y, float out[4]);
@@ -131,6 +134,29 @@ int main(void)
             const void *first = p2_resolve_word(words[w], lens[0]);
             for (unsigned i = 1; i < 5u; i++)
                 CHECK(p2_resolve_word(words[w], lens[i]) == first);
+        }
+    }
+
+    {
+        /* Copy versus sample, and the tint multiply, pinned against a non-black sample (pass na). */
+        CHECK(p2_same_surface(0x1f88900u, 0x1f88900u) == 1);
+        CHECK(p2_same_surface(0x1e71380u, 0x1f88900u) == 0);
+        CHECK(p2_same_surface(0x1e61380u, 0x1f9bf80u) == 0);
+        {
+            const float sample[4] = {0.8f, 0.4f, 0.2f, 1.0f};
+            const float tint[4] = {0.5f, 0.5f, 0.5f, 1.0f};
+            float out[4];
+            CHECK(p2_tint_times_sample(out, sample, tint) == 1);
+            CHECK(fabsf(out[0] - 0.4f) < 1e-6f && fabsf(out[1] - 0.2f) < 1e-6f &&
+                  fabsf(out[2] - 0.1f) < 1e-6f && fabsf(out[3] - 1.0f) < 1e-6f);
+            /* A path that returned the sample unmultiplied would fail here. */
+            CHECK(fabsf(out[0] - sample[0]) > 1e-6f);
+            {
+                const float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+                float same[4];
+                CHECK(p2_tint_times_sample(same, sample, white) == 1);
+                CHECK(fabsf(same[0] - sample[0]) < 1e-6f && fabsf(same[2] - sample[2]) < 1e-6f);
+            }
         }
     }
 

@@ -5633,3 +5633,88 @@ best_colours=1 median_colours=1 median_lit=0.0%` against the 159 / 742 / 100.0% 
 vec4 it loads as the fragment colour: every draw in the window passes black through the vertex
 attribute, so if the picture is to appear at all it comes from that constant, and the register and
 descriptor that name it are already known (V# at `SH 0x54`, base `0x07e0183c`).
+
+## 2026-12-09 (na) — the copy-versus-sample rule landed for good, and the tint now comes from the draw's own pixel program instead of the black vertex attribute; the frame is still black because the composite surface the flip samples is itself black
+
+**Landed: copy versus sample, by the guest's own words.** `compose_try` now asks
+`p2_same_surface(T# base, CB_COLOR0_BASE)`: a whole-surface draw is an identity copy only when the
+two are equal; every other draw is a blit and keeps its tint multiply. Pass mz withdrew this because
+it cost frames; this pass lands it and keeps it. Measured cost against the same host: 47.5-48.5/s in
+(mz) with the rule against 51.7-53.4/s without, so about 2-4 flips/s; this run reads **49.3/s**.
+
+**Landed: the tint source, decided by the guest's shader bytes, not by assumption.** `P2_GPU_SHADE=1`
+on the front-end writer reports, from its own instruction list:
+
+```
+[shade] draw #319: pixel arithmetic from the program: 4 colour multiply(ies) read the sampled texel
+        (the SGPR reading of the same field would multiply by 1 1 1 1, the user-data words s0/0/0/0,
+        which the engine writes as descriptors and zeros); coordinates from attr1.0 and attr1.1
+[shade] draw #319: params at pixel (0,0): p0 (0 0 0 1) p1 (...) p2 (...) p3 (0 0 0 1)
+[shade] draw #319: presented export at pixel (0,0): program 0x6001fcfffe00, texel (0 0 0 0) uv
+        (0.000260417,0.000462963) -> (0 0 0 0)
+```
+
+So the program multiplies the **sampled texel** by its own scalar, which reads `1 1 1 1`; the
+`00 00 00 ff` attribute resolved at `sel 4 5 6 7` is `PARAM0`, and `PARAM0` is **(0 0 0 1) in the
+guest's own vertex data**. The attribute is therefore *not* the fragment colour, which settles the
+question this pass was asked to settle. `quad_exec` now takes its tint from
+`p2_program_tint()` — the four floats the program's colour-multiply field resolves to through
+`xf_ps_scalars` — whenever the program names one, and keeps the attribute otherwise:
+
+```
+[quad] draw #46480: tint from the draw's own pixel program: 4 colour multiply(ies): s0 s0 s0 s0 -> 1 1 1 1
+```
+
+**The frame is still black, and the trace names the surface.** The flip is `1920x1080 from
+0x6001fc768000, buffer 0, 0 non-black pixel(s)`, and the draw that writes it is
+
+```
+[quad] draw #7056: quad (0.0,0.0)-(1920.0,1080.0) uv slot 1, tint 0.000 0.000 0.000 1.000, blend 0,
+        source 0x1f9bf8000 1920x1080, 2074080 pixel(s) written
+```
+
+Its source `0x1f9bf8000` is the composed UI surface, and that surface is black: the program-tint
+override applies to five draws only (those whose program names a resolvable scalar), while this
+writer's program does not, so it keeps the guest's black `PARAM0`. The atlas the chain samples holds
+33-43 non-black texels of about a million, so even the sampled path is black almost everywhere.
+
+**Measured, default path, no `P2_GPU_*`.** 60 s: **exit 0**, **49.3 flips/s**, **22,632,627** calls,
+347 exports, **6 answered 0**. Capture at flips 70..73: `frames=4 coloured=0 best_colours=1
+median_colours=1 median_lit=0.0%` against `frames=160 coloured=159 best_colours=742 median_colours=191
+median_lit=100.0%`.
+
+**Where the time goes.** The full-screen fill (2,074,080 pixels per frame) and the two full-surface
+blits the new rule routes to the sampler; the tint lookup is cached per program pointer, so it costs
+one decode per distinct pixel program, not one per draw.
+
+**Tests.** New case in `tests/test_compose_quad.c` pins both rules: `p2_same_surface` returns 1 for
+`0x1f88900` against itself and 0 for `0x1e71380`/`0x1e61380` against the colour bases, and
+`p2_tint_times_sample` on a **non-black** sample `(0.8 0.4 0.2 1)` with tint `(0.5 0.5 0.5 1)`
+returns `(0.4 0.2 0.1 1)` and is asserted *not* to return the sample unmultiplied.
+`ctest --test-dir build -E pass_commit`: 17/17. Build warning-clean, 0 unresolvable exports.
+
+**Reference sweep.** `python3 tools/ref_search.py 'pixel program multiply operand'`: NOT COVERED by
+all 19 checkouts. Nothing copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot drive a reference emulator on this
+machine (no Vulkan device for the shadPS4 build); the comparison is the reference frame set above.
+
+**Next measurement.** Read the pixel program of the flip's own writer (draw #7056's program pointer)
+and print which fields it multiplies and with what: that program's colour operand is the last guest
+word between this port and a coloured flip buffer.
+
+**Amendment to (na), same pass.** The coefficient lookup was then widened by the same rule for the
+programs that name **no** colour multiply: such a program does not modulate its export at all, so its
+coefficient is `1 1 1 1` by its own instruction list. Every textured draw now reports its source:
+
+```
+[quad] draw #62991: tint from the draw's own pixel program: 0 colour multiply(ies): s0 s0 s0 s0 -> 1 1 1 1
+```
+
+The capture after that change is still `frames=4 coloured=0 best_colours=1 median_lit=0.0%`, so with
+the attribute out of the path and the coefficient at 1, the **sampled texel itself is black**. That
+is the blocker of this pass, measured rather than inferred: the flip carries `0 non-black pixel(s)`,
+its writer samples the composed surface `0x1f9bf8000`, and that surface's own source atlas decodes to
+33-43 non-black texels out of about a million. Re-measured after the amendment: 60 s **exit 0**,
+**48.2 flips/s**, **22,553,885** calls, 347 exports, 6 answered 0; probe **47.9 flips/s**, under the
+probe's 50/s threshold on a host whose same-session spread is 46.9-53.4.

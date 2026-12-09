@@ -1166,3 +1166,12 @@ divergence between two internal resolvers rather than from a reference.
 
 Copied: nothing. The spread probe and its one-second gate are this port's own code, derived from the
 measured sparsity of the guest's atlas.
+
+### 2026-12-09 (na) — pixel program multiply operand
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `pixel program multiply operand` | none | all 19 checkouts |
+
+Copied: nothing. The coefficient lookup (`p2_program_tint`) reads the guest's own SMRD scalar loads
+through this port's existing `xf_ps_scalars`, so no reference covers it and none is needed.
