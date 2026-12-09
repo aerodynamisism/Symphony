@@ -1372,6 +1372,13 @@ static void xform_track(unsigned op, const uint32_t *payload, uint32_t payload_w
             /* The pixel and vertex stages' viewport lives at 0x210F..0x2112, above the old limit;
              * dropping those registers left the transform to the target-size fallback. */
             g_xf.ctx[r] = payload[i];
+            {
+                static unsigned shown;
+                const char *want = getenv("P2_GPU_CTXREGS");
+                if (want && want[0] == '1' && r >= 0x310u && r < 0x330u && shown++ < 120u)
+                    fprintf(stderr, "[ctx] draw %lu: reg 0x%03x = 0x%08x\n", g_xf.draws, r,
+                            payload[i]);
+            }
         }
     } else if (op == 0x79u) { /* SET_UCONFIG_REG: VGT_PRIMITIVE_TYPE lives at 0x242 */
         for (uint32_t i = 1; i < payload_words; i++) {
@@ -5172,6 +5179,35 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
     return written != 0ul;
 }
 
+/* The surfaces this stage has executed a draw into, by host address. The guest's own clears write
+ * (0,0,0), which is indistinguishable from untouched memory by a byte probe, so the only honest
+ * record that a surface was written is the write itself. */
+static uintptr_t g_written[64];
+static unsigned g_written_n;
+
+void p2_target_note(const void *p);
+void p2_target_note(const void *p)
+{
+    if (!p)
+        return;
+    for (unsigned i = 0; i < g_written_n; i++)
+        if (g_written[i] == (uintptr_t)p)
+            return;
+    if (g_written_n < 64u)
+        g_written[g_written_n++] = (uintptr_t)p;
+}
+
+int p2_target_was_written(const void *p);
+int p2_target_was_written(const void *p)
+{
+    if (!p)
+        return 0;
+    for (unsigned i = 0; i < g_written_n; i++)
+        if (g_written[i] == (uintptr_t)p)
+            return 1;
+    return 0;
+}
+
 /* Executes one draw of the guest's own copy chain. Returns 1 when it copied or blitted. */
 static int compose_try(unsigned long draw_no, unsigned nverts)
 {
@@ -5183,6 +5219,33 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
      * CB register does not, so the comparison restores it. Without this the set never matched and
      * no filler was ever composed (measured: 0 naming a known present source over 120,000 draws). */
     const int present_source = xf_present_source((cb << 8) | xf_map_tag());
+    /* Which target each draw names, counted: the question is whether any draw names the present
+     * source's surface and we resolve it astray (measured (mu)). Printed on the periodic line. */
+    {
+        static struct { uint32_t cb; unsigned long n; } tc[16];
+        static unsigned ntc;
+        unsigned i;
+        for (i = 0; i < ntc; i++)
+            if (tc[i].cb == (uint32_t)cb)
+                break;
+        if (i == ntc && ntc < 16u) {
+            tc[ntc].cb = (uint32_t)cb;
+            tc[ntc].n = 0;
+            ntc++;
+        }
+        if (i < ntc)
+            tc[i].n++;
+        static unsigned long seen;
+        seen++;
+        const char *tg = getenv("P2_GPU_TARGETS");
+        const int want_targets = tg && tg[0] == '1';
+        if (want_targets && seen % 50000ul == 0ul) {
+            fprintf(stderr, "[targets] after %lu compose call(s), draw %lu:", seen, g_xf.draws);
+            for (i = 0; i < ntc; i++)
+                fprintf(stderr, " 0x%08x:%lu", tc[i].cb, tc[i].n);
+            fprintf(stderr, "\n");
+        }
+    }
     {
         static unsigned long calls, scanout_seen, source_seen;
         calls++;
@@ -5284,7 +5347,11 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
             fprintf(stderr, "[quad] fill dst: cb 0x%llx -> 0x%llx %s\n", (unsigned long long)cb,
                     (unsigned long long)cba, d ? "resolves" : "no record");
         }
-        return (d && quad_exec(draw_no, d, w, h, dp, NULL, nverts)) ? 1 : 0;
+        if (d && quad_exec(draw_no, d, w, h, dp, NULL, nverts)) {
+            p2_target_note(d);
+            return 1;
+        }
+        return 0;
     }
     struct xf_image im;
     if (!compose_source(&im))
@@ -5337,8 +5404,10 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
          * the surface at the bottom of the chain is filled with. Executed here so the default path
          * builds that surface instead of leaving it zero (measured (mr): every surface the frame
          * samples decoded to 0 non-black texels because nothing executed the fills). */
-        if (kind == 0 && quad_exec(draw_no, dst, w, h, pitch, NULL, nverts))
+        if (kind == 0 && quad_exec(draw_no, dst, w, h, pitch, NULL, nverts)) {
+            p2_target_note(dst);
             return 1;
+        }
         if (compose_blit(draw_no, dst, w, h, pitch, &im, nverts))
             return 1;
         g_compose_refused++;
@@ -5356,6 +5425,12 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
                 const uint8_t *p = src + ((size_t)y * sw + x) * 4u;
                 nz = p[0] | p[1] | p[2] | p[3];
             }
+        /* A surface this stage filled with the guest's own black is written, just not non-zero: the
+         * guest clears to (0,0,0) and its own clears left every such surface un-copiable, so the
+         * chain stopped right above the fill (measured (mu): 49,371 draws bind 0x01f88900 as their
+         * target while the copy into it was refused as "holds no pixels yet"). */
+        if (!nz && p2_target_was_written(src))
+            nz = 1u;
         if (!nz) {
             if (empty_refusals++ == 0ul)
                 fprintf(stderr,

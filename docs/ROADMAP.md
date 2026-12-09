@@ -21,21 +21,21 @@ State legend: **done**, **in progress**, **queued**.
   `ctl+0x70` and presented from flip 47 to flip 552 (about eight seconds), and
   `loaded(0x6ee)` reaches 1. A baseline build of (mn) shows the same, so the older
   record was stale when it was written, not changed by this pass.
-- Current stop (mt): the "4-pixel strip" was our transform. The guest's own vertex
-  buffer holds the whole 1920x1080 quad with UV 0..1, and the viewport it uses lives at
-  `PA_CL_VPORT_XSCALE = 0x210F`, which `SET_CONTEXT_REG` was dropping below `0x4000`.
-  Both are fixed, and the fill target now resolves with its mapping tag. The frame is
-  still empty because no draw renders into `0x01f88900`, the surface the present copy
-  reads.
+- Current stop (mu): the guest does render into `0x01f88900` - 49,371 of 100,000 draws
+  bind it as `CB_COLOR0_BASE`. The copy into it was refused because the guest's own
+  clear is `(0,0,0)` and a byte probe cannot tell black from unwritten; a 64-entry write
+  registry now records the surfaces this stage executed, so the chain runs end to end.
+  The picture is still black: every draw carries vertex colour `0xff800000` (0,0,0,3), and
+  the pixel shader's own colour constant is not evaluated.
 - Network (mn): `libSceNet` and the `libScePosix` socket entries are real — the guest's
   `sceNetSocket("RakNet", 2, 6, 0)` gets a descriptor (`fd 3`), `bind` succeeds, and
   `sceNetCtlGetInfo` reports this machine's IP, which the engine then converts with
   `sceNetInetPton`. The engine creates and binds that socket but has not entered its receive
   loop in a 60 s run, so no packet has been exchanged yet.
-- Next measurement (mt): find the draw or packet that binds `0x01f88900` as its render
-  target. No draw in 60 s names it, yet the present copy reads it, so the engine presents
-  a surface it never binds in this window. The Vulkan route (`gpu/`) remains the future
-  60 fps path and the way to recover the fill's cost.
+- Next measurement (mu): read the pixel shader's colour constant from the PS constant
+  buffer (descriptor at V# `0x54`, base `0x07e0183c`) and print the fragment colour it
+  passes; the reference field is (204,0,1), i.e. `3f4ccccd` in the constant. The Vulkan
+  route (`gpu/`) remains the future 60 fps path and the way to recover the fill's cost.
 - GPU composition executes (jc), but no Vulkan draw exists and `gpu/` is not
   linked into `p2boot`, so every frame comes from the runtime's software stages.
 

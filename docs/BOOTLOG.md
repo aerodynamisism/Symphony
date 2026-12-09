@@ -5232,3 +5232,68 @@ median_colours=191 median_lit=100.0%` for the reference set.
 **Next measurement.** Find the draw that renders into `0x01f88900`: trace every draw whose CB is
 `0x1f88900` (none exist over 60 s today) or, if none exist, the packet that should set
 `CB_COLOR0_BASE` to it before the content draws - the engine presents a surface it never binds.
+
+## 2026-12-09 (mu) — the target-resolution hypothesis is confirmed: the guest does bind 0x01f88900 as its render target in 49,371 of 100,000 draws, and the chain now executes into it; the picture is still black because the guest's own vertex colour at those draws is 0xff800000 (RGB10A2 0,0,0,3), which our stage honours
+
+**The hypothesis, tested first.** A target census over 40 s (`P2_GPU_TARGETS=1`), counting the
+`CB_COLOR0_BASE` each draw names:
+
+```
+[targets] after 100000 compose call(s), draw 100000: 0x01f9bf80:49307 0x01f7cd80:1 0x01f7c400:1
+          0x01f7ba80:1 0x01f7b100:1 0x01fc7680:691 0x01f88900:49371 0x01fb1600:627
+```
+
+So `0x01f88900` is bound by half the draws: the guest **does** render into the surface it presents.
+Our resolution (`(cb << 8) | tag`) already reaches it. The hypothesis about a wrong resolution is
+refuted; the earlier "no draw names it" statement in (mt) is superseded by this measurement.
+
+**Why the writes never landed.** The identity copy refuses a source that holds no non-zero bytes, and
+the guest's own clears write `(0,0,0)`. A black, fully written surface is byte-identical to untouched
+memory, so every copy into `0x01f88900` was refused:
+
+```
+[compose] the surface 0x6001f8890000 named by draw #1941 holds no pixels yet; not copied
+```
+
+The stage now records the surfaces it has executed a draw into (`p2_target_note`,
+`p2_target_was_written`, 64 entries) and treats a recorded surface as written whatever its bytes are.
+
+**What the guest's own colour is.** At the UI draws the colour attribute is `0xff800000` in all four
+vertices (RGB10A2: R=0, G=0, B=0, A=3), and the fills carry the same:
+
+```
+ 0  0.000 0.000 0.000 1.000   -inf ...     <- +0x10 dword = 0xff800000, the vertex colour
+[quad] draw #1: quad (0.0,0.0)-(1920.0,1080.0) uv slot -1, tint 0.000 0.000 0.000 1.000
+[quad] draw #1943: ... tint 0.000 0.000 0.000 1.000, source 0x1f8890000 1920x1080
+```
+
+Every draw in the captured window asks for black, so the chain now composes black over black and the
+capture is still `coloured=0`.
+
+**Measured, default path, no `P2_GPU_*` variables.** 60 s: **exit 0**, **49.5 flips/s**,
+**32,178,875** calls, 347 exports, **2479 answered 0**. Frame capture at flips 70..73:
+`frames=4 coloured=0 best_colours=1 median_colours=1 median_lit=0.0%`.
+
+**Cost.** 49.3 (mt) -> **49.5 flips/s**: unchanged. The time is still the 2,074,080-pixel full-screen
+fill; the 64-entry write registry is a lookup per draw and does not show.
+
+**Tests.** `ctest --test-dir build -E pass_commit`: 17/17, including the new registry check (an
+untouched surface reads 0, a noted one reads 1). Build warning-clean, 0 unresolvable exports.
+
+**Reference sweep.** `python3 tools/ref_search.py 'CB_COLOR0_BASE'`: orbital-qemu
+`hw/ps4/liverpool/gca/gfx_7_2_d.h:40` (`mmCB_COLOR0_BASE 0xa318`, which matches the 0x318 index this
+port reads) and shadPS4 `src/core/devtools/gcn/gcn_context_regs.cpp:48-49`; NOT COVERED by EmuFive,
+OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm-stack,
+peggle2recomp, resogun-recomp, uplift, vulkan-ps4. Nothing was copied: both hits only name the
+register this port already reads.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot drive a reference emulator on this
+machine (no Vulkan device for the shadPS4 build), so the comparison is the reference frame set:
+`python3 tools/frame_compare.py /tmp/mu6 --against out/ref-peggle2/frames` gives `frames=4 coloured=0
+best_colours=1 median_colours=1 median_lit=0.0%` against `frames=160 coloured=159 best_colours=742
+median_colours=191 median_lit=100.0%`.
+
+**Next measurement.** Evaluate the pixel shader's own colour: read the PS constant buffer the draw
+names (the descriptor at V# `0x54`, base `0x07e0183c`) and print the float it passes as the fragment
+colour. The reference frame's field is (204,0,1) = 0.8,0.0,0.004, so a `3f4ccccd` there is the
+producer of the picture and the vertex colour is not.

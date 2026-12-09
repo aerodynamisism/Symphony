@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (mt)",
+ "updated": "2026-12-09 (mu)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(mt) The 4-pixel strip was our own transform: the guest's vertices are the whole 1920x1080 quad with UV 0..1. Context registers above 0x3FF were dropped, so PA_CL_VPORT_XSCALE (0x210F) never arrived; the table and the read are fixed and the fill target now resolves with its tag. The frame is still uncoloured because no draw renders into 0x01f88900, the surface the present copy reads.",
+ "stop": "(mu) The guest does render into 0x01f88900 (49,371 of 100,000 draws); the copy was refused because the guest's own clear is (0,0,0) and the byte probe cannot tell black from unwritten. A write registry now lets the chain execute end to end. The frame is still black because every draw's own vertex colour is 0xff800000 (0,0,0,3).",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "(mt) the strip reading was refuted from guest memory: vertices are the full 1920x1080 quad with UV 0..1; context registers above 0x3FF are now stored, so the viewport at 0x210F is read; default 60 s at 49.3 flips/s, 5137 answered 0",
-   "gap": "no draw renders into 0x01f88900 (the fills write 0x1f9bf80, 0x1f7cd80, 0x1f7c400), so the present copy has an empty source; no Vulkan draw; gpu/ unlinked"
+   "detail": "(mu) the guest binds 0x01f88900 in 49,371 of 100,000 draws; a write registry now lets the chain copy into it despite the guest's black clear; default 60 s at 49.5 flips/s, 2479 answered 0",
+   "gap": "every draw in the window carries vertex colour 0xff800000 (0,0,0,3), so the chain composes black; the shader's own colour constant is not evaluated; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,9 +104,9 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Find the draw or packet that binds 0x01f88900 as its render target: no draw in 60 s names it, yet the present copy reads it.",
+ "next_measurement": "Read the pixel shader's colour constant from the PS constant buffer (V# 0x54, base 0x07e0183c) and print the fragment colour it passes.",
  "verified": [
-  "(mt) vertices are a full-screen quad with UV 0..1; viewport at 0x210F now stored; fill dst resolves with tag; 0/4 coloured",
+  "(mu) guest binds 0x01f88900 in 49,371/100,000 draws; chain executes into it; vertex colour is 0xff800000; 0/4 coloured",
   "(mr) quad stage on the default path: slots 0/2/1 from the descriptors, default 60 s exit 0 at 56.0 flips/s; sources hold 0 texels",
   "(mo) front end starts: screen shown flips 47-552, loaded 0 then 1 also in a (mn) baseline; error-dialog loop fixed"
  ],

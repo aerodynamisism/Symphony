@@ -15,6 +15,8 @@
 int p2_compose_copy_kind(int quad_covers_target, int have_uv, float u0, float v0, float u1,
                          float v1);
 int p2_vport_sane(float xs, float xo, float ys, float yo, unsigned tw, unsigned th);
+int p2_target_was_written(const void *p);
+void p2_target_note(const void *p);
 int p2_compose_quad_covers(const float *x, const float *y, unsigned n, unsigned w, unsigned h);
 
 #define CHECK(c)                                                                   \
@@ -91,6 +93,16 @@ int main(void)
         CHECK(p2_vport_sane(960.0f, 960.0f, -540.0f, 540.0f, 1920, 1080) == 1);
         CHECK(p2_vport_sane(128.0f, 128.0f, -128.0f, 128.0f, 1920, 1080) == 1);
         CHECK(p2_vport_sane(0.0f, 0.0f, 0.0f, 0.0f, 1920, 1080) == 0);
+    }
+
+    {
+        /* A surface the guest cleared to (0,0,0) is written but all zero (2026-12-09 (mu)): the byte
+         * probe called it empty and refused the copy into 0x01f88900 forever. The registry is the
+         * honest record of a write. */
+        static int surface_dummy;
+        CHECK(p2_target_was_written(&surface_dummy) == 0);
+        p2_target_note(&surface_dummy);
+        CHECK(p2_target_was_written(&surface_dummy) == 1);
     }
 
     printf("compose_quad: all checks passed\n");

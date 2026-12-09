@@ -1111,3 +1111,12 @@ emits in the sampled window.
 
 Copied: the register address and its meaning only (peggle2recomp `runtime/xenos.h:26`); the sanity
 guard and the fill-target fix are this port's own code. `docs/REFERENCES.md` covers both licences.
+
+### 2026-12-09 (mu) — the colour target register
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `CB_COLOR0_BASE` | orbital-qemu `hw/ps4/liverpool/gca/gfx_7_2_d.h:40` (`mmCB_COLOR0_BASE 0xa318`); shadPS4 `src/core/devtools/gcn/gcn_context_regs.cpp:48-49` | EmuFive, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm-stack, peggle2recomp, resogun-recomp, uplift, vulkan-ps4 |
+
+Copied: nothing. Both hits only name the register the port already reads at index `0x318`; the write
+registry and the copy test are this port's own code.
