@@ -2470,6 +2470,16 @@ therefore draws what the guest submitted: a full-target quad that samples the wh
 has to come from the vertex program's own arithmetic, which reads a constant buffer the port does not yet
 resolve.
 
+**The vertex program's only constant is the projection (nh).** The `[place]` trace now prints the vertex
+program's user data and the matrix behind both descriptors it can read. At every atlas draw the user data is
+`s0,s1 = 0x600007ffff88`, `s2,s3 = 0x600007bffea0` (the attribute tables), `s4..s7 = 0`, and `s8..s11` a
+descriptor with base `0x7a005c4`, 4 records, format `0x20077fac`; the 64 bytes there are the projection
+(`1/960`, `-1/540`, translate `-1, 1`). The dumped vertex program (`out/shaders/vs-fcffff00.bin`) loads that
+matrix with `S_BUFFER_LOAD_DWORDX4` and multiplies the position by it, and holds no other constant. Over a
+40 s run the quad rectangles are 70 draws at `(0,0)-(1,1)`, 47 at `(0,0)-(1920,1080)` and 1 at
+`(0,0)-(14400,4556)`; the composite draws are full-surface copies. So the guest's frame at this point is the
+atlas page itself, drawn and copied full-target, and the port reproduces what the guest submits.
+
 **The tiling is the descriptor's.** The decoder used to try tilings 13, 0 and 10 and keep the one with
 the most non-black texels; that count chose the linear walk over the guest's own Thin1DThin (176,445
 against 173,784) and the picture arrived as diagonal bands. An uploaded texture is decoded with its

@@ -6052,15 +6052,29 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
                     }
                     fprintf(stderr, "\n");
                 }
-                /* SPI_SHADER_USER_DATA_VS_0..15 (0x2C4) and _PS_0..15 (0x2E4): the registers a
-                 * shader reads its per-draw constants from. A sprite rectangle would be here. */
+                /* SPI_SHADER_USER_DATA_VS_0 is SH 0x4c. The dumped vertex program loads a 4x4
+                 * matrix from the buffer descriptor in user data 4..7 (SH 0x50) and multiplies the
+                 * position by it, while this port reads the descriptor at SH 0x54. Print both, and
+                 * the matrix each one points at. */
                 fprintf(stderr, "[place] draw #%lu: VS user data", draw_no);
                 for (unsigned k = 0; k < 16u; k++)
-                    fprintf(stderr, " %08x", g_xf.ctx[0x2C4u + k]);
-                fprintf(stderr, "\n[place] draw #%lu: PS user data", draw_no);
-                for (unsigned k = 0; k < 16u; k++)
-                    fprintf(stderr, " %08x", g_xf.ctx[0x2E4u + k]);
+                    fprintf(stderr, " %08x", g_xf.sh[0x4Cu + k]);
                 fprintf(stderr, "\n");
+                for (unsigned r = 0; r < 2u; r++) {
+                    unsigned reg = r ? 0x54u : 0x50u;
+                    xf_sharp d = xf_read_sharp(&g_xf.sh[reg]);
+                    if (!d.base)
+                        continue;
+                    const uint8_t *mb = xf_resolve(d.base, 64u);
+                    fprintf(stderr, "[place] draw #%lu: SH 0x%02x matrix base 0x%llx records %u:",
+                            draw_no, reg, (unsigned long long)d.base, d.num_records);
+                    for (unsigned k = 0; k < 16u && mb; k++) {
+                        float f;
+                        memcpy(&f, mb + (size_t)k * 4u, 4u);
+                        fprintf(stderr, " %g", (double)f);
+                    }
+                    fprintf(stderr, "\n");
+                }
                 const uint8_t *cb = xf_resolve_gcn(0x01ffe000u, 64u);
                 if (cb) {
                     fprintf(stderr, "[place] draw #%lu: buffer 0x01ffe000 first 16 floats:",

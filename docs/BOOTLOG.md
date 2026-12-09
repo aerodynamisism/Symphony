@@ -6043,3 +6043,35 @@ heard on the host is not an underrun and not a gap in the guest's stream.
 **Next measurement.** Disassemble the vertex program at its SH register with `tools/gpu_shader.py` and
 find the constant buffer it reads (an `S_BUFFER_LOAD` whose descriptor is in the user data). That buffer
 is the only remaining candidate for the sprite rectangle.
+
+## 2026-12-09 (nh) — the vertex program's only constant is the projection; the frame is the guest's own full-target quads
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`: the `[place]` trace now prints the vertex
+program's user data (SH `0x4c..0x5b`) and the matrix behind both buffer descriptors the program can read
+(SH `0x50` and SH `0x54`). No drawing behaviour changed.
+
+**Measured: the vertex program's user data.** At every atlas draw the sixteen user-data registers are
+`s0,s1 = 0x600007ffff88`, `s2,s3 = 0x600007bffea0` (the two attribute-table pointers), `s4..s7 = 0`,
+`s8..s11 = 0x07a005c4 0x00100000 0x00000004 0x20077fac` — a buffer descriptor with base `0x7a005c4`,
+4 records and format `0x20077fac`. The 64 bytes at that base are the projection
+(`0.00104167 0 0 0 / 0 -0.00185185 0 0 / 0 0 1 0 / -1 1 0 1`). The descriptor at SH `0x50` is zero, so
+the port's existing fallback in `quad_matrix()` is the only matrix the draw has.
+
+**Measured: the dumped vertex program.** `out/shaders/vs-fcffff00.bin` (256 bytes) loads a 4x4 matrix with
+`S_BUFFER_LOAD_DWORDX4` and multiplies the position by it (`V_MUL_F32 v0, v0, v4`), then writes three
+export targets. There is no other constant in it, and the only matrix in the draw's user data is the
+projection. So the sprite rectangle is not in the vertex program's constants either.
+
+**Measured: what the draws actually are.** Over a 40 s run the quad rectangles the port computes are
+70 draws at `(0,0)-(1,1)`, 47 at `(0,0)-(1920,1080)` and 1 at `(0,0)-(14400,4556)`. The composite draws
+are full-surface copies (`1920x1080` sampled into a `1920x1080` target, 33,155 non-black samples on the
+1-in-32 rows checked), and the atlas draws are full-target quads. The guest's frame at this point is
+therefore the atlas page itself, drawn and copied full-target — the port reproduces what the guest
+submits rather than misplacing sprites.
+
+**Exact stop.** Timeout after 40 s, exit 0, 50 flips/s. `ctest` 18/18.
+
+**Next measurement.** The remaining candidate is the vertex *fetch*: the attribute table's own offsets and
+strides for the sprite draws (the unit-quad draws collapse to one pixel, and their rectangle has to come
+from somewhere the port does not read). Print the attribute table's per-attribute offset/stride/format for
+a unit-quad draw and compare it with the buffer it points at.

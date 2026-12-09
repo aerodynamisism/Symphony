@@ -1251,3 +1251,17 @@ references are therefore not a source for this: the answer is in the guest's sha
 to disassemble it.
 
 Copied: nothing.
+
+### 2026-12-09 (nh) — the vertex program's constants
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `S_BUFFER_LOAD_DWORDX4\|s_buffer_load` | `shadPS4/src/shader_recompiler/frontend/decode.cpp`, `GPCS4/Graphics/Gcn/GcnCompiler.cpp` | — |
+| `SPI_SHADER_USER_DATA_VS_0` | `orbital-qemu/.../gfx_7_2_d.h` (`0x4c`), `GPCS4/Graphics/Gnm/GnmConstant.h` | — |
+
+**What the references say.** `SPI_SHADER_USER_DATA_VS_0` is SH `0x4c`, so user data 8..11 is SH `0x54` —
+the descriptor this port already reads. `shadPS4`'s decoder names `S_BUFFER_LOAD_DWORDX4` the same way
+`tools/gpu_shader.py` does. Nothing in the references puts a sprite rectangle in the vertex program's
+constants, and the measurement in (nh) agrees: the only constant is the projection.
+
+Copied: nothing.

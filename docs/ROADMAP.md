@@ -29,9 +29,14 @@ State legend: **done**, **in progress**, **queued**.
 - Measured in (ng): the audio path is clean. A 60 s ALSA run wrote 59.973 s of audio with
   0 underruns and 0 failed writes, and the captured stream has no gap after its 21.4 s
   lead-in, so the choppiness heard on the host is not an underrun.
-- Next measurement (ng): disassemble the vertex program at its SH register with
-  `tools/gpu_shader.py` and find the constant buffer it reads (`S_BUFFER_LOAD` with a
-  descriptor in the user data); that buffer is the remaining candidate for the rectangle.
+- Measured in (nh): the vertex program's only constant is the projection. Its user data
+  holds the two attribute-table pointers and one descriptor (`0x7a005c4`, 4 records), and
+  the dumped program loads that matrix and multiplies the position by it. The quad
+  rectangles over 40 s are 70 at `(0,0)-(1,1)`, 47 at `(0,0)-(1920,1080)` and 1 at
+  `(0,0)-(14400,4556)`, so the guest's frame is the atlas page drawn and copied full-target.
+- Next measurement (nh): print the attribute table's per-attribute offset, stride and format
+  for a unit-quad draw and compare it with the buffer it points at; the rectangle has to come
+  from the vertex fetch.
 - The Vulkan route (`gpu/`) remains the future 60 fps path: no Vulkan draw runs and
   `gpu/` is not linked into `p2boot`.
 

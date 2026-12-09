@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (ng)",
+ "updated": "2026-12-09 (nh)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(ng) The flip buffer carries the guest's own art: 4 of 4 captured frames coloured, 1,745 colours, 51.7% lit, 1,074,420 non-black pixels, at 50.1 flips/s. The atlas draws the port executes are full-screen quads in the guest's own vertex data, so the sprite rectangle is not in the draw state the port reads; the background fill is black and a white region covers the lower right. The audio path is clean: 59.973 s of audio in a 60 s run, 0 underruns, 0 failed writes.",
+ "stop": "(nh) The flip buffer carries the guest's own art: 4 of 4 captured frames coloured, 1,745 colours, 51.7% lit, at 50.1 flips/s. The guest's own draws are full-target quads and full-surface copies, and the vertex program's only constant is the projection, so the sprite rectangle is not in the draw state the port reads. The audio path is clean: 59.973 s written in 60 s, 0 underruns.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,7 +104,7 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Disassemble the vertex program at its SH register with tools/gpu_shader.py and find the constant buffer it reads (an S_BUFFER_LOAD whose descriptor is in the user data): that buffer is the only remaining candidate for the sprite rectangle.",
+ "next_measurement": "Print the attribute table's per-attribute offset, stride and format for a unit-quad draw and compare it with the buffer it points at: the vertex program's only constant is the projection, so the rectangle has to come from the vertex fetch.",
  "verified": [
   "(mv) colour word is 0x000000ff and 124,245/150,000 draws sample the BC3 atlases; decode yields 0 colour; 0/4 coloured",
   "(nf) presented draws execute; 4/4 frames coloured, 1,745 colours, 51.7% lit at 50.1 flips/s; PS4 BC3 Morton tile walk pinned by ctest",
