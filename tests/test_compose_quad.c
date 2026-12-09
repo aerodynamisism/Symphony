@@ -14,6 +14,7 @@
 
 int p2_compose_copy_kind(int quad_covers_target, int have_uv, float u0, float v0, float u1,
                          float v1);
+int p2_vport_sane(float xs, float xo, float ys, float yo, unsigned tw, unsigned th);
 int p2_compose_quad_covers(const float *x, const float *y, unsigned n, unsigned w, unsigned h);
 
 #define CHECK(c)                                                                   \
@@ -79,6 +80,17 @@ int main(void)
         const float y[3] = {0.0f, 0.0f, 0.0f};
         CHECK(p2_compose_quad_covers(x, y, 0, 1920, 1080) == 0);
         CHECK(p2_compose_quad_covers(x, y, 3, 1920, 1080) == 0);
+    }
+
+    {
+        /* The viewport words the front-end's content draws carry (2026-12-09 (mt)): 0xc0016900 and
+         * 0x000001e0 decode as -2.02 and 2.7e-43, which are buffer addresses, not a viewport. They
+         * have to be refused so the target-covering mapping is used; the guest's own full-screen
+         * pass (960/960, -540/540 for 1920x1080) has to be accepted. */
+        CHECK(p2_vport_sane(-2.02203f, 2.72623e-43f, 0.0f, -2.03845f, 1920, 1080) == 0);
+        CHECK(p2_vport_sane(960.0f, 960.0f, -540.0f, 540.0f, 1920, 1080) == 1);
+        CHECK(p2_vport_sane(128.0f, 128.0f, -128.0f, 128.0f, 1920, 1080) == 1);
+        CHECK(p2_vport_sane(0.0f, 0.0f, 0.0f, 0.0f, 1920, 1080) == 0);
     }
 
     printf("compose_quad: all checks passed\n");

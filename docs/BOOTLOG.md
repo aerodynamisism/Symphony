@@ -5155,3 +5155,80 @@ best_colours=742 median_lit=100.0%`.
 per-draw trace on the tint attribute for draws whose `T#` is the uploaded texture `0xe6138000`
 rather than a render surface, and read that window's flips. Until such a draw exists, execution
 cannot make the frame coloured, whatever the executor does.
+
+## 2026-12-09 (mt) — the 4-pixel strip was a misparse: the guest's vertices are a full-screen quad with UV 0..1, the viewport registers live at 0x210F and we had been dropping every context register above 0x3FF, and the fill's target was resolved without the mapping tag; the frame still has no colour because no draw writes 0x01f88900
+
+**The reading, tested against guest memory.** Dumped at the draw, not at flip 100
+(`out/memdump/draw1943.bin`, 512 bytes from the position V# base `0x1fb9f8000`, `P2_FRAME_AFTER=70`):
+
+```
+  0     0.000     0.000     0.000     1.000   -inf 0.000 0.000 0.000
+ 32  1920.000     0.000     0.000     1.000   -inf 0.000 1.000 0.000
+ 64     0.000  1080.000     0.000     1.000   -inf 0.000 0.000 1.000
+ 96  1920.000  1080.000     0.000     1.000   -inf 0.000 1.000 1.000
+```
+
+Four corners at the whole 1920x1080 surface, with UV `(0,0) (1,0) (0,1) (1,1)`. The trace at the same
+draw:
+
+```
+[quad] draw #1943: quad (-2.0,-542.0)-(2.0,538.0) uv slot 1, tint 0.000 0.000 0.000 1.000
+[quad] draw #1943: matrix 0.00104167 0 0 0 0 -0.00185185 0 0 0 0 1 0 -1 1 0 1
+[quad] draw #1943: vport x -2.02203 6.72623e-43 y 0 -2.03845 (ctx c0016900 000001e0 00000000 c0027600)
+```
+
+`0xc0016900` and `0xc0027600` are buffer addresses, not floats. So the strip was **our** transform,
+not the guest's data. The reading is refuted.
+
+**Three causes, each fixed.**
+
+1. `SET_CONTEXT_REG` stored only registers below `0x400`. `PA_CL_VPORT_XSCALE` is `0x210F`
+   (peggle2recomp `runtime/xenos.h:26`), so the viewport never arrived and the executor used a
+   target-size fallback. The context table is now `0x4000` entries and stores up to `0x3FFF`, and
+   the executor reads `0x210F..0x2112`.
+2. The quad now follows the guest's own viewport. `p2_vport_sane` refuses a word that cannot map the
+   target (the addresses above decode as -2.02 and 2.7e-43 for a 1920-wide surface) and keeps the
+   target-covering mapping for those draws.
+3. The fill's target address was resolved from the raw CB word. It is now `(cb << 8) | tag`, the
+   same form the present-source check uses:
+
+```
+[quad] fill dst: cb 0x1f9bf80 -> 0x6001f9bf8000 resolves
+[quad] fill dst: cb 0x1f7cd80 -> 0x6001f7cd8000 resolves
+[quad] fill dst: cb 0x1f7c400 -> 0x6001f7c40000 resolves
+```
+
+**The missing producer, named.** No draw in the run names `0x01f88900` as its target: the fills
+write `0x1f9bf80`, `0x1f7cd80` and `0x1f7c400`, and the present copy's source `0x1f88900` is still
+zero (`[compose] the surface 0x6001f8890000 named by draw #1941 holds no pixels yet; not copied`).
+So the guest never renders into the surface it presents. That is the one missing producer.
+
+**Measured, default path, no `P2_GPU_*` variables.** 60 s: **exit 0**, **49.3 flips/s**,
+**42,235,130** calls, 347 exports, **5137 answered 0**. `headless_probe.sh --seconds 20`: OK. Frame
+capture at flips 70..73: **coloured 0 of 4**, `best_colours=1`, `median_lit=0.0%` against the
+reference `159 / 742 / 100.0%`.
+
+**Cost.** 49.9 (ms) -> **49.3 flips/s**, within run-to-run noise; 59.5 before the fill layer. The
+full-screen fill (2,074,080 px) is the cost, not this pass's fixes.
+
+**Tests.** `ctest --test-dir build -E pass_commit`: 17/17. `p2_vport_sane` has four new checks in
+`tests/test_compose_quad.c`, built from the register words measured above. Build warning-clean, 0
+unresolvable exports.
+
+**Reference sweep.** `python3 tools/ref_search.py 'VPORT_XSCALE'`: peggle2recomp
+`runtime/draw.cpp:867` (`vp[i] = AsFloat(d.Reg(xreg::PA_CL_VPORT_XSCALE + i))`) and
+`runtime/xenos.h:26` (`PA_CL_VPORT_XSCALE = 0x210F`), shadPS4
+`src/core/devtools/gcn/gcn_context_regs.cpp:234-235`; NOT COVERED by EmuFive, OrbisGL,
+PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm-stack, resogun-recomp,
+uplift, vulkan-ps4. The register address was taken from peggle2recomp; no code was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot drive a reference emulator on this
+machine (no Vulkan device for the shadPS4 build, and the oracle runs off this box), so the
+comparison is the reference frame set: `python3 tools/frame_compare.py /tmp/t9 --against
+out/ref-peggle2/frames` reports `frames=4 coloured=0 best_colours=1 median_colours=1
+median_lit=0.0%` for this pass against `frames=160 coloured=159 best_colours=742
+median_colours=191 median_lit=100.0%` for the reference set.
+
+**Next measurement.** Find the draw that renders into `0x01f88900`: trace every draw whose CB is
+`0x1f88900` (none exist over 60 s today) or, if none exist, the packet that should set
+`CB_COLOR0_BASE` to it before the content draws - the engine presents a surface it never binds.

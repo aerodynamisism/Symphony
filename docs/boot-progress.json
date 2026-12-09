@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09 (ms)",
+ "updated": "2026-12-09 (mt)",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(ms) The fill that writes the bottom surface now executes on the default path (2,074,080 px, guest geometry and the guest's own black tint). The texture at 0xe6138000 holds 483 KiB of data, the two render surfaces are genuinely zero, and no draw in this window samples the texture: the engine draws a black frame here, so the capture is still 0 of 4 coloured.",
+ "stop": "(mt) The 4-pixel strip was our own transform: the guest's vertices are the whole 1920x1080 quad with UV 0..1. Context registers above 0x3FF were dropped, so PA_CL_VPORT_XSCALE (0x210F) never arrived; the table and the read are fixed and the fill target now resolves with its tag. The frame is still uncoloured because no draw renders into 0x01f88900, the surface the present copy reads.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "(ms) the guest's fill layer now executes (full-surface quad, 2,074,080 px, its own black tint); memdump proves texture 0xe6138000 holds 483119 non-zero bytes; default 60 s at 49.9 flips/s, 5,350 answered 0",
-   "gap": "no draw in the captured window samples the uploaded texture, so the chain composes black over black; executing more draws cannot add colour here; no Vulkan draw; gpu/ unlinked"
+   "detail": "(mt) the strip reading was refuted from guest memory: vertices are the full 1920x1080 quad with UV 0..1; context registers above 0x3FF are now stored, so the viewport at 0x210F is read; default 60 s at 49.3 flips/s, 5137 answered 0",
+   "gap": "no draw renders into 0x01f88900 (the fills write 0x1f9bf80, 0x1f7cd80, 0x1f7c400), so the present copy has an empty source; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,9 +104,9 @@
    "gap": "MP3 undecoded; scePadOpen never called"
   }
  ],
- "next_measurement": "Find the window where a draw samples the uploaded texture 0xe6138000 with a coloured tint, instead of the two render surfaces, and trace that draw's state.",
+ "next_measurement": "Find the draw or packet that binds 0x01f88900 as its render target: no draw in 60 s names it, yet the present copy reads it.",
  "verified": [
-  "(ms) guest fill executes on the default path (2,074,080 px, own black tint); texture 483 KiB, surfaces 0 bytes; 0/4 coloured",
+  "(mt) vertices are a full-screen quad with UV 0..1; viewport at 0x210F now stored; fill dst resolves with tag; 0/4 coloured",
   "(mr) quad stage on the default path: slots 0/2/1 from the descriptors, default 60 s exit 0 at 56.0 flips/s; sources hold 0 texels",
   "(mo) front end starts: screen shown flips 47-552, loaded 0 then 1 also in a (mn) baseline; error-dialog loop fixed"
  ],

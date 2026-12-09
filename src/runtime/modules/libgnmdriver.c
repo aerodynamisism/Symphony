@@ -1117,7 +1117,10 @@ const char *p2_gnm_opcode_name(unsigned op);
 static struct {
     int enabled, done;
     uint32_t sh[P2_XF_SHREGS];
-    uint32_t ctx[0x400]; /* 0x318 CB_COLOR0_BASE sits inside this range */
+    /* Context registers run to 0x2FFF on Gen5: PA_CL_VPORT_XSCALE is 0x210F (peggle2recomp
+     * runtime/xenos.h:26). A 0x400 entry table dropped every register the viewport lives in
+     * (measured (mt)), which is why the viewport read below - and every transform - was wrong. */
+    uint32_t ctx[0x4000]; /* 0x318 CB_COLOR0_BASE and 0x210F PA_CL_VPORT_XSCALE */
     uint32_t uc[0x400];
     unsigned long draws;
 } g_xf;
@@ -1364,8 +1367,11 @@ static void xform_track(unsigned op, const uint32_t *payload, uint32_t payload_w
     } else if (op == 0x69u) { /* SET_CONTEXT_REG */
         for (uint32_t i = 1; i < payload_words; i++) {
             uint32_t r = reg + i - 1u;
-            if (r < 0x400u)
-                g_xf.ctx[r] = payload[i];
+            if (r >= 0x4000u)
+                continue;
+            /* The pixel and vertex stages' viewport lives at 0x210F..0x2112, above the old limit;
+             * dropping those registers left the transform to the target-size fallback. */
+            g_xf.ctx[r] = payload[i];
         }
     } else if (op == 0x79u) { /* SET_UCONFIG_REG: VGT_PRIMITIVE_TYPE lives at 0x242 */
         for (uint32_t i = 1; i < payload_words; i++) {
@@ -4810,23 +4816,53 @@ static int quad_matrix(float mat[16])
 }
 
 /* Fetches the draw's own geometry, UVs and tint, and transforms the corners into target pixels. */
-static int quad_prepare(unsigned nverts, struct p2_quad *q, float mat[16])
+/* A viewport word is usable only when it is a finite number of a size a viewport can have. Draw
+ * #1943 of the front-end frame carries 0xc0016900 and 0x000001e0 in these registers, which are
+ * buffer addresses, not floats (measured (mt)), so the check is needed rather than a default. */
+int p2_vport_sane(float xs, float xo, float ys, float yo, unsigned tw, unsigned th);
+int p2_vport_sane(float xs, float xo, float ys, float yo, unsigned tw, unsigned th)
+{
+    const float lim = 1.0e5f;
+    if (!(xs > -lim && xs < lim) || !(xo > -lim && xo < lim) || !(ys > -lim && ys < lim) ||
+        !(yo > -lim && yo < lim))
+        return 0;
+    /* A viewport that maps this target has a scale of the same order as the target: the guest's own
+     * full-screen pass uses 960 for a 1920 wide surface. The addresses read on draw #1943 give
+     * -2.02 and 0, which pass a finiteness test but cannot map a 1920 wide target. */
+    const float ax = xs < 0.0f ? -xs : xs, ay = ys < 0.0f ? -ys : ys;
+    if (ax < (float)tw / 16.0f || ax > (float)tw * 8.0f)
+        return 0;
+    if (ay < (float)th / 16.0f || ay > (float)th * 8.0f)
+        return 0;
+    return 1;
+}
+
+static int quad_prepare(unsigned nverts, struct p2_quad *q, float mat[16], unsigned tw, unsigned th)
 {
     const uint8_t *tab = g_xf_attr_tab;
     memset(q, 0, sizeof(*q));
     if (!tab || nverts < 3u || !quad_matrix(mat))
         return 0;
     q->n = nverts > P2_QUAD_MAX ? P2_QUAD_MAX : nverts;
-    float xs = xf_ctx_float(0x10Fu), xo = xf_ctx_float(0x110u);
-    float ys = xf_ctx_float(0x111u), yo = xf_ctx_float(0x112u);
+    float xs = xf_ctx_float(0x210Fu), xo = xf_ctx_float(0x2110u);
+    float ys = xf_ctx_float(0x2111u), yo = xf_ctx_float(0x2112u);
+    if (!p2_vport_sane(xs, xo, ys, yo, tw, th)) {
+        /* The mapping the guest's own full-screen passes use (draw #1's registers: 960/960 and
+         * -540/540 for a 1920x1080 surface): the matrix already carries NDC, so the viewport is the
+         * whole target. Derived from the guest's matrix and target, not a guessed transform. */
+        xs = (float)tw * 0.5f;
+        xo = xs;
+        ys = -(float)th * 0.5f;
+        yo = -ys;
+    }
     if (xs == 0.0f)
-        xs = 960.0f;
+        xs = (float)tw * 0.5f;
     if (ys == 0.0f)
-        ys = -540.0f;
+        ys = -(float)th * 0.5f;
     if (xo == 0.0f)
-        xo = 960.0f;
+        xo = xs;
     if (yo == 0.0f)
-        yo = 540.0f;
+        yo = -ys;
     q->x0 = q->y0 = 1.0e30f;
     q->x1 = q->y1 = -1.0e30f;
     for (unsigned i = 0; i < q->n; i++) {
@@ -4969,7 +5005,7 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
     float mat[16];
     int slot = -1;
     const int textured = im != NULL;
-    if (!quad_prepare(nverts, &q, mat))
+    if (!quad_prepare(nverts, &q, mat, dw, dh))
         return 0;
     if (textured && !quad_attributes(&q, nverts, &slot))
         return 0;
@@ -5078,7 +5114,7 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
         }
     }
     g_compose_ms_in_sec += xform_now_ms() - t0;
-    static unsigned told;
+    static unsigned told, told_tex;
     if (told++ < 8u)
         fprintf(stderr,
                 "[quad] draw #%lu: quad (%.1f,%.1f)-(%.1f,%.1f) uv slot %d, tint %.3f %.3f %.3f "
@@ -5086,13 +5122,48 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
                 draw_no, (double)q.x0, (double)q.y0, (double)q.x1, (double)q.y1, slot,
                 (double)q.c[0][0], (double)q.c[0][1], (double)q.c[0][2], (double)q.c[0][3], blend,
                 textured ? (unsigned long long)im->addr : 0ull, aw, ah, written);
-    if (told <= 2u) {
+    /* The detail dump also runs for the first two textured draws, which is where the picture would
+     * be: the fills were already understood and used the earlier budget (measured (mt): draws #1..#3
+     * took the detail block and the first textured draw got none). */
+    if (told <= 2u || (textured && told_tex++ < 2u)) {
         fprintf(stderr, "[quad] draw #%lu: matrix", draw_no);
         for (unsigned k = 0; k < 16u; k++)
             fprintf(stderr, " %g", (double)mat[k]);
         fprintf(stderr, "\n[quad] draw #%lu: vertex 0 = %g %g %g %g, uv %g %g\n", draw_no,
                 (double)q.raw[0][0], (double)q.raw[0][1], (double)q.raw[0][2],
                 (double)q.raw[0][3], (double)q.u[0], (double)q.v[0]);
+        /* The viewport the corners went through, with the raw register words beside it, so the
+         * transform can be checked against what the guest actually wrote (measured (mt): the
+         * vertices at 0x1fb9f8000 are a full 1920x1080 quad with UV 0..1, so a 4-pixel bbox can only
+         * come from here). */
+        if (textured) {
+            /* The guest reuses one staging vertex buffer, so the bytes read at flip 100 are the last
+             * frame's. They are dumped here, at the draw, to see what this draw's own vertices are. */
+            xf_vsharp vs;
+            if (xf_vsharp_at(g_xf_attr_tab, 0u, &vs) && vs.base) {
+                const uint8_t *b = xf_resolve(vs.base, 512u);
+                if (b) {
+                    char path[128];
+                    mkdir("out", 0777);
+                    mkdir("out/memdump", 0777);
+                    snprintf(path, sizeof(path), "out/memdump/draw%lu.bin", draw_no);
+                    FILE *f = fopen(path, "wb");
+                    if (f) {
+                        fwrite(b, 1, 512u, f);
+                        fclose(f);
+                        fprintf(stderr, "[quad] draw #%lu: vertices -> %s, uv corners", draw_no,
+                                path);
+                        for (unsigned i = 0; i < q.n && i < 4u; i++)
+                            fprintf(stderr, " (%g,%g)", (double)q.u[i], (double)q.v[i]);
+                        fprintf(stderr, "\n");
+                    }
+                }
+            }
+        }
+        fprintf(stderr, "[quad] draw #%lu: vport x %g %g y %g %g (ctx %08x %08x %08x %08x)\n",
+                draw_no, (double)xf_ctx_float(0x10Fu), (double)xf_ctx_float(0x110u),
+                (double)xf_ctx_float(0x111u), (double)xf_ctx_float(0x112u), g_xf.ctx[0x10F],
+                g_xf.ctx[0x110], g_xf.ctx[0x111], g_xf.ctx[0x112]);
         quad_dump_attrs(draw_no);
     }
     if (written)
@@ -5201,9 +5272,17 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
                 dp = pitch;
             }
         } else {
-            d = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cb, (uint64_t)dp * (uint64_t)h);
+            /* The CB register holds the address in 256-byte units without the mapping tag, the same
+             * form the present-source check restores. Resolving the raw word pointed the fill at a
+             * different (still resolvable) address, which is why the surface stayed zero (measured
+             * (mt): `[memdump] 0xf9bf8000` 0 of 1 MiB non-zero while the fill reported 2,074,080
+             * pixels written). */
+            const uint64_t cba = (cb << 8) | xf_map_tag();
+            d = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cba, (uint64_t)dp * (uint64_t)h);
             if (!d)
-                d = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cb, 0x1000u);
+                d = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cba, 0x1000u);
+            fprintf(stderr, "[quad] fill dst: cb 0x%llx -> 0x%llx %s\n", (unsigned long long)cb,
+                    (unsigned long long)cba, d ? "resolves" : "no record");
         }
         return (d && quad_exec(draw_no, d, w, h, dp, NULL, nverts)) ? 1 : 0;
     }
@@ -5244,7 +5323,7 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
     {
         struct p2_quad qq;
         float mm[16];
-        if (quad_prepare(nverts, &qq, mm) && quad_attributes(&qq, nverts, NULL))
+        if (quad_prepare(nverts, &qq, mm, w, h) && quad_attributes(&qq, nverts, NULL))
             covers = p2_compose_quad_covers(qq.x, qq.y, qq.n, w, h);
     }
     const int kind = p2_compose_copy_kind(covers, have_uv, qu0, qv0, qu1, qv1);

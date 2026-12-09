@@ -1102,3 +1102,12 @@ What was copied: nothing. The fill executor (`quad_exec` with no texture) and th
 (`P2_GPU_MEMSCAN` now reachable from a plain run, `P2_GPU_MEM_DUMP`) are this port's own code. The
 references only name the two packet opcodes that the opcode census already shows this engine never
 emits in the sampled window.
+
+### 2026-12-09 (mt) — the viewport register
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `VPORT_XSCALE` | peggle2recomp `runtime/draw.cpp:867`, `runtime/xenos.h:26` (`PA_CL_VPORT_XSCALE = 0x210F`); shadPS4 `src/core/devtools/gcn/gcn_context_regs.cpp:234-235` | EmuFive, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm-stack, resogun-recomp, uplift, vulkan-ps4 |
+
+Copied: the register address and its meaning only (peggle2recomp `runtime/xenos.h:26`); the sanity
+guard and the fill-target fix are this port's own code. `docs/REFERENCES.md` covers both licences.
