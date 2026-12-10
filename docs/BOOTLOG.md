@@ -10851,3 +10851,75 @@ this pass's own 217 dumped frames on the port side.
 
 **Next measurement.** Decide whether the zeroed PA_CL_VPORT_* (0x10F..0x112) of the sprite draws are unwritten or
 written to zero, then draw each sprite at its own rectangle and compare with tools/frame_compare.py.
+
+## 2026-12-10 (cy) — the zero-viewport test read one register window and judged another, which refused every draw whose 0x10F words are a descriptor
+
+**Command.** `P2_FLIP_EVERY=5 ./build/src/p2boot Game/CUSA00743 --timeout 45` (exit 0, 221 frames to
+`out/frames`), `python3 tools/frame_compare.py out/frames --against out/ref-reference/frames`,
+`P2_GPU_UI_TRACE=1 ./build/src/p2boot Game/CUSA00743 --timeout 20`, then
+`scripts/headless_probe.sh --seconds 20` (rc 0) and `ctest --test-dir build --output-on-failure` (22/22).
+
+**The stop (cx) named, measured.** The draws that build the composite reached `quad_exec()` and were
+refused with `[quad] draw #50: no quad from own window [0,4) (verts 6, target 1920x1080)`. Two more
+fields were added to that message, and they exclude every other cause: the matrix resolves and the
+vertex resolves, so the refusal is the viewport test. The numbers:
+
+```
+[quad] draw #50: no quad from own window [0,4) ... vport 0x10F -2.02203 6.72623e-43 0 -2.03845 written 1111, 0x210F 0 0 0 0 written 0000
+[quad] draw #50: matrix resolves (SH 0x50 00000000 00000000, SH 0x54 07e005cc 00100000), vertex resolves, tab 0x600007bffea0
+```
+
+`0xC0016900` read as a float is -2.02203: these four words are a buffer descriptor, not viewport
+scales - the phenomenon (mt) already recorded. So the port falls back to the `0x210F` window, which
+this guest never writes (`written 0000`). And there the bug is: `quad_prepare_from()` then tested
+**"was 0x10F written"** against **values taken from 0x210F**, found `written && all four == 0`, and
+returned 0 with the comment "the guest wrote a zero viewport". Every such draw - each draw of the
+front-end batch that carries a descriptor word - was refused by a test that compared two different
+register windows.
+
+**The fix** (`src/runtime/modules/libgnmdriver.c`, `quad_prepare_from()`): the zero-viewport test now
+judges the window the values came from (`vwin`), so a written-and-zero 0x10F set still refuses the
+draw (measured (bt): the atlas draws carry `viewport 0 0 y 0 0` and must cover no pixel), while a
+draw whose 0x10F words are not floats falls through to the documented full-target fallback derived
+from the guest's own matrix and target.
+
+**What that changed, measured.** `no quad from own window` 6+ → **0** in a 20 s traced run, and the
+draws now report their own geometry instead of a collapsed point:
+`[ui] #130: ... covers 1 quad (0.0,0.0)-(1920.0,1080.0)` (was `covers 0 quad (0.0,0.0)-(0.0,0.0)`).
+Coloured frames in the 45 s capture rose from 122 of 217 to **140 of 221**. The frame rate does not
+regress: `scripts/headless_probe.sh --seconds 20` reads **58.1 flips/s**, 25,296 draws, 0
+unresolvable, 352 exports, rc 0.
+
+**The picture is unchanged, and it is still not the title screen.** Those draws are full-target
+copies of the composite onto itself, so executing them changes no pixel. The frame is still the 4096
+atlas page painted over the target, because each draw is read from record 0 of its vertex buffer
+(see (cx)'s measurement of `ctx[0x102]`).
+
+frame diff: port out/frames 221 frames, 140 with colour, best 1745 colours, median 1745 colours, median lit 51.7 % | reference out/ref-reference/frames 180 frames, 173 with colour, best 1449 colours, median 1361 colours, median lit 100.0 % | colour ratio 0.780, median lit +48.3 pp for the reference
+
+**Docs updated with this pass.** `docs/GAME_FILES.md` now has the full `Game/` tree and a measured
+add-on table: each folder is an `ac` add-on with only `sce_sys/`, its `CONTENT_ID` tail is the folder
+name, and the five are `P2BJORNCUST01DLC` → "Eerie Attire Costume Pack", `P2JIMMYCUST01DLC` → "Doom
+and Bloom Costume Pack", `P2JIMMYCUST02DLC` → "Shiver Me Timbers Costume Pack", `PEGGLE02FAIRYDLC` →
+"Windy the Fairy Master Pack", `PEGGLE02JIMMYDLC` → "Jimmy Lightning Master Pack" (11 files, 441-503
+KiB each; 55 files, 2.4 MB in all). `README.md` stale sections were rewritten: the test count (19 →
+22), the frame-path and GPU rows, the input row (the pad is live, 522 reads, served from the keyboard
+because SDL3 reports no gamepad here) and the long "atlas decode (bk)" paragraph, which still said
+the port boots at ~52 flips/s and that the median frame is black.
+
+**Runs.** Build warning-clean; `ctest` 22/22 with `gate_terms`, `compose_quad` and `pass_commit`
+unweakened.
+
+**Reference sweep.** `python3 tools/ref_search.py 'viewport registers zero written draw refused
+PA_CL_VPORT'` and `'fallback viewport from constant matrix and target size'`: **NOT COVERED** by all
+twenty checkouts. Every reference applies the guest's viewport to its own rasteriser and none has a
+"was this register written" distinction, because none has to substitute a viewport the guest never
+supplied. The rule is this port's own, and it is recorded in `docs/BLOCKER-REFERENCES.md` (cy).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run: the capture it produces already
+exists at `out/ref-reference/frames` (180 frames, 1280x720), and the harness needs a reference
+emulator binary backed by its own renderer, which `docs/TOOLING.md` records as unavailable here. The
+comparison above is `python3 tools/frame_compare.py out/frames --against out/ref-reference/frames`
+against that capture, with this pass's 221 dumped frames on the port side.
+
+**Next measurement.** Count every dfmt-37 draw at compose_try_inner's gates at 8 and 400 MB of budget, then make each atlas draw paint its own sprite rectangle and compare with tools/frame_compare.py.

@@ -309,6 +309,15 @@ and skipping the never-sampled sink stopped the boot. The exact work that was cu
 triangle walked over its own bounds) and `quad_full_target_rows()` (a row of opaque texels is a row copy, a row of
 clear texels is a no-op). Status `partial`: 47-49 flips/s, and the 50/s floor is not reached.
 
+**Measured, as of (cy).** The viewport a draw is transformed by is read from the register window the guest actually
+wrote. `quad_prepare_from()` used to test `xf_ctx_range_written(0x10F)` against values it had just taken from the
+`0x210F` window, so a draw whose `0x10F..0x112` words are a buffer descriptor (`0xC0016900`, measured (mt)) and
+whose `0x2xxx` copy is unwritten was refused as "the guest wrote a zero viewport". The test now judges the window
+the values came from (`vwin`): a written-and-zero `0x10F` set still refuses the draw, and a non-float set falls
+through to the full-target fallback derived from the guest's own constant matrix and target. Measured: refusals
+`no quad from own window` 6+ -> 0 in a 20 s traced run, `[ui] #130 ... covers 1 quad (0,0)-(1920,1080)` where it
+read `(0,0)-(0,0)`, and 140 of 221 dumped frames carry colour (was 122 of 217). Status `done`.
+
 **Measured, as of (cx).** A draw that fills a surface the presenter copies from is not charged to the
 composition's byte budget. `xf_present_paints()` matches the draw's target word against the presenter's own
 recorded source (`g_present_src_buf[]`, written by `compose_try()` when a present copy composes), because

@@ -5865,19 +5865,26 @@ static int quad_prepare_from(unsigned first, unsigned nverts, struct p2_quad *q,
      * The 0x2xxx copy stays as a second source for the guests that do write it. */
     float xs = xf_ctx_float(0x10Fu), xo = xf_ctx_float(0x110u);
     float ys = xf_ctx_float(0x111u), yo = xf_ctx_float(0x112u);
+    /* Which register window those four numbers came from. The zero-viewport test below has to judge
+     * the same window it read: it used to test "0x10F was written" against values taken from 0x210F,
+     * so a draw whose 0x10F words are a descriptor rather than floats (measured (mt): 0xc0016900, a
+     * buffer address) and whose 0x2xxx copy is simply unwritten was refused as "the guest wrote a
+     * zero viewport" - the draws the front-end sprites use (measured 2026-12-10 (cy): draws #50 and
+     * #130+ of the batch, all with 0x10F written=1111 and 0x210F written=0000). */
+    unsigned vwin = 0x10Fu;
     if (!p2_vport_sane(xs, xo, ys, yo, tw, th)) {
         xs = xf_ctx_float(0x210Fu);
         xo = xf_ctx_float(0x2110u);
         ys = xf_ctx_float(0x2111u);
         yo = xf_ctx_float(0x2112u);
+        vwin = 0x210Fu;
     }
     /* A viewport the guest itself set to zero collapses every vertex onto the same point, so the
      * draw covers no pixel and writes nothing. The fallback below is for a viewport the guest never
      * wrote; it must not replace one it did write (measured (bt): the draws that sample the guest's
      * 4096x4096 atlas carry `viewport 0 0 y 0 0` and an empty scissor, and substituting a full-target
      * viewport made the port draw the whole atlas page over the composite). */
-    const int vport_written = xf_ctx_range_written(0x10Fu, 4u) || xf_ctx_range_written(0x210Fu, 4u);
-    if (vport_written && xs == 0.0f && xo == 0.0f && ys == 0.0f && yo == 0.0f)
+    if (xf_ctx_range_written(vwin, 4u) && xs == 0.0f && xo == 0.0f && ys == 0.0f && yo == 0.0f)
         return 0;
     if (!p2_vport_sane(xs, xo, ys, yo, tw, th)) {
         /* The mapping the guest's own full-screen passes use (draw #1's registers: 960/960 and
@@ -6419,10 +6426,29 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
     const int dbg_trace = getenv("P2_GPU_UI_TRACE") != NULL;
     if (!quad_prepare_from(first, 4u, &q, mat, dw, dh)) {
         static unsigned told;
-        if (dbg_trace && told++ < 6u)
+        if (dbg_trace && told++ < 6u) {
+            float m0[16];
+            float pv[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            const int have_m = quad_matrix(m0) != 0;
+            const int have_v = g_xf_attr_tab != NULL && xf_fetch(g_xf_attr_tab, 0u, first, pv) != 0;
+            fprintf(stderr, "[quad] draw #%lu: matrix %s (SH 0x50 %08x %08x, SH 0x54 %08x %08x), vertex"
+                            " %s, tab %p\n",
+                    draw_no, have_m ? "resolves" : "MISSING", g_xf.sh[0x50], g_xf.sh[0x51],
+                    g_xf.sh[0x54], g_xf.sh[0x55], have_v ? "resolves" : "MISSING",
+                    (const void *)g_xf_attr_tab);
+        }
+        if (dbg_trace && told <= 6u)
             fprintf(stderr,
-                    "[quad] draw #%lu: no quad from own window [%u,%u) (verts %u, target %ux%u)\n",
-                    draw_no, first, first + 4u, nverts, dw, dh);
+                    "[quad] draw #%lu: no quad from own window [%u,%u) (verts %u, target %ux%u) vport"
+                    " 0x10F %g %g %g %g written %d%d%d%d, 0x210F %g %g %g %g written %d%d%d%d\n",
+                    draw_no, first, first + 4u, nverts, dw, dh, (double)xf_ctx_float(0x10Fu),
+                    (double)xf_ctx_float(0x110u), (double)xf_ctx_float(0x111u),
+                    (double)xf_ctx_float(0x112u), xf_ctx_written(0x10Fu), xf_ctx_written(0x110u),
+                    xf_ctx_written(0x111u), xf_ctx_written(0x112u),
+                    (double)xf_ctx_float(0x210Fu), (double)xf_ctx_float(0x2110u),
+                    (double)xf_ctx_float(0x2111u), (double)xf_ctx_float(0x2112u),
+                    xf_ctx_written(0x210Fu), xf_ctx_written(0x2110u), xf_ctx_written(0x2111u),
+                    xf_ctx_written(0x2112u));
         return 0;
     }
     if (textured && !quad_attributes_from(&q, first, q.n, slot)) {

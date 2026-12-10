@@ -310,6 +310,11 @@ phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
 
+State (cy): the draws that build the composite are executed instead of refused: the zero-viewport test compared the
+"0x10F was written" flag against values read from the 0x210F window, so every draw whose 0x10F words are a buffer
+descriptor was dropped; 0 refusals now (was 6+ in 20 s) and 140 of 221 dumped frames carry colour. The picture is
+still the 4096 atlas page, because each draw reads record 0 of its V#. 58.1 flips/s in a 20 s run.
+
 State (bu): the full-target replay is a byte table per recorded tint (5.0 ms, was 13.7 ms, 0 differing bytes
 checked), a draw the guest's own viewport or scissor removes is executed by no path, and the guest's own
 composite command is measured to be the whole atlas sheet over the whole target.

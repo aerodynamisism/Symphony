@@ -6,28 +6,45 @@ numbers after a dump changes.
 
 ## Layout
 
-`Game/` holds the user's own data: the dump under `CUSA00743/`, the add-ons under
-`DLC/`. The runtime takes the game folder as its argument, so the paths below
-are relative to that folder. `Game/` is tracked as a folder with only `Game/README.md` in it;
+`Game/` holds the user's own data: the base dump under `CUSA00743/`, and its add-ons under
+`DLC/CUSA00743/`. The runtime takes the **game folder** as its argument, so every path below is
+relative to that folder. `Game/` is tracked as a folder with only `Game/README.md` in it;
 `.gitignore` ignores everything else inside it, so no dump content is committed.
 
 ```text
-Game/CUSA00743/
-├── eboot.bin                 13,600,101 bytes — SELF container around an ELF64
-├── sce_discmap.plt            3,288,792 bytes
-├── game_data/
-│   ├── main.rsb            2,313,433,088 bytes — the whole game as one PopCap RSB
-│   ├── icon0.png              39,733 bytes
-│   └── mp_session_image.jpg  152,543 bytes
-├── sce_module/
-│   ├── libc.prx              914,610 bytes
-│   └── libSceFios2.prx       369,929 bytes
-├── sce_sys/                  param.sfo, trophy/, digests, icons, playgo files
-└── (this folder)
-Game/DLC/CUSA00743/           5 add-on folders, each with sce_sys/param.sfo
+Game/
+├── README.md                     the only tracked file; explains the folder rule
+├── CUSA00743/                    the base dump, 34 files, ~2.2 GiB
+│   ├── eboot.bin                 13,600,101 bytes — SELF container around an ELF64
+│   ├── sce_discmap.plt            3,288,792 bytes — disc map of the package
+│   ├── game_data/
+│   │   ├── main.rsb            2,313,433,088 bytes — the whole game as one PopCap RSB
+│   │   ├── icon0.png              39,733 bytes
+│   │   └── mp_session_image.jpg  152,543 bytes
+│   ├── sce_module/               the two system modules the executable imports
+│   │   ├── libc.prx              914,610 bytes
+│   │   └── libSceFios2.prx       369,929 bytes
+│   └── sce_sys/                  param.sfo, trophy/, digests, icons, playgo files
+└── DLC/
+    └── CUSA00743/                one folder per add-on, named by its entitlement label
+        ├── P2BJORNCUST01DLC/
+        ├── P2JIMMYCUST01DLC/
+        ├── P2JIMMYCUST02DLC/
+        ├── PEGGLE02FAIRYDLC/
+        └── PEGGLE02JIMMYDLC/
 ```
 
-Total game folder: ~2.2 GiB, of which 96% is `game_data/main.rsb`.
+Total game folder: ~2.2 GiB, of which 96% is `game_data/main.rsb`. The add-on tree is 2.4 MB in
+all (see [DLC](#dlc) below).
+
+Two rules follow from this layout, and both are load-bearing:
+
+- The **game folder name is not the title id.** `tools/gameinfo.py` and the runtime take the
+  folder as given and read `TITLE_ID` from `<game>/sce_sys/param.sfo`; the add-on tree is found
+  under that id, not under the folder's name. Rename the folder and the add-ons are still found.
+- The **add-on root is a sibling of the game folder**, named `DLC`. So
+  `Game/DLC/CUSA00743/<label>/` is found from `Game/CUSA00743/` by taking the parent, not by
+  walking up to the repository root.
 
 ## param.sfo
 
@@ -184,23 +201,50 @@ Consequences for the port:
 
 ## DLC
 
-`Game/DLC/CUSA00743/` holds five add-on folders, each a normal add-on dump with its own
-`sce_sys/param.sfo`:
+`Game/DLC/CUSA00743/` holds five add-on folders. Each one is a normal add-on dump: only
+`sce_sys/`, no game data. The folder name is the entitlement label, and it is also the tail of that
+add-on's `CONTENT_ID`.
+
+| Folder | `CONTENT_ID` | `TITLE` | Files | Size |
+| --- | --- | --- | ---: | ---: |
+| `P2BJORNCUST01DLC` | `EP0006-CUSA00743_00-P2BJORNCUST01DLC` | Eerie Attire Costume Pack | 11 | 468 KiB |
+| `P2JIMMYCUST01DLC` | `EP0006-CUSA00743_00-P2JIMMYCUST01DLC` | Doom and Bloom Costume Pack | 11 | 488 KiB |
+| `P2JIMMYCUST02DLC` | `EP0006-CUSA00743_00-P2JIMMYCUST02DLC` | Shiver Me Timbers Costume Pack | 11 | 468 KiB |
+| `PEGGLE02FAIRYDLC` | `EP0006-CUSA00743_00-PEGGLE02FAIRYDLC` | Windy the Fairy Master Pack | 11 | 441 KiB |
+| `PEGGLE02JIMMYDLC` | `EP0006-CUSA00743_00-PEGGLE02JIMMYDLC` | Jimmy Lightning Master Pack | 11 | 503 KiB |
+
+Measured with a `param.sfo` read on 2026-12-10 ((cy)); 55 files and 2.4 MB in total.
+
+Every folder has the same 11 files, all under `sce_sys/`:
 
 ```text
-P2BJORNCUST01DLC   P2JIMMYCUST01DLC   P2JIMMYCUST02DLC
-PEGGLE02FAIRYDLC   PEGGLE02JIMMYDLC
+sce_sys/param.sfo            the add-on's own fields: CATEGORY `ac`, CONTENT_ID, TITLE, version
+sce_sys/icon0.png            its 512x512 icon
+sce_sys/metas, license.dat, psreserved.dat, license.info, image_key,
+digests, entry_keys, entry_names, general_digests
+                             licence and integrity files of an installed add-on
 ```
 
-Each folder holds only `sce_sys/` (`param.sfo`, `icon0.png`, licence and digest
-files): 55 files and 2.6 MB in total, `CATEGORY ac`, and a `CONTENT_ID` whose tail
-is the folder name. There is no add-on payload here — the packs' levels are in the
-base `main.rsb` — so nothing has to be mounted for the platform side to work.
+What this means for the port:
 
-The runtime reports the five folders through `libSceAppContent`, whose add-on list
-is read from `<parent of the game folder>/DLC/<TITLE_ID>/<label>/sce_sys/param.sfo`.
-The title id is the dump's own `TITLE_ID`, so the add-ons are found even when the
-game folder itself carries another name ((mb)).
+- **`CATEGORY` is `ac`, not `gd`.** An add-on is not an application: it has no `eboot.bin`, no
+  `sce_module/` and no `game_data/`. Nothing in it can be executed, so nothing has to be mounted
+  for the platform side to work.
+- **The packs' content is in the base `main.rsb`,** not in these folders. The five folders only
+  prove entitlement: they tell the game which packs it may show. That is why a missing add-on must
+  not stop the boot, and why the resources for a pack that *is* present are still read from
+  `game_data/main.rsb`.
+- **The label is the join key.** `P2BJORNCUST01DLC` (a costume pack) and `P2JIMMYCUST01DLC` are two
+  different packs for the same character; the game asks for them by label, so the folder name is the
+  name the port reports. Do not assume a suffix: `P2…CUSTnnDLC` is a costume pack,
+  `PEGGLE02…DLC` is a master (level) pack.
+
+How the runtime finds them: `libSceAppContent` builds the list from
+`<parent of the game folder>/DLC/<TITLE_ID>/<label>/sce_sys/param.sfo`
+(`src/runtime/modules/libappcontent.c`). The title id is the base dump's own `TITLE_ID`, so the tree
+is found even when the game folder itself carries another name ((mb)). A folder with no readable
+`sce_sys/param.sfo` is not installed content and is skipped, so a partial add-on tree is not an
+error.
 
 ## The RSB directory, as measured (2026-12-05 (q))
 

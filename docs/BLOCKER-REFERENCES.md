@@ -2446,3 +2446,17 @@ draws of a frame run.
 | Reading each draw at `ctx[0x102]` (GCN `VGT_INDX_OFFSET`) | tried and reverted: 230 frames, 0 coloured, best 1 colour, 0.0 % median lit; with `P2_GPU_COMPOSE_BUDGET_MB=400` the presented buffer's every pixel is `00000000` (never written) | the V# base the guest actually binds | ruled out | two 45 s runs, `tools/frame_compare.py` |
 | The draws that build the presented surface were dropped | the byte budget refused them because `xf_present_source()` never learned the surface the presenter *reads* (it is learned from draws that *sample*) | none | **fixed (cx)** | `presented -1 present_source 0 budget 0` before; 14 atlas draws reach `quad_exec()` after (0 before) |
 | The atlas draws are refused once they run | the guest's viewport registers are all zero for those draws, so `quad_prepare_from()` returns 0 | the draw's own viewport | open, new stop | `[quad] draw #50: no quad from own window [0,4) (verts 6, target 1920x1080)` |
+
+### Sweep 2026-12-10 (cy) — the zero-viewport test, and the viewport a guest never wrote
+
+`python3 tools/ref_search.py 'viewport registers zero written draw refused PA_CL_VPORT'` and
+`'fallback viewport from constant matrix and target size'`: **NOT COVERED** by all twenty checkouts.
+Each reference feeds the guest's viewport straight to its own rasteriser state, so none needs to know
+whether a register was *written* or merely still zero, and none substitutes a viewport for a draw
+whose registers hold a descriptor.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Front-end batch draws refused with "no quad from own window" | `quad_prepare_from()` tested `xf_ctx_range_written(0x10F)` against values it had just read from the `0x210F` window, so a draw whose 0x10F words are a descriptor (0xC0016900) and whose 0x2xxx copy is unwritten was refused as "a zero viewport the guest wrote" | none | **fixed (cy)** | `no quad from own window` 6+ -> 0; `[ui] #130 ... covers 1 quad (0,0)-(1920,1080)` (was `covers 0 quad (0,0)-(0,0)`); 140 of 221 dumped frames coloured (was 122 of 217) |
+| The presented frame is still the atlas page | each draw is read from record 0 of its V#, which holds an earlier full-screen quad | the V# base the guest binds | open | (cx) `[vbd]` window at `ctx[0x102]` holds the sprite, record 0 the scaffold |
+| The atlas draws reach the executor only rarely | 8 dfmt-37 draws reached `quad_exec()` in a 20 s run; the rest are dropped at the budget gate | the draw's own target vs the presenter's source | open, measured | `[route]` gate line of (cx) plus the `own window` count |
