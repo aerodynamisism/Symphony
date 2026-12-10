@@ -9722,3 +9722,85 @@ unchanged, so `scripts/reference_probe.sh` and `tools/frame_compare.py` have not
 pushes a screen at app state 4 by breaking on `0x402f6494` and reading the pending name
 `0x402df5d0(app, 0x40c303b8)`. If neither ever fires, the next object is that request singleton, not the
 renderer.
+
+## 2026-12-10 (cg) — the `+0x98` object is the StoreStateController, the title gate is a message its own class never raises, and the counter no longer dies on a crossing fetch
+
+**Why this pass.** (bi) ended with one instruction: find who invokes vtable slot `0x58` on the `+0x98`
+object. This pass followed that chain to its end and repaired the instrument that was producing one of
+its zeros.
+
+**The `+0x98` object is named, and it is not the loading subsystem.** `P2_DUMP_VT=40c36920` on a plain
+run prints `[vt] 0x40c36920 typeinfo=0x40c36ab0 ... name=StoreStateController`, and
+`P2_SCAN_FN=40349150` reports its override `held at 0x40c36978` — slot `0x58` of that vtable. The
+constructor `0x40348c10` is called from the app switch's own constructor at `0x402fa783` and the object
+is stored at `[switch+0x98]` (`[swst]` prints `sw+0x98=0x…`). So the subsystem is the **store**
+controller. Its start measures 0 on this build: `P2_CODE_COUNT=403467e0` → `0 hit(s)` with
+`2 fault(s) elsewhere` (trap in force), and `P2_CODE_COUNT=40347640` → `0 hit(s)` with
+`0 fault(s) elsewhere`, i.e. that second zero is **not** measured and is not used. The store is not on
+the title path, so starting it would not open the front-end gate.
+
+**The gate, measured.** `[swst]` on a 24 s plain run: `present state=1 sw+0x88=…(+0x1c=0)
+sw+0x90=…(+0x48=0) … o90+0x6c=0x3 o90+0x20=0x0`. `[title]` (with `P2_CODE_COUNT=351c00` to name the
+controller) prints `ctl 0x… vt 0x40c37300 phase(1c)=0 state(20)=2 cd(34)=-1 ready(88)=1
+modelState(0)=0` and `gate520e0 … open=0`. So the app's state 1 waits on the TitleStateController's
+phase, and even a phase of 1 would return 2, because `0x403353a0` reads `[ctl+0x68]->[0]` and that dword
+is 0.
+
+**The message arrives; the handler refuses it.** `P2_BREAK_GUEST=40351370,40353900,403514a0` hits the
+controller's message entry `0x40351370` with `msg.type=0x2`, and then hits `0x403514a0` with
+`msg.type=0x1 msg10=0x0` — a type-1 message with `msg[+0x10]==0`, exactly the shape the raiser wants.
+`0x40353900` (the vtable entry at slot `0x1c8`, `vt_1c8=0x40353900`) never hits. `0x403514a0` returns at
+its first test: `mov 0x34(%rbx),%eax; test; jle; jne` with `[ctl+0x34] = -1`, so the countdown path is
+skipped. The class writes that field only as `-1` (`0x40350fb8`, `0x40351230`), so the handler can never
+run its body on this build.
+
+**The producers are dead code, measured.** The type-`0x1f` producer `0x40305180` is MainController
+vtable `0x40c2fd70` slot `0x228` (`P2_SCAN_FN=40305180` → `held at 0x40c2ff98`). It measures
+`0 hit(s)` with `111 fault(s) elsewhere`; its only `call *0x228` site `0x406d503a` measures `0 hit(s)`
+with `397,719 fault(s) elsewhere`; and that site's only caller `0x406d07e0` measures `0 hit(s)` with
+`106,875 fault(s) elsewhere`. All three are measured zeros with the trap in force.
+
+**The app's update loop is alive.** `P2_CODE_COUNT=4039ea30` (`DoUpdateFrames`) reports **2749 hit(s)**
+in 18 s, so the `frames(0x638)=1` field in the `[app]` line is a stale reading of that object, not a
+stopped loop; the state machine is polled every frame and stays in state 1 because its gate is closed.
+
+**The instrument repair.** `P2_CODE_COUNT=406d07e0` used to kill the run: the page `0x406d0000` is armed
+without execute, and an instruction that starts at `0x406cfffe` and crosses into the page faults at the
+page's first byte while RIP is still in the previous page, so the handler's "RIP inside the page" test
+missed it and the run ended `SIGSEGV: address 0x406d0000 … permission denied` (exit 139). `boot.c` now
+has `p2_code_count_crossing(ip, fault, page)`: a fault inside the armed page from an IP outside it is
+stepped with execute restored for that one instruction and re-armed on the trap, never counted, and the
+summary states how many were stepped. Measured after the fix, same command: `0 hit(s) at guest
+0x6d07e0`, `106,875 fault(s) elsewhere`, `405 instruction(s) crossed into the page from the page before
+and were stepped, not counted`, exit 0 at 55.4 flips/s. `tests/test_scan.c` pins the boundary rule
+(inside, crossing, outside, no page, first byte, byte after the page).
+
+**Instrumentation carried in this pass.** The gate line now also prints the screen manager's own state
+`[manager+0x50]` (`mgr_state(0x50)=…`), the guard on the type-9 message that installs a screen
+(`0x402f6360` honours it only while the field is 1), so the next measurement can tell "the manager is
+not in state 1" from "the message never arrives".
+
+**Runs.** `cmake --build build` warning-clean under `-Wall -Wextra`; `ctest` **20/20**. Plain 20 s probe:
+`flips=55.8/s buffers=1173 packets=342018 draws=33249 unresolvable=0 exports=352`. One 26 s frame-dump
+run ended `SIGSEGV` at guest `0x40018317` with `rdi=0xdddddddddddddddd` (a freed block's poison) and
+the next identical run was clean, so this is a rare guest use-after-free, recorded here and not
+attributed to this pass.
+
+**Reference sweep.** `python3 tools/ref_search.py 'state controller phase message'` and
+`'store state controller'`: **NOT COVERED by all twenty checkouts** (recorded in
+`docs/BLOCKER-REFERENCES.md`, sweep (cg)). The title's phase/countdown protocol is its own code.
+
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not re-run: no
+rendering path changed. The recorded comparison stands (reference median 1,358 colours, 100 % lit;
+port median 1 colour).
+
+**Exact stop.** A plain run reaches app screen state 1 and stays there. The TitleStateController's phase
+`+0x1c` is 0, the only vtable entry that raises it (`0x40353900`, slot `0x1c8`) is never dispatched, the
+type-1 message that does arrive is refused by the countdown `[ctl+0x34] = -1`, and the model dword
+`[ctl+0x68]->[0]` that `0x403353a0` tests is 0. The producers of the type-`0x1f`/`0x1c` messages are dead
+code in this image. The gate is closed by guest-side code, not by an HLE answer.
+
+**Next measurement.** Find the writer that should arm `[TitleStateController+0x34]` to a positive
+countdown: scan the loaded image for stores to `+0x34` on an object whose vtable is `0x40c37300`
+(`P2_SCAN_FN` on the store sites), and check whether the type-`0x1f` message's producer is reachable
+through the engine's message table rather than a `call *0x228` on a MainController.

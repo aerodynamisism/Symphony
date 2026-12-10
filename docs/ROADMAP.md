@@ -12,6 +12,16 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (cg): **the `+0x98` object is named and the title gate is measured end to end.**
+  `P2_DUMP_VT` names it `StoreStateController` (vtable `0x40c36920`, slot `0x58` = `0x40349150` at
+  `0x40c36978`), so it is the store, not the loading subsystem, and starting it would not open the
+  front end. The gate is the TitleStateController phase `+0x1c`: 0, with its only raiser `0x40353900`
+  (slot `0x1c8`) never dispatched; the type-1 message that does arrive is refused by the countdown
+  `[ctl+0x34] = -1`, and the model dword `[ctl+0x68]->[0]` that `0x403353a0` tests is 0. The producers
+  of the type-`0x1f`/`0x1c` messages are dead code (measured zeros with the trap in force). The app's
+  update loop is alive (`DoUpdateFrames` 2749 hits in 18 s). `P2_CODE_COUNT` no longer dies on an
+  instruction that crosses into the armed page (405 stepped, run exit 0). `ctest` 20/20; next: find the
+  writer that arms `[ctl+0x34]` to a positive countdown.
 - Current stop (by): **the counter's zero is checked, and the (bx) stop is withdrawn.**
   `P2_CODE_COUNT` now prints the armed page's own fault count beside its hit count, so a zero can be told
   apart from a page that was executable again: `0x40300f50` reports 2 hits with `605 fault(s) elsewhere`

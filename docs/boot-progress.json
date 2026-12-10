@@ -51,6 +51,7 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **55.7-55.8 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
+      "(cg) The `+0x98` object is the `StoreStateController` (vtable `0x40c36920`), not the loading subsystem, so starting it would not open the front end; the gate is the TitleStateController phase, whose only raiser is never dispatched and whose type-1 message is refused by a countdown that the class only ever writes `-1` to.",
       "(by) `P2_CODE_COUNT` no longer reports a bare zero: it prints the armed page's own fault count, and the first run with it withdraws the (bx) stop, because `P2_BREAK_GUEST=402fb300` hits with the controller in `rdi` and a type-5 message.",
       "(bu) turned the recorded sample's per-pixel tint multiply into a 256-byte table per recorded tint: the 1920x1080 replay is 5.0 ms, from 13.7 ms, and `P2_GPU_FT_CHECK=1` reports 0 differing bytes in 6.2 M checked.",
       "The flip-520 capture is unchanged by this pass: 41,037 colours and 1,375,820 non-black, before and after, captured the same way.",
@@ -59,7 +60,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(cf) No transition is pending at all ([screen_mgr+0x80]=0), so the earlier \"state -1, timer 0\" reading was the instrument default, not a measurement. The frame is black because [app+0x6ee] stays 0, and its only writer sits behind the screen \"enter\" path that the same byte gates.",
+  "stop": "(cg) The front-end screen is not installed: the TitleStateController phase +0x1c is 0, its only raiser 0x40353900 (vtable slot 0x1c8) is never dispatched, the type-1 message that arrives is refused by the countdown [ctl+0x34] = -1, and the model dword [ctl+0x68]->[0] is 0; the +0x98 object is the StoreStateController, not the loading subsystem.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -116,11 +117,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Break on 0x402f5be0 and its single call site 0x402f5c2d, read [this+0x130] there, then find who pushes a screen at app state 4 (0x402f6494) and read the pending name from 0x402df5d0(app, 0x40c303b8).",
+  "next_measurement": "Find the writer that arms [TitleStateController+0x34] to a positive countdown, and check whether the type-0x1f producer 0x40305180 is reachable through the engine's message table rather than a call *0x228 on a MainController.",
   "verified": [
-    "(cf) [gate] has no transition pending (0x80=0) in every sample; the -1 / 0.000 was the instrument default",
-    "(cf) app loop alive: DoUpdateFrames ret 0x4039d92b in Run, tid in Usleep 0x36b0 from 0x39e6d3, run699=1",
-    "(cf) [app+0x6ee]=0 and the only path to it (0x40178c70) has one call site, 0x402f5c2d"
+    "(cg) P2_DUMP_VT=40c36920 names the +0x98 object StoreStateController; its slot 0x58 is 0x40349150 at 0x40c36978",
+    "(cg) [title] phase(1c)=0 cd(34)=-1 modelState(0)=0 open=0; 0x40351370 and 0x403514a0 hit with msg.type=1, 0x40353900 does not",
+    "(cg) P2_CODE_COUNT=406d07e0 now exits 0 with 0 hits and 405 crossing instructions stepped (was exit 139)"
   ],
   "phases": [
     {

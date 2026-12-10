@@ -2394,6 +2394,14 @@ Three env-gated diagnostics added for the front-end pass, all off by default and
 | `P2_WATCH_CTL=1` | arms the object write watch on the 1-byte flag at `[ctl+0x38]`, the load-completion signal the controller's state-2 body reads through `0x403630e0`. |
 | `[gate] ctl+0x40 ...` | the object behind the controller's `+0x40` (vtable, slots `0x10/0x18/0x20`) and both of its `0x30`-stride listener vectors (`task.list18`, `task.list40`), so an empty or populated broadcast list is visible in the sample. |
 
+`P2_CODE_COUNT` arms its page without execute, so an instruction that starts in the page before and
+crosses into the armed page faults at the page's first byte while RIP is still outside it. Since (cg)
+`p2_code_count_crossing(ip, fault, page)` recognises that fetch, the handler restores execute for that
+one instruction, single-steps it and re-arms on the trap, and the summary states how many were stepped
+(`405 instruction(s) crossed into the page from the page before and were stepped, not counted`). Before
+the fix the same command ended the run with `SIGSEGV: address 0x406d0000 ... permission denied` (exit
+139), and its zero was read as "never ran" (docs/BOOTLOG.md (cg)).
+
 Break reports now also print `rax` and `rbx`, which is what named the screen object at the `+0x30` store
 (`rax=0x557818d82570`) and the target of the listener's tail call (`rax=0x402c0d60`).
 

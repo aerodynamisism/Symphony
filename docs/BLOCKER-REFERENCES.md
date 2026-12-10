@@ -2160,3 +2160,20 @@ the guest's screen-manager update `0x402ad300` as recorded in `src/runtime/modul
 | Presented frame is black | `[app+0x6ee]` stays 0: its only writer `0x40179012` sits in `0x40178cd0`, whose only caller `0x40178c70` has one call site, `0x402f5c2d` in the screen "enter" slot `0x402f5be0`, reachable only from app state 4, which needs the same byte | the guest's pending-screen request (`0x402df5d0(app, 0x40c303b8)`) | open, circle named end to end | `[app] ... loaded(0x6ee)=0`, gate `A=0`; four (target, texture) pairs; frame 0 non-black |
 | Blocked draw thread (alternative) | none - ruled out | - | closed | `P2_BREAK_GUEST=4039ea30` -> `ret=0x4039d92b` in `Run`; tid at timeout in `sceKernelUsleep(0x36b0)` from `0x39e6d3`; `run699=1` |
 | Intermittent `SIGSEGV` at guest `0x18317` | null call after `sceNetCtlGetInfo(14)` | unknown | open, still recorded from (ce) | one run in five; reruns exit 0 |
+
+## Sweep 2026-12-10 (cg) — the title phase and the store controller
+
+| Pattern | Hits | NOT COVERED |
+| --- | --- | --- |
+| `state controller phase message` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4 |
+| `store state controller` | none | the same twenty checkouts |
+
+Nothing was copied. The phase/countdown protocol (`0x403514a0` reading `[ctl+0x34]`, the raiser
+`0x40353900` at vtable slot `0x1c8`) is this title's own code; the reference checkouts carry no
+equivalent state controller.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Front-end screen never installs | the TitleStateController phase `+0x1c` is 0; its only raiser `0x40353900` (slot `0x1c8`) is never dispatched, the type-1 message that arrives is refused by `[ctl+0x34] = -1`, and the model dword `[ctl+0x68]->[0]` is 0 | the type-`0x1f`/`0x1c` message producers, which are dead code in this image | open, measured end to end | `[title] phase(1c)=0 cd(34)=-1 modelState(0)=0 open=0`; `P2_BREAK_GUEST=40351370,403514a0` hit, `40353900` not; `P2_CODE_COUNT=40305180` 0 with 111 faults elsewhere |
+| `+0x98` subsystem never started | it is the `StoreStateController` (vtable `0x40c36920`), not the loading subsystem; its start `0x403467e0` and override `0x40349150` measure 0 | none: the store is not on the title path | closed as a title-path lead | `P2_DUMP_VT=40c36920` → `name=StoreStateController`; `P2_SCAN_FN=40349150` → `held at 0x40c36978` |
+| `P2_CODE_COUNT` dies on a crossing fetch | an instruction starting in the page before the armed page faults at the page's first byte while RIP is outside it, so the handler's RIP test missed it | none | fixed, unit-tested, guest-verified | `P2_CODE_COUNT=406d07e0`: exit 0, `0 hit(s)`, `405 instruction(s) crossed ... stepped, not counted`; `ctest` case `scan` |

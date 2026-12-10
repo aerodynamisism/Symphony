@@ -2178,10 +2178,20 @@ static void app_state_probe(const char *tag)
                         memcpy(&w8, cb2 + 0x8, 4);
                         memcpy(&w40, cb2 + 0x40, 8);
                     }
+                    /* `+0x50` is the manager's own state and it is the guard on the only message
+                     * that can install a screen: the handler at `0x402f6360` honours a type-9
+                     * message only while `[manager+0x50] == 1`, then sets it to 2 after calling the
+                     * new screen's slot 0x50 (`0x402f6497`). So "no screen ever enters" is either
+                     * "the manager is not in state 1" or "the type-9 message never arrives", and
+                     * this field says which. */
+                    int mgr_state = -1;
+                    if (p2_hle_guest_pointer(ctl60 + 0x50, 4))
+                        memcpy(&mgr_state, (const void *)(uintptr_t)(ctl60 + 0x50), sizeof(int));
                     fprintf(stderr,
                             "[gate] %s screen mgr 0x%llx has no transition pending (0x80=0); "
-                            "current(0x90)=0x%llx raw(+0x8)=0x%08x raw(+0x40)=0x%llx\n",
-                            tag, (unsigned long long)ctl60, (unsigned long long)cur, w8,
+                            "mgr_state(0x50)=%d current(0x90)=0x%llx raw(+0x8)=0x%08x "
+                            "raw(+0x40)=0x%llx\n",
+                            tag, (unsigned long long)ctl60, mgr_state, (unsigned long long)cur, w8,
                             (unsigned long long)w40);
                 } else {
                     fprintf(stderr,
