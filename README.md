@@ -101,6 +101,56 @@ installs is the intro video. The full run-by-run record is in [docs/BOOTLOG.md](
 - Your own decrypted copy of *Peggle 2* for PS4 (`CUSA00743`), at `Game/CUSA00743/`. The tools
   read it; the repository never contains it.
 
+## Your dump
+
+Put your decrypted game in `Game/`. The port reads it and never copies it into the repository.
+
+```text
+Game/
+├── CUSA00743/                   the base game: 34 files, ~2.2 GiB
+│   ├── eboot.bin                 13.6 MB — the executable (a SELF around an ELF64)
+│   ├── sce_discmap.plt            3.3 MB — the package's disc map
+│   ├── game_data/
+│   │   ├── main.rsb             2.15 GiB — every asset in one PopCap archive
+│   │   ├── icon0.png             39.7 KB
+│   │   └── mp_session_image.jpg   149 KB
+│   ├── sce_module/               the two system modules the game imports
+│   │   ├── libc.prx
+│   │   └── libSceFios2.prx
+│   └── sce_sys/                  param.sfo, trophy/, digests, icons, playgo files
+└── DLC/
+    └── CUSA00743/                one folder per add-on
+        ├── P2BJORNCUST01DLC/
+        ├── P2JIMMYCUST01DLC/
+        ├── P2JIMMYCUST02DLC/
+        ├── PEGGLE02FAIRYDLC/
+        └── PEGGLE02JIMMYDLC/
+```
+
+The five add-ons are named by their entitlement label. Each one holds only `sce_sys/` — 11 files,
+about 0.5 MB — and no game data:
+
+| Folder | `TITLE` | Kind |
+| --- | --- | --- |
+| `P2BJORNCUST01DLC` | Eerie Attire Costume Pack | costume pack |
+| `P2JIMMYCUST01DLC` | Doom and Bloom Costume Pack | costume pack |
+| `P2JIMMYCUST02DLC` | Shiver Me Timbers Costume Pack | costume pack |
+| `PEGGLE02FAIRYDLC` | Windy the Fairy Master Pack | master pack (levels) |
+| `PEGGLE02JIMMYDLC` | Jimmy Lightning Master Pack | master pack (levels) |
+
+Two rules decide where the port looks:
+
+- **The add-on folder is named by the title id, not by the game folder's name.** The port reads
+  `TITLE_ID` from `Game/CUSA00743/sce_sys/param.sfo` and then opens
+  `Game/DLC/<title id>/<label>/sce_sys/param.sfo`. You may rename the base folder; you may not
+  rename the `DLC/CUSA00743` folder unless you also edit the dump's `param.sfo`.
+- **The add-ons carry no assets.** The packs' levels and costumes are inside the base
+  `game_data/main.rsb`; the add-on folders only record what the game may show. A missing add-on
+  therefore does not break the boot, and an add-on with no readable `param.sfo` is skipped.
+
+`docs/GAME_FILES.md` has the measured detail: every file size, the `param.sfo` fields, the
+`eboot.bin` container layout and the `main.rsb` index.
+
 ## Build
 
 ```bash
@@ -111,7 +161,7 @@ ctest --test-dir build --output-on-failure   # 22 cases, including the pass-comm
 
 ## Run
 
-Put your dump at `Game/CUSA00743/` and your add-ons at `Game/DLC/CUSA00743/`, then:
+With your dump in place (see [Your dump](#your-dump)), then:
 
 ```bash
 python3 tools/gameinfo.py Game/CUSA00743          # inspect the dump
@@ -159,17 +209,30 @@ disagree, so the picture cannot drift from the numbers.
 ## Layout
 
 ```text
-├── src/                  # the port itself
-│   ├── main.c            #   p2probe: load and check a game folder
-│   ├── loader/           #   SELF wrapper and ELF64 program headers
-│   └── runtime/          #   HLE runtime: files (/app0), memory, threads, modules
-├── gpu/                  # GCN -> Vulkan: command processor, shader translator, renderer
-├── scripts/              # offline steps: image preparation, probes, dashboard
-├── tools/                # read-only inspection and debugging helpers (Python)
-├── patches/              # shadPS4-format XML patches for CUSA00743
-├── docs/                 # design notes; start at docs/README.md
-├── tests/                # unit tests (ctest)
-└── third_party/          # vendored code, see docs/REFERENCES.md
+├── src/                       the port: plain C11
+│   ├── main.c                   p2probe — load a game folder and check it
+│   ├── boot_main.c              p2boot — run the game's entry point and report what it needs
+│   ├── boot/                    the boot harness: image mapping, guest threads, write watches
+│   ├── loader/                  SELF wrapper, ELF64 program headers, relocations
+│   └── runtime/                 HLE runtime: files (/app0), memory, threads, and
+│       └── modules/              one file per PS4 library (libkernel, VideoOut, GnmDriver…)
+├── gpu/                       GCN to Vulkan: command processor, GCN decode, shader
+│                              translator, renderer. A separate library that p2boot does
+│                              not link yet; nothing it draws reaches the screen
+├── scripts/                   steps that write into out/: prepare.py, progress_image.py,
+│                              headless_probe.sh, reference_probe.sh, pass_commit.sh,
+│                              fetch_refs.py
+├── tools/                     read-only inspection: gameinfo.py, disasm_range.py,
+│                              frame_compare.py, emu_debug.py, ref_search.py, gpu_*.py
+├── patches/                   shadPS4-format XML patches for CUSA00743
+├── docs/                      design notes and the run record; start at docs/README.md
+├── tests/                     unit tests, run by ctest
+├── third_party/               vendored code: libatrac9 (MIT) and refs/, the upstream
+│                              checkouts used for comparison (git-ignored, fetch with
+│                              scripts/fetch_refs.py)
+├── Game/                      your own dump, git-ignored except Game/README.md
+├── build/                     CMake build tree, git-ignored
+└── out/                       generated images, logs and frame captures, git-ignored
 ```
 
 ## Documentation
