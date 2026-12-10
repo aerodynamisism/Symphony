@@ -9472,3 +9472,72 @@ were not re-run; the recorded comparison stands (port median 1 colour, shadPS4 m
 **Next measurement.** Find the receiver of command type 3: `P2_PEEK` `[MainWidget+0x178]` at a Draw hit, then arm
 `P2_BREAK_GUEST` on its `vt[0x28]` implementation and count it against the 266 draws, to show whether the
 command is consumed, dropped, or queued and never flushed.
+
+## 2026-12-10 (cb) — the draw's notification reaches the controller; the presented frame is empty, not the intro
+
+**Why this pass exists.** (ca) measured that `MainWidget::Draw` runs 266 times and stopped at "the draw submits
+command type 3 to `[this+0x178]`". This pass follows that submission to its receiver and measures what the
+presented frame actually holds.
+
+**1. The receiver of the draw's submission is the `MainController`.** One run, `P2_BREAK_GUEST=4030162b`
+(the `call *0x28(%rax)` of `0x403015b0`), `--timeout 14`, exit 0:
+
+```
+[trace] break hit guest 0x30162b ... rdi=0x56426578ef00 rsi=0x207ef7d8 rax=0x40c2fd70 rdi.vt=0x40c2fd70 r14=0x564265b5c4a8
+```
+
+`rdi` is the controller (`vtable 0x40c2fd70`, the same object the type-5 message reached in (by)), `rsi` is the
+submission block on the caller's stack, and `r14` is the `MainWidget` widget view. `P2_PEEK=0x40c2fd70:14` gives
+slot `0x28 = 0x4033e720`, and that entry is:
+
+```
+0x4033e720: cmpb $0x0,0x18(%rdi) ; je 0x4033e72f (ret)
+0x4033e726: mov (%rdi),%rax ; mov 0x68(%rax),%rax ; jmp *%rax
+```
+
+so the submission is forwarded to `vt[0x68] = 0x402fb300`, the controller's message entry measured in (by).
+
+**2. Nothing in that hand-off is dropped.** `P2_CODE_COUNT=33e720` counts 3835 entries in 14 s; the forward
+instruction `0x4033e72d` counts 1471 in a 12 s run and the early-return `0x4033e72f` counts **0**. Page
+`0x4033e000` reported 56,410 faults elsewhere, so both counts are measured. The controller's `+0x18` gate is
+therefore always open on this path, and the draw notification reaches `0x402fb300`. (The message entry itself is
+on page `0x402fb000`, where `P2_CODE_COUNT` cannot trap — the (by) limitation still stands, so its own cadence is
+not measurable with that probe.)
+
+**3. The presented frame holds no pixel.** `P2_FRAME_DUMP=1 P2_FRAME_DUMP_ALL=1` at flip 5 and again at flip 300,
+`--timeout 16` each, exit 0:
+
+```
+[hle] sceVideoOutSubmitFlip: buffer 0: 2073600 pixel(s), 1 distinct colour(s), most common 00000000 on 2073600 pixel(s) (100.0%), 0 non-black
+[hle] sceVideoOutSubmitFlip: frame 0 -> .../frame-0000.png (1920x1080 ... buffer 0, 0 non-black pixel(s))
+sha256 both runs: a2f5c083ace2cfed008fd148d32c12f1febc5b5e9b1fa6481fe2e7677c1fee6f
+```
+
+So the frame is byte-identical between flip 5 and flip 300 because it is **entirely black**, not because it is a
+still intro: one distinct colour, zero non-black pixels in both dumps.
+
+**4. What the frame's draws sample is empty in guest memory.** The same runs report
+`[compose] atlas 0x1f8890000 1920x1080 data_format 10: tiling 0 decodes to 0 non-black sample(s)` and the same
+for `0x1f9bf8000`, then `draw #51 ... sampled the guest's 1920x1080 texture at 0x1f8890000 ... 0 non-black`.
+The port has no path that writes a composed result back into the guest's own `CB_COLOR0_BASE` surface — the only
+occurrence of "writeback" in `src/runtime/modules/libgnmdriver.c` is the `sceGnmFlushGarlic` comment at line
+11053 — so every chained draw of this engine samples zeros. That is the wall: the front end cannot render
+until this runtime executes a draw into the guest surface its `CB_COLOR0_BASE` names, in that surface's own
+format and tiling, instead of only into a host target.
+
+**Runs.** `cmake --build build` warning-clean; `ctest` **19/19**; every guest run above exits 0 at 58.7-59.4
+flips/s. No frame-path code changed in this pass, and the presented frame is unchanged (black).
+
+**Reference sweep.** `python3 tools/ref_search.py 'CB_COLOR0_BASE'`: Kyty `Graphics/Graphics.cpp:1018`,
+bbport `gpu/gcn/regs_targets.h:124` and `gcn/si_ci_vi_merged_offset.h:462`, fpPS4 the same offset header,
+opengnm `src/drawcommandbuffer.c:744`, orbital-qemu `hw/ps4/liverpool/lvp_gfx_framebuffer.c:233` and
+shadPS4 `gcn_context_regs.cpp:48` — all name the register only. `python3 tools/ref_search.py 'render target
+tiling writeback'`: **NOT COVERED** by all twenty checkouts. So no reference here hands over a writeback; the
+register's meaning is what those files give, and the write itself is not vendored (recorded in
+`docs/BLOCKER-REFERENCES.md`, sweep (cb)).
+**Reference comparison.** No frame path changed, so `scripts/reference_probe.sh` and `tools/frame_compare.py`
+were not re-run; the recorded comparison stands.
+
+**Next measurement.** With `P2_GPU_COMPOSE_STATS=1`, list the `CB_COLOR0_BASE` of the 38 draws that fill
+`0x1f8890000` and confirm the port executes them into a host target only; that identifies where the writeback
+belongs and what format/tiling the target uses.

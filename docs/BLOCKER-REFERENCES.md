@@ -2098,3 +2098,19 @@ this port's harness, so nothing was vendored.
 | --- | --- | --- | --- | --- |
 | "DrawAll skips Draw when `Widget+0x18` is null" (bz) | withdrawn: the null branch `0x405d6225` **still** calls `Draw` (`+0xd8`) at `0x405d623f`; the field only selects the clip/lock prologue | none | corrected | `P2_CODE_COUNT=3015b0`: 266 hits in 14 s, all with `ret=0x405d623f` (docs/BOOTLOG.md (ca)) |
 | Front end presents the intro | not the draw path: `MainWidget::Draw` runs 266 times in 14 s; it submits command type 3 to `[this+0x178]->vt[0x28]` while the app stays in state 2 | whether `[+0x178]`'s `vt[0x28]` consumes type 3, and why state 2 never leaves | open, next pass counts the receiver | `[gate] sw90_48=0` in every sample; 52,801 fault(s) elsewhere on page 0x40301000 |
+
+## Sweep 2026-12-10 (cb) — the draw submission's receiver and the empty frame
+
+`python3 tools/ref_search.py 'CB_COLOR0_BASE'`: Kyty `source/emulator/src/Graphics/Graphics.cpp:1018`,
+bbport `gpu/gcn/regs_targets.h:124` and `gpu/third_party/gcn/include/gcn/si_ci_vi_merged_offset.h:462`, fpPS4
+`tools/gfx6_chip/si_ci_vi_merged_offset.h:462`, opengnm `src/drawcommandbuffer.c:744`,
+orbital-qemu `hw/ps4/liverpool/lvp_gfx_framebuffer.c:233`, shadPS4
+`src/core/devtools/gcn/gcn_context_regs.cpp:48`. All of them name the register; none writes a target back to
+guest memory. **NOT COVERED** by EmuFive, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration,
+oosdk_libraries, opengnm-stack, peggle2recomp, resogun-recomp, uplift, vulkan-ps4.
+`python3 tools/ref_search.py 'render target tiling writeback'`: **NOT COVERED** by all twenty checkouts.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Front end presents a black frame | the port executes composition into a host target only and never writes the result into the guest's `CB_COLOR0_BASE` surface, so every chained draw samples zeros (`0x1f8890000`, `0x1f9bf8000` decode to 0 non-black) | a render-target writeback in the surface's format and tiling | open, wall measured | flips 5 and 300 dump byte-identical all-black buffers, sha256 `a2f5c083…`, 0 non-black pixels (docs/BOOTLOG.md (cb)) |
+| Is the draw submission dropped? | no: `0x4033e720` forwards it to `vt[0x68] 0x402fb300` whenever controller `+0x18 != 0`, and that gate never closed | none | measured, not the wall | 1471 forward hits, 0 early returns, 56,410 faults elsewhere on page `0x4033e000` |
