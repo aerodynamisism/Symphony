@@ -9461,10 +9461,11 @@ submits and whether the receiver flushes it (type 3 on `[+0x178]`), not whether 
 **Runs.** `cmake --build build` warning-clean; `ctest` **19/19**; guest run exit 0 at 59.4 flips/s; the presented
 frame is unchanged (no frame-path code changed).
 
-**Reference sweep.** Recorded in `docs/BLOCKER-REFERENCES.md`, sweep (bz): `WidgetManager::DrawScreen`
-(PopCapFramework `WidgetManager.cpp:398-430`, `WidgetContainer.cpp:555`) and **NOT COVERED** by the other
-nineteen checkouts. No new pattern was needed: the draw walk matches the reference; the command submission is
-this game's own code.
+**Reference sweep.** `python3 tools/ref_search.py 'WidgetManager::DrawScreen'` was re-run for this pass and
+returned the same rows: PopCapFramework `WidgetManager.cpp:398-430` (`DrawWidgetsTo` walks `mWidgets`, tests
+`aWidget->mVisible`, calls `DrawAll`) and `WidgetContainer.cpp:555` (`DrawAll` calls `Draw` then recurses), with
+**NOT COVERED** by the other nineteen checkouts (recorded in `docs/BLOCKER-REFERENCES.md`, sweep (ca)). The draw
+walk matches the reference; the command submission is this game's own code.
 **Reference comparison.** No frame path changed, so `scripts/reference_probe.sh` and `tools/frame_compare.py`
 were not re-run; the recorded comparison stands (port median 1 colour, shadPS4 median 1,358, 175 of 180 frames).
 

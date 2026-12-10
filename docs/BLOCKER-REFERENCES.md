@@ -2086,7 +2086,10 @@ shadPS4, uplift, vulkan-ps4. The reference gives the walk order and the visibili
 
 ## Sweep 2026-12-10 (ca) — the draw cadence
 
-No new reference pattern was needed; the (bz) sweep stands (`WidgetManager::DrawScreen`,
+`python3 tools/ref_search.py 'WidgetManager::DrawScreen'` was run again for this pass with the same result:
+PopCapFramework `WidgetManager.cpp:398-430` (`DrawWidgetsTo` walks `mWidgets`, tests `aWidget->mVisible`, calls
+`DrawAll`) and `WidgetContainer.cpp:555` (`DrawAll` calls `Draw` then recurses), **NOT COVERED** by the other
+nineteen checkouts. No new pattern was needed; the (bz) sweep stands (`WidgetManager::DrawScreen`,
 `WidgetContainer::DrawAll`, PopCapFramework `WidgetManager.cpp:398-430` / `WidgetContainer.cpp:555`, and
 **NOT COVERED** by the other nineteen checkouts). The correction below comes from `P2_CODE_COUNT`, which is
 this port's harness, so nothing was vendored.
