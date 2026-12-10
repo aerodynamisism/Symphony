@@ -3849,6 +3849,7 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
         g_first_flip_ms = (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
     }
     p->flips++;
+    p2_gnm_flip_cost_report(g_flips_total);
     p->flip_arg = flip_arg;
     p->current = (int32_t)buffer_index;
 

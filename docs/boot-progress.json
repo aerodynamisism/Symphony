@@ -13,7 +13,7 @@
   "of": 3,
   "list": [
    "entry runs the game's own code (met)",
-   "present path: flip 520 is byte-identical over three runs and the present copy no longer runs; the rate is 48.4-50.2/s against a 50/s floor, so not met",
+   "present path: composition is 1.9 ms of a 20.4 ms frame (under the 2.6 ms budget) and flip 520 is byte-identical over three runs; the rate is 48.7-50.9/s, so the 50/s floor is not met on every sample",
    "plays a level at 1:1 (not met)"
   ]
  },
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(bq) The present copy is elided: the trace shows it is blend 0 with tint 1, so the flip now reads the source surface and one 8.1 MB write per flip (3.1 ms) is not done - 500 of 500 present copies in a run. The 50/s bar is still not met: four fresh samples read 48.4, 49.4, 49.0, 50.2 (mean 49.3), and with composition off the guest presents 57.6/s, so 50/s needs the whole composition under 2.6 ms against about 3 ms. Determinism is kept.",
+ "stop": "(br) Composition is 1.9 ms per flip, under the 2.6 ms the 50/s bar needs: the 182.6 ms blit became 0 by computing its horizontal map once per draw, the per-quad loop is clipped to each triangle's row span, and a duplicate attribute fetch is gone. Determinism holds (3 x sha256 365a395e..., cmp equal). The bar is still not met on every sample (mean 49.5): the remaining wall time is the guest's own 17.4 ms frame and host descheduling (8.8 ms of one submission was descheduled).",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 84,
-   "detail": "(bq) present copy elided (flip reads the source); 48.4-50.2 flips/s; flip 520 reproducible",
-   "gap": "50/s not reached: the whole composition costs ~3 ms of a 20.8 ms frame and 2.6 ms is needed; the two chain copies remain; boot flips 280-440 black from an empty guest source; no Vulkan draw"
+   "detail": "(br) composition 1.9 ms per flip, blit spike gone; flip 520 reproducible; ~49.5 flips/s",
+   "gap": "50/s missed on most samples: the guest frame is 17.4 ms and the composing thread is descheduled; no Vulkan draw; boot flips 280-440 black from an empty guest source"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,11 +104,11 @@
    "gap": "MP3 undecoded; no save written"
   }
  ],
- "next_measurement": "Vectorise the per-quad pixel loop with SSE2 over the same float operations per lane, or move the two chain copies to vkCmdBlitImage; the composition must fall under 2.6 ms per flip.",
+ "next_measurement": "Run scripts/reference_probe.sh with tools/frame_compare.py to compare the guest's own front-end frame, and move the composition to gpu/ so it does not run on one descheduled host thread.",
  "verified": [
-  "(bq) present copy elided: 500/500 copies, one 8.1 MB write per flip saved; frame byte-identical",
-  "(bq) flips/s 48.4/49.4/49.0/50.2; composition off 57.6/s, so the ceiling is composition cost",
-  "(bq) three runs at flip 520: sha256 365a395e..., 171640 colours, 1375820 non-black, cmp equal"
+  "(br) per-flip composition 1.9 ms (was 2.5-3.3 plus 182.6 ms blit spikes); blit now 0.00 ms",
+  "(br) flips/s samples 49.3/48.7/50.9/48.7/49.5/49.6; composition under the 2.6 ms budget",
+  "(br) three runs at flip 520: sha256 365a395e..., 171640 colours, 1375820 non-black, cmp equal"
  ],
  "phases": [
   {

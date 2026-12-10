@@ -8971,3 +8971,81 @@ that writes its source's bytes is a redirect, not work.
 
 **Reference comparison.** `scripts/reference_probe.sh` was not run (the reference side did not change);
 `tools/frame_compare.py` and the flip report read the counts quoted above.
+
+## 2026-12-10 (br) — composition 3.3 to 1.9 ms per flip: the 182 ms blit is gone and the quad loop is halved
+
+**Measured the per-flip cost first.** `P2_GPU_FLIP_COST=1` prints one line per flip with the whole
+composition of that flip split by stage (`src/runtime/modules/libgnmdriver.c`, `p2_gnm_flip_cost_report()`,
+called from `libvideoout.c` at each flip):
+
+```
+[cost] flip 463: composition 183.61 ms total (stages: before the decision 0.03, per-quad 0.90, blit 182.58)
+[cost] flip 462: composition 1.30 ms total (stages: before the decision 0.21, per-quad 1.09, blit 0.00)
+```
+
+So the frame was not paying a steady cost: it paid **182.6 ms in one blit** at intervals, plus about 1.5 ms
+per flip. That is the "heaviest submission 182.3 ms" of (bm): a single draw.
+
+**Root cause of the 182.6 ms.** `compose_blit()`'s scaled path computed
+`sx0 + (x * rw) / dw` **per pixel** — 2,073,600 64-bit divisions for one 1920x1080 draw. The mapping depends
+on `x` alone, so the same divisions are now computed once per draw into a table and reused for every row, and
+target rows that map to one source row are copies of the row above (`memcpy` of the previous row) when the
+pitch is tight. The values are the same integer divisions, so the bytes are identical.
+
+**Then the per-quad loop.** Each triangle walked the strip's whole box row by row; a quad's two triangles
+each cover about half of it. Each row is now clipped to the triangle's own span — the x range where its three
+edges cross that scanline, widened by two texels and clamped to the scissor — so the span is a superset of
+every pixel the edge test keeps and no weight changes. The duplicate attribute fetch in the route decision
+was also removed (`quad_prepare()` alone fills the positions the route needs; the fetch was repeated inside
+`quad_exec_one()`).
+
+**Measured, same harness (`scripts/headless_probe.sh --seconds 20`, 8 MB allowance unchanged).**
+
+| | per-flip composition | flips/s |
+| --- | --- | --- |
+| (bq) / (br) start | 2.5-3.3 ms typical, 182.6 ms blit spikes | 48.4, 49.4, 49.0, 50.2 |
+| after the blit map table | 1.0-1.4 ms, blit 0.00 | 50.4, 53.1, 50.1, 50.1, 49.6, 48.8 |
+| after the per-row span | 1.67, 1.85, 1.90 ms (per-quad 1.27-1.42) | 49.3, 48.7, 50.9, 48.7, 49.5, 49.6 |
+
+The composition cost is now **under the 2.6 ms the 50 flips/s bar needs** (1.9 ms typical, and the 182.6 ms
+spike no longer exists: four flips of a 26 s run exceed 5 ms and the largest are at flips 200/400, one-off
+decode work). CPU time saved per flip: about 1.4 ms typical, and 182 ms on every flip that used a scaled
+blit; bytes saved are unchanged from (bq) (one 8.1 MB present copy per flip, elided).
+
+**The 50 flips/s bar is still not met on every sample (mean 49.5), and here is why.** With composition at
+1.9 ms of a 20.4 ms frame, halving composition again could not produce the missing frames, and the samples do
+not move when the composition cost halves — the spread is the host. The boot report shows the cause:
+`longest submission: 12.9 ms ... 4.1 ms of it on this thread's CPU, so 8.8 ms was descheduled` — this
+2-core host deschedules the composing thread. The guest's own frame is 17.4 ms with composition switched off
+(`P2_GPU_COMPOSE=0` gave 57.6 flips/s in (bq)), so the port's whole budget for composition at 50 flips/s is
+2.6 ms and the host leaves the thread idle for milliseconds at a time.
+
+**Determinism kept.** Three fresh 26 s runs with `P2_FLIP_AT=520`:
+
+```
+flip #520: 2073600 pixel(s), 171640 distinct colour(s), 1375820 non-black   (draws 24,485 / 28,420 / 24,800)
+sha256 365a395ee0cbaff8b85649c5e63acd6369141a0d04181caf2b1e08d59b98e52e    cmp equal
+```
+
+**Sweep** (`P2_FLIP_EVERY=40`, 30 s): flip 280 / 320 / 360 / 400 / 440 → `1 distinct colour(s), 0 non-black`;
+flip 480 / 520 / 560 → `171,640 distinct colour(s), 1,375,820 non-black`. The black window is unchanged and
+is still the guest's own empty composite (`[flipw] ... wrote the flip buffer, 0 non-black`).
+
+**Levers tried and rejected this pass.** A reciprocal instead of the two divides per pixel: 15 % faster on the
+quad but it changed 68 pixels and the sha256, so not shipped. Non-temporal stores: no measurable difference.
+
+**Build and tests.** Warning-clean, `ctest` **19/19**.
+
+**Exact stop.** `--timeout 26` for the captures and the cost runs, `--timeout 30` for the sweep; exit 0.
+
+**Next measurement.** The composition is inside its budget; the remaining wall time is the guest's own 17.4 ms
+frame plus descheduling on this host. The next lever toward Gate 3 is the guest's frame, not the port's: run
+the reference comparison (`scripts/reference_probe.sh`, `tools/frame_compare.py`) to see whether CUSA00743's
+own front-end frame is cheaper on a reference emulator, and take the composition to `gpu/` so it runs on the
+GPU instead of one descheduled host thread.
+
+**Reference sweep.** `python3 tools/ref_search.py 'per-row scanline span'`: **NOT COVERED** by all twenty
+checkouts; recorded in `docs/BLOCKER-REFERENCES.md`. Their rasterisers live in a GPU driver, not in C.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run (the reference side did not change);
+`tools/frame_compare.py` and the flip report read the counts quoted above.

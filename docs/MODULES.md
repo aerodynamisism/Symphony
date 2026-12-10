@@ -271,6 +271,12 @@ texture pixels into GPU memory, so `IMAGE_SAMPLE` samples a surface no write eve
 **Next step.** Name and implement the copy that should put the decompressed image into the allocated
 texture; the T# texel decode is correct and has nothing to read.
 
+**Measured, as of (br).** `P2_GPU_FLIP_COST=1` reports one flip's whole composition time and its stages. It found
+the frame's real cost: one `compose_blit()` of a scaled surface at 182.6 ms, from a 64-bit division per pixel. The
+horizontal map is now a per-draw table (and a target row that repeats a source row is a row copy), the per-quad
+loop clips each row to the triangle's own span, and the route no longer repeats the attribute fetch. Composition:
+2.5-3.3 ms -> 1.9 ms per flip, blit 0.00 ms, with the flip #520 sha256 unchanged.
+
 **Measured, as of (bq).** A copy into a registered flip buffer is elided when it would write exactly the source
 bytes: the composition records the surface (`p2_gnm_present_alias()`), `sceVideoOutSubmitFlip` reads it, and any
 other write into the buffer clears the record. The trace line carries blend, tint alpha and source opacity, and a

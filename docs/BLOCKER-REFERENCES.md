@@ -1989,3 +1989,13 @@ upstream. Nothing was copied.
 **What the sweep changed.** No reference elides a present copy, because none performs it: the guest's copy
 is a GPU command in all twenty, and a command that copies A to B costs a command, not 8.1 MB of memcpy.
 This port performs it on the CPU, so it can redirect the reader to the source instead. Nothing was copied.
+
+## Sweep 2026-12-10 (br) — a rasteriser's per-row span, and a scaled sample's map
+
+| Pattern | Hits (path:line) | Misses |
+| --- | --- | --- |
+| `per-row scanline span` | none | all twenty checkouts |
+
+**What the sweep changed.** None of the twenty carries a CPU rasteriser: their spans are computed by the GPU
+driver, and their scaled copies are `vkCmdBlitImage`. This port rasterises in C on the submitting thread, so
+the span and the sample map are its own to compute once instead of per pixel. Nothing was copied.

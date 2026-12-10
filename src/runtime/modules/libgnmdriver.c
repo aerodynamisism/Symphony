@@ -4587,6 +4587,9 @@ static uint8_t g_present_dirty_buf[8];
  * decision (the geometry reads and the state census) and the four ways it can end (per-quad draw,
  * sampling blit, identity row copy), so a submission's cost is attributed to code, not a stage. */
 static double g_ct_pre_ms, g_ct_quad_ms, g_ct_blit_ms, g_ct_copy_ms;
+/* The whole composition of one flip: every `compose_try()` call's wall time, whatever stage it ended
+ * in, so a per-flip figure is read rather than summed from stages. */
+static double g_all_compose_ms;
 /* The full-target row path's own census: how many copies it wrote, how many bytes, and how many
  * repeated the previous copy's (source, destination) pair, which is the redundancy a skip would
  * remove. */
@@ -4600,6 +4603,34 @@ static int compose_stats_on(void)
     if (on < 0)
         on = getenv("P2_GPU_COMPOSE_STATS") != NULL;
     return on;
+}
+
+/* `P2_GPU_FLIP_COST=1` splits one flip's composition time, so the per-flip cost is read from a run
+ * instead of derived from the flip rate. */
+static int compose_cost_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("P2_GPU_FLIP_COST");
+        on = compose_stats_on() || (v && v[0] && v[0] != '0');
+    }
+    return on;
+}
+
+void p2_gnm_flip_cost_report(unsigned long flip)
+{
+    if (!compose_cost_on())
+        return;
+    static unsigned told;
+    if (told > 40u || !(flip < 16u || (flip >= 440u && flip <= 560u) || flip % 200u == 0u))
+        return;
+    told++;
+    fprintf(stderr,
+            "[cost] flip %lu: composition %.2f ms total (stages: before the decision %.2f, per-quad %.2f, "
+            "blit %.2f, copies %.2f)\n",
+            flip, g_all_compose_ms, g_ct_pre_ms, g_ct_quad_ms, g_ct_blit_ms, g_ct_copy_ms);
+    g_all_compose_ms = 0.0;
+    g_ct_pre_ms = g_ct_quad_ms = g_ct_blit_ms = g_ct_copy_ms = 0.0;
 }
 
 static void compose_stats_print(void)
@@ -5607,15 +5638,40 @@ static int compose_blit(unsigned long draw_no, uint8_t *dst, unsigned dw, unsign
             memcpy(dst + (size_t)y * dpitch, atlas + ((size_t)(sy0 + (int)y) * aw + sx0) * 4u,
                    (size_t)dw * 4u);
     } else {
+        /* The horizontal mapping is a function of x alone: `sx0 + (x * rw) / dw`, a 64-bit division per
+         * pixel - 2,073,600 of them for one 1920x1080 draw, which measured 182.6 ms in a single blit
+         * (measured (br); it is the largest single item in the frame path). The same divisions are
+         * computed once per draw into a table and reused for every row, so the bytes are identical.
+         * Target rows that map to one source row are copies of the row above when the pitch is tight. */
+        static int *xmap;
+        static unsigned xmap_cap;
+        if (xmap_cap < dw) {
+            int *grown = realloc(xmap, (size_t)dw * sizeof(int));
+            if (grown) {
+                xmap = grown;
+                xmap_cap = dw;
+            } else {
+                xmap_cap = 0;
+            }
+        }
+        if (!xmap)
+            return 0; /* no memory for the table: the draw is refused rather than mis-sampled */
+        for (unsigned x = 0; x < dw; x++) {
+            const long sx = (long)sx0 + ((long)x * (long)rw) / (long)dw;
+            xmap[x] = (int)(sx < (long)aw ? sx : (long)aw - 1);
+        }
+        long last_sy = -1;
         for (unsigned y = 0; y < dh; y++) {
             const long sy = (long)sy0 + ((long)y * (long)rh) / (long)dh;
-            const uint8_t *line = atlas + (size_t)(sy < (long)ah ? sy : (long)ah - 1) * aw * 4u;
             uint8_t *out = dst + (size_t)y * dpitch;
-            for (unsigned x = 0; x < dw; x++) {
-                const long sx = (long)sx0 + ((long)x * (long)rw) / (long)dw;
-                memcpy(out + (size_t)x * 4u,
-                       line + (size_t)(sx < (long)aw ? sx : (long)aw - 1) * 4u, 4u);
+            if (y > 0 && sy == last_sy && dpitch == dw * 4u) {
+                memcpy(out, out - dpitch, (size_t)dw * 4u);
+                continue;
             }
+            last_sy = sy;
+            const uint8_t *line = atlas + (size_t)(sy < (long)ah ? sy : (long)ah - 1) * aw * 4u;
+            for (unsigned x = 0; x < dw; x++)
+                memcpy(out + (size_t)x * 4u, line + (size_t)xmap[x] * 4u, 4u);
         }
     }
     g_compose_ms_in_sec += xform_now_ms() - t0;
@@ -5810,16 +5866,6 @@ static int quad_attributes_from(struct p2_quad *q, unsigned first, unsigned n, i
     return 1;
 }
 
-/* The whole draw as one quad: the slot is read from the draw's own attribute table, and the vertices
- * are the draw's first four. */
-static int quad_attributes(struct p2_quad *q, unsigned nverts, int *slot_out)
-{
-    float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
-    const int slot = compose_uv_rect(nverts, &u0, &v0, &u1, &v1);
-    if (slot_out)
-        *slot_out = slot;
-    return quad_attributes_from(q, 0u, q->n, slot);
-}
 
 /* The copy kind for a draw: 1 = identity whole-surface copy (a real full-surface copy, UV 0..1),
  * 2 = textured quad, 0 = neither. Kept as a function of its inputs so the classification that was
@@ -6479,7 +6525,39 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         for (int y = ya; y < yb; y++) {
             uint8_t *row = dst + (size_t)y * dpitch;
             const float py = (float)y + 0.5f;
-            for (int x = xa; x < xb; x++) {
+            /* The row's own span, from where the triangle's edges cross this scanline, widened by two
+             * texels and clamped to the scissor. A quad's two triangles each cover about half of their
+             * shared box, so this halves the pixel evaluations without changing any weight: the span is
+             * a superset of the pixels the edge test keeps (measured (br)). */
+            float xs[3];
+            unsigned nxs = 0;
+            for (unsigned e = 0; e < 3u; e++) {
+                const float px0 = q.x[ia + e], py0 = q.y[ia + e];
+                const float px1 = q.x[ia + (e + 1u) % 3u], py1 = q.y[ia + (e + 1u) % 3u];
+                const int span = (py0 <= py && py1 >= py) || (py1 <= py && py0 >= py);
+                if (!span || py0 == py1)
+                    continue;
+                const float t = (py - py0) / (py0 - py1);
+                xs[nxs++] = px0 + (px1 - px0) * t;
+            }
+            int row_xa = xa, row_xb = xb;
+            if (nxs >= 2u) {
+                float lo = xs[0], hi = xs[0];
+                for (unsigned e = 1; e < nxs; e++) {
+                    if (xs[e] < lo)
+                        lo = xs[e];
+                    if (xs[e] > hi)
+                        hi = xs[e];
+                }
+                const int lo_i = (int)floorf(lo) - 2, hi_i = (int)ceilf(hi) + 2;
+                if (lo_i > row_xa)
+                    row_xa = lo_i;
+                if (hi_i < row_xb)
+                    row_xb = hi_i;
+                if (row_xa >= row_xb)
+                    continue;
+            }
+            for (int x = row_xa; x < row_xb; x++) {
                 const float px = (float)x + 0.5f;
                 /* Every value here is the one the shader's arithmetic produces, in this order. Rewriting
                  * the divides as one reciprocal is 15 % faster on this quad and changes 68 pixels, so it
@@ -6775,7 +6853,9 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
     const double t0 = xform_now_ms();
     const int scanout = xform_scanout_of((uint64_t)g_xf.ctx[0x318]);
     const int rc = compose_try_inner(draw_no, nverts);
-    t_retire_compose_ms += xform_now_ms() - t0;
+    const double composed_ms = xform_now_ms() - t0;
+    t_retire_compose_ms += composed_ms;
+    g_all_compose_ms += composed_ms;
     if (scanout >= 0) {
         g_present_draws++;
         if ((unsigned)scanout < 8u)
@@ -6808,7 +6888,7 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
      * decoding after the guest stops sampling it (2026-12-09 (bk)). */
     compose_atlas_advance();
     compose_stats_print();
-    const double ct_pre0 = compose_stats_on() ? xform_now_ms() : 0.0;
+    const double ct_pre0 = compose_cost_on() ? xform_now_ms() : 0.0;
     if (getenv("P2_GPU_UI_TRACE") &&
         ((uint32_t)g_xf.sh[0x10] == 0x1e61380u || (uint32_t)g_xf.sh[0x10] == 0x1e71380u)) {
         static unsigned told;
@@ -7436,8 +7516,11 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
     struct p2_quad qq;
     memset(&qq, 0, sizeof(qq));
     {
+        /* The route only needs the quad's positions, which `quad_prepare()` fills; the attribute fetch
+         * that used to follow it here was repeated inside `quad_exec_one()` and cost part of the
+         * "before the decision" time of every draw (measured (br): 0.57-1.16 ms per flip). */
         float mm[16];
-        if (quad_prepare(nverts, &qq, mm, w, h) && quad_attributes(&qq, nverts, NULL))
+        if (quad_prepare(nverts, &qq, mm, w, h))
             covers = p2_compose_quad_covers(qq.x, qq.y, qq.n, w, h);
     }
     const int kind = p2_compose_route((uint32_t)im.base_field, (uint32_t)cb, covers, have_uv, qu0,
@@ -7753,15 +7836,15 @@ ui_trace_done:;
                     draw_no, (unsigned)(uint32_t)im.base_field, kind, (unsigned)cb, covers, have_uv,
                     qu0, qv0, qu1, qv1, im.width, im.height, im.dfmt);
     }
-    if (compose_stats_on())
+    if (compose_cost_on())
         g_ct_pre_ms += xform_now_ms() - ct_pre0;
     if (kind != 1 || dfmt != 10u) {
         /* The textured quad is the ordinary path for every draw of this frame that is not a true
          * full-surface copy. The sampling blit stays as the fallback for a draw whose geometry does
          * not resolve, so no draw is silently dropped where the old code could execute it. */
-        const double ct_q0 = compose_stats_on() ? xform_now_ms() : 0.0;
+        const double ct_q0 = compose_cost_on() ? xform_now_ms() : 0.0;
         const int did_quad = kind == 2 && quad_exec(draw_no, dst, w, h, pitch, &im, nverts);
-        if (compose_stats_on())
+        if (compose_cost_on())
             g_ct_quad_ms += xform_now_ms() - ct_q0;
         if (did_quad) {
             surface_note((uint32_t)g_xf.ctx[0x318], 0u);
@@ -7784,9 +7867,9 @@ ui_trace_done:;
                 p2_flip_write_note(draw_no, 0, dst, w, h, pitch);
             return 1;
         }
-        const double ct_b0 = compose_stats_on() ? xform_now_ms() : 0.0;
+        const double ct_b0 = compose_cost_on() ? xform_now_ms() : 0.0;
         const int did_blit = compose_blit(draw_no, dst, w, h, pitch, &im, nverts);
-        if (compose_stats_on())
+        if (compose_cost_on())
             g_ct_blit_ms += xform_now_ms() - ct_b0;
         if (did_blit) {
             surface_note((uint32_t)g_xf.ctx[0x318], 0u);
@@ -7872,7 +7955,7 @@ ui_trace_done:;
     surface_note((uint32_t)cb, (uint32_t)im.base_field);
     compose_copy_slow("identity", (size_t)w * (size_t)h * 4u, ms_i, draw_no);
     g_compose_ms_in_sec += ms_i;
-    if (compose_stats_on())
+    if (compose_cost_on())
         g_ct_copy_ms += ms_i;
     g_compose_calls++;
     g_compose_pixels += (unsigned long)w * (unsigned long)h;

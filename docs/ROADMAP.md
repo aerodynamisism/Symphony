@@ -12,6 +12,14 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (br): the composition is inside its budget. `P2_GPU_FLIP_COST` showed the frame was not paying a
+  steady cost but 182.6 ms in one blit - `compose_blit()`'s scaled path did a 64-bit division per pixel. Its
+  horizontal map is now computed once per draw (and repeated rows are row copies), the per-quad loop is clipped to
+  each triangle's own row span, and a duplicate attribute fetch is gone: composition 2.5-3.3 ms -> 1.9 ms per flip,
+  blit 0.00 ms, `ctest` 19/19, determinism kept (3 x sha256 365a395e...). The 50 flips/s floor is still missed on
+  most samples (mean 49.5) and the cause is measured: the guest's own frame is 17.4 ms and the host deschedules the
+  composing thread (8.8 ms of one submission). Next: the reference comparison on the guest's own frame, and the
+  composition moved to `gpu/`.
 - Current stop (bq): the present copy is elided. The trace shows it is `blend 0, tint alpha 255`, so without a
   blend the row path writes the source rows unchanged; the flip now reads the source surface and one 8.1 MB write
   per flip (3.1 ms) is not done - 500 of 500 present copies in a run, with the elided bytes still charged to the
@@ -258,6 +266,9 @@ Vulkan validation errors, and a frame capture shows the expected geometry. The
 phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
+
+State (br): composition is 1.9 ms per flip (the 182.6 ms blit spike is gone) and the frame is still byte-identical;
+the flip rate of 48-51/s is now set by the guest's own frame and host scheduling.
 
 State (bq): the present copy no longer runs (the flip reads its source) and the frame stays byte-identical; the
 rate is 48-50 flips/s with a measured ceiling of 57.6 flips/s when composition is off.

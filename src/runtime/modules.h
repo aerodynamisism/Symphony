@@ -254,6 +254,8 @@ int p2_gnm_present_repair(unsigned buffer, void *dst, unsigned w, unsigned h, un
 const void *p2_gnm_present_alias(unsigned buffer, uint32_t *w, uint32_t *h);
 /* Counts why a present copy could not be aliased (copy trace only). */
 void p2_gnm_copy_reason_report(void);
+/* `P2_GPU_FLIP_COST=1`: one line per flip with the composition cost split by stage. */
+void p2_gnm_flip_cost_report(unsigned long flip);
 /* The three longest submissions in this runtime, largest first, with the submission number. */
 unsigned p2_gnm_top_retires(double *ms, unsigned long *seq, unsigned max);
 
