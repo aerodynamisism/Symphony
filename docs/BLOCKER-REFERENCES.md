@@ -2214,3 +2214,23 @@ Nothing was copied. The class name in this sweep is the guest's own RTTI, read b
 | Owner of `0x402f61d0` unknown | it is `ChangeProfileState`'s vtable slot `0x58` (vtable `0x40c2f830`), not a screen manager | the state machine that calls slot `0x18`/`0x58` | identified | `P2_DUMP_VT=40c2f830 name=ChangeProfileState`; `P2_SCAN_FN=402f61d0` one live slot at `0x40c2f888` |
 | Presented frame is black | the state that would push a screen is never attached or never started; `[app+0x6ee]` stays 0 | the caller of slot `0x18` on this state | open | four (target, texture) pairs; 0 non-black pixels; `[app] loaded(0x6ee)=0` |
 | Intermittent `SIGSEGV` at guest `0x18317` | null call after a `_ZdlPv` answer; `rip 0x40018317` | unknown | open, still recorded | seen once in this pass's runs; other runs exit 0 |
+
+## Sweep 2026-12-10 (cj) — the loading thread and the app's loading byte
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `loading thread start finish load pump` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4 |
+| `app loading byte state machine splice` | none | the same twenty checkouts |
+| `module startup wait for load flag` | none | the same twenty checkouts |
+
+Nothing was copied. The loader's thread body and its tail are the guest's own code, named by the image's own
+strings (`FinishLoadThreadProc` at `0x40950a2c`, `Group %s failed to load` at `0x40950a41`), and the edge
+instrument is this port's own.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| "the loading flag is never set" | it is set, about 15-20 s into a run; the `[app]` line sampled it once a second and every run since (ch) ended before the store | none: the edge is read on the present path now | fixed, unit-tested, guest-verified | `[app] present loading edge 0x0 -> 0x101 (load finished) at flip 397`; `P2_CODE_COUNT=40179012` hits once with `rax` = the app; `ctest` case `app_loading` |
+| Gate term `D` (`app+0xb8e == 0`) | the byte has one writer in the image, the `App` ctor `0x40176477 movb $0x1,0xb8e(%rbx)`, so `D` is 0 in every run | none | measured, closed as a lead; supersedes the `is_in_background_execution` reading of (lh) | `[gate] ... D=0(b8e: only the App ctor 0x40176477 writes it, so D cannot be 1)` |
+| No screen is installed after the load | the gate needs `C` (the current screen's `vtable[0x40]()`) and `module+0x30` is 0; the attach helper `0x402f61a0` and the starter `0x402f61d0` are never called, measured at 30 s | the store that clears `module+0x30` | open | `A=1 B=1 E=1 C=0 D=0 screen=0x0`; `P2_CODE_COUNT=402f61a0` 0 hits with `109 fault(s) elsewhere` |
+| Presented frame is black | follows from the row above: no screen -> no drawing path beyond the atlas composite | - | open | four (target, texture) pairs; 0 non-black pixels |
+| Intermittent `SIGSEGV` at guest `0x18317` | null call after `sceNetCtlGetInfo(14)` | unknown | open, still recorded | not seen in this pass's runs; reruns exit 0 |

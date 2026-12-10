@@ -2391,6 +2391,7 @@ Three env-gated diagnostics added for the front-end pass, all off by default and
 | Probe | What it answers |
 | --- | --- |
 | `P2_SCAN_FN=<hex>` | every live word equal to a guest function address, over `0x40b00000..0x41500000`. The loader applies RELA relocations to its copy of the image, so a table the *file* leaves zeroed can hold a real pointer at run time — a file scan cannot see it. Reports each hit's address and page slot. |
+| `p2_app_loading_edge()` / `[app] <tag> loading edge` | which way the app's loading pair (`+0x6ee`, `+0x6ef`) moved, printed on the present path with no flag: `1` load finished (the `FinishLoadThreadProc` tail `0x40179012` stores `0x101`), `2` the loaded byte was cleared again (`0x4039c1aa`), `3` some other move, `0` unchanged. It exists because the `[app]` census samples once a second, so the finish at flip ~397 was read as a stop by eight passes (2026-12-10 (cj), `ctest` case `app_loading`). |
 | `P2_WATCH_CTL=1` | arms the object write watch on the 1-byte flag at `[ctl+0x38]`, the load-completion signal the controller's state-2 body reads through `0x403630e0`. |
 | `[gate] ctl+0x40 ...` | the object behind the controller's `+0x40` (vtable, slots `0x10/0x18/0x20`) and both of its `0x30`-stride listener vectors (`task.list18`, `task.list40`), so an empty or populated broadcast list is visible in the sample. |
 

@@ -12,6 +12,16 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (cj): **the load finishes, and the gate's only closed term is the missing screen.**
+  `FinishLoadThreadProc` (`0x40178dc0`) runs on a `std::thread` (its return address is the trampoline
+  `0x404b9a6f`) and its tail `0x40179012` writes `0x101` into the app's loading pair; the transition is
+  printed as an edge (`[app] present loading edge 0x0 -> 0x101 (load finished) at flip 397`) because a
+  once-a-second sample missed it. Gate term `D = (app+0xb8e == 0)` cannot be 1 (one writer, the `App`
+  ctor at `0x40176477`), so the gate `A && B && ((C|D) & E)` reduces to `A && B && C && E`; after the
+  load it reads `A=1 B=1 E=1 C=0 D=0` with `module+0x30 = 0`, so `C` - a current screen whose
+  `vtable[0x40]()` reports ready - is the wall, and `0x402f61a0`/`0x402f61d0` still measure 0 hits with
+  the trap in force at 30 s. `ctest` 21/21, build warning-clean, 56.0 flips/s; next: name the store that
+  clears `module+0x30` after the load (`P2_WATCH_SCREEN=2`).
 - Current stop (cg): **the `+0x98` object is named and the title gate is measured end to end.**
   `P2_DUMP_VT` names it `StoreStateController` (vtable `0x40c36920`, slot `0x58` = `0x40349150` at
   `0x40c36978`), so it is the store, not the loading subsystem, and starting it would not open the

@@ -1069,12 +1069,14 @@ static void gate_report(const char *tag, const char *label, uint64_t module, con
     fprintf(stderr,
             "[gate] %s %s 0x%llx vt=0x%llx b(0x3c)=%u s(0x38)=%u screen=0x%llx sub=0x%llx "
             "subvt=0x%llx Cfn=0x%llx locator=0x%llx R=0x%llx R+0x88=%u scr_from_R=0x%llx | "
-            "A=%u(app 0x%llx) C=%u D=%u E=%u gate=%u flips=%lu\n",
+            "A=%u(app 0x%llx) C=%u D=%u%s E=%u gate=%u flips=%lu\n",
             tag, label, (unsigned long long)module, (unsigned long long)mvt, bflag, s38,
             (unsigned long long)screen, (unsigned long long)sub, (unsigned long long)vtable,
             (unsigned long long)c_fn, (unsigned long long)locator, (unsigned long long)r_obj,
             ready_r, (unsigned long long)screen_r, term_a, (unsigned long long)lookup_app,
-            term_c, term_d, term_e,
+            term_c, term_d,
+            term_d ? "" : "(b8e: only the App ctor 0x40176477 writes it, so D cannot be 1)",
+            term_e,
             (unsigned)(term_a && bflag && ((term_c | term_d) & term_e)),
             (unsigned long)g_flips_total);
 }
@@ -1250,10 +1252,52 @@ static uint64_t p2_svc_lookup(uint64_t reg, uint64_t typeid)
     return 0;
 }
 
+/* The loading edge, printed when it happens instead of when a sample happens to look. The app's
+ * loading pair is the only input state 0 compares, and the two writers above move it once: the
+ * pump `0x40178c70` starts the `FinishLoadThreadProc` task (`0x40178dc0`, entered once in a run
+ * with `ret=0x404b9a6f`, the `std::thread` trampoline) at about 12 s, and its tail stores
+ * `0x101` there. Measured 2026-12-10 (cj): a 40 s run printed `loaded(0x6ee)=0` in every `[app]`
+ * sample and `A=1` in the last `[gate]` line of the same run, and a 55 s run printed
+ * `loaded(0x6ee)=1 loadedB(0x6ef)=1 b8d=0`; a run shorter than the load reads as a stop. The
+ * edge is therefore read on the present path with no flag, and `P2_APP_STATE` only adds the
+ * per-second census on top of it. */
+extern int p2_app_loading_edge(unsigned before, unsigned after);
+
+static void app_loading_edge_probe(const char *tag)
+{
+    static unsigned before;
+    static int have;
+    const uint64_t globals = 0x40ca8330ull; /* guest global -> the app object */
+    if (!p2_hle_guest_pointer(globals, 8))
+        return;
+    uint64_t app = *(const uint64_t *)(uintptr_t)globals;
+    /* One byte is checked, as the gate line does: the pair this reads (0x6ee, 0x6ef) sits inside
+     * the same object, and a two-byte range check is the stricter of the two questions. */
+    if (!p2_hle_guest_pointer(app + 0x6ee, 1))
+        return;
+    const unsigned char *p = (const unsigned char *)(uintptr_t)app;
+    unsigned after = (unsigned)p[0x6ee] | ((unsigned)p[0x6ef] << 8);
+    if (!have) {
+        before = after;
+        have = 1;
+        return;
+    }
+    int edge = p2_app_loading_edge(before, after);
+    if (edge) {
+        static const char *const names[] = {"unchanged", "load finished",
+                                            "loaded byte cleared", "pair moved"};
+        fprintf(stderr, "[app] %s loading edge 0x%x -> 0x%x (%s) at flip %lu: b8d=%u b8e=%u\n",
+                tag, before, after, names[edge < 0 || edge > 3 ? 0 : edge],
+                (unsigned long)g_flips_total, p[0xb8d], p[0xb8e]);
+    }
+    before = after;
+}
+
 static void app_state_probe(const char *tag)
 {
     static int on = -1;
     static double next_ms;
+    app_loading_edge_probe(tag);
     if (on < 0) {
         const char *e = getenv("P2_APP_STATE");
         on = e && *e && *e != '0';
@@ -4070,4 +4114,22 @@ int p2_screen_mgr_transitioning(uint64_t pending, uint64_t current)
     if (pending == current)
         return 0;
     return 1;
+}
+
+/* Which way the app's loading pair (`+0x6ee` bit 0, `+0x6ef` bit 8) moved, so "the load
+ * finished" and "the loaded byte was cleared again" are different answers. State 0 of the app's
+ * own switch (`0x403000a0`) compares exactly that byte, and two image sites write it:
+ * `0x40179012` (`movw $0x101,0x6ee(%rax)`, the FinishLoadThreadProc tail) sets both, and
+ * `0x4039c1aa` (`movb $0x0,0x6ee(%rax)`) clears the low one, so a sample taken after a clear
+ * cannot be read as "the load never finished". Returns 0 unchanged, 1 load finished, 2 the
+ * loaded byte was cleared, 3 the pair moved some other way. Covered by tests/test_app_loading.c. */
+int p2_app_loading_edge(unsigned before, unsigned after)
+{
+    if (before == after)
+        return 0;
+    if (!(before & 1u) && (after & 1u))
+        return 1;
+    if ((before & 1u) && !(after & 1u))
+        return 2;
+    return 3;
 }

@@ -136,6 +136,14 @@ target_link_libraries(test_screen_mgr PRIVATE p2core)
 p2_warnings(test_screen_mgr)
 add_test(NAME screen_mgr COMMAND test_screen_mgr)
 
+# The app's loading edge rule behind the `[app] loading edge` line: the FinishLoadThreadProc tail
+# sets 0x6ee once and 0x4039c1aa clears it again, so a sample after the clear must not read as
+# "the load never finished" (2026-12-10 (cj)).
+add_executable(test_app_loading test_app_loading.c)
+target_link_libraries(test_app_loading PRIVATE p2core)
+p2_warnings(test_app_loading)
+add_test(NAME app_loading COMMAND test_app_loading)
+
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME pass_commit
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/check_pass_commit.py)

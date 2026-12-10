@@ -9917,3 +9917,69 @@ reference behaviour or rendering was in question and the presented image is unch
 `0x18` of a `ChangeProfileState` (its table lives in the `InitStateController` family, `0x40c2f000`), and read
 which object owns the state and whether `[state+0x10]` is null at that moment. If `+0x10` is null, the state
 has no app and the starter is skipped for a reason the port can see.
+
+## 2026-12-10 (cj) — the load does finish: the app's loading byte is an edge at flip ~397, and gate term D can never be 1
+
+**Why this pass exists.** Every entry since (ch) ends with the same sentence: `[app] ... loaded(0x6ee)=0`, so
+the app waits in state 0 and no screen is ever installed. This pass measured the loading chain itself
+instead of taking that sample for granted, and the sample was wrong: the load finishes, about 15-20 s into
+a run, and a run shorter than that reports a false zero.
+
+**The loader runs, and so does its thread.** `0x40178c70` (the loading pump, one caller: `0x402f5c2d`) calls
+`0x40178cd0`, which was measured with `P2_CODE_COUNT=40178cd0`: **32 hits, 8056 faults elsewhere on the page**,
+so the trap was in force and the count is measured. `P2_CODE_COUNT_PEEK_OFF=ad0` at that entry shows the
+state byte going `0` on the first hit and `1` on every hit after it, which is the block at `0x40178d00`
+starting the task once and then short-circuiting. `P2_CODE_COUNT=40178dc0` (the thread body,
+`FinishLoadThreadProc`) hits **once with `ret=0x404b9a6f`** - the `std::thread` trampoline at `0x404b9a60`
+(`rdi=[task+8]; call *[task]`) - so the port's thread creation serves this call and the body really runs.
+`P2_CODE_COUNT=40179012` (the tail, `movw $0x101,0x6ee(%rax)`) hits **once with `rax` = the app object**, so
+`+0x6ee` and `+0x6ef` both become 1 in one store. `[app] present app ... loaded(0x6ee)=1 loadedB(0x6ef)=1
+b8d=0` is what a 20-55 s run prints after that store.
+
+**The defect this pass fixes (`src/runtime/modules/libvideoout.c`).** The loaded byte was read as a
+once-a-second *sample*, so a transition that happens between samples is invisible and a run that ends
+before it reads as "never set" - which is exactly how the last eight entries read it. The present path now
+carries an edge probe (`app_loading_edge_probe`, no flag needed) over the pair, and the rule that names the
+direction is `p2_app_loading_edge()` (`0`: unchanged, `1`: load finished, `2`: the loaded byte was cleared
+again by `0x4039c1aa`, `3`: some other move), covered by the new `ctest` case `app_loading`
+(`tests/test_app_loading.c`). Guest-verified in a 20 s run:
+
+```
+[app] present loading edge 0x0 -> 0x101 (load finished) at flip 397: b8d=0 b8e=1
+```
+
+The same probe first failed its own range check (`p2_hle_guest_pointer(app+0x6ee, 2)` returned false where
+the one-byte check the `[gate]` line uses returns true), so it printed nothing; the check is one byte now
+and the pair sits inside the same object. A zero-hit instrument is not a zero, which is this pass's point.
+
+**Gate term D is dead in this build, and the line now says so.** `[gate]` prints the five inputs of
+`0x402ece70`; `D = (app+0xb8e == 0)`. A store scan of the image finds exactly **one** writer of `+0xb8e`:
+`0x40176477 movb $0x1,0xb8e(%rbx)`, in the `App` constructor. Nothing else in the image writes that byte, so
+`D` is 0 for every run and the gate `A && B && ((C|D) & E)` reduces to `A && B && C && E`. This supersedes
+the `is_in_background_execution` reading of (lh): the status byte cannot reach `+0xb8e`. The `[gate]` line
+now prints the reason beside the term (`D=0(b8e: only the App ctor 0x40176477 writes it, so D cannot be 1)`).
+
+**Where the wall is now.** Measured after the load (flips 483-695 in four runs): `A=1 B=1 E=1 C=0 D=0
+screen=0x0 gate=0`. `A` and `B` are open, so the only closed term is `C`, the current screen's
+`[8]->vtable[0x40]()`, and there is no current screen: `module+0x30` reads 0 where it held a screen before
+the load. The attach helper `0x402f61a0` and the starter `0x402f61d0` still measure **0 hits with the trap in
+force at 30 s** (`109 fault(s) elsewhere`), so this pass's window is not the earlier 12 s window: those two
+are genuinely never called, and the install path above them is still the blocker.
+
+**Runs.** `cmake --build build` warning-clean under `-Wall -Wextra`; `ctest` **21/21** (the new `app_loading`
+case); guest runs exit 0. One 20 s run: **56.0 flips/s**, 1,172 command buffers (342,004 packets, 33,249
+draws), 0 not resolvable, 21.03 M HLE calls, 13 answered 0.
+
+**Reference sweep.** `python3 tools/ref_search.py 'loading thread start finish load pump'`,
+`'app loading byte state machine splice'` and `'module startup wait for load flag'`: **NOT COVERED** by all
+twenty checkouts (recorded in `docs/BLOCKER-REFERENCES.md`, sweep (cj)). Nothing was copied; the thread body
+and the tail are named by the guest's own addresses and the image's own strings
+(`FinishLoadThreadProc` at `0x40950a2c`, `Group %s failed to load` at `0x40950a41`).
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not run: this pass
+changed an instrument and a documentation fact, the presented image is unchanged (the same four
+(target, texture) surface copies, 0 non-black pixels), and there is no new frame to compare.
+
+**Next measurement.** `P2_WATCH_SCREEN=2` (`0x30` of the module the gate takes as `this`) for a 30 s run and
+read the guest PC of the store that clears the current screen after the load completes: that store is the one
+that removes the only screen the manager ever installed, and naming it is the next link before the install
+path `0x402f6397`/`0x402f61d0`.
