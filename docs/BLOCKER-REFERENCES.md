@@ -2354,3 +2354,16 @@ opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, up
 | Gate term `C` is 0 | `screen+8` (the sub-object the gate calls at `vtable[0x40]`) is null | the screen's own resource | open | 12 samples `sub=0x0`, 8 unmeasured |
 | Presented frame is black | no draw reaches the presented surface from the restored screen | the composition path | open | `--frames 2`: 0 of 2,073,600 pixels non-black, both frames |
 | Second manager record | **ruled out**: there is none (one manager, installs replace `module+0x30`) | none | closed, corrections to (cp) | `P2_INSTALL_TRACE` walk-back: `base == self`, next block `+0x30 == 0` |
+
+### Sweep 2026-12-10 (cr) — the screen's sub-object after a detach
+
+`python3 tools/ref_search.py 'screen sub object attach create view'` and
+`'install screen activation notify app'`: **NOT COVERED** by all twenty checkouts.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Nothing renders through the installed screen | the install stores the provider's screen at `0x402ed02b`, but that screen's `+8` sub-object is 0, so `0x402ed033` jumps to `0x402ed061` and the activation `call *0x30(vt)` never runs | a constructor for the `0x40c41170`-class sub after a detach | open, deeper than the latch | store measured at `rax=0x560a36136920` with `sub=0x0` in the same run |
+| Sub destroyed by the tear-down | `0x402ecf80` calls `[screen+8]->vt[0x38]()` and stores 0 to `module+0x30`; the provider keeps handing back the same screen | same | open | disassembly plus (cl) write watch |
+| "The install message is routed to id 0" | **ruled out**: the dispatch at `0x40806ada` carries ids 5, `0x23`, 3 - never 1; the install arrives through the app's own vtable call | none | closed in (cr) | `P2_CODE_COUNT_PEEK_REG=rsi` message dumps |
+| "The front-end resource set never runs" | **ruled out**: `0x403d26c0` runs (3 hits, `ret` 0x40179211/0x401792f7/0x401793e3) from the post-load step | none | closed in (cr) | `P2_CODE_COUNT=403d26c0` |
+| Screen discarded past the load edge | fixed in (cq) | none | fixed | `[screen]` line, 18 of 20 samples live |

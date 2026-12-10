@@ -10383,3 +10383,62 @@ there is no reference image to difference. **Porting status:** nothing ported, n
 `vtable[0x40]`. `P2_CODE_COUNT=402ed02b P2_CODE_COUNT_PEEK_REG=rdx` reads what the install stored, and
 `P2_CODE_COUNT=403d26c0` (the resource set the post-load step performs) says whether the front end's own
 resource still waits.
+
+## 2026-12-10 (cr) — the install stores a screen whose `+8` sub-object was destroyed, and the body bails at 0x402ed033
+
+**The install body, read from the disassembly (`0x402ecfe0`-`0x402ed06c`).**
+
+```
+0x402ecff9 cmpb $0,0x3c(%rbx)      ; latch
+0x402ed00c movb $1,0x3c(%rbx)      ; the install sets the latch itself
+0x402ed010 rdi = [rbx+0x10]        ; the manager's map
+0x402ed018 rsi = 0x40c19318        ; provider descriptor
+0x402ed01f call 0x402df5d0         ; lookup(map, descriptor)
+0x402ed024 rax = [rax+0xd0]        ; the provider's current screen
+0x402ed02b [rbx+0x30] = rax        ; <- the store, and the only one
+0x402ed02f rdi = [rax+8]           ; the screen's sub-object
+0x402ed033 test/je 0x402ed061      ; NULL -> skip everything below
+0x402ed038 call *0x30(vt of sub)   ; activation
+0x402ed04b call *0x420(app vt)     ; app notify
+0x402ed05e call *0x40(vt)          ; the named resource at 0x4096344c
+```
+
+Measured at the store: `P2_CODE_COUNT=402ed02b P2_CODE_COUNT_PEEK_REG=rdx` gives
+`rax=0x560a36136920`, and the same run's `[gate]` line reads `screen=0x560a36136920 sub=0x0`. So the
+installed screen is real and `[screen+8]` is **null**: the body branches to `0x402ed061` at `0x402ed033`
+and the activation call `*0x30` never runs. That is the exact gate where drawing stops.
+
+**Why it is null.** The detach `0x402ecf80` destroys that sub: it calls `[screen+8]->vt[0x38]()` and then
+stores 0 to `module+0x30`. The screen object that the provider hands back at `[r_obj+0xd0]` is the same one,
+so re-installing it gives a screen whose sub was already destroyed, and the body's own guard then skips the
+activation. Nothing in the runtime was preventing this; `(cq)` fixed the latch that stopped the install
+from even being attempted, and this pass shows the next link is the sub-object, not the routing.
+
+**The dispatch ids, finally read.** `P2_CODE_COUNT=40806ada P2_CODE_COUNT_ALL=1
+P2_CODE_COUNT_PEEK_REG=rsi` prints the message the router is handling: `[+0x8]` is **5**, **0x23** and
+**3** on the three samples (`vtable` words `0x40c306a0`, `0x40c29110`, `0x40c19340`). **No id-1 message is
+routed here**, which confirms the install reaches `0x402ecfe0` through the app's own vtable call, not
+through this dispatch.
+
+**Also measured.** `P2_CODE_COUNT=403d26c0` does run: three hits with `ret=0x40179211`, `0x401792f7`,
+`0x401793e3`, i.e. the front end's resource set is executed from the post-load step. `rdi` sits in the
+`0x7f99...` range because that step builds its names on the host stack.
+
+**Result past the load edge (30 s runs, unchanged from (cq)).** `module+0x30` nonzero in 18 of 20 samples,
+install body `0x402ecff0` reached, `C=0` because `[screen+8]` is null, and the dumped frame is black:
+**0 of 2,073,600 pixels non-black**.
+
+**Runs.** Build warning-clean; `ctest` 22/22 with `gate_terms` unchanged; guest runs exit 0.
+
+**Reference sweep.** `python3 tools/ref_search.py 'screen sub object attach create view'` and
+`'install screen activation notify app'`: **NOT COVERED** by all twenty checkouts.
+
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not run: no
+checkout describes this provider/screen/sub contract, and the frame is black on every build, so there is no
+image to difference. **Porting status:** nothing ported.
+
+**Next measurement.** The sub is what must be rebuilt after a detach. `0x402ecf80` calls
+`[screen+8]->vt[0x38]()` (destroy) and nothing in the runtime can undo it; the creator of the
+`0x40c41170`-class sub is the dependency to find: `P2_CODE_COUNT` on the two vtable slots of that class
+(`vt+0x30` is the activation the body would call) and on `0x402f80c0`, the builder the switch uses for its
+front-end object, names whether the sub is constructed anywhere after the edge.

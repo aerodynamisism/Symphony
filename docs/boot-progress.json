@@ -63,7 +63,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(cq) The manager's own start (0x4033e6c0) is now delivered before the app's id-1 install, so the latch clears (0x38=0 0x3c=0) and the install body at 0x402ecff0 is reached with rdi = the manager. module+0x30 is nonzero past the load edge (18 of 20 samples live, last at flip 1078). Gate term C is still 0 because screen+8 is null, and the presented frame is black (0 of 2073600 pixels non-black).",
+  "stop": "(cr) The install stores the provider's screen at 0x402ed02b (real pointer) but that screen's +8 sub-object is null, so the body bails at 0x402ed033 and the activation call *0x30 never runs: the detach destroyed the sub and nothing rebuilds it. module+0x30 is nonzero in 18 of 20 samples past the edge, C=0, frame black (0 of 2073600 pixels). Message ids routed at 0x40806ada are 5, 0x23 and 3 - never 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -120,11 +120,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Find why the installed screen's +8 sub-object stays null: read what 0x402ed02b stored (PEEK_REG=rdx) and whether the front-end resource set at 0x403d26c0 ever runs.",
+  "next_measurement": "Find who constructs the 0x40c41170-class sub-object after a detach: count its vtable's +0x30 activation slot and 0x402f80c0 across a run, and name the first caller that builds a sub for an installed screen.",
   "verified": [
-    "(cq) [screen] line: start 0x4033e6c0 leaves 0x38=0 0x3c=0, install 0x402ecfe0 stores a screen (0x0 -> a heap object) at flip 419",
-    "(cq) 30 s run: module+0x30 nonzero in 18 of 20 gate samples past the edge (2 void); install body 0x402ecff0 hit with rdi = the manager",
-    "(cq) C=0 (screen+8 null in 12 samples, unmeasured in 8); dumped frames 0 of 2073600 pixels non-black; ctest 22/22, build warning-clean"
+    "(cr) install body reads [map->provider->0xd0] and stores it at 0x402ed02b (rax=0x560a36136920); that screen's +8 is 0, so 0x402ed033 jumps to 0x402ed061",
+    "(cr) message ids at the 0x40806ada dispatch are 5, 0x23, 3 (never 1); 0x403d26c0 runs with ret 0x40179211/0x401792f7/0x401793e3",
+    "(cr) screen still live in 18 of 20 samples past the edge, C=0, dumped frames 0 of 2073600 pixels non-black; ctest 22/22, build warning-clean"
   ],
   "phases": [
     {
