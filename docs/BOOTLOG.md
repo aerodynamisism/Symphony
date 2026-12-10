@@ -10285,3 +10285,50 @@ builds, so there is no frame to difference. **Porting status:** the entry follow
 **Next measurement.** The screen deadlock is still the top blocker and still parked: `P2_CODE_COUNT=40806aa0
 P2_CODE_COUNT_PEEK_REG=rbx` reads the router's wrapper state, and `P2_CODE_COUNT=40806ace
 P2_CODE_COUNT_PEEK_REG=rdi` names the current record's `+0x60` object whose slot `0x88` runs.
+
+## 2026-12-10 (cp) — the destination manager record does not exist: the screen table holds one record only
+
+**What this pass tried.** The sanctioned fix (the runtime delivering the app's own id-1 install to the
+record it just showed) was implemented in `gate_report` as designed: walk back from the manager it is
+handed (`module - 0x30`, stride 0x90, each record's `+0x30` is an `InitStateController` with vtable
+`0x40c2ef80`) to find the table, then call the *next* record's start slot (`0x4033e6c0`) and its install
+slot (`0x402ecfe0`) with the same message the app posts (`+0x8 = 1`), once, only while that record's screen
+is null.
+
+**Why it cannot work, measured.** The delivery guard is never entered because the record after the manager
+has no controller at all. `P2_INSTALL_TRACE=1` prints the walk:
+
+```
+[inst-trace] self 0x563a37a1ea30 base 0x563a37a1ea30 index 0 next 0x563a37a1eac0 ptr=1
+[inst-trace] nv 0x0 screen 0x0 slot68ptr=0
+```
+
+`base == self` and `index == 0`: the backward walk stops at once, so the manager is the **first and only**
+record of that table. The next 0x90 block is readable heap, but its `+0x30` reads **0**, so it is not a
+record and has no `InitStateController` vtable, no start slot and no install slot. There is no second
+screen record anywhere in the manager's table: the "replacement record" that a post-load install would
+target is never constructed. That also explains (cn): the only install receiver in the run is the single
+manager, so no amount of message delivery can reach an id-1 controller that does not exist.
+
+The code was reverted after the measurement: a delivery whose destination cannot exist is dead code, and
+shipping it would have been a stub, so the tree is back at (co) and the finding is the deliverable.
+
+**Honest result.** The screen is not live: `module+0x30` is 0 past the load edge, `gate=0`, the frame is
+black. The install path is not blocked by routing, by the `+0x3c` latch, or by a missing message - it is
+blocked because the app never constructs the next screen manager. No guest memory was written and no guest
+function was called by the committed tree.
+
+**Runs.** Build warning-clean after the revert; guest 22 s runs exit 0; `ctest` green.
+
+**Reference sweep.** `python3 tools/ref_search.py 'screen manager table single record'` and
+`'install next screen record create'`: **NOT COVERED** by all twenty checkouts.
+
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not run: the
+finding is about the title's own object graph, which no checkout describes, and the presented frame is
+empty on every build, so there is no frame to difference. **Porting status:** nothing ported.
+
+**Next measurement.** Who constructs a screen manager: `0x4033e930(sw+0x20, sw+0x1a8)` and
+`0x4033e930(sw+0x20, [sw+0xc8])` are the two add calls in the switch builder (`0x402fa9e2`, `0x402fa9f1`),
+and `[sw+0xc8]` is the object `0x402f80c0` builds. `P2_CODE_COUNT=4033e930 P2_CODE_COUNT_PEEK_REG=rsi`
+names what is added and in which order; that decides whether the second manager is built there or in the
+front-end creator that never runs.

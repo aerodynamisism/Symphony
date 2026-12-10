@@ -2328,3 +2328,16 @@ The NID-to-name mapping is GPCS4 `SceModules/SceLibkernel/sce_libkernel_export.c
 | Guest stack canary was stub bytes | libkernel `__stack_chk_guard` was imported as a call thunk, so a `-fstack-protector` frame saved our stub's first eight bytes as the canary | none | fixed in (co) | the `[reloc] data import libkernel 0x7fbb8ec58f663355 ... not implemented` line is gone from a fresh boot; 7 of 8 data-import lines remain (all libc) |
 | Seven libc data imports unresolved | `_Stderr`, `Need_sceLibc`, `_ZSt21_sceLibcClassicLocale` are deliberately thunks (no measured shape; a read watchpoint never fired), and four NIDs (`0xe4f7ea5016907f88`, `0xc2247eac871b9e57`, `0x4d57db7f5b17b740`, `0x150f4d15b0476f96`) are named by no checkout | a measured read of each slot | open, unchanged | boot log counts |
 | Screen deadlock (top blocker) | parked by owner decision; install traffic still addresses the id-0 manager | host-driven guest call or guest-state write, both forbidden | open, unchanged | see (cn) |
+
+### Sweep 2026-12-10 (cp) — one manager record only
+
+`python3 tools/ref_search.py 'screen manager table single record'` and
+`'install next screen record create'`: **NOT COVERED** by all twenty checkouts (ChonkyStation4, EmuFive,
+GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries,
+opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4).
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Install cannot be routed to the shown screen | **the destination does not exist**: the manager's table holds one record (walk-back `base == self`, `index 0`), and the next 0x90 block's `+0x30` is 0, so there is no second controller with a start or install slot | the construction of the second screen manager | open, and (a) the delivery fix is ruled out | `P2_INSTALL_TRACE=1` lines: `base 0x563a37a1ea30 index 0`, `nv 0x0 slot68ptr=0` |
+| Second manager never constructed | unknown; the switch builder adds two objects (`0x4033e930` at `0x402fa9e2` and `0x402fa9f1`) and the front-end creator `0x402f7d80` never runs | the object built by `0x402f80c0` | open | next measurement in the BOOTLOG entry |
+| `+0x3c` latch | unchanged | the start caller | open | body still returns at `0x402ecffd` |

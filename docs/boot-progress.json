@@ -63,7 +63,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(co) __stack_chk_guard (libkernel 0x7FBB8EC58F663355) is now served as a data object instead of a call thunk, so the guest's stack canary is a real value; the screen deadlock is unchanged - module+0x30 is 0 past the load edge and the frame is black.",
+  "stop": "(cp) The sanctioned install delivery cannot reach a destination: the manager's table holds one record only (walk-back gives base==self, index 0, and the next 0x90 block has no controller), so the app never constructs the second screen manager that a post-load install would target. module+0x30 stays 0 and the frame stays black.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -120,11 +120,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Screen deadlock is parked: read the router wrapper's record (0x40806aa0) and the +0x60 object whose slot 0x88 it runs (0x40806ace), then decide the next dependency without writing guest state.",
+  "next_measurement": "Trace 0x4033e930 with P2_CODE_COUNT_PEEK_REG=rsi to name what the switch builder adds (sw+0x1a8 and [sw+0xc8]) and decide whether the second screen manager is built there or in the front-end creator that never runs.",
   "verified": [
-    "(co) libkernel __stack_chk_guard is served as a data export; its 'not implemented' relocation line is gone (7 of 8 remain, all libc)",
-    "(co) 12 s boot: exit 0, 130 flips at 57.5/s, build warning-clean, ctest green",
-    "(co) screen state unchanged: module+0x30 is 0 past the load edge, gate 0, frame black"
+    "(cp) the manager table has a single record: walk-back base==self, index 0, and the next 0x90 block's +0x30 reads 0 (P2_INSTALL_TRACE)",
+    "(cp) the sanctioned runtime delivery was implemented, found unable to fire (no destination controller), and reverted rather than shipped as dead code",
+    "(cp) screen unchanged: module+0x30 is 0 past the load edge, gate 0, frame black; build warning-clean, ctest green"
   ],
   "phases": [
     {
