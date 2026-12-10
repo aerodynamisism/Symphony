@@ -237,6 +237,15 @@ void p2_gnm_stats(unsigned long *dcbs, unsigned long *packets, unsigned long *dr
 /* The longest time one GNM submission spent inside this runtime, and which submission it was: the
  * frame path's own cost at the call the guest waits on. */
 double p2_gnm_longest_retire_ms(unsigned long *at_seq);
+/* How many composed writes into registered flip buffers this runtime has made, over the run, and
+ * how many draws named a registered flip buffer as their target: a black flip is one of these two
+ * missing, and the pair says which. */
+unsigned long p2_gnm_present_writes(void);
+unsigned long p2_gnm_present_draws(void);
+/* Present draws this runtime executed into their registered flip buffer, by any composition path. */
+unsigned long p2_gnm_present_composed(void);
+/* The same counts per registered buffer. */
+void p2_gnm_present_per_buffer(unsigned long *draws, unsigned long *writes, unsigned max);
 /* The three longest submissions in this runtime, largest first, with the submission number. */
 unsigned p2_gnm_top_retires(double *ms, unsigned long *seq, unsigned max);
 

@@ -22,6 +22,8 @@
  */
 #include "runtime/modules.h"
 #include "boot/boot.h"
+#include <sched.h>
+#include <unistd.h>
 
 #include <math.h>
 #include <pthread.h>
@@ -4560,6 +4562,16 @@ static double g_compose_ms_in_sec;
  * numbers that say whether the frame's composition cost is on the fast path. */
 static unsigned long g_quad_row_path;
 static unsigned long g_quad_loop_path;
+/* Draws whose own CB names a registered flip buffer: the frames the guest asks this port to put on
+ * screen. Compared with the composed writes at the flip, this separates "the guest never asked"
+ * from "the port refused" (measured (bm)). */
+static unsigned long g_present_draws;
+/* Present draws this runtime executed into their registered flip buffer, by any path. */
+static unsigned long g_present_composed_any;
+/* The same, per registered buffer: the flip that presents a buffer with 0 draws is a buffer the
+ * guest never named as a target, which is a black frame this port did not refuse (measured (bm)). */
+static unsigned long g_present_draws_buf[8];
+static unsigned long g_present_writes_buf[8];
 
 /* `P2_GPU_COMPOSE_STATS=1` splits one draw's composition time into the work before the execution
  * decision (the geometry reads and the state census) and the four ways it can end (per-quad draw,
@@ -4662,6 +4674,12 @@ struct p2_atlas_slot {
      * the decoder and read with an acquire load, because the decoder may be a worker thread. */
     int done;
     int threaded; /* a worker thread owns this decode; compose_atlas_advance() must leave it alone */
+    /* A draw that comes before the decode is whole waits on this pair instead of spinning, so on a
+     * two-core host the waiting thread gives its core back (measured (bm): a 200 us poll cost 35 %
+     * of the frame rate; the condition variable does not). */
+    pthread_mutex_t mtx;
+    pthread_cond_t cv;
+    int cv_ready;
     unsigned dfmt, tile;
     unsigned rows_total; /* block rows for BC3, pixel rows for a colour surface */
     unsigned next_row;
@@ -4839,6 +4857,13 @@ static void compose_atlas_finish(struct p2_atlas_slot *a, double ms, const char 
             a->w, a->h, (unsigned long long)a->addr, a->dfmt, a->tile, a->non_black, a->w * a->h,
             a->ms, how);
     __atomic_store_n(&a->done, 1, __ATOMIC_RELEASE);
+    /* Wake a draw that came before the decode was whole (compose_atlas_wait). */
+    if (a->cv_ready) {
+        pthread_mutex_lock(&a->mtx);
+        a->done = 1;
+        pthread_cond_broadcast(&a->cv);
+        pthread_mutex_unlock(&a->mtx);
+    }
 }
 
 /* The whole surface in one pass, for the worker thread: no frame gate and no slice budget, because
@@ -4930,17 +4955,61 @@ static int compose_atlas_slice(unsigned idx)
     return 1;
 }
 
+/* Waits until the atlas in `idx` is whole, then reports 1. A draw that samples a texture whose
+ * decode is still in flight used to be refused, which made the presented pixels a function of the
+ * worker thread's progress at that instant (measured (bm): the same flip came out as the guest's own
+ * art in one run and a white wedge over black in another, and with the decode put back on the drawing
+ * thread every sampled draw was refused and the frame was black). Waiting makes the pixels a function
+ * of the guest's own draw stream: the same draw produces the same texel whether the decode finished
+ * early or late. The wait is bounded; a decode that never finishes still refuses the draw. */
+static int compose_atlas_wait(unsigned idx)
+{
+    struct p2_atlas_slot *a = &g_atlas[idx];
+    const double t0 = xform_now_ms();
+    if (a->threaded && a->cv_ready) {
+        pthread_mutex_lock(&a->mtx);
+        while (!a->done)
+            pthread_cond_wait(&a->cv, &a->mtx);
+        pthread_mutex_unlock(&a->mtx);
+        return 1;
+    }
+    while (!__atomic_load_n(&a->done, __ATOMIC_ACQUIRE)) {
+        if (!a->threaded) {
+            /* The frame-sliced decode is the port's own; finish its remaining rows here, without the
+             * per-frame slice gate, because this draw needs the whole surface now. */
+            while (a->next_row < a->rows_total) {
+                unsigned n = a->rows_total / 64u + 1u;
+                if (n > a->rows_total - a->next_row)
+                    n = a->rows_total - a->next_row;
+                compose_atlas_decode_rows(&a->im, a->src, a->tile, a->rgba, a->next_row,
+                                          a->next_row + n, &a->non_black);
+                a->next_row += n;
+            }
+            compose_atlas_finish(a, xform_now_ms() - t0,
+                                "on the drawing thread, when the first draw that samples it arrived");
+            return 1;
+        }
+        if (xform_now_ms() - t0 > 5000.0) {
+            fprintf(stderr,
+                    "[compose] atlas 0x%llx %ux%u: the decode did not finish within 5000 ms (%u of "
+                    "%u row(s)); the draw that samples it is refused\n",
+                    (unsigned long long)a->addr, a->w, a->h, a->next_row, a->rows_total);
+            return 0;
+        }
+        usleep(200);
+    }
+    return 1;
+}
+
 /* Registers the atlas and decodes its first slice. Returns the slot index when the surface is
- * whole, -2 while the decode is spread over frames, and -1 when it cannot be decoded at all. */
+ * whole, -2 when it cannot be completed for this draw, and -1 when it cannot be decoded at all. */
 static int compose_atlas_prepare(const struct xf_image *im)
 {
     const int found = compose_atlas_find(im);
     if (found >= 0) {
         if (__atomic_load_n(&g_atlas[found].done, __ATOMIC_ACQUIRE))
             return found;
-        /* The frame's slice is taken by compose_atlas_advance(), which runs on every draw, so this
-         * draw only reports that the texture is not whole yet. */
-        return -2;
+        return compose_atlas_wait((unsigned)found) ? found : -2;
     }
     if (g_atlas_used >= P2_ATLAS_MAX || (im->dfmt != 37u && im->dfmt != 10u))
         return -1;
@@ -5049,6 +5118,9 @@ static int compose_atlas_prepare(const struct xf_image *im)
         const unsigned idx = g_atlas_used - 1u;
         if (compose_atlas_threaded()) {
             pthread_t th;
+            if (pthread_mutex_init(&g_atlas[idx].mtx, NULL) == 0 &&
+                pthread_cond_init(&g_atlas[idx].cv, NULL) == 0)
+                g_atlas[idx].cv_ready = 1;
             g_atlas[idx].threaded = 1; /* set before the thread runs, so the frame path leaves it */
             if (pthread_create(&th, NULL, compose_atlas_worker, (void *)(uintptr_t)idx) == 0) {
                 pthread_detach(th);
@@ -5065,7 +5137,7 @@ static int compose_atlas_prepare(const struct xf_image *im)
                     "spread over frames instead\n",
                     (unsigned long long)im->addr);
         }
-        return compose_atlas_slice(idx) ? (int)idx : -2;
+        return compose_atlas_slice(idx) ? (int)idx : (compose_atlas_wait(idx) ? (int)idx : -2);
     }
 }
 
@@ -6305,8 +6377,18 @@ void p2_flip_write_note(unsigned long draw_no, int kind, const uint8_t *dst, uns
 static int compose_try(unsigned long draw_no, unsigned nverts)
 {
     const double t0 = xform_now_ms();
+    const int scanout = xform_scanout_of((uint64_t)g_xf.ctx[0x318]);
     const int rc = compose_try_inner(draw_no, nverts);
     t_retire_compose_ms += xform_now_ms() - t0;
+    if (scanout >= 0) {
+        g_present_draws++;
+        if ((unsigned)scanout < 8u)
+            g_present_draws_buf[scanout]++;
+        if (rc) {
+            g_present_composed_any++;
+            g_present_writes_buf[scanout]++;
+        }
+    }
     return rc;
 }
 
@@ -6860,7 +6942,12 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
      * is how every flip of this title dumped 0 non-black while the composition reported the writes
      * (measured (nf): 199,923 of 200,000 draws skipped, 0 writes into the flip buffers, while the
      * guest named the flip buffers as a target 2,325 times). */
-    if (!presented_ok && !compose_budget_ok()) {
+    /* A draw that fills a surface the presented frame samples is part of that frame, so the budget
+     * must not govern it either: the budget is measured on the host clock, so gating the chain by it
+     * made the presented pixels a function of how fast the host ran (measured (bm): the same flip came
+     * out as the guest's own art in one run and a white wedge over black in another). Only work whose
+     * result no presented frame reads stays behind the budget. */
+    if (!presented_ok && !present_source && !compose_budget_ok()) {
         g_compose_skipped++;
         return 0;
     }
@@ -10467,6 +10554,33 @@ static struct {
     unsigned long draws;
 } g_retire_top[3];
 static unsigned long g_retire_seq;
+
+/* How many times this runtime has written a registered flip buffer from a composed surface, and
+ * which buffer the last write went to: the port's own half of "what is in the presented frame".
+ * Read at the flip so a black frame can be attributed to a missing write instead of inferred. */
+unsigned long p2_gnm_present_writes(void)
+{
+    return g_present_writes;
+}
+
+unsigned long p2_gnm_present_draws(void)
+{
+    return g_present_draws;
+}
+
+unsigned long p2_gnm_present_composed(void)
+{
+    return g_present_composed_any;
+}
+
+void p2_gnm_present_per_buffer(unsigned long *draws, unsigned long *writes, unsigned max)
+{
+    const unsigned n = max < 8u ? max : 8u;
+    for (unsigned k = 0; k < n; k++) {
+        draws[k] = g_present_draws_buf[k];
+        writes[k] = g_present_writes_buf[k];
+    }
+}
 
 double p2_gnm_longest_retire_ms(unsigned long *at_seq)
 {

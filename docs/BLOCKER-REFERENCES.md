@@ -1929,3 +1929,17 @@ repeated draw: every one of the twenty decodes or executes what the guest submit
 correct behaviour for a GPU and the behaviour this port keeps for every draw that is not an exact repeat
 of the one before it. Nothing was copied; the rule is local, gated by `P2_GPU_COPY_DEDUPE` (default on)
 and recorded in `docs/BOOTLOG.md` (bl).
+
+## Sweep 2026-12-10 (bm) — a draw that samples a texture whose decode is still running
+
+| Pattern | Hits (path:line) | Misses |
+| --- | --- | --- |
+| `texture decode wait` | none | all twenty checkouts |
+| `draw waits for texture` | none | all twenty checkouts |
+
+**What the sweep changed.** No reference checkout makes a draw wait for a texture decode: the emulators
+either decode on demand on the calling thread or bind a finished image, and none of the twenty has a rule
+for a draw that arrives while a background decode is in flight. The rule this pass adds is local: the draw
+waits on the decode's condition variable and then samples the whole surface, which is the pixels the guest
+asked for; the alternative (refuse the draw) was the cause of both the non-determinism and the black frame
+recorded in `docs/BOOTLOG.md` (bm). Nothing was copied.

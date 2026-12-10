@@ -5,7 +5,7 @@
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
-  "value": 85.89,
+  "value": 86.33,
   "approx": false
  },
  "gates": {
@@ -13,7 +13,7 @@
   "of": 3,
   "list": [
    "entry runs the game's own code (met)",
-   "present path: 54.5-54.7 flips/s, 0 unresolvable at 1080p - under the 60 fps floor and the median frame is black, so not met",
+   "present path: 53.5 flips/s, 0 unresolvable, median captured frame is the guest art - under the 60 fps floor, so not met",
    "plays a level at 1:1 (not met)"
   ]
  },
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(bl) The frame path's 180 ms submission is composition, not a decode: 181.8 of its 182.3 ms is compose_try() on the submitting thread (180.8 ms of CPU), 1.5 ms per drawn quad. The guest draws the same full-target 1920x1080 copy dozens of times in a row; 16,896 of 18,117 such draws are now skipped and the rest run as rows. 54.5-54.7 flips/s in three consecutive 24 s probes. The median frame is still black: the app screen switch waits in state 1 for a field its own class only writes 0 to.",
+ "stop": "(bm) The boot frame now carries the guest's own art: a draw that samples a texture still decoding waits for it instead of being refused, so 14 of 22 sampled flips present 171,640 distinct colours (median is art, was black). Two of three runs at flip 520 are byte-identical; the third is a later stage of the guest's wall-clock animation. 53.5 flips/s, ctest 19/19. 8 of 22 flips still present a black buffer.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -93,9 +93,9 @@
   },
   {
    "name": "GPU (GNM to Vulkan)",
-   "value": 80,
-   "detail": "(bl) 54.5-54.7 flips/s; 16,896 repeat copies skipped; per-pixel loop 13 draws",
-   "gap": "median frame black (screen switch stuck in state 1); 125 distinct 8.3 MB copies per heavy submission; no Vulkan draw; gpu/ unlinked"
+   "value": 84,
+   "detail": "(bm) 14 of 22 flips present the guest art (171,640 colours); 53.5 flips/s",
+   "gap": "8 of 22 flips still black; guest timeline not pinned (same flip, different animation stage); no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,11 +104,11 @@
    "gap": "MP3 undecoded; no save written"
   }
  ],
- "next_measurement": "Log the (source, target) pair of every copy in the heaviest submission, to drop the copies a later draw overwrites.",
+ "next_measurement": "List the flips that present a black buffer and follow the buffer's writers, to see whether the guest clears it after the port composed it.",
  "verified": [
-  "(bl) 24 s probe exit 0: 54.6 flips/s, 0 unresolvable, 352 exports, 53,886 draws; ctest 19/19",
-  "(bl) longest submission 182.3 ms = 182.3 decode / 181.8 compose / 0.0 atlas over 124 draws, 180.8 ms CPU",
-  "(bl) 16,896 of 18,117 full-target copies skipped as repeats; per-pixel loop 13 draws in 52,000"
+  "(bm) flip 520: 101308 / 171640 / 101308 colours, two of three PNGs identical",
+  "(bm) 22 flips sampled: 14 present 171640 colours, 8 black; the median is now art",
+  "(bm) 24 s probe exit 0: 53.5 flips/s, 0 unresolvable; ctest 19/19"
  ],
  "phases": [
   {

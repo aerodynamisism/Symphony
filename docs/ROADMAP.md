@@ -12,6 +12,15 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (bm): the boot frame is the guest's own art, and the two timing causes behind the black and
+  inconsistent frames are named and fixed in one place. A draw that sampled a texture whose decode was still
+  running was **refused**, so the pixels depended on a worker thread's progress; it now waits for the decode
+  (condition variable, 5000 ms bound) and samples the whole surface. Measured: 14 of 22 flips sampled every 20
+  present 171,640 distinct colours (median is art, was black); at flip 520 three runs read 101308 / 171640 /
+  101308 colours with two of three PNGs byte-identical. The residual difference is the guest's own wall-clock
+  animation stage; 8 of 22 flips still present a black buffer. 53.5 flips/s, `ctest` 19/19. A polling wait
+  measured 35.1 flips/s and was replaced. Next: list the flips that present a black buffer and follow the
+  buffer's writers.
 - Current stop (bl): the frame path's worst submission is named and cut. It is **composition on the
   submitting thread**, not a decode: 181.8 of 182.3 ms inside `compose_try()`, 180.8 ms of it CPU, over
   124 drawn quads at 1.5 ms each, with 0.0 ms of atlas decode. The guest submits the same full-target
@@ -219,6 +228,12 @@ Vulkan validation errors, and a frame capture shows the expected geometry. The
 phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
+
+State (bm): the boot frame now carries the guest's own art because a draw that samples an undecoded texture
+waits for it instead of being refused; 14 of 22 sampled flips present 171,640 distinct colours and the median
+captured frame is art, where (bl) recorded black. Two of three runs at flip 520 are byte-identical; the third
+differs by the guest's own animation stage. 8 of 22 flips still present a black buffer, and that is the next
+measurement. 53.5 flips/s.
 
 State (bl): the composition path's cost is attributed and reduced. The worst submission is 182.3 ms and
 181.8 ms of it is `compose_try()` on the submitting thread (180.8 ms of CPU, 1.5 ms per drawn quad,

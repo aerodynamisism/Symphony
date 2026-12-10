@@ -271,6 +271,14 @@ texture pixels into GPU memory, so `IMAGE_SAMPLE` samples a surface no write eve
 **Next step.** Name and implement the copy that should put the decompressed image into the allocated
 texture; the T# texel decode is correct and has nothing to read.
 
+**Measured, as of (bm).** A draw whose sampled texture is still being decoded no longer fails: it waits on
+the decode's condition variable (bounded at 5000 ms) and then samples the whole surface, so the same guest
+draw produces the same texels on every run. Before this, `compose_atlas_prepare()` answered `-2` and both
+callers refused the draw, which made the presented pixels a function of the worker thread's progress (measured:
+the same flip was the guest's art in one run and a white wedge or black in another). The flip report also
+carries the port's own side of the frame: draws that named a registered buffer, draws this runtime executed
+into it, and the pair per buffer. Status: `partial`; 8 of 22 flips still present a black buffer.
+
 **Measured, as of (bl).** The submission's cost is attributed (`p2_gnm_top_submissions`): the longest
 submission of a 24 s run is 182.3 ms, of which 182.3 ms is the packet walk and 181.8 ms is the
 composition this runtime executes for the guest's draws, 0.0 ms an atlas decode, over 124 drawn quads;

@@ -3788,9 +3788,20 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
             const uint8_t *buf = (const uint8_t *)(uintptr_t)p->buffers[buffer_index];
             char tag[96];
             unsigned long nb = 0;
-            snprintf(tag, sizeof(tag),
-                     "flip #%lu at draw %lu: registered flip buffer", g_flips_total,
-                     p2_gpu_draws());
+            {
+                unsigned long pd[8], pw[8];
+                p2_gnm_present_per_buffer(pd, pw, 8u);
+                snprintf(tag, sizeof(tag),
+                         "flip #%lu at draw %lu (port: %lu/%lu drew, per buffer",
+                         g_flips_total, p2_gpu_draws(), p2_gnm_present_draws(),
+                         p2_gnm_present_composed());
+                size_t used = strlen(tag);
+                for (unsigned b = 0; b < 8u && used + 24u < sizeof(tag); b++)
+                    if (pd[b] || pw[b])
+                        used += (size_t)snprintf(tag + used, sizeof(tag) - used, " %u: %lu/%lu", b,
+                                                pd[b], pw[b]);
+                snprintf(tag + used, sizeof(tag) - used, "); registered flip buffer");
+            }
             measure_surface(tag, (unsigned)buffer_index, buf, p->width, p->height, pitch, &nb);
             const char *dir = getenv("P2_FRAME_DIR");
             if (!dir || !dir[0])

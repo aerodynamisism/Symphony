@@ -8581,3 +8581,78 @@ rendering changed); `tools/frame_compare.py out/frames --against out/ref-referen
 
 **Next measurement.** Log the (source, target) pair of every copy in the heaviest submission, to drop
 the copies a later draw overwrites.
+
+## 2026-12-10 (bm) — a draw that samples a texture still decoding waits for it, so the boot frame carries the guest's art
+
+**Confirmed first, on the live build.** Two runs of `P2_FLIP_AT=520` did not agree: one presented `1
+distinct colour(s), 0 non-black`, one `512 distinct colour(s), 1555440 non-black`, and a traced run
+`101308 distinct colour(s), 1074420 non-black`. `cmp` on the two PNGs: different. So (bl)'s
+"the presented frame is not deterministic across runs" reproduced, and the three outcomes are three
+different pictures, not three renderings of one.
+
+**Root cause (one cause, two symptoms).** `compose_atlas_prepare()` returned `-2` for a texture whose
+decode was still running, and both callers (`compose_blit`, `quad_exec_one`) refused the draw. The decode
+runs on a worker thread (`compose_atlas_worker`), so *how many draws were refused before a flip* was a
+function of that thread's progress at that instant:
+- worker thread on → sometimes the atlas is whole and the frame is the guest's art, sometimes it is not and
+  the frame is the previous content (the white wedge or black): **non-determinism**;
+- `P2_GPU_ATLAS_THREAD=0` (decode on the drawing thread, one 2 ms slice per frame) → every sampled draw at
+  a later flip is refused and the frame is black, run after run (measured: two runs, both `1 distinct
+  colour(s)`, byte-identical): **blackness**.
+
+So the two symptoms share this gate and nothing else; a build in which the gate is deterministic and
+complete fixes both, and one in which it is deterministic but incomplete (the frame-sliced path) fixes
+determinism and keeps the black frame.
+
+**What was changed** (`src/runtime/modules/libgnmdriver.c`):
+1. `compose_atlas_wait()`: a draw that samples an atlas whose decode is not whole now waits for it and
+   draws, instead of being refused. The worker signals a per-slot `pthread_cond_t` in
+   `compose_atlas_finish()`; the frame-sliced decoder is finished inline for that draw. The wait is bounded
+   at 5000 ms and then still refuses, so a decode that never finishes cannot hang the guest.
+   The same draw therefore produces the same texels whether the decode finished early or late.
+2. `compose_atlas_finish()` publishes `done` under the same mutex the waiter blocks on, so the wake cannot
+   be lost.
+3. The composition budget no longer governs a draw whose target is a source of the presented frame
+   (`presented_ok || present_source`): the budget is measured on the host clock, so gating the presented
+   chain by it made the pixels a function of host speed.
+4. The flip report now carries the port's own side of the frame: how many draws named a registered buffer,
+   how many this runtime executed into it, and the same pair per buffer
+   (`p2_gnm_present_draws`, `p2_gnm_present_composed`, `p2_gnm_present_per_buffer`).
+
+**A regression this pass found and closed.** The first version of the wait polled with `usleep(200)`. The
+24 s probe read **35.1 flips/s** and `scripts/headless_probe.sh` returned `REGRESSION` (`--min-flips 50`).
+Replacing the poll with the condition variable restored the rate: **53.5 flips/s**, probe `OK`.
+
+**Measured effect.** Three 26 s runs, `P2_FLIP_AT=520`, all on buffer 1:
+`101308 distinct colour(s), 1074420 non-black` / `171640, 1375820 non-black` / `101308, 1074420 non-black`.
+Two of the three PNGs are byte-identical (`cmp`); the third differs because it is a later stage of the
+same boot animation (see below). Before this pass the same point on the same build was black (`1 colour`,
+`0 non-black`) in half the runs. Captured with `P2_FLIP_EVERY=20` over 22 presented flips of one run:
+**14 flips present 171,640 distinct colours, 8 are black** — the median captured frame is now the guest's
+own art, where (bl) recorded a black median.
+
+**What is still not deterministic, named.** The remaining difference is the guest's own timeline: the
+same flip index lands at a different point of the guest's wall-clock-driven boot animation
+(draw 24765 / 25287 / 24939 at flip 520 for the three runs, `101308` against `171640` colours). The port
+now produces the same pixels for the same guest draw stream; it does not pin the guest's clock.
+
+**What is still black, named.** 8 of the 22 sampled flips present `1 distinct colour(s)`. The port executed
+present draws into both buffers (per buffer 0: `370 seen / 261 executed`, buffer 1: `271 seen / 270
+executed`), so those frames are not "the guest never asked"; the next measurement is below.
+
+**Exact stop.** Timeout after 26 s, exit 0; `ctest` **19/19**; build warning-clean; `scripts/headless_probe.sh
+--seconds 24`: exit 0, 53.5 flips/s, 1,516 command buffers, 508,809 packets, 55,065 draws, 0 unresolvable,
+352 exports.
+
+**Reference sweep.** `python3 tools/ref_search.py 'texture decode wait'` and `'draw waits for texture'`:
+**NOT COVERED** by all twenty checkouts. Recorded in `docs/BLOCKER-REFERENCES.md`; no reference makes a
+draw wait on a texture decode, so the rule is local and pinned by the measurements above.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run (the reference side did not change).
+`tools/frame_compare.py out/frames --against out/ref-reference/frames` on the eight first-flip dumps reads
+`coloured=0` against the reference's `coloured=173`: those dumps are early flips, still before the guest
+presents its art.
+
+**Next measurement.** List the flips that present a black buffer and follow the buffer's writers: the port
+executed present draws into it, so either the guest clears it after those draws or the draws name the other
+buffer of the pair.
