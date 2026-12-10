@@ -2109,13 +2109,30 @@ static void app_state_probe(const char *tag)
                             last_inner, ctl_inner, ctl_phase, ctl_ready, ctl_flag38);
                 last_inner = ctl_inner;
             }
+            /* The front-end screen the app's state 2 reads: `switch->[0x90]` and its `+0x48`
+             * sub-state. The pass of 2026-12-10 (bz) measured that state 2 leaves only on 1/2/3/6/7
+             * and that the guest really writes 5 and 4 into a controller's `+0x48`
+             * (`0x402f7bd0` from the profile load, `0x402f7e43`), so the identity of the object
+             * behind `switch+0x90` decides whether the reader ever sees those values. Read-only. */
+            uint64_t sw90 = 0, sw90vt = 0, swb0 = 0;
+            int sw90_48 = -1;
+            if (p2_hle_guest_pointer(sw_obj + 0x90, 8)) {
+                memcpy(&sw90, (const void *)(uintptr_t)(sw_obj + 0x90), sizeof(sw90));
+                if (sw90 && p2_hle_guest_pointer(sw90, 0x50)) {
+                    memcpy(&sw90vt, (const void *)(uintptr_t)sw90, sizeof(sw90vt));
+                    memcpy(&sw90_48, (const void *)(uintptr_t)(sw90 + 0x48), sizeof(sw90_48));
+                }
+            }
+            if (p2_hle_guest_pointer(sw_obj + 0xb0, 8))
+                memcpy(&swb0, (const void *)(uintptr_t)(sw_obj + 0xb0), sizeof(swb0));
             fprintf(stderr,
                     "[gate] %s switch 0x%llx mode(0x220)=%u module(0x80)=0x%llx ctl(0x88)=0x%llx "
                     "phase(0x1c)=%u inner(0x20)=%u ctl60=0x%llx ctl60+0x88=%u "
-                    "ctl38=0x%llx ctl38[0]=%u\n",
+                    "ctl38=0x%llx ctl38[0]=%u sw90=0x%llx sw90vt=0x%llx sw90_48=%d swb0=0x%llx\n",
                     tag, (unsigned long long)sw_obj, sw_mode, (unsigned long long)m,
                     (unsigned long long)ctl, ctl_phase, ctl_inner, (unsigned long long)ctl60,
-                    ctl_ready, (unsigned long long)ctl38, ctl_flag38);
+                    ctl_ready, (unsigned long long)ctl38, ctl_flag38, (unsigned long long)sw90,
+                    (unsigned long long)sw90vt, sw90_48, (unsigned long long)swb0);
             /* The screen manager behind ctl+0x60, sampled once a second as plain memory.
              * 0x402ad300 is its per-frame update: it clears +0x88 (the ready byte the controller's
              * state-0 gate reads) whenever +0x80 is non-null, and it clears +0x80 only when the

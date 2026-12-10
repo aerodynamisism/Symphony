@@ -495,3 +495,11 @@ It reports two things a boot cannot:
 
 Read-only and standard library only, like the rest of `tools/`. Measured on this dump: 514 imports,
 286 registered, 228 unbound (2026-12-08, (lno)).
+
+### `P2_BREAK_GUEST` line fields (bz)
+
+Every hit prints the object it names (`rdi`, its vtable, `rdi+0x18/0x1c/0x20/0x40/0x60/0x88/0x180`), and since
+(bz) also `r13`/`r14`/`r15` with their vtables plus the bytes at `rdi+0x84` and `rdi+0x8c`. The two bytes are
+needed because an object can hold its `Widget` base at `+8`: `Widget::SetVisible` stores visibility at
+`Widget+0x84` (`0x405d3828`), so on the object the vtable names that byte is `+0x8c`, and `+0x84` of the object
+itself is some other field. Reading only `+0x84` gives a false "hidden".

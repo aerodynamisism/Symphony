@@ -59,7 +59,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(by) The counter's zero is checked: 0x40300f50 reads 2 hits with 605 faults elsewhere on its page, while 0x402fb000 reads 0 and 0. So the (bx) stop is withdrawn: 0x402fb300 hits under P2_BREAK_GUEST, with the controller in rdi and a type-5 message.",
+  "stop": "(bz) The widget draw pass runs (0x405d60b0 hits from the manager loop at 0x405d77f9) and MainWidget is visible, but DrawAll skips its Draw 0x403015b0 because Widget+0x18 reads 0.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -116,11 +116,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Follow the type-5 message 0x402fb300 receives from 0x40303c79: arm P2_BREAK_GUEST=402ff200 and read what that handler writes.",
+  "next_measurement": "Name what sets Widget+0x18: arm P2_BREAK_GUEST on the 0x18 store sites in the Widget constructor 0x408704e0 and on Widget::AddedToManager, and compare with a widget whose +0x18 is non-null.",
   "verified": [
-    "(by) 40300f50: 2 hits, 605 fault(s) elsewhere on page 0x40300000, so the trap was in force",
-    "(by) 402fb3ce: 0 hits, 0 fault(s) elsewhere on page 0x402fb000, so the trap was not in force",
-    "(by) P2_BREAK_GUEST=402fb300 hits: rdi.vt 0x40c2fd70, msg type 5, ret 0x40303c79"
+    "(bz) P2_BREAK_GUEST=405d60b0 hits: rdi.vt 0x40c2ffb8, caller 0x405d77f9, so the widget draw pass runs",
+    "(bz) at the 0x40300f50 hit the live MainWidget's Widget+0x84 reads 1 (rdi8c=1), so it is not hidden",
+    "(bz) 403015b0 (Draw), 40302510/40302650/40302770 and 405d3828 (SetVisible) each read 0 hits in 12-16 s"
   ],
   "phases": [
     {

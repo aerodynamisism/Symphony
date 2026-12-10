@@ -2978,6 +2978,18 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
             memcpy(&rbx20, (const void *)(uintptr_t)(rbx_ + 0x20), sizeof(rbx20));
             rbx20ok = 1;
         }
+        /* Widget visibility is the byte at `+0x84`: the widget manager's hit test
+         * (`0x405d5b7c`) and its draw walk both test it, while the update walk does
+         * not. Logging it at a hit tells "not drawn" apart from "wrong vtable". */
+        int rdi_b84 = -1;
+        if (rdi && p2_hle_guest_pointer(rdi + 0x84, 1))
+            rdi_b84 = *(const unsigned char *)(uintptr_t)(rdi + 0x84);
+        /* The Widget subobject can sit at +8 of the object the vtable names
+         * (MainWidget: `rbx = rdi + 8` at 0x405d5ea6), so `SetVisible`'s store to
+         * `+0x84` lands at `+0x8c` of `rdi` there. Both bytes are logged. */
+        int rdi_b8c = -1;
+        if (rdi && p2_hle_guest_pointer(rdi + 0x8c, 1))
+            rdi_b8c = *(const unsigned char *)(uintptr_t)(rdi + 0x8c);
         uint64_t rdi180 = 0;
         int rdi_b19 = -1;
         if (p2_hle_guest_pointer(rdi + 0x180, 8)) {
@@ -2985,13 +2997,28 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
             if (rdi180 && p2_hle_guest_pointer(rdi180 + 0x19, 1))
                 rdi_b19 = *(const unsigned char *)(uintptr_t)(rdi180 + 0x19);
         }
-        char line[448];
+        /* The controller's `+0x48` sub-state is written through different registers on
+         * different paths (`movl $0x5,0x48(%rdi)` at 0x402f7bd0 but `movl $0x1,0x48(%r13)`
+         * at 0x402f7672), so the vtable of r13/r14/r15 names the target object of those
+         * stores. Read-only. */
+        uint64_t r13 = (uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_R13];
+        uint64_t r14 = (uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_R14];
+        uint64_t r15 = (uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_R15];
+        uint64_t r13vt = 0, r14vt = 0, r15vt = 0;
+        if (r13 > 0x10000 && p2_hle_guest_pointer(r13, 8))
+            memcpy(&r13vt, (const void *)(uintptr_t)r13, sizeof(r13vt));
+        if (r14 > 0x10000 && p2_hle_guest_pointer(r14, 8))
+            memcpy(&r14vt, (const void *)(uintptr_t)r14, sizeof(r14vt));
+        if (r15 > 0x10000 && p2_hle_guest_pointer(r15, 8))
+            memcpy(&r15vt, (const void *)(uintptr_t)r15, sizeof(r15vt));
+        char line[768];
         snprintf(line, sizeof(line),
-                 "[trace] break hit guest 0x%llx tid %ld rdi=0x%llx rsi=0x%llx rdx=0x%llx "
-                 "rcx=0x%llx r8=0x%llx r9=0x%llx rax=0x%llx rbx=0x%llx rsp=0x%llx ret=0x%llx "
+                 "[trace] break hit guest 0x%llx tid %ld rdi=0x%llx rsi=0x%llx rdx=0x%llx "                 "rcx=0x%llx r8=0x%llx r9=0x%llx rax=0x%llx rbx=0x%llx rsp=0x%llx ret=0x%llx "
                  "msg.type=0x%x msg10=0x%llx msg18=0x%llx rdi68=0x%llx "
                  "rdi.vt=0x%llx rdi180=0x%llx b19=%d rdi18=0x%llx rdi1c=0x%llx rdi20=0x%llx "
-                 "rdi40=0x%llx rdi60=0x%llx rdi88=0x%llx rbxvt=0x%llx rbx20=%d(+%d)\n",
+                 "rdi40=0x%llx rdi60=0x%llx rdi88=0x%llx rbxvt=0x%llx rbx20=%d(+%d) "
+                 "r13=0x%llx r13vt=0x%llx r14=0x%llx r14vt=0x%llx r15=0x%llx r15vt=0x%llx "
+                 "rdi84=%d rdi8c=%d\n",
                  (unsigned long long)(g_brk[i].host - (uintptr_t)g_image->base),
                  (long)syscall(SYS_gettid), (unsigned long long)rdi, (unsigned long long)rsi,
                  (unsigned long long)uc->uc_mcontext.gregs[REG_RDX],
@@ -3005,7 +3032,9 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
                  (unsigned long long)rdv, (unsigned long long)rdi180, rdi_b19,
                  (unsigned long long)rdi18, (unsigned long long)rdi1c,                  (unsigned long long)rdi20,
                  (unsigned long long)rdi40, (unsigned long long)rdi60, (unsigned long long)rdi88,
-                 (unsigned long long)rbxvt, (int)rbx20, rbx20ok);
+                 (unsigned long long)rbxvt, (int)rbx20, rbx20ok, (unsigned long long)r13,
+                 (unsigned long long)r13vt, (unsigned long long)r14, (unsigned long long)r14vt,
+                 (unsigned long long)r15, (unsigned long long)r15vt, rdi_b84, rdi_b8c);
         write_str(line);
         /* P2_BREAK_STACK=<n>: scan n qwords above rsp for return addresses inside the
          * image and print them, so the caller chain above a one-shot breakpoint is read

@@ -9375,3 +9375,54 @@ harness; nothing was vendored.
 1,358 colours, 175 of 180 frames presented).
 
 **Next measurement.** Follow the type-5 message 0x402fb300 receives from 0x40303c79: arm P2_BREAK_GUEST=402ff200 and read what that handler writes.
+
+## 2026-12-10 (bz) — the widget draw pass runs; its own Draw is gated on a null `Widget+0x18`
+
+**Why this pass exists.** The previous pass left "the `MainWidget` draw family (`0x40302510`, `0x40302650`,
+`0x40302770`) never runs" as the wall, on slot arithmetic done by hand. This pass reads the two vtables at
+runtime instead, and withdraws that wall: those three addresses are not the widget draw entries.
+
+**Measured, all runs `./build/src/p2boot Game/CUSA00743 --timeout 12..16`, exit 0:**
+
+1. **`MainWidget` has two vtable views, and the Widget one names the real entries.** `P2_PEEK=0x40c2fe30:24`
+   (primary, the game's screen interface) and `P2_PEEK=0x40c2ffb8:32` (the `Widget` subobject at `obj+8`) give
+   the Widget view `+0xb8 = 0x40301230` (Update: the trap inside `0x40300f50` fires with `0x40301230` still in
+   `rax`), `+0xc0 = 0x405d5e00` (UpdateAll), `+0xd8 = 0x403015b0` (Draw), `+0xe0 = 0x405d60b0` (DrawAll).
+   `0x40302510`/`0x40302650`/`0x40302770` are primary slots `0x78`/`0x80`/`0x88`, so `0` hits on them says
+   nothing about the draw pass. This supersedes the "draw family never runs" sentence of the previous pass.
+2. **The manager's draw pass does run.** `P2_BREAK_GUEST=405d60b0` hits with `rdi` a `Widget` (vt
+   `0x40c2ffb8`), `rsi` the modal-flags block and caller `0x405d77f9`: the loop there walks `[wm+0x10]`, tests
+   `+0x84`, builds a clip `Graphics` and calls `+0xe0` on each visible widget.
+3. **`MainWidget` is not hidden.** `Widget::SetVisible(bool)` is `0x405d3810` and stores to `Widget+0x84`. At
+   the `0x40300f50` hit the widget view of the live `MainWidget` is at `rdi+8`, and that byte reads **1**
+   (`rdi8c=1`). The previous pass's `rdi84=0` read the object's own `+0x84`, which is not that byte; withdrawn.
+4. **`DrawAll` skips a widget's `Draw` when `Widget+0x18` is null.** In `0x405d60b0`:
+   `mov 0x18(%r15),%rax / test %rax,%rax / je 0x405d6225` skips the `WIDGETFLAGS_DRAW` path that calls
+   `+0xd8` (Draw). For the live `MainWidget` that qword reads **0** (`rdi20=0` at the update hit, `obj+0x20` =
+   `Widget+0x18`), so `0x403015b0` never runs while other widgets do draw. `P2_BREAK_GUEST=403015b0`,
+   `=40302510`, `=40302650`, `=40302770` and `=405d3828` (`SetVisible`) each report 0 hits in 12-16 s runs.
+
+**Open.** The only `movb $0x1,0x84` store in the image (`0x40870533`, a base constructor) reports 0 hits, so the
+constructor that built this widget is not that one, and nothing in the image was observed writing the
+visibility byte of `MainWidget`. Recorded as open, not concluded.
+
+**Instrument changes (read-only, behind the existing flags).** The `P2_BREAK_GUEST` line now prints
+`r13`/`r14`/`r15` with their vtables and the bytes at `rdi+0x84`/`rdi+0x8c` (`src/boot/boot.c`), and the
+`[gate]` switch line prints `sw90`/`sw90vt`/`sw90_48`/`swb0` (`src/runtime/modules/libvideoout.c`).
+
+**Runs.** `cmake --build build` warning-clean; `ctest` **19/19**; guest runs exit 0 at 57.2 flips/s and the frame
+capture is unchanged (no frame-path code changed).
+
+**Reference sweep.** `python3 tools/ref_search.py 'WidgetManager::DrawScreen'`: `PopCapFramework`
+source/SexyAppFramework/WidgetManager.cpp:398-430 (`DrawWidgetsTo` walks `mWidgets`, tests `aWidget->mVisible`,
+skips hidden widgets), and **NOT COVERED** by ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4. The reference supplies the walk but not this build's `Widget+0x18`
+gate, which is measured here, not copied.
+**Reference comparison.** No frame path changed, so `scripts/reference_probe.sh` and `tools/frame_compare.py`
+were not re-run; the recorded comparison stands (port median 1 colour, shadPS4 median 1,358 colours, 175 of
+180 frames presented).
+
+**Next measurement.** Name what sets `Widget+0x18`: arm `P2_BREAK_GUEST` on the store sites of `0x18` in the
+`Widget` constructor region (`0x408704e0`-`0x40870700`) and on `Widget::AddedToManager`, and compare a widget
+whose `+0x18` is non-null (the one `0x405d60b0` drew) with `MainWidget`'s zero.

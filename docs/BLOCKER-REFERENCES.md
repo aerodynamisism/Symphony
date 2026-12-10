@@ -2066,3 +2066,20 @@ resogun-recomp, shadPS4, uplift, vulkan-ps4). The probe is this port's harness, 
 | --- | --- | --- | --- | --- |
 | A zero hit count was read as "never runs" | `P2_CODE_COUNT` reported only hits; a page that was executable again (something restores `PROT_EXEC`) cannot fault, so the zero carried no information | none | implemented + unit-tested + guest-verified: the page's own fault count is printed beside every zero | `40300f50` 2 hits with `605 fault(s) elsewhere` (trap in force); `402fb3ce` 0 hits with `0 fault(s) elsewhere` (not in force), docs/BOOTLOG.md (by) |
 | App state stays 2 | not the message entry, as (bx) claimed: `0x402fb300` runs on the controller with a type-5 message; `[switch+0x90]+0x48` is still unwritten | which handler the type-5 dispatch reaches | open, next pass follows the message | `P2_BREAK_GUEST=402fb300` hit, rdi.vt `0x40c2fd70`, msg type 5, ret `0x40303c79`, docs/BOOTLOG.md (by) |
+
+## Sweep 2026-12-10 (bz) — the widget draw pass and its null gate
+
+`python3 tools/ref_search.py 'WidgetManager::DrawScreen'`, `'widget visible DrawAll'`: `PopCapFramework`
+source/SexyAppFramework/WidgetManager.cpp:372-408 (`DrawWidgetsTo` walks `mWidgets`, tests `aWidget->mVisible`,
+calls `DrawAll`, and `WidgetContainer::DrawAll` at WidgetContainer.cpp:555 calls `Draw` then recurses into the
+children) and WidgetContainer.cpp:479-507 (`UpdateAll`, which calls `Update` and walks the same list with no
+visibility test). **NOT COVERED** by ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4. The reference gives the walk order and the visibility rule; this build's extra
+`Widget+0x18` null gate in `DrawAll` is measured in the binary, not copied from a reference.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Front end never draws its own screen | `WidgetContainer::DrawAll` (`0x405d60b0`) skips the widget's `Draw` (`+0xd8`) when `Widget+0x18` is null (`test %rax,%rax; je 0x405d6225` at `0x405d615a`), and the live `MainWidget` reads 0 there | what sets `Widget+0x18`; the widget constructor that built this object (`0x40870533` never runs) | open, gate measured | `P2_BREAK_GUEST=405d60b0` hits with `rdi.vt 0x40c2ffb8` and caller `0x405d77f9`; `0x403015b0` 0 hits; `rdi20=0` (docs/BOOTLOG.md (bz)) |
+| "Draw family never runs" (previous pass) | withdrawn: `0x40302510`/`0x40302650`/`0x40302770` are primary slots `0x78`/`0x80`/`0x88`, not the widget draw entries; `Draw` is `+0xd8 = 0x403015b0` | none | corrected | `P2_PEEK=0x40c2fe30:24` and `0x40c2ffb8:32` vtable dumps (docs/BOOTLOG.md (bz)) |
+| App state stays 2 | `[switch+0x90]+0x48` never observed non-zero by state 2: the guest writes 5/4/1 from boot-time profile threads (`0x402f7bd0`, `0x402f75b3`, `0x402f7672`, all with `r13 = switch+0x90`), long before the app reaches state 2 | the front-end screen must load and draw first | open | `sw90_48=0` in every `[gate]` sample of a 36 s run; writers hit with `r13vt 0x40c2f8f0` |
