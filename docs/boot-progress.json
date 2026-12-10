@@ -13,7 +13,7 @@
   "of": 3,
   "list": [
    "entry runs the game's own code (met)",
-   "present path: flip 520 is byte-identical over three runs; the rate moved from 37.3 to ~48/s with the 8 MB allowance unchanged, so the 50/s bar is still not met",
+   "present path: flip 520 is byte-identical over three runs and the present copy no longer runs; the rate is 48.4-50.2/s against a 50/s floor, so not met",
    "plays a level at 1:1 (not met)"
   ]
  },
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(bp) The copy trace shows two 8.3 MB full-target copies per flip (01f88900 <-> 01f9bf80 plus one into the flip buffer and one offscreen), each timed at ~3 ms (2.7 GB/s), and both are load-bearing: the already-equal rule fired 0 times and skipping the never-sampled sink stopped the boot. Exact changes to the per-pixel path took the run from 37.3 to ~48 flips/s (46.9-52.7 over eight samples); the 50/s bar is not met. Determinism is kept: three runs at flip 520 give sha256 365a395e..., 171,640 colours, 1,375,820 non-black.",
+ "stop": "(bq) The present copy is elided: the trace shows it is blend 0 with tint 1, so the flip now reads the source surface and one 8.1 MB write per flip (3.1 ms) is not done - 500 of 500 present copies in a run. The 50/s bar is still not met: four fresh samples read 48.4, 49.4, 49.0, 50.2 (mean 49.3), and with composition off the guest presents 57.6/s, so 50/s needs the whole composition under 2.6 ms against about 3 ms. Determinism is kept.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 84,
-   "detail": "(bp) copy trace per flip; 2 x 8.3 MB copies at 3 ms each; 37.3 -> ~48 flips/s",
-   "gap": "the 50/s bar is not met (46.9-52.7 over eight samples): two load-bearing 8.3 MB copies per flip at 2.7 GB/s; boot flips 280-440 black from an empty guest source; no Vulkan draw"
+   "detail": "(bq) present copy elided (flip reads the source); 48.4-50.2 flips/s; flip 520 reproducible",
+   "gap": "50/s not reached: the whole composition costs ~3 ms of a 20.8 ms frame and 2.6 ms is needed; the two chain copies remain; boot flips 280-440 black from an empty guest source; no Vulkan draw"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,11 +104,11 @@
    "gap": "MP3 undecoded; no save written"
   }
  ],
- "next_measurement": "Print the blend and tint of the flip-buffer copy; if it is a plain same-size copy, skip it and let the flip read the source surface (3 ms per flip), otherwise move the copy to vkCmdBlitImage.",
+ "next_measurement": "Vectorise the per-quad pixel loop with SSE2 over the same float operations per lane, or move the two chain copies to vkCmdBlitImage; the composition must fall under 2.6 ms per flip.",
  "verified": [
-  "(bp) copy trace: 2 x 8100 KB per flip, pairs 01f88900<->01f9bf80, 3.1 ms each at 2.7 GB/s",
-  "(bp) three runs at flip 520: sha256 365a395e..., 171640 colours, 1375820 non-black, cmp equal",
-  "(bp) flips/s 46.9-52.7 over eight samples (was 37.3); ctest 19/19; art at flip 480/520/560"
+  "(bq) present copy elided: 500/500 copies, one 8.1 MB write per flip saved; frame byte-identical",
+  "(bq) flips/s 48.4/49.4/49.0/50.2; composition off 57.6/s, so the ceiling is composition cost",
+  "(bq) three runs at flip 520: sha256 365a395e..., 171640 colours, 1375820 non-black, cmp equal"
  ],
  "phases": [
   {

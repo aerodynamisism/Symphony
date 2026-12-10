@@ -1979,3 +1979,13 @@ This port must pace its own CPU composition, and (bo) made the pacing a function
 (`vkCmdBlitImage` or a draw) in every one of them, so none has a full-target copy to skip. This port must do
 the copy itself until `gpu/` carries it, which is why the trace's 2 x 8100 KB per flip is a cost here and not
 upstream. Nothing was copied.
+
+## Sweep 2026-12-10 (bq) — eliding a copy that only reproduces its source
+
+| Pattern | Hits (path:line) | Misses |
+| --- | --- | --- |
+| `present copy elision` | none | all twenty checkouts |
+
+**What the sweep changed.** No reference elides a present copy, because none performs it: the guest's copy
+is a GPU command in all twenty, and a command that copies A to B costs a command, not 8.1 MB of memcpy.
+This port performs it on the CPU, so it can redirect the reader to the source instead. Nothing was copied.

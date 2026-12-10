@@ -271,6 +271,13 @@ texture pixels into GPU memory, so `IMAGE_SAMPLE` samples a surface no write eve
 **Next step.** Name and implement the copy that should put the decompressed image into the allocated
 texture; the T# texel decode is correct and has nothing to read.
 
+**Measured, as of (bq).** A copy into a registered flip buffer is elided when it would write exactly the source
+bytes: the composition records the surface (`p2_gnm_present_alias()`), `sceVideoOutSubmitFlip` reads it, and any
+other write into the buffer clears the record. The trace line carries blend, tint alpha and source opacity, and a
+per-run counter of why a present copy could not be elided. Measured: `blend 0, tint alpha 255` on every present
+copy, 500 of 500 elided, one 8.1 MB write per flip not done, the captured frame byte-identical. Status `done` for
+the elision, `partial` for the rate: 48.4-50.2 flips/s against the 50/s floor.
+
 **Measured, as of (bp).** `P2_GPU_COPY_TRACE` prints the full-target copies of each flip folded by (source,
 target, path) with bytes and the issuing draw, plus every copy or per-quad draw that costs 2 ms or more. Measured:
 two copies per flip of 8100 KB, 3.1 ms each at 2.7 GB/s, both load-bearing - the already-equal rule fired 0 times

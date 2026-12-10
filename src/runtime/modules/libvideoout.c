@@ -3804,6 +3804,16 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
         if (take) {
             uint32_t pitch = p->pitch ? p->pitch : p->width * 4u;
             const uint8_t *buf = (const uint8_t *)(uintptr_t)p->buffers[buffer_index];
+            /* The composition may have skipped the copy into this buffer because it would write exactly
+             * the source bytes (measured (bp): the copy costs 3.1 ms of a 21 ms frame). Read the source. */
+            {
+                uint32_t aw = 0, ah = 0;
+                const void *alias = p2_gnm_present_alias((unsigned)buffer_index, &aw, &ah);
+                if (alias && aw == p->width && ah == p->height) {
+                    buf = (const uint8_t *)alias;
+                    pitch = aw * 4u;
+                }
+            }
             char tag[96];
             unsigned long nb = 0;
             {

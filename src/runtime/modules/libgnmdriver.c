@@ -4694,6 +4694,33 @@ static int surface_copy_is_noop(uint32_t src, uint32_t dst)
     return s->content_of == dst && s->content_serial == d->serial;
 }
 
+/* A textured full-target copy writes exactly the source bytes when every texel's alpha is 255: the row
+ * path's blend then evaluates `t[3]/255 = 1` for every channel, so `t*1 + o*0` is `t` in float, exactly.
+ * The scan runs once per decoded surface and is cached by its address and size. */
+static int present_source_opaque(const uint8_t *atlas, size_t texels)
+{
+    if (!atlas || !texels)
+        return 0;
+    static struct { const uint8_t *p; size_t n; int v; } cache[4];
+    for (unsigned i = 0; i < 4u; i++)
+        if (cache[i].p == atlas && cache[i].n == texels)
+            return cache[i].v;
+    int v = 1;
+    for (size_t i = 0; i < texels; i++)
+        if (atlas[i * 4u + 3u] != 255u) {
+            v = 0;
+            break;
+        }
+    for (unsigned i = 0; i < 4u; i++)
+        if (!cache[i].p) {
+            cache[i].p = atlas;
+            cache[i].n = texels;
+            cache[i].v = v;
+            break;
+        }
+    return v;
+}
+
 /* ---- the per-flip full-target copy trace (P2_GPU_COPY_TRACE) -----------------------
  *
  * One 8.3 MB full-target copy is the whole step between 58.4 and 37.3 flips/s (measured (bo)), and which
@@ -4706,6 +4733,9 @@ struct p2_copy_row {
     unsigned count;
     unsigned long long bytes;
     unsigned long last_draw;
+    int blend;
+    int alpha;
+    int opaque;
 };
 static struct p2_copy_row g_copy_rows[8];
 static unsigned g_copy_nrows;
@@ -4713,24 +4743,60 @@ static unsigned long g_copy_flip_mark;
 static unsigned long long g_copy_flip_bytes;
 static unsigned g_copy_flip_count;
 static unsigned g_copy_printed;
+/* Why a present copy could not be aliased: counted per reason so the next pass reads the answer instead of
+ * re-deriving it. Printed by the copy trace when the run ends (see `p2_gnm_copy_reason_report`). */
+static unsigned long g_alias_hit, g_alias_blend_not_opaque, g_alias_size_mismatch, g_alias_fill;
+
+/* The surface a presented buffer's bytes came from when the copy into it was skipped: the flip then reads
+ * that surface. Cleared by any other write into the buffer. */
+static const void *g_present_alias[8];
+static uint32_t g_present_alias_w[8], g_present_alias_h[8];
+
+static int present_alias_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("P2_GPU_PRESENT_ALIAS");
+        on = !(v && v[0] == '0');
+    }
+    return on;
+}
+
+const void *p2_gnm_present_alias(unsigned buffer, uint32_t *w, uint32_t *h)
+{
+    if (buffer >= 8u || !g_present_alias[buffer])
+        return NULL;
+    if (w)
+        *w = g_present_alias_w[buffer];
+    if (h)
+        *h = g_present_alias_h[buffer];
+    return g_present_alias[buffer];
+}
 
 static void compose_copy_trace_flush(unsigned long flips)
 {
-    if (g_copy_flip_count && g_copy_printed < 24u) {
+    if (g_copy_flip_count && g_copy_printed < 40u) {
         g_copy_printed++;
         fprintf(stderr, "[copy] flip %lu: %u full-target copy(ies), %llu KB, %lu already equal\n",
                 flips, g_copy_flip_count, g_copy_flip_bytes / 1024ull, g_copy_noops);
         for (unsigned i = 0; i < g_copy_nrows; i++)
-            fprintf(stderr, "[copy]   %08x -> %08x %-8s %ux %llu KB (last draw %lu)\n",
+            fprintf(stderr,
+                    "[copy]   %08x -> %08x %-8s %ux %llu KB (last draw %lu, blend %d, tint alpha %d, "
+                    "source fully opaque %d)\n",
                     g_copy_rows[i].src, g_copy_rows[i].dst, g_copy_rows[i].path, g_copy_rows[i].count,
-                    g_copy_rows[i].bytes / 1024ull, g_copy_rows[i].last_draw);
+                    g_copy_rows[i].bytes / 1024ull, g_copy_rows[i].last_draw, g_copy_rows[i].blend,
+                    g_copy_rows[i].alpha, g_copy_rows[i].opaque);
+        if (g_copy_printed % 10u == 0u)
+            fprintf(stderr,
+                    "[copy] present copies so far: %lu aliased (the flip reads the source), %lu a fill, %lu blended "
+                    "over a transparent source, %lu a different size\n",
+                    g_alias_hit, g_alias_fill, g_alias_blend_not_opaque, g_alias_size_mismatch);
     }
     g_copy_nrows = 0;
     g_copy_flip_bytes = 0;
     g_copy_flip_count = 0;
 }
 
-/* Only a copy that costs real time is printed: that is the question the trace answers. */
 /* Only a copy that costs real time is printed: that is the question the trace answers. */
 static void compose_copy_slow(const char *path, size_t bytes, double ms, unsigned long draw)
 {
@@ -4744,7 +4810,7 @@ static void compose_copy_slow(const char *path, size_t bytes, double ms, unsigne
 }
 
 static void compose_copy_note(const char *path, uint32_t src, uint32_t dst, size_t bytes,
-                              unsigned long draw)
+                              unsigned long draw, int blend, int alpha, int opaque)
 {
     if (!getenv("P2_GPU_COPY_TRACE"))
         return;
@@ -4756,7 +4822,8 @@ static void compose_copy_note(const char *path, uint32_t src, uint32_t dst, size
     g_copy_flip_bytes += (unsigned long long)bytes;
     g_copy_flip_count++;
     for (unsigned i = 0; i < g_copy_nrows; i++) {
-        if (g_copy_rows[i].src == src && g_copy_rows[i].dst == dst && g_copy_rows[i].path == path) {
+        if (g_copy_rows[i].src == src && g_copy_rows[i].dst == dst && g_copy_rows[i].path == path &&
+            g_copy_rows[i].blend == blend && g_copy_rows[i].alpha == alpha) {
             g_copy_rows[i].count++;
             g_copy_rows[i].bytes += (unsigned long long)bytes;
             g_copy_rows[i].last_draw = draw;
@@ -4770,6 +4837,9 @@ static void compose_copy_note(const char *path, uint32_t src, uint32_t dst, size
         g_copy_rows[g_copy_nrows].count = 1u;
         g_copy_rows[g_copy_nrows].bytes = (unsigned long long)bytes;
         g_copy_rows[g_copy_nrows].last_draw = draw;
+        g_copy_rows[g_copy_nrows].blend = blend;
+        g_copy_rows[g_copy_nrows].alpha = alpha;
+        g_copy_rows[g_copy_nrows].opaque = opaque;
         g_copy_nrows++;
     }
 }
@@ -4791,19 +4861,23 @@ static unsigned long compose_budget_bytes(void)
 
 static int compose_budget_ok(void)
 {
-    static unsigned long flip_mark, spent, last_pixels;
+    static unsigned long flip_mark, spent, last_pixels, last_alias;
     const unsigned long flips = p2_vo_flips();
     if (flips != flip_mark) {
         flip_mark = flips;
         spent = 0ul;
         last_pixels = g_compose_pixels;
+        last_alias = g_copy_noop_bytes;
         g_compose_ms_in_sec = 0.0;
         g_compose_sec_start = xform_now_ms();
         return 1;
     }
-    /* What the draws since the previous check wrote, charged at 4 bytes per pixel. */
+    /* What the draws since the previous check wrote, charged at 4 bytes per pixel. A copy the flip reads
+     * instead of receiving is charged as if it had written (see the alias in `quad_exec_one()`), so the
+     * allowance selects the same draws as before and the saving shows up as frame time. */
     spent += 4ul * (g_compose_pixels - last_pixels);
     last_pixels = g_compose_pixels;
+    (void)last_alias;
     return spent < compose_budget_bytes();
 }
 
@@ -6328,9 +6402,40 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                 return 1;
             }
             g_row_bytes += (unsigned long)dw * (unsigned long)dh * 4ul;
+            const int opaque_src = textured ? present_source_opaque(atlas, (size_t)aw * (size_t)ah) : 0;
             compose_copy_note(textured ? "row-tex" : "row-fill",
                               textured ? (uint32_t)im->base_field : 0u, (uint32_t)g_xf.ctx[0x318],
-                              (size_t)dw * (size_t)dh * 4u, draw_no);
+                              (size_t)dw * (size_t)dh * 4u, draw_no, blend,
+                              (int)(q.c[0][3] * 255.0f + 0.5f), opaque_src);
+            /* The copy into a flip buffer exists only for the flip to read: when it writes exactly the
+             * source bytes, hand the flip the source surface and skip the 8.3 MB write (measured (bp):
+             * 3.1 ms per copy, two per flip). */
+            /* The trace answers it for this guest: the copy is `blend 0, tint alpha 255`, and without a
+             * blend the row path writes the source rows unchanged, so the copy is exact whatever the
+             * source's alpha is. With a blend it is exact only when the source is fully opaque. */
+            const int exact_copy = !blend || opaque_src;
+            const int flip_buf = xform_scanout_of((uint64_t)g_xf.ctx[0x318]);
+            if (flip_buf >= 0) {
+                if (textured && atlas && exact_copy && aw == dw && ah == dh)
+                    g_alias_hit++;
+                else if (!textured || !atlas)
+                    g_alias_size_mismatch++; /* a solid fill, not a copy of a surface */
+                else if (!exact_copy)
+                    g_alias_blend_not_opaque++;
+                else
+                    g_alias_fill++;
+            }
+            if (textured && atlas && exact_copy && flip_buf >= 0 && flip_buf < 8 &&
+                aw == dw && ah == dh && present_alias_on()) {
+                g_present_alias[(unsigned)flip_buf] = atlas;
+                g_present_alias_w[(unsigned)flip_buf] = dw;
+                g_present_alias_h[(unsigned)flip_buf] = dh;
+                g_copy_noops++;
+                g_copy_noop_bytes += (unsigned long long)dw * (unsigned long long)dh * 4ull;
+                /* Charged as written, so the allowance selects the same draws as without the alias. */
+                g_compose_pixels += (unsigned long)dw * (unsigned long)dh;
+                return 1;
+            }
             const double t0c = xform_now_ms();
             quad_full_target_rows(dst, dw, dh, dpitch, textured ? atlas : NULL, q.c[0], blend);
             compose_copy_slow(textured ? "row-tex" : "row-fill", (size_t)dw * (size_t)dh * 4u,
@@ -7660,6 +7765,8 @@ ui_trace_done:;
             g_ct_quad_ms += xform_now_ms() - ct_q0;
         if (did_quad) {
             surface_note((uint32_t)g_xf.ctx[0x318], 0u);
+            if (presented >= 0 && presented < 8)
+                g_present_alias[presented] = NULL; /* the buffer now holds its own bytes */
             if (presented >= 0)
                 p2_flip_write_note(draw_no, 2, dst, w, h, pitch);
             return 1;
@@ -7671,6 +7778,8 @@ ui_trace_done:;
         if (kind == 0 && quad_exec(draw_no, dst, w, h, pitch, NULL, nverts)) {
             p2_target_note(dst);
             surface_note((uint32_t)g_xf.ctx[0x318], 0u);
+            if (presented >= 0 && presented < 8)
+                g_present_alias[presented] = NULL; /* the buffer now holds its own bytes */
             if (presented >= 0)
                 p2_flip_write_note(draw_no, 0, dst, w, h, pitch);
             return 1;
@@ -7681,6 +7790,8 @@ ui_trace_done:;
             g_ct_blit_ms += xform_now_ms() - ct_b0;
         if (did_blit) {
             surface_note((uint32_t)g_xf.ctx[0x318], 0u);
+            if (presented >= 0 && presented < 8)
+                g_present_alias[presented] = NULL; /* the buffer now holds its own bytes */
             if (presented >= 0)
                 p2_flip_write_note(draw_no, 3, dst, w, h, pitch);
             return 1;
@@ -7748,7 +7859,7 @@ ui_trace_done:;
     }
     const double t0 = xform_now_ms();
     compose_copy_note("identity", (uint32_t)im.base_field, (uint32_t)cb, (size_t)w * (size_t)h * 4u,
-                      draw_no);
+                      draw_no, 0, 255, 1);
     if (pitch == w * 4u && sw == w) {
         /* The same surface in one copy: the rows are contiguous on both sides. */
         p2_copy_bytes(dst, src, (size_t)w * (size_t)h * 4u);
@@ -10946,6 +11057,16 @@ int p2_gnm_present_repair(unsigned buffer, void *dst, unsigned w, unsigned h, un
     }
     g_present_writes_buf[buffer]++;
     return 1;
+}
+
+void p2_gnm_copy_reason_report(void)
+{
+    if (!getenv("P2_GPU_COPY_TRACE"))
+        return;
+    fprintf(stderr,
+            "[copy] present copies: %lu aliased (flip reads the source), %lu blended over a transparent "
+            "source, %lu a different size\n",
+            g_alias_hit, g_alias_blend_not_opaque, g_alias_size_mismatch);
 }
 
 void p2_gnm_present_per_buffer(unsigned long *draws, unsigned long *writes, unsigned max)

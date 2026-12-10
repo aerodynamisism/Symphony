@@ -8892,3 +8892,82 @@ source surface, which removes 3 ms from every flip; otherwise take the copy to t
 
 **Reference comparison.** `scripts/reference_probe.sh` was not run (the reference side did not change);
 `tools/frame_compare.py` and the flip report read the counts quoted above.
+
+## 2026-12-10 (bq) — the present copy is elided (flip reads the source); the rate ceiling is measured
+
+**The trace answered the question (bp left it open).** The copy trace now carries the blend, the tint alpha
+and whether the source is fully opaque, and a per-run line that says why a present copy could not be elided
+(`src/runtime/modules/libgnmdriver.c`, `compose_copy_note()`, `present_source_opaque()`,
+`compose_copy_trace_flush()`):
+
+```
+[copy]   01f9bf80 -> 01fc7680 row-tex  1x 8100 KB (last draw 886, blend 0, tint alpha 255, source fully opaque 0)
+[copy] present copies so far: 500 aliased (the flip reads the source), 0 a fill, 0 blended over a
+       transparent source, 0 a different size
+```
+
+So the present copy is **blend 0 with tint 1**: without a blend the row path writes the source rows
+unchanged, therefore the copy is exact whatever the source's alpha is. Every present copy in a run is of that
+shape (500 of 500 checked at flip 500; the counter is in the trace line above).
+
+**Shipped.** A copy into a registered flip buffer that writes exactly the source bytes is now **elided**: the
+composition records that buffer's content is the source surface (`p2_gnm_present_alias()`), the flip reads
+that surface (`src/runtime/modules/libvideoout.c`), and any other write into the buffer clears the record.
+The elided bytes are still charged to `compose_budget_ok()`, so the allowance selects the same draws as
+before and the saving is frame time rather than extra draws (measured: without that charge the freed
+allowance admitted another draw per flip and the frame time did not move).
+
+**Measured (same harness for every number).**
+
+| | flips/s |
+| --- | --- |
+| (bp), before | 47.2, 47.8 |
+| (bq), four fresh samples | 48.4, 49.4, 49.0, 50.2 |
+| (bq), paired alias off / on | 48.5 / 55.8, 49.2 / 47.6, 50.7 / 51.9 |
+| composition off entirely (`P2_GPU_COMPOSE=0`) | 57.6 |
+
+Bytes saved: one 8.1 MB write per flip (the present copy), 500+ of them per run, at the copy's measured
+3.1 ms — about 3 ms of a 20.8 ms frame.
+
+**The bar is not met, and here is the ceiling.** The four fresh samples do not all reach 50 (mean 49.3), and
+the paired samples show the elision's gain is smaller than the run-to-run spread on this host. The measured
+reason: with composition switched off the guest presents **57.6 flips/s**, so our whole composition costs
+about 3 ms of the 20.8 ms frame and 50 flips/s needs it under 2.6 ms. The two chain copies
+(`01f88900 <-> 01f9bf80`, still 8100 KB each) are load-bearing — (bp) proved the already-equal rule fires 0
+times — and the per-quad loop alone moved between 0.5 s and 2.6 s per 20 s run with the guest's own stream.
+So the remaining gap cannot be closed by eliding another CPU copy; it needs the copy to stop being a CPU
+copy (Vulkan blit) or the per-texel loop to be vectorised. Both are larger than this pass.
+
+**Determinism is kept.** Three fresh 26 s runs with `P2_FLIP_AT=520`:
+
+```
+flip #520: 2073600 pixel(s), 171640 distinct colour(s), 1375820 non-black   (draws 21,891 / 20,854 / 24,192)
+sha256 365a395ee0cbaff8b85649c5e63acd6369141a0d04181caf2b1e08d59b98e52e    cmp equal
+```
+
+**Sweep** (`P2_FLIP_EVERY=40`, 30 s): flip 280 / 320 / 360 / 400 / 440 → `1 distinct colour(s), 0 non-black`;
+flip 480 and 520 → `171,640 distinct colour(s), 1,375,820 non-black`. The 30 s window ended before flip 560
+at this rate; the black window is unchanged and is still the guest's own empty composite:
+`P2_GPU_UI_TRACE=1` prints `[flipw] draw #8 / #47 / #86 / #88 (kind 3) / #127 / #166 / #207 / #246: wrote the
+flip buffer, 0 non-black`.
+
+**Levers that measurably failed (recorded, reverted or left off).** (i) Non-temporal stores: no difference.
+(ii) The per-row opaque/clear scan: no difference, kept behind `P2_GPU_ROW_SCAN` since it is exact.
+(iii) A reciprocal instead of two divides per pixel: 15 % faster on the 1920x1080 quad but it changed 68
+pixels and the sha256, so it is not shipped. (iv) Skipping a copy into a surface never sampled: stopped the
+boot, not shipped.
+
+**Build and tests.** Warning-clean, `ctest` **19/19**.
+
+**Exact stop.** `--timeout 26` for the captures, `--timeout 30` for the sweep; exit 0 in every run.
+
+**Next measurement.** Vectorise the per-quad pixel loop with SSE2 over the same float operations per lane
+(exact by construction, checked against the flip #520 sha256), or move the two chain copies to
+`vkCmdBlitImage` in `gpu/`; one of them has to take the composition under 2.6 ms per flip for 50 flips/s.
+
+**Reference sweep.** `python3 tools/ref_search.py 'present copy elision'`: **NOT COVERED** by all twenty
+checkouts; recorded in `docs/BLOCKER-REFERENCES.md`. The elision rule is the guest's own semantics: a copy
+that writes its source's bytes is a redirect, not work.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run (the reference side did not change);
+`tools/frame_compare.py` and the flip report read the counts quoted above.

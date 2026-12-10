@@ -12,6 +12,13 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (bq): the present copy is elided. The trace shows it is `blend 0, tint alpha 255`, so without a
+  blend the row path writes the source rows unchanged; the flip now reads the source surface and one 8.1 MB write
+  per flip (3.1 ms) is not done - 500 of 500 present copies in a run, with the elided bytes still charged to the
+  allowance so the same draws run. Determinism holds (3 x sha256 365a395e..., cmp equal). The 50 flips/s bar is NOT
+  met: 48.4/49.4/49.0/50.2 over four fresh samples, and with composition off the guest presents 57.6/s, so the whole
+  composition (~3 ms of a 20.8 ms frame) must fall under 2.6 ms. Next: vectorise the per-quad pixel loop with SSE2
+  over the same float operations per lane, or move the two chain copies to `vkCmdBlitImage`.
 - Current stop (bp): the copy trace names the cost. Two full-target copies per flip (01f88900 <-> 01f9bf80 and
   one into the flip buffer plus one offscreen), 8100 KB each, 3.1 ms each at this host's 2.7 GB/s; both are
   load-bearing (the already-equal rule fired 0 times; skipping the never-sampled sink stopped the boot). Exact
@@ -251,6 +258,9 @@ Vulkan validation errors, and a frame capture shows the expected geometry. The
 phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
+
+State (bq): the present copy no longer runs (the flip reads its source) and the frame stays byte-identical; the
+rate is 48-50 flips/s with a measured ceiling of 57.6 flips/s when composition is off.
 
 State (bp): the copy trace is in and the frame path is faster but still short of 50 flips/s; the two 8.3 MB
 copies per flip are load-bearing and cost 6 ms of a 21 ms frame.
