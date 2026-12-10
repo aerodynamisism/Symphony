@@ -126,6 +126,7 @@ extern const p2_hle_export p2_hle_userservice[];
 extern const p2_hle_export p2_hle_pad[];
 extern const p2_hle_fp_export p2_hle_libc_fp[];
 extern const p2_hle_data_export p2_hle_libc_data[];
+extern const p2_hle_data_export p2_hle_libkernel_data[];
 /* The guest's C++ exception ABI (__cxa_*, _Unwind_Resume, the regex throw). */
 extern const p2_hle_export p2_hle_ehexcept[];
 /* The dialog libraries the frame tail uses (libcommondialog.c, libsavedatadialog.c):

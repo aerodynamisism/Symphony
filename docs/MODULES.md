@@ -3019,3 +3019,17 @@ summary read as "the function never ran". Three changes, all in `src/boot/boot.c
 `tests/test_scan.c` asserts the zero case, the wording, a short buffer and a NULL buffer. Pages
 `0x40346000`, `0x40347000` and `0x40178000` now all arm; on those pages the chain above measures
 0 hits instead of "not measurable".
+
+### libkernel `__stack_chk_guard` is a data export (2026-12-10 (co))
+
+NID `0x7FBB8EC58F663355`, named in GPCS4's export table at
+`third_party/refs/GPCS4/GPCS4/SceModules/SceLibkernel/sce_libkernel_export.cpp:14`. The guest imports it
+as **data**, not as a function: `-fstack-protector` frames load the canary through the GOT slot, store it
+and compare it before `ret`, calling `__stack_chk_fail` on a mismatch. The earlier implementation left the
+slot holding a call stub, so the canary the guest saved was the first eight bytes of stub code. The module
+now exports `p2_stack_chk_guard_word` (one fixed non-zero word, 16 bytes of storage) through
+`p2_hle_libkernel_data[]`, registered in `kDataTables` (`src/runtime/modules.c:28`), so the slot holds the
+object's address. Observed call: none - a data import is read, never called; the observable change is the
+`[reloc] data import libkernel 0x7fbb8ec58f663355 ... is not implemented` line disappearing from the boot.
+Status: `done` (served with the ABI a data import needs; the value is a stable constant, not a console
+secret).

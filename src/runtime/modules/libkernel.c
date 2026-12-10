@@ -3227,6 +3227,30 @@ static uint64_t h_schedparam_accept(uint64_t a, uint64_t b, uint64_t c, uint64_t
     return 0;
 }
 
+/* __stack_chk_guard (libkernel NID 0x7FBB8EC58F663355) is a *data* export, not a
+ * function: the guest's stack protector loads the canary through the import's GOT
+ * slot (`mov __stack_chk_guard@GOTPCREL(%rip),%rax; mov (%rax),%rax`) and stores
+ * it in every frame that uses `-fstack-protector`, then compares it before the
+ * `ret` and calls `__stack_chk_fail` (`0x3AEDE22F569BBE78`, implemented above) on a
+ * mismatch. Serving it as a call stub handed the guest the *address of a thunk* to
+ * dereference, so the canary it saved was the first eight bytes of our stub code
+ * (2026-12-10, `[reloc] data import libkernel 0x7fbb8ec58f663355 (f7uOxY9mM1U) is
+ * not implemented`). GPCS4 lists the same NID as the `__stack_chk_guard` data
+ * object (`third_party/refs/GPCS4/GPCS4/SceModules/SceLibkernel/
+ * sce_libkernel_export.cpp:14`), which is the reference for this entry.
+ *
+ * The port cannot offer a console's secret, and it does not need one: the guard's
+ * only job is to be a value that a guest function writes and reads back unchanged.
+ * It is one fixed non-zero word so a mismatch is still caught, a debugger sees a
+ * recognisable constant, and two runs behave identically. A zero guard would make
+ * a smashed frame that happened to hold zero pass, so zero is not used. */
+static uint64_t p2_stack_chk_guard_word[2] = { 0x53594d5048ff2a10ull, 0x0ull };
+
+const p2_hle_data_export p2_hle_libkernel_data[] = {
+    {"libkernel", 0x7FBB8EC58F663355ull, "__stack_chk_guard", p2_stack_chk_guard_word},
+    {NULL, 0, NULL, NULL},
+};
+
 const p2_hle_export p2_hle_libkernel[] = {
     {"libkernel", 0x253BC17E58586B34ull, "sceKernelWaitEventFlag", h_wait_event_flag},
     {"libkernel", 0x9B9FF66EC35FBFBBull, "scePthreadCondattrInit", h_condattr},

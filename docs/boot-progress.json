@@ -63,7 +63,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(cn) The router moves from id 0 to id 1 at flip 396 and the destination record is armed and shown (r8=0x403002a0, shown=1), so the destination is not bare. The install messages still address the id-0 manager (rdi constant, ret=0x40806ada), which the stop already detached, and the +0x3c latch still refuses the body. module+0x30 is 0 past the edge and the frame is black.",
+  "stop": "(co) __stack_chk_guard (libkernel 0x7FBB8EC58F663355) is now served as a data object instead of a call thunk, so the guest's stack canary is a real value; the screen deadlock is unchanged - module+0x30 is 0 past the load edge and the frame is black.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -120,11 +120,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Watch table+0x90+0x30 (the id-1 controller) for writes and read the dispatcher's message id at 0x40806ada, to confirm every install request is addressed to id 0 and never to the shown destination.",
+  "next_measurement": "Screen deadlock is parked: read the router wrapper's record (0x40806aa0) and the +0x60 object whose slot 0x88 it runs (0x40806ace), then decide the next dependency without writing guest state.",
   "verified": [
-    "(cn) router id 0 -> 1 at flip 396 (0x40807325 rbx=1); destination record armed (r8=0x403002a0) and shown=1 on every later sample",
-    "(cn) install handler 0x402ecfe0 receives a constant rdi (the id-0 manager) from dispatch 0x40806ada; body still stops at the +0x3c latch",
-    "(cn) 0x4033e6c0 is a shared start helper (three vtables, callers 0x40178231, 0x402fa920, 0x402fa945); module+0x30 still 0 past the edge"
+    "(co) libkernel __stack_chk_guard is served as a data export; its 'not implemented' relocation line is gone (7 of 8 remain, all libc)",
+    "(co) 12 s boot: exit 0, 130 flips at 57.5/s, build warning-clean, ctest green",
+    "(co) screen state unchanged: module+0x30 is 0 past the load edge, gate 0, frame black"
   ],
   "phases": [
     {

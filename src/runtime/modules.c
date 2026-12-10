@@ -25,7 +25,7 @@ static const p2_hle_fp_export *const kFpTables[] = {p2_hle_libc_fp};
 
 /* Data (object) exports, kept apart because their value is an address in the GOT
  * rather than a handler to call (see modules.h). */
-static const p2_hle_data_export *const kDataTables[] = {p2_hle_libc_data};
+static const p2_hle_data_export *const kDataTables[] = {p2_hle_libc_data, p2_hle_libkernel_data};
 #define P2_HLE_DATA_TABLES (sizeof(kDataTables) / sizeof(kDataTables[0]))
 
 /* C++ globals register destructors through __cxa_atexit, and this game has

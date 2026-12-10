@@ -2310,3 +2310,21 @@ title's own code, and no checkout carries an equivalent.
 | Install requests never reach the shown record | every `0x402ecfe0` hit has the same `rdi` (the id-0 manager) and `ret=0x40806ada`; the id-1 destination is never addressed | the dispatcher's target index | open | `P2_CODE_COUNT=402ecfe0 P2_CODE_COUNT_PEEK_REG=rdi`, constant receiver across hits |
 | Old screen always discarded on an id change | the record's `+0x38` is its second vtable (`0x40c2f000`, non-zero), so the hide half at `0x40807310` is always armed | none | measured | `0x408072fa`-`0x4080731d` plus the record fields from (cl) |
 | `+0x3c` latch | unchanged | the start caller | open | body still returns at `0x402ecffd` |
+
+### Sweep 2026-12-10 (co) — `__stack_chk_guard` as a data object
+
+`python3 tools/ref_search.py '__stack_chk_guard data export'` and `'data import GOT slot address'`:
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `__stack_chk_guard data export` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4 |
+| `data import GOT slot address` | none | the same twenty checkouts |
+
+The NID-to-name mapping is GPCS4 `SceModules/SceLibkernel/sce_libkernel_export.cpp:14` (it lists
+`0x7FBB8EC58F663355` as `__stack_chk_guard`); no code was copied.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Guest stack canary was stub bytes | libkernel `__stack_chk_guard` was imported as a call thunk, so a `-fstack-protector` frame saved our stub's first eight bytes as the canary | none | fixed in (co) | the `[reloc] data import libkernel 0x7fbb8ec58f663355 ... not implemented` line is gone from a fresh boot; 7 of 8 data-import lines remain (all libc) |
+| Seven libc data imports unresolved | `_Stderr`, `Need_sceLibc`, `_ZSt21_sceLibcClassicLocale` are deliberately thunks (no measured shape; a read watchpoint never fired), and four NIDs (`0xe4f7ea5016907f88`, `0xc2247eac871b9e57`, `0x4d57db7f5b17b740`, `0x150f4d15b0476f96`) are named by no checkout | a measured read of each slot | open, unchanged | boot log counts |
+| Screen deadlock (top blocker) | parked by owner decision; install traffic still addresses the id-0 manager | host-driven guest call or guest-state write, both forbidden | open, unchanged | see (cn) |

@@ -10235,3 +10235,53 @@ ported, nothing to attribute.
 `table+1*0x90+0x30` (the destination controller) for writes, and `P2_CODE_COUNT=40806ada
 P2_CODE_COUNT_PEEK_REG=rsi` to read the message's `+8` id per dispatch and confirm every one is addressed to
 id 0.
+
+## 2026-12-10 (co) — `__stack_chk_guard` is served as a data object, not a call thunk
+
+This pass pivots away from the screen deadlock: the owner asked to keep the no-fabrication rule, and
+every remaining step on the install path needs either a host-driven guest call or a write to guest
+state. The deadlock stays recorded above; this pass fixes a different blocker in the runtime.
+
+**The defect.** The boot log printed eight `[reloc] data import ... is not implemented: its slot keeps a
+call thunk, which only a call through the slot survives` lines. One of them is libkernel
+`0x7FBB8EC58F663355` = `__stack_chk_guard` (GPCS4 names the same NID at
+`third_party/refs/GPCS4/GPCS4/SceModules/SceLibkernel/sce_libkernel_export.cpp:14`). That symbol is a
+**data object**: a guest function with `-fstack-protector` loads the canary through the import's GOT slot,
+stores it in the frame and compares it before `ret`, then calls `__stack_chk_fail`
+(`0x3AEDE22F569BBE78`, already implemented) on a mismatch. While the slot held a *call stub*, the value
+the guest saved was the first eight bytes of our stub code instead of the canary.
+
+**The fix.** `src/runtime/modules/libkernel.c` now defines a real guard word and a data-export table:
+
+```c
+static uint64_t p2_stack_chk_guard_word[2] = { 0x53594d5048ff2a10ull, 0x0ull };
+const p2_hle_data_export p2_hle_libkernel_data[] = {
+    {"libkernel", 0x7FBB8EC58F663355ull, "__stack_chk_guard", p2_stack_chk_guard_word},
+    {NULL, 0, NULL, NULL},
+};
+```
+
+`src/runtime/modules.h` declares it and `src/runtime/modules.c` adds it to `kDataTables`, so
+`p2_hle_lookup_data` places the object's **address** in the slot, which is what a data import needs. The
+guard is one fixed non-zero word: the port cannot offer a console's secret and does not need one, and a
+zero guard would let a frame that was smashed to zero pass its own check.
+
+**Verified.** The libkernel line is gone from a fresh boot; the boot now prints 7 of the previous 8, all
+libc (`_Stderr`, `Need_sceLibc`, `_ZSt21_sceLibcClassicLocale` and four NIDs no checkout names). The run
+still presents 130 flips at 57.5/s, exit 0. Screens are unchanged: `module+0x30` is still 0 past the load
+edge and the frame is still black; this pass fixes a relocation, not the screen.
+
+**Runs.** Build warning-clean; `ctest` green; 12 s boot exit 0 with the relocation line absent.
+
+**Reference sweep.** `python3 tools/ref_search.py '__stack_chk_guard data export'` and
+`'data import GOT slot address'`: **NOT COVERED** by all twenty checkouts; the NID-to-name mapping came
+from GPCS4's export table as cited above.
+
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not run: the
+change is a relocation fix with no rendering effect, and the presented frame is still empty on both
+builds, so there is no frame to difference. **Porting status:** the entry follows GPCS4's naming and the
+`__stack_chk_guard` data-object role; no code was copied.
+
+**Next measurement.** The screen deadlock is still the top blocker and still parked: `P2_CODE_COUNT=40806aa0
+P2_CODE_COUNT_PEEK_REG=rbx` reads the router's wrapper state, and `P2_CODE_COUNT=40806ace
+P2_CODE_COUNT_PEEK_REG=rdi` names the current record's `+0x60` object whose slot `0x88` runs.
