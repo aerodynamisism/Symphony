@@ -354,6 +354,27 @@ static volatile unsigned g_code_count_hits;
  * `P2_CODE_COUNT=402fb3ce` the count was 0 while `P2_BREAK_GUEST=402fb3ce` hit, so the zero was
  * the instrument, not the guest). */
 static volatile unsigned g_code_count_offtarget;
+/* Fetches that faulted at the armed page's first byte from an instruction that starts in the
+ * page before it. The page is not executable, so such an instruction faults at the boundary
+ * while RIP is still outside the page; the handler's "RIP inside the page" test missed it and
+ * the run died with exit 139 (measured 2026-12-10: `P2_CODE_COUNT=406d07e0`, fault at
+ * 0x406d0000 from RIP 0x406cfffe). They are stepped and re-armed, never counted: the target
+ * address is not one of them. */
+static volatile unsigned g_code_count_crosses;
+
+/* Whether a fault is an instruction that crosses into the armed page. Pure, so the boundary
+ * rule is tested without a running guest. */
+int p2_code_count_crossing(unsigned long long ip, unsigned long long fault,
+                           unsigned long long page);
+int p2_code_count_crossing(unsigned long long ip, unsigned long long fault,
+                           unsigned long long page)
+{
+    if (!page)
+        return 0;
+    if (fault < page || fault >= page + 0x1000ull)
+        return 0;
+    return ip < page || ip >= page + 0x1000ull;
+}
 /* Snapshot of the counted page, kept after the cap disarms the trap (`g_code_count_page` is set to 0
  * there), so the summary still names the page it counted. */
 static volatile uintptr_t g_code_count_page_armed;
@@ -3271,6 +3292,20 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
     rsp = (unsigned long long)uc->uc_mcontext.gregs[REG_RSP];
 #endif
 #if defined(__x86_64__)
+    if (g_code_count_page && sig == SIGSEGV &&
+        p2_code_count_crossing(ip, (unsigned long long)(uintptr_t)si->si_addr,
+                               (unsigned long long)g_code_count_page)) {
+        /* An instruction that starts before the armed page and crosses into it: the fetch
+         * faults at the page's first byte while RIP is still in the previous page. Give the
+         * page execute for exactly this instruction, single-step it, and let the SIGTRAP
+         * handler re-arm. It is not a hit, and it must not end the run. */
+        g_code_count_crosses++;
+        mprotect((void *)g_code_count_page, 0x1000, PROT_READ | PROT_EXEC);
+        uc->uc_mcontext.gregs[REG_EFL] |= 0x100; /* TF: trap after this instruction */
+        g_code_count_step = 1;
+        fs_set(host);
+        return;
+    }
     if (g_code_count_page && sig == SIGSEGV && (uintptr_t)ip >= g_code_count_page &&
         (uintptr_t)ip < g_code_count_page + 0x1000) {
         /* P2_GATE_SEQ=1: follow the gate-byte writer arms in order. All four live on the same armed page,
@@ -4715,6 +4750,13 @@ static void report_hle_stats(void)
                                   (unsigned long long)g_code_count_page_armed,
                                   g_code_count_offtarget);
         write_str(line);
+        if (g_code_count_crosses) {
+            snprintf(line, sizeof(line),
+                     "[gate] code count page 0x%llx: %u instruction(s) crossed into the page "
+                     "from the page before and were stepped, not counted\n",
+                     (unsigned long long)g_code_count_page_armed, g_code_count_crosses);
+            write_str(line);
+        }
     }
     const char *summary = getenv("P2_IMPORT_SUMMARY");
     if (!summary || !*summary || *summary == '0')

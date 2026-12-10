@@ -128,6 +128,14 @@ target_link_libraries(test_compose_quad PRIVATE p2core)
 p2_warnings(test_compose_quad)
 add_test(NAME compose_quad COMMAND test_compose_quad)
 
+# The screen-manager transition rule behind the `[gate]` instrument: a null pending screen is not a
+# transition, and reading its unset fields as "state -1, timer 0" sent a whole pass after a timer
+# that was never running (2026-12-10 (cf)).
+add_executable(test_screen_mgr test_screen_mgr.c)
+target_link_libraries(test_screen_mgr PRIVATE p2core)
+p2_warnings(test_screen_mgr)
+add_test(NAME screen_mgr COMMAND test_screen_mgr)
+
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME pass_commit
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/check_pass_commit.py)

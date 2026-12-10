@@ -22,6 +22,9 @@ int p2_code_count_format(char *out, size_t cap, unsigned hits, unsigned long lon
 int p2_code_count_page_format(char *out, size_t cap, unsigned long long page,
                               unsigned offtarget);
 
+int p2_code_count_crossing(unsigned long long ip, unsigned long long fault,
+                           unsigned long long page);
+
 #define BASE 0x1000u
 #define LEN  0x80u
 
@@ -104,6 +107,26 @@ int main(void)
               "a short buffer is truncated, not overrun");
         CHECK(p2_code_count_format(NULL, 16u, 1u, 0x1ull, 1u, 0x0ull) == 0,
               "no buffer writes nothing");
+    }
+    /* An instruction that starts in the page before the armed page and crosses into it faults
+     * at the page's first byte while RIP is still outside the page. The handler must recognise
+     * that fetch and step it instead of letting it end the run: `P2_CODE_COUNT=406d07e0` died
+     * with exit 139 at 0x406d0000 from RIP 0x406cfffe, and its zero was then read as "never
+     * ran" (2026-12-10). */
+    {
+        const unsigned long long page = 0x406d0000ull;
+        CHECK(p2_code_count_crossing(0x406cfffeull, 0x406d0000ull, page) == 1,
+              "a fetch that crosses into the page is recognised");
+        CHECK(p2_code_count_crossing(0x406d07e0ull, 0x406d0000ull, page) == 0,
+              "a fetch inside the page is a hit, not a crossing");
+        CHECK(p2_code_count_crossing(0x406cfffeull, 0x406cffffull, page) == 0,
+              "a fault outside the page is not a crossing");
+        CHECK(p2_code_count_crossing(0x406cfffeull, 0x406d0000ull, 0ull) == 0,
+              "no armed page means no crossing");
+        CHECK(p2_code_count_crossing(page, 0x406d0000ull, page) == 0,
+              "the page's first byte is inside it");
+        CHECK(p2_code_count_crossing(page + 0x1000ull, 0x406d0000ull, page) == 1,
+              "the byte after the page is outside it");
     }
     /* A zero hit count means "never ran" only if the trap was in force. A fault elsewhere on the
      * armed page proves it was, and the page line must say which of the two a zero is: a false

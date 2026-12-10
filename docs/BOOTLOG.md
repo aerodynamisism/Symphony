@@ -9657,3 +9657,68 @@ reference implements a compositor state machine for this title.
 `+0x8`), find what sets `pstate` to -1 and what should advance it: break on the writer of `+0x8` with
 `P2_BREAK_GUEST`, and check the guest's own frame delta (`sceKernelGetProcessTime` is monotonic microseconds
 and does advance) against the value the transition uses.
+
+## 2026-12-10 (cf) — the "stuck transition timer" was the instrument's default; the app loop is alive and the front end waits on one byte
+
+**Why this pass exists.** The task named a live lead: the screen manager never leaves its pre-transition
+state, `pstate(screen+0x8)` stuck at -1 and `timer(screen+0x40)` at exactly 0 with `elapsed=0.000`. This pass
+read the instrument that produced those three numbers before following them, and they are not measurements.
+
+**The retraction.** `src/runtime/modules/libvideoout.c` reads `pending = [screen_mgr+0x80]` and only then
+reads `pstate`, `timer`, `tflag`, `elapsed` out of the **pending** object. In every sample of every run
+`pending(0x80) = 0x0`, so those reads never happened and the line printed the function's initialisers:
+`-1`, `0`, `0.000`. There is no transition pending, therefore no transition timer to advance. The pass of
+2026-12-10 named a wall that does not exist in the state it described.
+
+**The instrument, fixed and covered.** The rule is now one exported function,
+`p2_screen_mgr_transitioning(pending, current)` (a transition needs a non-null pending screen that is not
+already the current one), used by the gate line, and `tests/test_screen_mgr.c` (new `ctest` case
+`screen_mgr`) checks the null case, the already-installed case, a real hand-over, and that the pointer's
+high half is compared. With nothing pending the line now says so and prints the **current** screen's
+`+0x8`/`+0x40` as raw words, because that object is a different class from a pending screen:
+
+```
+[gate] present screen mgr 0x56209e280d50 has no transition pending (0x80=0); current(0x90)=0x56209e85f7e0 raw(+0x8)=0x9e40eaa0 raw(+0x40)=0x8948d2
+```
+
+**The two alternatives the task asked to rule out, with evidence.**
+
+- *The front end's draw thread is blocked.* Ruled out. `P2_BREAK_GUEST=4039ea30` (`DoUpdateFrames`) reports
+  `tid 1813473 ... rsp=0x207eff38 ret=0x4039d92b`, i.e. called from inside `Run` (`0x4039d8b0`, whose loop
+  tail is `0x4039d920: call *0x28(%rax)`), and at timeout that same tid `1813473` is in
+  `sceKernelUsleep(0x36b0)` from guest `0x39e6d3` - a 14 ms frame limiter in the update, not a block. The new
+  `[app]` fields agree: `run699=1` (the marker `Run` stores after computing its frame basis) and
+  `basis(0x618)=418481146` rising between runs.
+- *The front end enqueues into a command buffer that is never submitted.* Ruled out. The same runs submit and
+  flip at ~59/s, and the stream is the four (target, texture) pairs of (ce).
+
+**What the app actually waits on.** One byte. `[app] present app ... mode(0x668)=0 step(0x634)=3 frames(0x638)=1 loaded(0x6ee)=0 loadedB(0x6ef)=0 ... b8d=1 b8e=1 ...` and the gate `0x402ece70` computes
+`A = [app+0x6ee]`, so `A=0` and the app never leaves state 0 (`0x403000a0` reads `[this+0x220]`). The only
+writer of that byte is `0x40179012` inside `0x40178cd0`, and `0x40178cd0` has exactly one caller,
+`0x40178c70` (the loading pump), which in turn has exactly one call site:
+`0x402f5c2d: call 0x40178c70` inside `0x402f5be0`, the screen-controller base class's slot `0x50`
+("enter"). A screen is entered only from app state 4 (`0x4030015c` -> `0x402f6494`), and state 0 waits on
+`[app+0x6ee]`, which only the enter path sets. The circle is closed inside the guest. New evidence recorded
+this pass: `MainController`'s vtable `0x40c2ef80` has slot `0x28 = 0x4033e720` (the draw receiver of (cb)),
+`0x58 = 0x402ecf70`, `0x60 = 0x402ecf80`, and `0x40178c30` (called "the loading starter" by (bi)) is a
+*getter* - `rdi = app->0x900; call vt[0x70]; if null -> app->0xaf0` - with **ten** direct call sites
+(`0x4011ceba`, `0x4011e328`, `0x4011e7ab`, `0x401876ee`, ..., `0x40217f34`), so its zero hit count is a
+zero over a widely-called function, not over a single dead edge.
+
+**The frame is unchanged.** No pixels moved this pass: the presented frame is still 0 non-black and the
+stream is the same four surface pairs. This entry claims an instrument repair and a retraction, not a frame.
+
+**Runs.** `cmake --build build` warning-clean under `-Wall -Wextra`; `ctest` **20/20** with the new
+`screen_mgr` case; guest runs exit 0 at ~59 flips/s.
+
+**Reference sweep.** `python3 tools/ref_search.py 'screen manager pending transition install screen'` and
+`'loading pump gate mLoaded setLoaded'`: **NOT COVERED** by all twenty checkouts (recorded in
+`docs/BLOCKER-REFERENCES.md`, sweep (cf)). Nothing was copied.
+**Reference comparison.** Not run: no reference behaviour or rendering was in question and the frame is
+unchanged, so `scripts/reference_probe.sh` and `tools/frame_compare.py` have nothing new to compare.
+
+**Next measurement.** Break on `0x402f5be0` (the only path to `[app+0x6ee]`) and on the single call site
+`0x402f5c2d`, and read `[this+0x130]` (the arm byte, 1 = armed, 2 = compared) at the hit; then find who
+pushes a screen at app state 4 by breaking on `0x402f6494` and reading the pending name
+`0x402df5d0(app, 0x40c303b8)`. If neither ever fires, the next object is that request singleton, not the
+renderer.

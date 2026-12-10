@@ -2143,3 +2143,20 @@ instrument, and no reference implements this title's compositor or screen-manage
 | Presented frame is black | the guest submits only fills and surface-to-surface copies: four (target, texture) pairs in a whole run, and no draw binds the atlases `0x1e6138000` / `0x1e7138000` (483,119 and 650,934 non-zero bytes present) | the guest's screen-manager transition | open, census implemented and unit-tested | `[pair]` four lines, all `dfmt 10 1920x1080` surface pairs; `frame-0000.png` 0 non-black, sha256 `a2f5c083…` |
 | Screen transition never starts | `[gate] present screen mgr ... pstate(0x8)=-1 timer(0x40)=0x0 elapsed=0.000`; `sw90_48=0`, app state 2 | next measurement: the writer of the screen's `+0x8` | open | `src/runtime/modules/libvideoout.c:2117-2131`, `src/boot/boot.c:2994-3016` |
 | Intermittent `SIGSEGV` at guest `0x18317` | null call after `sceNetCtlGetInfo(14)`; one run in five | unknown | open, recorded | `[boot] SIGSEGV: address 0x0 ... rdi 0xdddddddddddddddd`, two reruns exit 0 |
+
+## Sweep 2026-12-10 (cf) — the screen manager's transition rule
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `screen manager pending transition install screen` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4 |
+| `loading pump gate mLoaded setLoaded` | none | the same twenty checkouts |
+
+Nothing was copied. The transition rule (`p2_screen_mgr_transitioning`) is this port's own code, derived from
+the guest's screen-manager update `0x402ad300` as recorded in `src/runtime/modules/libvideoout.c`.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| "Transition timer stuck at 0" | the `[gate]` line read the pending screen's fields even when `[screen_mgr+0x80]` was 0, printing initialisers `-1 / 0 / 0.000` | none | fixed, unit-tested, guest-verified output | `[gate] ... has no transition pending (0x80=0); current(0x90)=... raw(+0x8)=...`; `ctest` case `screen_mgr` |
+| Presented frame is black | `[app+0x6ee]` stays 0: its only writer `0x40179012` sits in `0x40178cd0`, whose only caller `0x40178c70` has one call site, `0x402f5c2d` in the screen "enter" slot `0x402f5be0`, reachable only from app state 4, which needs the same byte | the guest's pending-screen request (`0x402df5d0(app, 0x40c303b8)`) | open, circle named end to end | `[app] ... loaded(0x6ee)=0`, gate `A=0`; four (target, texture) pairs; frame 0 non-black |
+| Blocked draw thread (alternative) | none - ruled out | - | closed | `P2_BREAK_GUEST=4039ea30` -> `ret=0x4039d92b` in `Run`; tid at timeout in `sceKernelUsleep(0x36b0)` from `0x39e6d3`; `run699=1` |
+| Intermittent `SIGSEGV` at guest `0x18317` | null call after `sceNetCtlGetInfo(14)` | unknown | open, still recorded from (ce) | one run in five; reruns exit 0 |

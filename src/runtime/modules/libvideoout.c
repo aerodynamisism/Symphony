@@ -2140,6 +2140,7 @@ static void app_state_probe(const char *tag)
              * So the pending transition's state byte and the timer it waits on (+0x40, state 3 waits for
              * that timer's completion flag) decide whether the front end can leave state 0. Read-only. */
             if (ctl60 && p2_hle_guest_pointer(ctl60, 0x98)) {
+                extern int p2_screen_mgr_transitioning(uint64_t pending, uint64_t current);
                 const unsigned char *smb = (const unsigned char *)(uintptr_t)ctl60;
                 uint64_t pend = 0, cur = 0, tr = 0;
                 long pstate = -1, tflag = -1;
@@ -2157,25 +2158,66 @@ static void app_state_probe(const char *tag)
                         memcpy(&tdur, tb + 0x10, 4);
                     }
                 }
-                fprintf(stderr,
-                        "[gate] %s screen mgr 0x%llx pending(0x80)=0x%llx pstate(0x8)=%ld "
-                        "cur(0x90)=0x%llx same=%d timer(0x40)=0x%llx tflag=%ld elapsed=%.3f "
-                        "dur=%.3f\n",
-                        tag, (unsigned long long)ctl60, (unsigned long long)pend, pstate,
-                        (unsigned long long)cur, pend == cur, (unsigned long long)tr, tflag,
-                        (double)telapsed, (double)tdur);
+                /* A screen manager with `+0x80` null has **no transition pending**, and in that
+                 * case the pending object's fields were never read above: `pstate`, `timer`,
+                 * `tflag`, `elapsed` and `dur` still hold this function's initialisers. Printing
+                 * them anyway read as "pstate is stuck at -1 and the transition timer is 0", and
+                 * that reading was taken as the live lead in the pass of 2026-12-10. When nothing
+                 * is pending the line says so and reads the **current** screen's own state instead,
+                 * so a stuck transition and an absent one can never be confused again. Measured
+                 * 2026-12-10 (cf): `pending(0x80)=0x0` in every sample, app state 2, `[app+0x6ee]=0`. */
+                if (!p2_screen_mgr_transitioning(pend, cur)) {
+                    /* The current screen is a different class from the pending one, so `+0x8` and
+                     * `+0x40` are printed as raw words: naming them `state` and `timer` here would
+                     * repeat the mistake this branch exists to stop. Measured 2026-12-10 (cf): the
+                     * words are 0x64f9d6a0 and 0x8948d2, i.e. not a state byte and a timer. */
+                    uint32_t w8 = 0;
+                    uint64_t w40 = 0;
+                    if (cur && p2_hle_guest_pointer(cur, 0x48)) {
+                        const unsigned char *cb2 = (const unsigned char *)(uintptr_t)cur;
+                        memcpy(&w8, cb2 + 0x8, 4);
+                        memcpy(&w40, cb2 + 0x40, 8);
+                    }
+                    fprintf(stderr,
+                            "[gate] %s screen mgr 0x%llx has no transition pending (0x80=0); "
+                            "current(0x90)=0x%llx raw(+0x8)=0x%08x raw(+0x40)=0x%llx\n",
+                            tag, (unsigned long long)ctl60, (unsigned long long)cur, w8,
+                            (unsigned long long)w40);
+                } else {
+                    fprintf(stderr,
+                            "[gate] %s screen mgr 0x%llx pending(0x80)=0x%llx pstate(0x8)=%ld "
+                            "cur(0x90)=0x%llx same=%d timer(0x40)=0x%llx tflag=%ld elapsed=%.3f "
+                            "dur=%.3f\n",
+                            tag, (unsigned long long)ctl60, (unsigned long long)pend, pstate,
+                            (unsigned long long)cur, pend == cur, (unsigned long long)tr, tflag,
+                            (double)telapsed, (double)tdur);
+                }
             }
             gate_report(tag, "switch+0x80", m, p);
         }
     }
-    fprintf(stderr,
-            "[app] %s app 0x%llx mode(0x668)=%u step(0x634)=%u frames(0x638)=%u "
-            "loaded(0x6ee)=%u loadedB(0x6ef)=%u quit(0x42d)=%u shutdown(0x42e)=%u "
-            "b8c=%u b8d=%u b8e=%u vso(0x1e4)=0x%02x wait(0x5f8)=%.3f "
-            "run_app=0x%llx run_step=%u run_frames=%u run_loaded=%u\n",
-            tag, (unsigned long long)app, mode, step, frames, p[0x6ee], p[0x6ef], p[0x42d],
-            p[0x42e], p[0xb8c], p[0xb8d], p[0xb8e], p[0x1e4], (double)wait_s,
-            (unsigned long long)run_app, run_step, run_frames, run_loaded);
+    /* `+0x699` is the marker `SexyAppBase`-shaped `Run` (`0x4039d8b0`) stores after its frame
+     * basis is computed, and `+0x618` is that basis in microseconds: with `Run` in its loop
+     * (`vt[0x28]` -> `DoUpdateFrames` `0x4039ea30`, which sleeps 14 ms per pass at guest
+     * `0x39e6d3`) these say "the app loop is alive", which is what rules out the blocked-thread
+     * explanation for a stalled front end. Measured 2026-12-10 (cf). */
+    {
+        unsigned long long basis = 0;
+        unsigned run_marker = 0;
+        if (p2_hle_guest_pointer(app + 0x618, 8))
+            memcpy(&basis, (const void *)(uintptr_t)(app + 0x618), sizeof(basis));
+        if (p2_hle_guest_pointer(app + 0x699, 1))
+            run_marker = p[0x699];
+        fprintf(stderr,
+                "[app] %s app 0x%llx mode(0x668)=%u step(0x634)=%u frames(0x638)=%u "
+                "loaded(0x6ee)=%u loadedB(0x6ef)=%u quit(0x42d)=%u shutdown(0x42e)=%u "
+                "b8c=%u b8d=%u b8e=%u vso(0x1e4)=0x%02x wait(0x5f8)=%.3f run699=%u "
+                "basis(0x618)=%llu "
+                "run_app=0x%llx run_step=%u run_frames=%u run_loaded=%u\n",
+                tag, (unsigned long long)app, mode, step, frames, p[0x6ee], p[0x6ef], p[0x42d],
+                p[0x42e], p[0xb8c], p[0xb8d], p[0xb8e], p[0x1e4], (double)wait_s, run_marker,
+                basis, (unsigned long long)run_app, run_step, run_frames, run_loaded);
+    }
     /* The driver's deferred-call queue and the flag its callbacks test. `app->[0x10]` is the
      * Sexy::OrbisAppDriver (its vtable holds Run 0x4039d8b0 and DoUpdateFrames 0x4039ea30);
      * the controller attach posts a 0x30-byte delegate to a vector at driver+0x138 whose
@@ -3969,3 +4011,18 @@ const p2_hle_export p2_hle_videoout[] = {
 
     {NULL, 0, NULL, NULL},
 };
+
+/* Whether the screen manager is in a transition, from the two fields its own update reads:
+ * `+0x80` is the screen being installed and `+0x90` the screen it replaces. Only a non-null
+ * `+0x80` that is not already the current screen is a transition. A null `+0x80` means there is
+ * nothing pending at all, and every field of the pending object is then unset: the pass of
+ * 2026-12-10 read that case as "pstate stuck at -1, transition timer 0.000" and followed it as
+ * the live lead, so the rule is one function, exported, and covered by tests/test_screen_mgr.c. */
+int p2_screen_mgr_transitioning(uint64_t pending, uint64_t current)
+{
+    if (!pending)
+        return 0;
+    if (pending == current)
+        return 0;
+    return 1;
+}

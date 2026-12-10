@@ -59,7 +59,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(ce) The compositor is complete and the frame is still black because the guest submits no content draw: a whole run uses four (target, texture) pairs, all 1920x1080 surface-to-surface copies, and no draw binds the atlases that hold data. The screen manager transition never starts (pstate -1, timer 0).",
+  "stop": "(cf) No transition is pending at all ([screen_mgr+0x80]=0), so the earlier \"state -1, timer 0\" reading was the instrument default, not a measurement. The frame is black because [app+0x6ee] stays 0, and its only writer sits behind the screen \"enter\" path that the same byte gates.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -116,11 +116,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Find what sets the screen manager pstate (screen+0x8) to -1 and what advances its timer: break on the writer with P2_BREAK_GUEST.",
+  "next_measurement": "Break on 0x402f5be0 and its single call site 0x402f5c2d, read [this+0x130] there, then find who pushes a screen at app state 4 (0x402f6494) and read the pending name from 0x402df5d0(app, 0x40c303b8).",
   "verified": [
-    "(ce) four (target, texture) pairs in a whole run; all 1920x1080 surface copies, none an atlas",
-    "(ce) atlases 0x1e6138000/0x1e7138000 hold 483,119/650,934 bytes; no draw binds them",
-    "(ce) frame still 0 non-black (sha256 a2f5c083); screen pstate -1, timer 0, sw90_48=0"
+    "(cf) [gate] has no transition pending (0x80=0) in every sample; the -1 / 0.000 was the instrument default",
+    "(cf) app loop alive: DoUpdateFrames ret 0x4039d92b in Run, tid in Usleep 0x36b0 from 0x39e6d3, run699=1",
+    "(cf) [app+0x6ee]=0 and the only path to it (0x40178c70) has one call site, 0x402f5c2d"
   ],
   "phases": [
     {
