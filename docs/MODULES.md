@@ -271,6 +271,15 @@ texture pixels into GPU memory, so `IMAGE_SAMPLE` samples a surface no write eve
 **Next step.** Name and implement the copy that should put the decompressed image into the allocated
 texture; the T# texel decode is correct and has nothing to read.
 
+**Measured, as of (bo).** `compose_budget_ok()` is charged in bytes written per presented flip
+(`P2_GPU_COMPOSE_BUDGET_MB`, default 8, reset at each flip, read from `g_compose_pixels`), so which offscreen draws
+run is a function of the guest's own stream and not of host speed. That made the capture reproducible: three 26 s
+runs at `P2_FLIP_AT=520` produced the same sha256 (`365a395e...`) with 171,640 distinct colours and 1,375,820
+non-black. Status `done` for the gate's determinism, `partial` for the rate: the art needs a second 8.3 MB
+full-target copy per flip and the rate is 37.3 flips/s against 53.5 in (bm). The old
+`P2_GPU_COMPOSE_BUDGET_MS` is gone; the 10 ms decode-wait report and the exact alpha-255/alpha-0 fast path in
+`quad_full_target_rows()` came with it.
+
 **Measured, as of (bn).** A draw whose target is a registered flip buffer is never refused: the empty-source
 gate of the identity-copy path now applies to offscreen targets only, because refusing a present draw leaves the
 previous frame or the clear on screen and the guest's own command has no effect. The flip report also prints the

@@ -12,6 +12,14 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (bo): the same flip is now the same picture. The composition gate was milliseconds per wall-clock
+  second, so which offscreen draws ran - and so the presented pixels - depended on host speed; it is now charged in
+  bytes written per presented flip, a function of the guest's own stream. Three fresh 26 s runs at `P2_FLIP_AT=520`
+  give the same sha256 `365a395e...`, 171,640 distinct colours and 1,375,820 non-black each. The sweep's black flips
+  (280-440) are proven the guest's own empty composite: every write into a flip buffer is a kind 2/3 copy logging 0
+  non-black on every 16th row. The cost is the rate: 37.3 flips/s, because the art needs a second 8.3 MB full-target
+  copy per flip (<=7 MB of allowance gives 58.4 flips/s and no art, 8 MB gives the art). Next: drop the redundant
+  full-target copy, keep the flip #520 digest, and pass 50/s at the same allowance.
 - Current stop (bn): the black flip is named and one refusal is gone. Every write this runtime makes into a
   registered flip buffer is a textured quad whose source logs 0 non-black in the boot phase, so the port copies
   exactly what the guest's draw names; a present draw is now never refused by the empty-source gate. Measured in
@@ -236,6 +244,10 @@ Vulkan validation errors, and a frame capture shows the expected geometry. The
 phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
+
+State (bo): the presented frame at a given flip is byte-identical over three runs under a gate that depends only
+on the guest's stream; the remaining black flips are the guest's own empty composite. The rate is 37.3 flips/s and
+the two full-target copies per flip are what it costs.
 
 State (bn): a present draw is never refused, and the black flip is proven to be a faithful copy of a black
 source (every flip-buffer write is a textured quad logging 0 non-black). The guest's art now starts at flip 440

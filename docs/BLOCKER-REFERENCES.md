@@ -1955,3 +1955,15 @@ recorded in `docs/BOOTLOG.md` (bm). Nothing was copied.
 submit the guest's command buffer to the GPU, where a draw is always executed. This port had one gate that
 could refuse it (the empty-source probe in the identity-copy path), and (bn) removed the refusal for draws
 whose target is a registered flip buffer. Nothing was copied.
+
+## Sweep 2026-12-10 (bo) — how a port paces offscreen work against the frame
+
+| Pattern | Hits (path:line) | Misses |
+| --- | --- | --- |
+| `composition frame budget` | none | all twenty checkouts |
+| `full render target copy` | none | all twenty checkouts |
+
+**What the sweep changed.** None of the twenty paces CPU-side composition against the frame; they hand the
+guest's command buffer to the GPU, where a copy costs a command and not a memcpy on the submitting thread.
+This port must pace its own CPU composition, and (bo) made the pacing a function of the guest's own stream
+(bytes per presented flip) rather than of wall-clock time. Nothing was copied.

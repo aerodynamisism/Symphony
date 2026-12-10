@@ -4618,26 +4618,45 @@ static unsigned long g_compose_pixels;
 static unsigned long g_compose_skipped;
 static unsigned long g_compose_refused;
 
-static double compose_budget_ms(void)
+/* How much offscreen composition one presented frame may run, in draws.
+ *
+ * It used to be milliseconds per wall-clock second, and that made the presented pixels a function of
+ * how fast the host ran: in a slow run fewer offscreen draws executed, so a part of the frame was
+ * painted in one run and left as it was in another (measured (bo): the same flip presented 171,640
+ * distinct colours in one run and 101,308 in another, and the differing region was the right-hand part
+ * of the frame). A count per flip is a function of the guest's own stream: the same stream lets the
+ * same draws through, whatever the host speed. */
+/* The cost of a composition draw is the number of bytes it writes, not its number: one full-target
+ * 8.3 MB copy costs as much as hundreds of small sprites. Measured (bo) with a count of 2 per flip:
+ * 58.4 flips/s and no art at flip 520; with 4 per flip: the art and 37.9 flips/s. The step from 2 to 4
+ * is one more 8.3 MB copy per flip, so the allowance is charged in bytes and small draws stay free. */
+static unsigned long compose_budget_bytes(void)
 {
-    static double budget = -1.0;
-    if (budget < 0.0) {
-        const char *v = getenv("P2_GPU_COMPOSE_BUDGET_MS");
-        budget = (v && v[0]) ? strtod(v, NULL) : 120.0;
-        if (budget < 0.0)
-            budget = 0.0;
+    static unsigned long budget = 0ul;
+    if (!budget) {
+        const char *v = getenv("P2_GPU_COMPOSE_BUDGET_MB");
+        const unsigned long mb = (v && v[0]) ? strtoul(v, NULL, 0) : 8ul;
+        budget = (mb ? mb : 8ul) * 1024ul * 1024ul;
     }
     return budget;
 }
 
 static int compose_budget_ok(void)
 {
-    const double now = xform_now_ms();
-    if (now - g_compose_sec_start >= 1000.0) {
-        g_compose_sec_start = now;
+    static unsigned long flip_mark, spent, last_pixels;
+    const unsigned long flips = p2_vo_flips();
+    if (flips != flip_mark) {
+        flip_mark = flips;
+        spent = 0ul;
+        last_pixels = g_compose_pixels;
         g_compose_ms_in_sec = 0.0;
+        g_compose_sec_start = xform_now_ms();
+        return 1;
     }
-    return g_compose_ms_in_sec < compose_budget_ms();
+    /* What the draws since the previous check wrote, charged at 4 bytes per pixel. */
+    spent += 4ul * (g_compose_pixels - last_pixels);
+    last_pixels = g_compose_pixels;
+    return spent < compose_budget_bytes();
 }
 
 /* The T# the draw's pixel stage samples, read from the four user-data words the guest writes
@@ -5005,6 +5024,11 @@ static int compose_atlas_wait(unsigned idx)
         }
         usleep(200);
     }
+    /* A wait that costs more than a frame is a stall the guest pays for; report it so a slow run can
+     * be attributed to the decode instead of guessed at. */
+    if (xform_now_ms() - t0 >= 10.0)
+        fprintf(stderr, "[compose] atlas 0x%llx %ux%u: the draw waited %.1f ms for the decode\n",
+                (unsigned long long)a->addr, a->w, a->h, xform_now_ms() - t0);
     return 1;
 }
 
@@ -5783,6 +5807,16 @@ static void quad_full_target_rows(uint8_t *dst, unsigned dw, unsigned dh, unsign
         for (unsigned x = 0; x < dw; x++) {
             uint8_t *o = row + (size_t)x * 4u;
             const uint8_t *t = s ? s + (size_t)x * 4u : col;
+            /* Two texel alphas make the blend below an exact copy or an exact no-op, so they are
+             * taken without the float arithmetic: alpha 255 gives `t` for every channel and alpha 0
+             * leaves `o` as it is (measured (bo): the composite chain's full-target blits are the
+             * one draw that costs a whole frame, at 8.3 MB each). */
+            if (t[3] == 255u) {
+                memcpy(o, t, 4u);
+                continue;
+            }
+            if (t[3] == 0u)
+                continue;
             const float a = (float)t[3] / 255.0f;
             o[0] = (uint8_t)((float)t[0] * a + (float)o[0] * (1.0f - a));
             o[1] = (uint8_t)((float)t[1] * a + (float)o[1] * (1.0f - a));

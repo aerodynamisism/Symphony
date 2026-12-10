@@ -13,7 +13,7 @@
   "of": 3,
   "list": [
    "entry runs the game's own code (met)",
-   "present path: 53.7 flips/s, 0 unresolvable, art from flip 440 with no black flip after - runs at one flip differ and the rate is under 60 fps, so not met",
+   "present path: flip 520 is byte-identical over three runs and no flip after 480 is black - the rate is 37.3/s against a 50/s floor, so not met",
    "plays a level at 1:1 (not met)"
   ]
  },
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(bn) A black flip is the port copying a black source, not a refused or missing copy: every write into a flip buffer is a textured quad that logs 0 non-black, and the guest's own composite holds nothing until its art lands. Present draws are no longer refused when the source is empty; the art now starts at flip 440 (was 620) and no sampled flip after it is black. Byte-identical runs are still NOT achieved: at one flip the guest's draw count differs by ~1,200.",
+ "stop": "(bo) The same flip is now the same picture. The composition gate was milliseconds per wall-clock second, so the presented pixels depended on host speed; it is now charged in bytes per presented flip, a function of the guest's own stream. Three 26 s runs at P2_FLIP_AT=520 give the same sha256 (365a395e...), 171,640 distinct colours and 1,375,820 non-black each. Cost: 37.3 flips/s, because the art needs a second 8.3 MB full-target copy per flip.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 84,
-   "detail": "(bn) art from flip 440; present draws never refused; 53.7 flips/s",
-   "gap": "runs at one flip still differ (guest draw count varies by ~1,200); boot flips 280-420 black because the source is empty; no Vulkan draw; gpu/ unlinked"
+   "detail": "(bo) flip 520 reproducible (same sha256, 3 runs); art from flip 480; 37.3 flips/s",
+   "gap": "rate 37.3/s: the art needs a second 8.3 MB full-target copy per flip; boot flips 280-440 black from an empty guest source; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,11 +104,11 @@
    "gap": "MP3 undecoded; no save written"
   }
  ],
- "next_measurement": "Dump the differing draws of two captures at one flip over (1009,0)-(1920,1080), and name the guest's frame clock, so \"the same flip\" is one point.",
+ "next_measurement": "Log each full-target copy's (source, target) in the heaviest submission and skip a copy a later draw fully overwrites; the flip #520 digest must not change and the rate must pass 50/s.",
  "verified": [
-  "(bn) black flip = kind 2 copy of a black source (0 non-black), 22 flips sampled",
-  "(bn) art starts at flip 440, none black after it; 53.7 flips/s; ctest 19/19",
-  "(bn) three runs at flip 520 are NOT byte-identical: 171640 / no capture / 101308"
+  "(bo) three runs at flip 520: sha256 365a395e..., 171640 colours, 1375820 non-black each",
+  "(bo) the byte gate is the cliff: <=7 MB 58.2-58.5 flips/s and no art, 8 MB 37.3 flips/s with art",
+  "(bo) black flips 280-440 are kind 2/3 writes over a 0 non-black source; art from flip 480"
  ],
  "phases": [
   {

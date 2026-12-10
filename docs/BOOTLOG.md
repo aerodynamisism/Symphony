@@ -8714,3 +8714,95 @@ rule is the guest's own command semantics.
 `(1009,0)-(1920,1080)` and dump the two frames' differing draw numbers: the third of three runs that never
 reached flip 520 is the same question, and both need the guest's own frame clock named before "the same
 flip" can mean the same point.
+
+## 2026-12-10 (bo) — the same flip is the same point: the composition gate is charged in bytes per flip
+
+**The cause of "the same flip is not the same picture".** The gate that decides which offscreen draws run
+was `compose_budget_ok()`: `g_compose_ms_in_sec < P2_GPU_COMPOSE_BUDGET_MS` (120 ms per wall-clock second,
+`libgnmdriver.c:4630-4660` before this pass, called once per draw at `libgnmdriver.c:6989`). It is a
+function of **host speed**, so in a slower run fewer offscreen draws executed and the presented pixels came
+out different. That is the whole of the (bn) symptom: the same flip index presented 171,640 distinct
+colours in one run and 101,308 in another, and the differing region was the right-hand part of the frame
+`(1009,0)-(1920,1080)` — the part painted by the offscreen draws that the wall clock let through in one run
+and not in the other. No guest clock was needed to explain it: the guest's draw count at one flip does
+differ (23,902 against 25,113), but the *pixels of one draw ordinal* still differed, which a guest clock
+cannot cause.
+
+**Ruled out before the fix.** (i) The atlas decode wait: a new report fires when a draw waits 10 ms or more
+for a decode; it printed **nothing** in a 26 s run, and the 5000 ms refusal never fired. (ii) The guest's.
+wall clock: not needed, see above. (iii) The pass (bl) copy skip: (bn) showed the same difference with
+`P2_GPU_COPY_DEDUPE=0`.
+
+**Shipped** (`src/runtime/modules/libgnmdriver.c`): `compose_budget_ok()` now charges **bytes written per
+presented flip** (`P2_GPU_COMPOSE_BUDGET_MB`, default 8), reset at each flip, and reads the charge from
+`g_compose_pixels`. The bytes a flip may spend depend on the guest's own stream, not on the host, so the
+same stream lets the same draws through every run. Two smaller changes in the same function: a draw whose
+wait for a decode costs 10 ms or more is now reported with its address and time, and
+`quad_full_target_rows()` takes a texel of alpha 255 as an exact copy and a texel of alpha 0 as an exact
+no-op, instead of the float blend that is equal to them.
+
+**Measured: the picture at one flip is now one picture.** Three fresh 26 s runs with `P2_FLIP_AT=520`:
+
+```
+flip #520: buffer 1, 2073600 pixel(s), 171640 distinct colour(s), 1375820 non-black (draw 25,079)
+flip #520: buffer 1, 2073600 pixel(s), 171640 distinct colour(s), 1375820 non-black (draw 24,451)
+flip #520: buffer 1, 2073600 pixel(s), 171640 distinct colour(s), 1375820 non-black (draw 24,799)
+sha256 365a395ee0cbaff8b85649c5e63acd6369141a0d04181caf2b1e08d59b98e52e  (all three, cmp equal)
+```
+
+The guest's draw count at that flip still differs by ~630. The **pixels do not**: the gate now selects the
+same draws for the same point of the stream, so the capture is reproducible end to end.
+
+**The cost, measured, and it is the next blocker.** The gate's price is memory bandwidth, and one
+full-target copy is the whole step:
+
+| `P2_GPU_COMPOSE_BUDGET_MB` | flips/s | flip #520 |
+| --- | --- | --- |
+| 4 / 5 / 6 / 7 | 58.4 / 58.5 / 58.4 / 58.2 | 1 colour, 0 non-black |
+| 8 | 37.3 | 171,640 colours, 1,375,820 non-black |
+| 12 / 16 | 39.1 / 35.1 | 171,640 colours |
+
+So the art needs a **second** 8.3 MB full-target copy per flip, and that copy costs ~10 ms (8.3 MB at
+~830 MB/s). 8 MB is shipped because content and reproducibility come first; the rate is below the 50/s
+floor (53.5 in (bm)) and this is recorded as a regression, not hidden.
+
+**Sweep** (`P2_FLIP_EVERY=40`, 30 s; the run reached flip 560 at the shipped rate):
+
+```
+flip 280  1 distinct colour(s),        0 non-black      black
+flip 320  1 distinct colour(s),        0 non-black      black
+flip 360  1 distinct colour(s),        0 non-black      black
+flip 400  1 distinct colour(s),        0 non-black      black
+flip 440  1 distinct colour(s),        0 non-black      black
+flip 480  171640 distinct colour(s), 1375820 non-black   guest art
+flip 520  171640 distinct colour(s), 1375820 non-black   guest art
+flip 560  171640 distinct colour(s), 1375820 non-black   guest art
+```
+
+**Why a remaining black frame is the guest's own black composite** (probe, not inference). The same build
+with `P2_GPU_UI_TRACE=1` prints every write this runtime makes into a registered flip buffer, sampled over
+every 16th row: `[flipw] draw #8 / #47 / #86 / #88(kind 3) / #127 / #166 / #207 / #246: wrote the flip
+buffer, 0 non-black`. The buffer is written on every flip and the **source surface holds no pixels**, so
+the dump is a faithful copy of what the guest's own draw named (`libgnmdriver.c`, the `[flipw]` trace in
+`compose_try_inner`; the copy at `libgnmdriver.c:7440-7490`). No missing asset, NID or fault appears in the
+report: `unresolvable=0`, `exports=352`, `draws` rising on every flip. The black window is the boot phase
+before the guest's own art draws run, and blackness and non-determinism do **not** share a cause — (bn) is
+confirmed: blackness is an empty source, the old difference was the wall-clock gate.
+
+**Build and tests.** Build warning-clean. `ctest` **19/19**. No new test case: the rule is checked by the
+captures above, and the pins of the slice/budget helpers are unchanged.
+
+**Exact stop.** `--timeout 30` after the sweep; `--timeout 26` for the three captures. Exit 0 in all runs.
+
+**Next measurement.** Drop the redundant full-target copy: log each copy's (source, target) pair in the
+heaviest submission and skip a copy that a later draw in the same submission fully overwrites, then check
+that the flip #520 digest above is unchanged and that the rate passes 50/s at the same budget.
+
+**Reference sweep.** `python3 tools/ref_search.py 'composition frame budget'` and `'full render target copy'`:
+**NOT COVERED** by all twenty checkouts; recorded in `docs/BLOCKER-REFERENCES.md`. Nothing was copied. The
+reason is structural: no reference checkout composes on the CPU, so none of them needs to pace composition
+against a frame; the pacing rule here is the port's own.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run (the reference side did not change);
+`tools/frame_compare.py` and the flip report read the counts quoted above (171,640 distinct colours,
+1,375,820 non-black).
