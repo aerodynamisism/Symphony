@@ -63,7 +63,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(cr) The install stores the provider's screen at 0x402ed02b (real pointer) but that screen's +8 sub-object is null, so the body bails at 0x402ed033 and the activation call *0x30 never runs: the detach destroyed the sub and nothing rebuilds it. module+0x30 is nonzero in 18 of 20 samples past the edge, C=0, frame black (0 of 2073600 pixels). Message ids routed at 0x40806ada are 5, 0x23 and 3 - never 1.",
+  "stop": "(cs) Two named stops. The detach (0x402ecf80) destroys the screen's +8 sub and the provider keeps returning the same screen, so the install bails at 0x402ed033. Separately the surface the presentation samples (1920x1080 at 0x1f9bf8000, data_format 10, tiling 0) decodes to 0 non-black samples while a 4096x4096 tiled atlas decodes 173784, so the frame has no content to present. module+0x30 is nonzero in 18 of 20 samples; C=0; frame 0 of 2073600 pixels.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -120,11 +120,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Find who constructs the 0x40c41170-class sub-object after a detach: count its vtable's +0x30 activation slot and 0x402f80c0 across a run, and name the first caller that builds a sub for an installed screen.",
+  "next_measurement": "Find the store that replaces the provider's [+0xd0] (a fresh screen) and check whether data_format 10 needs a decoder this runtime lacks, since the presented surface decodes to zero while tiled formats decode fine.",
   "verified": [
-    "(cr) install body reads [map->provider->0xd0] and stores it at 0x402ed02b (rax=0x560a36136920); that screen's +8 is 0, so 0x402ed033 jumps to 0x402ed061",
-    "(cr) message ids at the 0x40806ada dispatch are 5, 0x23, 3 (never 1); 0x403d26c0 runs with ret 0x40179211/0x401792f7/0x401793e3",
-    "(cr) screen still live in 18 of 20 samples past the edge, C=0, dumped frames 0 of 2073600 pixels non-black; ctest 22/22, build warning-clean"
+    "(cs) detach 0x402ecf80 destroys [screen+8] via vt[0x38] and clears module+0x30; the install re-stores the same screen, +8 stays 0, 0x402ed033 bails",
+    "(cs) compose source 1920x1080 at 0x1f9bf8000 (data_format 10, tiling 0) decodes to 0 non-black samples; a tiled 4096x4096 atlas decodes 173784",
+    "(cs) module+0x30 nonzero in 18 of 20 samples past the edge, C=0, frames 0 of 2073600 non-black; ctest 22/22, build warning-clean"
   ],
   "phases": [
     {

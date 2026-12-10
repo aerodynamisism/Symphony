@@ -10442,3 +10442,58 @@ image to difference. **Porting status:** nothing ported.
 `0x40c41170`-class sub is the dependency to find: `P2_CODE_COUNT` on the two vtable slots of that class
 (`vt+0x30` is the activation the body would call) and on `0x402f80c0`, the builder the switch uses for its
 front-end object, names whether the sub is constructed anywhere after the edge.
+
+## 2026-12-10 (cs) — the detach/install contract keeps handing back a crippled screen, and the compose source itself decodes to zero
+
+**The contract, read from the guest.** `0x402ecf80` (detach) is short and complete:
+
+```
+0x402ecf89 rax = [rbx+0x30]        ; the manager's screen
+0x402ecf8d rdi = [rax+8]           ; the screen's sub-object
+0x402ecf94 je 0x402ecf9c           ; null -> skip
+0x402ecf99 call *0x38(vt of sub)   ; DESTROY the sub
+0x402ecf9c [rbx+0x30] = 0          ; then drop the screen
+```
+
+The detach destroys the sub and drops the screen, but it does not zero the screen's own `+8`. The install
+(`0x402ed02b`) then re-stores the *same* object the provider hands back at `[provider+0xd0]`, whose `+8`
+is 0, so `0x402ed033` bails and `0x402ed038` (`call *0x30(vt of sub)`) never runs. A legal re-install
+therefore needs the provider to hand back a **fresh** screen; `[provider+0xd0]` never changes identity in
+the run, and no `0x40c41170`-class construction appears after the detach. That is the named stop for
+`screen+8`.
+
+**The frame stop, measured after activation is skipped.** `scripts/headless_probe.sh --seconds 20 --frames 2`
+and a plain 20 s boot both print the composition's own verdict on the surface it would present:
+
+```
+[compose] atlas 0x1f9bf8000 1920x1080 data_format 10: tiling 0 decodes to 0 non-black sample(s) on the 1-in-64 texels checked
+[compose] decoded the guest's 1920x1080 texture at 0x1f9bf8000 once (data_format 10, tiling 0, 0 non-black sample(s)): 2073600 texel(s) in 13.8 ms
+[compose] draw #88: sampled the guest's 1920x1080 texture at 0x1f9bf8000 ... 0 non-black sample(s) on the 1-in-32 rows checked
+[compose] atlas 0x1e6138000 4096x4096 data_format 37: tiling 13 decodes to 173784 non-black sample(s) on the 1-in-64 texels checked
+```
+
+So the decoder is not blind - a 4096x4096 tiled atlas decodes 173,784 non-black samples - but the
+1920x1080 surface that the presentation samples is **all zero**, in the guest's own memory. Nothing the
+guest draws reaches that surface, because this port decodes draws instead of rendering them into guest
+memory. That is the exact gate where the frame stops being non-black, and it is a different defect from the
+screen object: even with a perfect screen, the compose source has no content to present.
+
+**Result (30 s runs, unchanged).** `module+0x30` nonzero in 18 of 20 samples past the edge; install body
+`0x402ecff0` reached; `C=0`; frame 0 of 2,073,600 pixels non-black.
+
+**Runs.** Build warning-clean; `ctest` 22/22 with `gate_terms` unchanged; guest runs exit 0 at 55-58
+flips/s.
+
+**Reference sweep.** `python3 tools/ref_search.py 'data_format tiling texture decode zero'` and
+`'screen view sub object rebuild detach'`: **NOT COVERED** by all twenty checkouts.
+
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not run: no
+checkout describes this provider/screen contract, and the frame is black on every build, so there is no
+image to difference. **Porting status:** nothing ported.
+
+**Next measurement.** Two separate stops now named. (1) The provider's `[+0xd0]`: find the store that
+replaces it (`P2_WATCH_LIST` on the provider word, `P2_CODE_COUNT` on the candidate constructors) - that is
+what a legal re-install needs. (2) The compose source: `data_format 10, tiling 0` at 0x1f9bf8000 decodes to
+zero, so the presented surface has no content; either the guest never renders into that surface in this
+port, or `data_format 10` needs a decoder that this runtime does not have - `P2_CODE_COUNT` on the
+`data_format` decode switch names which.

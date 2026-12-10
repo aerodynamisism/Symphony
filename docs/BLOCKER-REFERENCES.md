@@ -2367,3 +2367,14 @@ opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, up
 | "The install message is routed to id 0" | **ruled out**: the dispatch at `0x40806ada` carries ids 5, `0x23`, 3 - never 1; the install arrives through the app's own vtable call | none | closed in (cr) | `P2_CODE_COUNT_PEEK_REG=rsi` message dumps |
 | "The front-end resource set never runs" | **ruled out**: `0x403d26c0` runs (3 hits, `ret` 0x40179211/0x401792f7/0x401793e3) from the post-load step | none | closed in (cr) | `P2_CODE_COUNT=403d26c0` |
 | Screen discarded past the load edge | fixed in (cq) | none | fixed | `[screen]` line, 18 of 20 samples live |
+
+### Sweep 2026-12-10 (cs) — the sub-object contract and the compose source
+
+`python3 tools/ref_search.py 'data_format tiling texture decode zero'` and
+`'screen view sub object rebuild detach'`: **NOT COVERED** by all twenty checkouts.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| `screen+8` stays null after an install | the detach `0x402ecf80` destroys the sub (`call *0x38(vt)`) and drops the screen; the provider keeps returning the same object at `[+0xd0]`, so a legal re-install needs a **fresh** screen and none is built | the store that replaces `[provider+0xd0]` | open | detach disassembly; install store `rax=0x560a36136920` with `sub=0x0` |
+| Presented frame is black | the 1920x1080 surface the presentation samples (`0x1f9bf8000`, data_format 10, tiling 0) decodes to **0 non-black samples**, while a 4096x4096 tiled atlas decodes 173,784: the surface has no content | guest rendering into that surface, or a `data_format 10` decoder | open, and separate from the screen object | `[compose]` lines from a 20 s boot and from `--frames 2` |
+| Activation `*0x30(vt of sub)` never reached | consequence of the null sub; `0x402ed038` is a real guest call site, not a stub | the fresh screen | open | disassembly of `0x402ecff0`-`0x402ed061` |
