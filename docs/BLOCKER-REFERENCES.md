@@ -2234,3 +2234,21 @@ instrument is this port's own.
 | No screen is installed after the load | the gate needs `C` (the current screen's `vtable[0x40]()`) and `module+0x30` is 0; the attach helper `0x402f61a0` and the starter `0x402f61d0` are never called, measured at 30 s | the store that clears `module+0x30` | open | `A=1 B=1 E=1 C=0 D=0 screen=0x0`; `P2_CODE_COUNT=402f61a0` 0 hits with `109 fault(s) elsewhere` |
 | Presented frame is black | follows from the row above: no screen -> no drawing path beyond the atlas composite | - | open | four (target, texture) pairs; 0 non-black pixels |
 | Intermittent `SIGSEGV` at guest `0x18317` | null call after `sceNetCtlGetInfo(14)` | unknown | open, still recorded | not seen in this pass's runs; reruns exit 0 |
+
+## Sweep 2026-12-10 (ck) — the controller's start/stop/install contract
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `screen module stop detach install latch` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4 |
+| `module registry start stop screen entry` | none | the same twenty checkouts |
+
+Nothing was copied. The contract is the guest's own class (`InitStateController`, vtable `0x40c2ef80`) and
+every address in the table below is one of its own slots.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| "the screen is cleared after the load" | it is a **legitimate stop**: router `0x4080731d` -> stop slot 0x20 `0x4033e6f0` -> detach slot 0x60 `0x402ecf80` -> store `0x402ecf9c`, which also clears the started byte `+0x18` | none: no HLE answer is on the path | measured, closed as a spurious-clear hypothesis | `P2_WATCH_SCREEN=2`: the only two writes to `module+0x30` are `0x402ed02b` (install) and `0x402ecf9c` (stop) |
+| No replacement screen | the install handler is **reached** (428 hits in 28 s with `[msg+8] == 1`) but its body returns at `0x402ecffd` because the latch `+0x3c` stays 1; only start (slot 0x18 -> reset slot 0x58) clears it, and start is not called again | the front-end screen object | open | `P2_CODE_COUNT=402ecff0` 428 hits, one write to `+0x30`; `P2_CODE_COUNT=4033e6c0` 6 hits, none after the stop |
+| Front-end screen never created | `0x402f7d80` never runs, so the router has no entry to start | the app step that creates it | open | `P2_CODE_COUNT=402f7d80` 0 hits with `21 fault(s) elsewhere` |
+| Gate term `C` reported as 0 | `C` is a call (`screen->[8]->vtable[0x40]()`); the probe initialised it to 0 and never made the call, so an unevaluated term read as a closed gate | none | fixed, unit-tested, guest-measured | `[gate]` now prints `C=?`/`gate=?` when unmeasured; with `P2_BREAK_GUEST=402eceb8` the guest's own call site returns `al=1` while `[module+0x30]` is a live screen over 1640 gate entries; `ctest` case `gate_terms` |
+| Intermittent `SIGSEGV` at guest `0x18317` | null call after `sceNetCtlGetInfo(14)` | unknown | open, still recorded | not seen in this pass's runs |

@@ -1021,11 +1021,18 @@ static uint64_t gate_lookup(uint64_t map, uint64_t key)
  * screen's virtual `IsReady`). Nothing is written: this reproduces the predicate, it does not
  * influence it. `0x40c2ef80` is the class's first vtable; an object whose `[0]` is not in the
  * image is not one of these screens and the line says so. */
+extern int p2_gate_value(unsigned a, unsigned b, int c, unsigned d, unsigned e);
+
 static void gate_report(const char *tag, const char *label, uint64_t module, const unsigned char *app)
 {
     uint64_t screen = 0, sub = 0, vtable = 0, locator = 0, map1 = 0, r_obj = 0, screen_r = 0;
     uint64_t lookup_app = 0, c_fn = 0;
-    unsigned bflag = 0, s38 = 0, ready_r = 0, term_a = 0, term_c = 0, term_d = 0, term_e = 0;
+    unsigned bflag = 0, s38 = 0, ready_r = 0, term_a = 0, term_d = 0, term_e = 0;
+    /* `C` is a call, not a field, so it has three states: 1, 0, and -1 for "the probe did not
+     * evaluate it". It used to be initialised to 0 and printed as `C=0`, which read as a measured
+     * zero for several passes - the term was then called the wall while the guest's own call site
+     * returned 1 (`al=1` at `0x402eceb8`, measured 2026-12-10 (ck)). */
+    int term_c = -1;
     uint64_t mvt = 0;
     if (!module || !p2_hle_guest_pointer(module, 0x40)) {
         fprintf(stderr, "[gate] %s %s: no object\n", tag, label);
@@ -1060,25 +1067,42 @@ static void gate_report(const char *tag, const char *label, uint64_t module, con
                 memcpy(&screen_r, (const void *)(uintptr_t)(r_obj + 0xd0), sizeof(screen_r));
         }
     }
-    /* `C` is `screen->[8]->vtable[0x40]()`: a call, so it is only *proven* here when the screen or
-     * its slot is null. Otherwise the target is reported so it can be read from the image. */
-    if (sub && vtable && p2_hle_guest_pointer(vtable + 0x40, 8))
+    /* `C` is `screen->[8]->vtable[0x40]()`. The probe does not call it (that would be a guest call
+     * from the present path on every sample), so it reads the value the guest's own call returned:
+     * `P2_BREAK_GUEST=402eceb8` traps on the instruction right after `call *0x40(%rax)` and
+     * `p2_break_rax_at` hands back that rax, whose low byte is C. Without that arm the term is
+     * *unknown*, printed `C=?`, and the gate is printed as `?` instead of a fabricated 0. */
+    char c_text[8], gate_text[4];
+    if (sub && vtable && p2_hle_guest_pointer(vtable + 0x40, 8)) {
         memcpy(&c_fn, (const void *)(uintptr_t)(vtable + 0x40), sizeof(c_fn));
+        unsigned long long c_rax = p2_break_rax_at(0x402eceb8ull);
+        if (c_rax)
+            term_c = (int)(c_rax & 0xffull) ? 1 : 0;
+    } else {
+        term_c = 0; /* no screen and no slot: the guest's `test %rdi,%rdi` really yields 0 */
+    }
+    if (term_c < 0)
+        snprintf(c_text, sizeof(c_text), "?");
     else
-        term_c = 0;
+        snprintf(c_text, sizeof(c_text), "%d", term_c);
+    {
+        int gate = p2_gate_value(term_a, bflag, term_c, term_d, term_e);
+        if (gate < 0)
+            snprintf(gate_text, sizeof(gate_text), "?");
+        else
+            snprintf(gate_text, sizeof(gate_text), "%d", gate);
+    }
     fprintf(stderr,
             "[gate] %s %s 0x%llx vt=0x%llx b(0x3c)=%u s(0x38)=%u screen=0x%llx sub=0x%llx "
             "subvt=0x%llx Cfn=0x%llx locator=0x%llx R=0x%llx R+0x88=%u scr_from_R=0x%llx | "
-            "A=%u(app 0x%llx) C=%u D=%u%s E=%u gate=%u flips=%lu\n",
+            "A=%u(app 0x%llx) C=%s D=%u%s E=%u gate=%s flips=%lu\n",
             tag, label, (unsigned long long)module, (unsigned long long)mvt, bflag, s38,
             (unsigned long long)screen, (unsigned long long)sub, (unsigned long long)vtable,
             (unsigned long long)c_fn, (unsigned long long)locator, (unsigned long long)r_obj,
             ready_r, (unsigned long long)screen_r, term_a, (unsigned long long)lookup_app,
-            term_c, term_d,
+            c_text, term_d,
             term_d ? "" : "(b8e: only the App ctor 0x40176477 writes it, so D cannot be 1)",
-            term_e,
-            (unsigned)(term_a && bflag && ((term_c | term_d) & term_e)),
-            (unsigned long)g_flips_total);
+            term_e, gate_text, (unsigned long)g_flips_total);
 }
 
 /* Page write watch from `boot.c`, armed only under `P2_WW_R=1` to name the writer of the byte
@@ -1262,6 +1286,7 @@ static uint64_t p2_svc_lookup(uint64_t reg, uint64_t typeid)
  * edge is therefore read on the present path with no flag, and `P2_APP_STATE` only adds the
  * per-second census on top of it. */
 extern int p2_app_loading_edge(unsigned before, unsigned after);
+extern int p2_gate_value(unsigned a, unsigned b, int c, unsigned d, unsigned e);
 
 static void app_loading_edge_probe(const char *tag)
 {
@@ -4123,6 +4148,24 @@ int p2_screen_mgr_transitioning(uint64_t pending, uint64_t current)
  * `0x4039c1aa` (`movb $0x0,0x6ee(%rax)`) clears the low one, so a sample taken after a clear
  * cannot be read as "the load never finished". Returns 0 unchanged, 1 load finished, 2 the
  * loaded byte was cleared, 3 the pair moved some other way. Covered by tests/test_app_loading.c. */
+/* The guest's gate at `0x402ece70` is `A && B && ((C|D) & E)`, with `D = (app+0xb8e == 0)`
+ * constant 0 on this build (one writer, the App ctor `0x40176477`) and `C` a call the probe cannot
+ * make on its own. This rule gives the gate value from the terms that were measured and returns
+ * -1 when the gate hangs on an unknown `C`, so a term nobody evaluated can never be reported as
+ * a closed gate. Covered by tests/test_gate_terms.c. */
+int p2_gate_value(unsigned a, unsigned b, int c, unsigned d, unsigned e)
+{
+    if (!a || !b)
+        return 0;
+    if (d)
+        return e ? 1 : 0;  /* (C|D) is 1 whatever C is */
+    if (!e)
+        return 0;
+    if (c < 0)
+        return -1;         /* E is set and D is clear, so C decides it */
+    return c ? 1 : 0;
+}
+
 int p2_app_loading_edge(unsigned before, unsigned after)
 {
     if (before == after)

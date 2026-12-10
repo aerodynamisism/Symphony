@@ -144,6 +144,13 @@ target_link_libraries(test_app_loading PRIVATE p2core)
 p2_warnings(test_app_loading)
 add_test(NAME app_loading COMMAND test_app_loading)
 
+# The gate term rule: `0x402ece70` is `A && B && ((C|D) & E)`, `C` is a call the probe may not
+# have evaluated, and a term it did not evaluate must not be reported as a closed gate (ck).
+add_executable(test_gate_terms test_gate_terms.c)
+target_link_libraries(test_gate_terms PRIVATE p2core)
+p2_warnings(test_gate_terms)
+add_test(NAME gate_terms COMMAND test_gate_terms)
+
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME pass_commit
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/check_pass_commit.py)

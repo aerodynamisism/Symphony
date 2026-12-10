@@ -51,6 +51,8 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **55.7-56.0 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
+      "(ck) The store that clears the screen is a legitimate stop (`0x4080731d` -> slot `0x4033e6f0` -> detach `0x402ecf80` -> `0x402ecf9c`). The replacement is missing upstream: the front-end screen's creator `0x402f7d80` never runs, and the install handler's 428 id-1 messages in 28 s are refused by the latch `+0x3c` that only a start clears.",
+      "(ck) The `[gate]` line printed `C=0` for a call it never made; `C` now comes from the guest's own call site `0x402eceb8` (measured `al=1`) and is `C=?` when unmeasured, through the new `p2_gate_value()` rule.",
       "(cj) The load does finish: `FinishLoadThreadProc` (`0x40178dc0`) runs on a `std::thread` (its return address is the trampoline `0x404b9a6f`) and its tail `0x40179012` writes `0x101` into the app's loading pair. The transition is now printed as an edge - `[app] present loading edge 0x0 -> 0x101 (load finished) at flip 397` - because a once-a-second sample missed it and eight passes read that miss as \"the flag is never set\".",
       "(cj) Gate term `D = (app+0xb8e == 0)` cannot be 1: the only writer of `+0xb8e` in the image is the `App` constructor at `0x40176477`, so the gate `A && B && ((C|D) & E)` reduces to `A && B && C && E`, and after the load the closed term is `C` with no current screen (`module+0x30 = 0`).",
       "(cg) The `+0x98` object is the `StoreStateController` (vtable `0x40c36920`), not the loading subsystem, so starting it would not open the front end; the gate is the TitleStateController phase, whose only raiser is never dispatched and whose type-1 message is refused by a countdown that the class only ever writes `-1` to.",
@@ -61,7 +63,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(cj) After the load the app's gate reads A=1 B=1 E=1 C=0 D=0 with no current screen, so the only closed term is C, a screen that reports ready at its vtable slot 0x40. The attach helper 0x402f61a0 and the starter 0x402f61d0 that would install one measure 0 hits with the trap in force at 30 s, so the frame stays flat because no screen is installed, not because the load stalls.",
+  "stop": "(ck) The screen's clear is a legitimate stop: router 0x4080731d -> stop slot 0x4033e6f0 -> detach 0x402ecf80 -> store 0x402ecf9c. The install handler is reached but refused 428 times in 28 s because the latch app+0x3c stays 1 and only a start (slot 0x18 -> reset 0x402ecf70) clears it. The replacement screen is never created (0x402f7d80, 0 hits), and the gate's C term is now measured from the guest's own call instead of being printed as 0.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -118,11 +120,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Run P2_WATCH_SCREEN=2 (the gate module's +0x30) for 30 s and read the guest PC of the store that clears the current screen after the load completes; that store is the next link before the install path.",
+  "next_measurement": "Break at 0x4080731d with P2_BREAK_STACK=1 and read [entry+0x8] and [entry+0x18] for the registry entry the router moves to, then find the app step that arms them; the front-end screen itself (0x402f7d80) never runs.",
   "verified": [
-    "(cj) [app] present loading edge 0x0 -> 0x101 (load finished) at flip 397; 40178dc0 runs once with ret=0x404b9a6f and 40179012 stores 0x101",
-    "(cj) after the load: A=1 B=1 E=1 C=0 D=0 screen=0x0; 402f61a0 and 402f61d0 still 0 hits with 109 faults elsewhere at 30 s",
-    "(cj) 20 s run: exit 0, 56.0 flips/s, 33,249 draws, 0 not resolvable; ctest 21/21"
+    "(ck) module+0x30 has two writers: 0x402ed02b (install) and 0x402ecf9c (stop, ret=0x4033e708 from slot 0x4033e6f0, ret=0x40807321 from the router)",
+    "(ck) install body 0x402ecff0: 428 hits in 28 s with [msg+8]=1, refused by the latch +0x3c=1; 0x402f7d80 (creator) 0 hits with 21 faults elsewhere",
+    "(ck) gate entry peek: 1640 entries with a live [module+0x30]; 0x402eceb8 returns al=1; ctest 22/22, build warning-clean"
   ],
   "phases": [
     {

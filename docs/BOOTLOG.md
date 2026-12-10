@@ -9983,3 +9983,68 @@ changed an instrument and a documentation fact, the presented image is unchanged
 read the guest PC of the store that clears the current screen after the load completes: that store is the one
 that removes the only screen the manager ever installed, and naming it is the next link before the install
 path `0x402f6397`/`0x402f61d0`.
+
+## 2026-12-10 (ck) — the screen's clear is a legitimate stop, and the gate term the probe never measured is `C`
+
+**Why this pass exists.** (cj) left the question "which guest store zeroes `module+0x30` after the load, and is
+it a real teardown or a spurious clear". This pass names the store, its whole call chain, and with it the
+controller's start/stop/install contract - and it finds that the probe had been printing one gate term as a
+measured zero without ever measuring it.
+
+**The store, and the chain that reaches it.** `P2_WATCH_SCREEN=2` armed on `module+0x30` reports exactly two
+writes: `0x402ed02b` (the install, before flip 57) and `0x402ecf9c` (the clear, at the load edge). A
+`P2_CODE_COUNT=402ecf80` hit gives the call site as `ret=0x4033e708`, `P2_CODE_COUNT=4033e6f0` gives
+`ret=0x40807321`, and `P2_SCREEN`-style reads of the module vtable `0x40c2ef80` (`InitStateController`) name
+the three functions:
+
+```
+slot 18 0x4033e6c0  start : if ([this+0x10] && ![this+0x18]) { vt[0x58](); [this+0x18] = 1; }
+slot 20 0x4033e6f0  stop  : if ([this+0x18])                  { vt[0x60](); [this+0x18] = 0; }
+slot 58 0x402ecf70  reset : [this+0x38] = 0; [this+0x3c] = 0;
+slot 60 0x402ecf80  detach: if ([this+0x30]) [this+0x30]->[8]->vt[0x38](); [this+0x30] = 0;
+slot 68 0x402ecfe0  install message: id ([msg+8]) == 1 -> 0x402ecff0, which needs [this+0x3c] == 0
+```
+
+So the clear is the **stop** path, called from the screen router `0x4080731d` (`call *0x58(entry)` where the
+entry's `+0x58` is `0x4033e6f0` and `entry+0x30` is the controller) when the router's selected index moves.
+That is a **legitimate teardown**: the router stopped the entry it was leaving and marked the controller as
+not started. Nothing in the chain touches an HLE answer.
+
+**Why no replacement appears, measured.** `P2_CODE_COUNT=402ecfe0` (the install handler) and
+`P2_CODE_COUNT=402ecff0` (its body) both run **428 times in 28 s** with the message id at `[msg+8] == 1`, and
+`+0x30` is still never written a third time. The body's first guard `0x402ecffd cmpb $0x0,0x3c(%rbx)` returns
+for every one, because `+0x3c` was set to 1 by the first install and only **start** (slot 0x18 -> reset slot
+0x58) clears it. Start is not called again after the stop. `P2_CODE_COUNT=402f7d80` (the front-end screen's
+creator) reads **0 hits with 21 faults elsewhere**, so the replacement screen object is never constructed and
+the router has nothing to start: the missing piece is upstream of the manager, not in it.
+
+**The real defect this pass fixes (`src/runtime/modules/libvideoout.c`).** The `[gate]` line printed `C=0` for
+`C = screen->[8]->vtable[0x40]()`, a **call** it never made: `term_c` was initialised to 0 and only set when
+the screen was null. Two runs show what that hid. With `P2_CODE_COUNT=402ece70 P2_CODE_COUNT_PEEK_OFF=30` the
+gate is entered **1640 times in 28 s with `[module+0x30]` a live screen** (`0x55dbb4481920`) and
+`[module+0x38] = 0x100000001` (tries 1, latch 1), and the guest's own call site `0x402eceb8` returns
+**`al=1`**. A term reported as 0 was in fact 1 whenever the screen was live; when the screen is gone the
+probe printed the same 0. `C` now comes from the guest's own call (`P2_BREAK_GUEST=402eceb8`, read through
+`p2_break_rax_at`) and is printed as `C=?` when it was not evaluated, and the gate as `gate=?` then, through
+the new `p2_gate_value()` rule (`tests/test_gate_terms.c`, `ctest` case `gate_terms`). A term nobody evaluated
+can no longer be reported as a closed gate.
+
+**Honest result.** The install path is *reached*, not absent: 428 hits, which supersedes the "install entry
+points are dead" reading of (cj) - those two addresses (`0x402f61a0`, `0x402f61d0`) belong to a different
+class. The screen is **not** live after the load in the runs where the router stops the controller, and this
+pass did not make it live: the replacement screen is never created (`0x402f7d80` 0 hits), and the manager's
+latch is only cleared by a start the app never asks for again.
+
+**Runs.** `cmake --build build` warning-clean under `-Wall -Wextra`; `ctest` **22/22** (new case `gate_terms`);
+guest runs exit 0. The measurements above are from 20-28 s runs; the gate-entry peek run printed 1640 entries.
+
+**Reference sweep.** `python3 tools/ref_search.py 'screen module stop detach install latch'` and
+`'module registry start stop screen entry'`: **NOT COVERED** by all twenty checkouts (recorded in
+`docs/BLOCKER-REFERENCES.md`, sweep (ck)). Nothing was copied; every address is the guest's own.
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not run: no reference
+behaviour or rendering was in question, the presented image is unchanged, and there is no new frame to compare.
+
+**Next measurement.** Find the writer of the front-end module entry's arm fields. The screen router
+`0x4080732b-0x40807343` starts a registry entry only when `[entry+0x18] != 0` or `[entry+0x8] != 0`; break at
+`0x4080731d` with `P2_BREAK_STACK=1` and read `[entry+0x8]` and `[entry+0x18]` for the entry the index moved
+to, then find which app step stores them.
