@@ -3757,17 +3757,22 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                  * this runtime. A decode on this thread is here at its full size; the same decode on
                  * a worker thread is not. */
                 unsigned long seq = 0;
-                double rms[3] = {0.0, 0.0, 0.0};
-                unsigned long rseq[3] = {0, 0, 0};
-                const unsigned nret = p2_gnm_top_retires(rms, rseq, 3u);
-                char retire_line[256];
+                struct p2_gnm_submission subs[3];
+                memset(subs, 0, sizeof(subs));
+                const unsigned nret = p2_gnm_top_submissions(subs, 3u);
+                char retire_line[320];
                 int m = snprintf(retire_line, sizeof(retire_line),
-                                 "       longest submission: %.1f ms (submission %lu); the frame "
+                                 "       longest submission: %.1f ms (submission %lu: %.1f ms "
+                                 "decode, %.1f compose, %.1f atlas, %lu draw(s); %.1f ms of "
+                                 "it on this thread's CPU, so %.1f ms was descheduled); the frame "
                                  "budget is 16.7 ms at 60 fps; the three longest: ",
-                                 p2_gnm_longest_retire_ms(&seq), seq);
+                                 p2_gnm_longest_retire_ms(&seq), seq, subs[0].decode_ms,
+                                 subs[0].compose_ms, subs[0].atlas_ms, subs[0].draws, subs[0].cpu_ms,
+                                 subs[0].ms - subs[0].cpu_ms);
                 for (unsigned k = 0; k < nret && m > 0 && (size_t)m < sizeof(retire_line); k++)
                     m += snprintf(retire_line + m, sizeof(retire_line) - (size_t)m,
-                                  "%s%.1f ms (#%lu)", k ? ", " : "", rms[k], rseq[k]);
+                                  "%s%.1f ms (#%lu: %.1f decode / %.1f compose)", k ? ", " : "",
+                                  subs[k].ms, subs[k].seq, subs[k].decode_ms, subs[k].compose_ms);
                 snprintf(retire_line + m, sizeof(retire_line) - (size_t)m, "\n");
                 write_str(retire_line);
             }

@@ -240,6 +240,21 @@ double p2_gnm_longest_retire_ms(unsigned long *at_seq);
 /* The three longest submissions in this runtime, largest first, with the submission number. */
 unsigned p2_gnm_top_retires(double *ms, unsigned long *seq, unsigned max);
 
+/* One submission's cost, split where it is spent. `decode_ms` is every buffer of the submission
+ * (each DCB and CCB) walked and executed; `compose_ms` and `atlas_ms` are inside it, so
+ * `decode_ms - compose_ms - atlas_ms` is the packet walk and the register decode. `cpu_ms` is the
+ * submitting thread's own CPU time for the same span: `ms - cpu_ms` is time it was descheduled. */
+struct p2_gnm_submission {
+    double ms;
+    unsigned long seq;
+    double decode_ms;
+    double compose_ms;
+    double atlas_ms;
+    double cpu_ms;
+    unsigned long draws;
+};
+unsigned p2_gnm_top_submissions(struct p2_gnm_submission *out, unsigned max);
+
 /* The type-3 opcodes the run's command buffers carried, highest count first. */
 unsigned p2_gnm_opcodes(unsigned *op, unsigned long *count, unsigned max);
 const char *p2_gnm_opcode_name(unsigned op);

@@ -15,15 +15,18 @@ decrypted dump.
 ## Status
 
 **Not playable yet.** Symphony boots the game's own entry point, serves the system calls
-the game makes, reads the game's assets and presents at about 52 flips/s, below the 60 fps
-floor. The picture is not the title screen. The last measurement (bk) took the atlas decode off
-the frame path: the guest's 4096x4096 BC3 atlas is decoded in **171.4 ms on a worker thread**, byte
-for byte the same output (checksum `0x7cfe5bb0296a0d79`), so the submission the guest waits on is
-**180.7 ms** at its worst instead of the 245.7 ms it costs when the decode is put back on that
-thread. At flip 520, 2 of 3 captured frames are the guest's own art (1,745 colours, 51.7 % lit);
-the median presented frame is still black, because the guest's UI draws are absent from the
-stream: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and
-the only screen the manager installs is the intro video.
+the game makes, reads the game's assets and presents at **54.5-54.7 flips/s**, below the 60 fps
+floor. The picture is not the title screen. The last measurement (bl) named the frame path's worst
+submission and cut it: **181.8 of its 182.3 ms is composition on the submitting thread** (180.8 ms of
+CPU), 1.5 ms per drawn quad, and the guest draws the **same full-target 1920x1080 copy dozens of
+times in a row**. A repeated copy is now skipped (16,896 of 18,117 in a 24 s run) and every full-target
+quad is written as rows instead of through the per-pixel loop (13 such draws left in 52,000). Three
+consecutive probes read 54.6, 54.7 and 54.5 flips/s against 50.9-52.8 before the change. The median
+presented frame is still black, because the guest's UI draws are absent from the stream: the app's
+screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the
+manager installs is the intro video. The presented frame is not yet deterministic across runs: the
+same guest draw captured black in one run and 512 colours in another, so this pass claims no change
+to the picture.
 
 The dashboard below is the measured state. `docs/boot-progress.json` holds the data, and
 `scripts/progress_image.py` renders `docs/boot-progress.png` from it; the renderer refuses
@@ -38,18 +41,24 @@ an overall figure that disagrees with the rows.
 | Entry contract | 100% | Params block, 8 MiB guest stack with a 64 KiB TLS pad, exit callback; the import ABI carries the guest's rsp and stack arguments. | none measured |
 | HLE runtime (libc, libkernel) | 100% | 352 exports; 21.02 M calls served in a 20 s run, 13 answered 0. | HTTP, SSL, NP web API, save data, trophies |
 | Syscall layer | 10% | seccomp trap armed; ENOSYS answered and logged with arguments. | 0 Orbis syscalls reached yet |
-| GPU (GNM to Vulkan) | 80% | (bk) the composition executes the guest's draws and samples its textures, and the BC3 atlas decode now runs on a worker thread: 171.4 ms for 16,777,216 texels, checksum `0x7cfe5bb0296a0d79` unchanged, no submission carries it (longest 180.7 ms against 245.7 ms with the decode on the presenting thread), and at flip 520 2 of 3 captured frames are coloured (1,745 colours, 51.7% lit) with 51.6 flips/s and 0 unresolvable draws. | the median presented frame is still black (1 colour, 0.0% lit) because the guest's UI draws are absent from the stream: the app screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video (ah); the frame path's largest cost is now a 180.7 ms submission (#673), which is not a texture decode; no Vulkan draw; `gpu/` unlinked |
+| GPU (GNM to Vulkan) | 80% | (bl) the composition executes the guest's draws; the worst submission is 182.3 ms and 181.8 ms of it is `compose_try()` on the submitting thread (180.8 ms of CPU), 1.5 ms per drawn quad, with 0.0 ms of atlas decode. A full-target quad is copied as rows, and a copy that repeats the previous one is skipped: 16,896 of 18,117 in a 24 s run, 54.5-54.7 flips/s over three consecutive probes (50.9-52.8 before), 0 unresolvable draws. | the median presented frame is still black because the guest's UI draws are absent from the stream: the app screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video (ah); 125 distinct 8.3 MB copies still run in a heavy submission, and the presented frame is not deterministic across runs; no Vulkan draw; `gpu/` unlinked |
 | Audio, input, save, profile | 84% | The pad is live and the guest polls it: `scePadOpen` -> handle 1, 855 reads in 25 s, a held Cross changes the frame; ATRAC9 163,842 frames decoded, 59.973 s of audio written in 60 s with 0 underruns; (bj) 561 pad reads in 20 s, 0 button-mask changes, last mask 0x0000. | MP3 undecoded; no physical pad pressed in a run here (a synthetic press was used); no save written, because the guest never reaches the save path |
 
 **Overall layer coverage: 85.9%.** This figure is the mean of the rows above. It is not a
 playability figure. **Gates met: 1 of 3** — the entry runs the game's own code; the present path
-holds 51.6 flips/s with 0 unresolvable draws and composes two frames in three at flip 520, but the
-median presented frame is black and the rate is under the 60 fps floor, so that gate is not met;
-playing a level at 1:1 is not met. The GPU row fell from 88% to 80% in (nl) because the coloured
-capture recorded in (nf) did not re-measure; (bk) leaves it at 80% for the same reason (bj) did: the
-median frame is still black.
+holds 54.5-54.7 flips/s with 0 unresolvable draws, but the median presented frame is black and the
+rate is under the 60 fps floor, so that gate is not met; playing a level at 1:1 is not met. The GPU
+row fell from 88% to 80% in (nl) because the coloured capture recorded in (nf) did not re-measure;
+(bl) leaves it at 80% for the same reason: the median frame is still black.
 
-**Where it stops (bk).** The port signs in, boots at ~52 flips/s with ~50k draws, and the engine
+**Where it stops (bl).** The port signs in, boots at 54.5-54.7 flips/s with ~54k draws in 24 s, and
+the engine walks the guest's `MainWidget` every frame. The frame path's worst submission was named
+and cut this pass: it is composition on the submitting thread (1.5 ms per full-target draw), and the
+copy that the guest submits again and again is now skipped. What remains is 125 distinct 8.3 MB
+copies in the heaviest submission. (bk) took the atlas decode off the frame path; see the next
+paragraph.
+
+**The atlas decode (bk).** The port signs in, boots at ~52 flips/s with ~50k draws, and the engine
 walks the guest's `MainWidget` every frame. The guest's 4096x4096 BC3 atlas used to be decoded
 inside the submission it was first sampled in; it now decodes in 171.4 ms on a worker thread, with
 the same bytes (checksum `0x7cfe5bb0296a0d79`), and no submission carries that cost any more (the
@@ -58,8 +67,8 @@ decode: at flip 520, 2 of 3 captured frames are coloured (1,745 colours); a capt
 ~9 frames the decode takes is black, because a draw that samples a texture still being decoded is
 refused. The median frame is still black: the app's screen switch `0x403000a0` sits in state 1,
 waiting for `[switch+0x88]+0x1c == 1`, and that class writes only 0 to the field; the only screen the
-manager installs is the intro video (ah). The frame path's largest remaining cost is a 180.7 ms
-submission (#673), and naming what it spends that time on is the next measurement.
+manager installs is the intro video (ah). That 180.7 ms submission was named in (bl): it is the
+composition, at 1.5 ms per full-target draw, and the repeated copy inside it is now skipped.
 
 The full run-by-run record is in [docs/BOOTLOG.md](docs/BOOTLOG.md).
 

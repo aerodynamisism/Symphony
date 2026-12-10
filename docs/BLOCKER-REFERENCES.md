@@ -1913,3 +1913,19 @@ twenty), so the scheduling rule is this port's own and is pinned by `tests/test_
 **The blocker's other half, recorded as a miss.** `texture cache` also misses in
 peggle2recomp — the reference that maps this title's formats — so there is no per-title hint about when
 the game uploads an atlas: the port still infers it from the texture memory holding bytes.
+
+## Sweep 2026-12-10 (bl) — the frame path's repeat full-target copy
+
+| Pattern | Hits (path:line) | Misses |
+| --- | --- | --- |
+| `full target copy` | none | all twenty checkouts |
+| `redundant draw skip` | none | all twenty checkouts |
+| `render pass merge` | none | all twenty checkouts |
+
+**What the sweep changed.** The composition this pass measured is the guest submitting the same
+full-target copy dozens of times in a row (`P2_GPU_DRAW_CENSUS=16000`: draws #16027..#16069 all read
+`cb 0x01f88900 <- T# 0x01f9bf80`, 1920x1080, UV 0..1). No reference checkout merges, dedupes or skips a
+repeated draw: every one of the twenty decodes or executes what the guest submits, in order, which is the
+correct behaviour for a GPU and the behaviour this port keeps for every draw that is not an exact repeat
+of the one before it. Nothing was copied; the rule is local, gated by `P2_GPU_COPY_DEDUPE` (default on)
+and recorded in `docs/BOOTLOG.md` (bl).

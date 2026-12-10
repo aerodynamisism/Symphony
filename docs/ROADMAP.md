@@ -12,6 +12,17 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (bl): the frame path's worst submission is named and cut. It is **composition on the
+  submitting thread**, not a decode: 181.8 of 182.3 ms inside `compose_try()`, 180.8 ms of it CPU, over
+  124 drawn quads at 1.5 ms each, with 0.0 ms of atlas decode. The guest submits the same full-target
+  1920x1080 copy dozens of times in a row (`P2_GPU_DRAW_CENSUS=16000`: draws #16027..#16069 identical);
+  a repeated copy is now skipped (16,896 of 18,117 in a 24 s run) and every full-target quad is written
+  as rows instead of through the per-pixel loop (13 such draws left in 52,000). Three consecutive 24 s
+  probes: **54.6, 54.7, 54.5 flips/s**, 0 unresolvable, 352 exports, exit 0, `ctest` 19/19; the same
+  probes before the change read 50.9-52.8. The median frame is still black and the presented frame is
+  not deterministic across runs (the same guest draw captured black in one run, 512 colours in another),
+  so no picture claim is made. Next: log the (source, target) pair of every copy in the heaviest
+  submission; 125 distinct 8.3 MB copies remain.
 - The game's own entry point runs, the runtime serves **347 exports**, the guest
   reads its asset bundle, opens its RakNet socket and presents at about 50 flips/s.
   Measured in (pp): 49.1 flips/s, 6 of 6 captured frames coloured, 1,745 colours, 51.7 % lit, 143,337 draws over
@@ -208,6 +219,15 @@ Vulkan validation errors, and a frame capture shows the expected geometry. The
 phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
+
+State (bl): the composition path's cost is attributed and reduced. The worst submission is 182.3 ms and
+181.8 ms of it is `compose_try()` on the submitting thread (180.8 ms of CPU, 1.5 ms per drawn quad,
+0.0 ms of atlas decode), so the (bk) question "what does the 180.7 ms submission spend" is answered:
+the composition, not the decode. Full-target quads take a row path (the per-pixel barycentric loop runs
+on 13 draws in 52,000 now), a copy that repeats the previous draw's source and target is skipped
+(16,896 of 18,117), and a target whose pitch is its row width is one `memcpy`. 54.5-54.7 flips/s in
+three consecutive 24 s probes, against 50.9-52.8 before. The frame is not deterministic across runs and
+the median frame is still black, so the gate stays unmet.
 
 State (bj): the composition's own BC3 atlas decode was a 688.2 ms stall inside a presented frame and is
 137.9 ms now, with identical output; one captured frame in three is coloured, the median frame is black.

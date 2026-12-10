@@ -271,6 +271,18 @@ texture pixels into GPU memory, so `IMAGE_SAMPLE` samples a surface no write eve
 **Next step.** Name and implement the copy that should put the decompressed image into the allocated
 texture; the T# texel decode is correct and has nothing to read.
 
+**Measured, as of (bl).** The submission's cost is attributed (`p2_gnm_top_submissions`): the longest
+submission of a 24 s run is 182.3 ms, of which 182.3 ms is the packet walk and 181.8 ms is the
+composition this runtime executes for the guest's draws, 0.0 ms an atlas decode, over 124 drawn quads;
+the submitting thread's own CPU clock accounts for 180.8 ms of that, so it is work, not preemption. Each
+of those quads is a full-target 1920x1080 copy of a same-size surface, and the guest submits the same one
+dozens of times in a row (measured: draws #16027..#16069 with identical target `0x01f88900`, T#
+`0x01f9bf80` and UV 0..1). Behaviour now: a full-target quad with a constant tint is written as rows
+(the blend expression is unchanged, the sample is the pixel's own texel), and a full-target copy whose
+source and target equal the copy in the immediately preceding draw, with no blend, is not executed again
+because it writes the same bytes (`P2_GPU_COPY_DEDUPE=0` restores the old path). Status: `partial`; the
+submission still does not produce a Vulkan draw and `gpu/` is not linked.
+
 
 ## libSceGnmDriver GPU addresses and PM4 decode (2026-12-06 (dn))
 

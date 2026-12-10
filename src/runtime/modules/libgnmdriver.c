@@ -286,6 +286,7 @@ static int raster_mode(void);
 static int compose_mode(void);
 static int compose_offscreen(void);
 static int compose_try(unsigned long draw_no, unsigned nverts);
+static int compose_try_inner(unsigned long draw_no, unsigned nverts);
 
 /* ---- P2_GPU_FENCE: the memory writes the GPU performs when a stream retires ----- *
  *
@@ -4548,8 +4549,51 @@ static int compose_offscreen(void)
     return mode;
 }
 
+/* Per submitting thread: the composition and atlas time credited to the submission in flight, so
+ * the frame path's cost is attributed where it is spent (#bk next measurement). */
+static __thread double t_retire_compose_ms;
+static __thread double t_retire_atlas_ms;
+
 static double g_compose_sec_start;
 static double g_compose_ms_in_sec;
+/* Draws the full-target row path executed, and draws that still took the per-pixel loop: the two
+ * numbers that say whether the frame's composition cost is on the fast path. */
+static unsigned long g_quad_row_path;
+static unsigned long g_quad_loop_path;
+
+/* `P2_GPU_COMPOSE_STATS=1` splits one draw's composition time into the work before the execution
+ * decision (the geometry reads and the state census) and the four ways it can end (per-quad draw,
+ * sampling blit, identity row copy), so a submission's cost is attributed to code, not a stage. */
+static double g_ct_pre_ms, g_ct_quad_ms, g_ct_blit_ms, g_ct_copy_ms;
+/* The full-target row path's own census: how many copies it wrote, how many bytes, and how many
+ * repeated the previous copy's (source, destination) pair, which is the redundancy a skip would
+ * remove. */
+static unsigned long g_row_writes, g_row_bytes, g_row_repeats, g_row_skipped;
+static const uint8_t *g_row_last_src;
+static uint8_t *g_row_last_dst;
+static unsigned long g_row_last_draw;
+static int compose_stats_on(void)
+{
+    static int on = -1;
+    if (on < 0)
+        on = getenv("P2_GPU_COMPOSE_STATS") != NULL;
+    return on;
+}
+
+static void compose_stats_print(void)
+{
+    static unsigned long n;
+    if (!compose_stats_on())
+        return;
+    if (++n % 2000ul)
+        return;
+    fprintf(stderr,
+            "[compose-stats] %lu draw(s): before the decision %.1f ms, per-quad draw %.1f ms, "
+            "blit %.1f ms, identity copy %.1f ms; row path %lu, per-pixel loop %lu; row writes "
+            "%lu (%lu MB, %lu repeated the previous source and target, %lu skipped)\n",
+            n, g_ct_pre_ms, g_ct_quad_ms, g_ct_blit_ms, g_ct_copy_ms, g_quad_row_path,
+            g_quad_loop_path, g_row_writes, g_row_bytes >> 20, g_row_repeats, g_row_skipped);
+}
 static unsigned long g_compose_calls;
 static unsigned long g_compose_pixels;
 static unsigned long g_compose_skipped;
@@ -5031,14 +5075,19 @@ static int compose_atlas_prepare(const struct xf_image *im)
  * atlas never became whole. */
 static void compose_atlas_advance(void)
 {
+    const double t0 = xform_now_ms();
+    int did = 0;
     for (unsigned k = 0; k < g_atlas_used; k++) {
         if (__atomic_load_n(&g_atlas[k].done, __ATOMIC_ACQUIRE))
             continue;
         if (g_atlas[k].threaded)
             continue; /* a worker owns it: the presenting thread must not touch its rows */
         compose_atlas_slice(k);
-        return; /* the frame's slice: the gate inside compose_atlas_slice() refuses a second one */
+        did = 1;
+        break; /* the frame's slice: the gate inside compose_atlas_slice() refuses a second one */
     }
+    if (did)
+        t_retire_atlas_ms += xform_now_ms() - t0;
 }
 
 /* The UV rect the draw's own vertex data carries: the first attribute whose two leading channels
@@ -5621,6 +5670,49 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                          unsigned dpitch, const struct xf_image *im, unsigned first,
                          unsigned nverts);
 
+/* A full-target quad that samples a same-size surface at UV 0..1 is that surface, one texel per
+ * pixel, with a constant tint: the barycentric loop computes the same value for every pixel with
+ * more arithmetic. Measured (bl): the loop spent 181.8 of one submission's 182.3 ms over 124 drawn
+ * quads of 2,073,600 pixels each. `src` NULL is the solid fill the frame starts from, whose colour
+ * is the draw's own constant tint. */
+static void quad_full_target_rows(uint8_t *dst, unsigned dw, unsigned dh, unsigned dpitch,
+                                  const uint8_t *src, const float tint[4], int blend)
+{
+    uint8_t col[4] = {(uint8_t)(tint[0] * 255.0f), (uint8_t)(tint[1] * 255.0f),
+                      (uint8_t)(tint[2] * 255.0f), (uint8_t)(tint[3] * 255.0f)};
+    /* A target whose pitch is its row width is the whole surface in one block: one 8.3 MB memcpy
+     * instead of 1080 row calls, which is the same bytes for a target the row loop copies one row
+     * at a time anyway. */
+    if (src && !blend && dpitch == dw * 4u) {
+        memcpy(dst, src, (size_t)dw * (size_t)dh * 4u);
+        return;
+    }
+    for (unsigned y = 0; y < dh; y++) {
+        uint8_t *row = dst + (size_t)y * dpitch;
+        const uint8_t *s = src ? src + (size_t)y * (size_t)dw * 4u : NULL;
+        if (!blend) {
+            if (s) {
+                memcpy(row, s, (size_t)dw * 4u);
+            } else {
+                for (unsigned x = 0; x < dw; x++)
+                    memcpy(row + (size_t)x * 4u, col, 4u);
+            }
+            continue;
+        }
+        /* The blend is the same expression the pixel loop writes, with the sample read at the
+         * pixel's own texel instead of being interpolated to it. */
+        for (unsigned x = 0; x < dw; x++) {
+            uint8_t *o = row + (size_t)x * 4u;
+            const uint8_t *t = s ? s + (size_t)x * 4u : col;
+            const float a = (float)t[3] / 255.0f;
+            o[0] = (uint8_t)((float)t[0] * a + (float)o[0] * (1.0f - a));
+            o[1] = (uint8_t)((float)t[1] * a + (float)o[1] * (1.0f - a));
+            o[2] = (uint8_t)((float)t[2] * a + (float)o[2] * (1.0f - a));
+            o[3] = (uint8_t)(a * 255.0f + (float)o[3] * (1.0f - a));
+        }
+    }
+}
+
 /* Draws every quad of the draw: a UI batch is one strip carrying many quads (measured (ni)), and
  * drawing only its first four vertices draws one quad across the union of all of them. */
 static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned dh,
@@ -5846,38 +5938,83 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
      * is that surface: copy the rows. The barycentric loop costs about 20 ms for 2,073,600 pixels and
      * the composite chain issues several of these per frame (measured (nf): the presented frame at
      * 9.3 flips/s with the decode and the loop on every copy). */
-    if (textured && atlas && !blend && aw == dw && ah == dh && bx0 == 0 && by0 == 0 &&
-        bx1 == (int)dw && by1 == (int)dh) {
-        float umin = 1.0e30f, umax = -1.0e30f, vmin = 1.0e30f, vmax = -1.0e30f;
-        int unit_tint = 1;
-        for (unsigned i = 0; i < q.n; i++) {
-            if (q.u[i] < umin)
-                umin = q.u[i];
-            if (q.u[i] > umax)
-                umax = q.u[i];
-            if (q.v[i] < vmin)
-                vmin = q.v[i];
-            if (q.v[i] > vmax)
-                vmax = q.v[i];
+    const int full_target = bx0 == 0 && by0 == 0 && bx1 == (int)dw && by1 == (int)dh;
+    if (full_target) {
+        /* A constant tint is what makes the row path exact: the interpolated tint is then the
+         * same float on every pixel of the quad. The solid fill's colour is its tint, so it takes
+         * the same path with no source. */
+        int constant_tint = 1;
+        for (unsigned i = 1; i < q.n && constant_tint; i++)
             for (unsigned k = 0; k < 4u; k++)
-                if (q.c[i][k] < 0.999f || q.c[i][k] > 1.001f)
-                    unit_tint = 0;
+                if (fabsf(q.c[i][k] - q.c[0][k]) > 1.0e-3f)
+                    constant_tint = 0;
+        int unit_tint = constant_tint;
+        for (unsigned k = 0; k < 4u && unit_tint; k++)
+            if (q.c[0][k] < 0.999f || q.c[0][k] > 1.001f)
+                unit_tint = 0;
+        int same_size_uv = 1;
+        if (textured) {
+            float umin = 1.0e30f, umax = -1.0e30f, vmin = 1.0e30f, vmax = -1.0e30f;
+            for (unsigned i = 0; i < q.n; i++) {
+                if (q.u[i] < umin)
+                    umin = q.u[i];
+                if (q.u[i] > umax)
+                    umax = q.u[i];
+                if (q.v[i] < vmin)
+                    vmin = q.v[i];
+                if (q.v[i] > vmax)
+                    vmax = q.v[i];
+            }
+            const float ueps = 1.0f / 1024.0f;
+            /* The nearest sample of a full 0..1 UV range over a same-size source is the pixel's
+             * own texel, so the row path reads what quad_texel() would. */
+            same_size_uv = atlas && aw == dw && ah == dh && umin <= ueps && vmin <= ueps &&
+                           umax >= 1.0f - ueps && vmax >= 1.0f - ueps;
         }
-        const float ueps = 1.0f / 1024.0f;
-        if (unit_tint && umin <= ueps && vmin <= ueps && umax >= 1.0f - ueps &&
-            vmax >= 1.0f - ueps) {
+        /* A textured draw with a non-unit tint still needs the multiply per pixel, so it keeps
+         * the loop; its tint is the draw's pixel program's, which this frame never sets to
+         * anything but 1 (measured (bl): every [quad] line reads 1 1 1 1). */
+        const int row_path = constant_tint && same_size_uv && (!textured || unit_tint);
+        if (row_path) {
+            if (textured && atlas == g_row_last_src && dst == g_row_last_dst)
+                g_row_repeats++;
+            /* Two consecutive draws that copy the same full-target source into the same target
+             * with no blend write the same bytes into every pixel, so the second one is the first
+             * one. Only a draw immediately after (draw_no - 1) is skipped: any other draw in
+             * between can write either surface, and then the copy is not redundant. Measured (bl):
+             * 60 % of the row-path copies repeat the previous copy's pair, at 8.3 MB each. */
+            static int dedupe = -1;
+            if (dedupe < 0) {
+                const char *v = getenv("P2_GPU_COPY_DEDUPE");
+                dedupe = !(v && v[0] == '0');
+            }
+            if (dedupe && !blend && textured && atlas == g_row_last_src && dst == g_row_last_dst &&
+                draw_no > 0ul && g_row_last_draw + 1ul == draw_no) {
+                /* The draw number moves on from the copy that was kept, so a run of identical
+                 * copies skips all but its first one (the first version of this rule left
+                 * g_row_last_draw behind and skipped only every other draw). */
+                g_row_last_draw = draw_no;
+                g_row_skipped++;
+                g_quad_row_path++;
+                return 1;
+            }
+            g_row_last_src = textured ? atlas : NULL;
+            g_row_last_dst = dst;
+            g_row_last_draw = draw_no;
+            g_row_writes++;
+            g_row_bytes += (unsigned long)dw * (unsigned long)dh * 4ul;
             const double t0c = xform_now_ms();
-            for (unsigned y = 0; y < dh; y++)
-                memcpy(dst + (size_t)y * dpitch, atlas + (size_t)y * (size_t)aw * 4u,
-                       (size_t)dw * 4u);
+            quad_full_target_rows(dst, dw, dh, dpitch, textured ? atlas : NULL, q.c[0], blend);
             g_compose_ms_in_sec += xform_now_ms() - t0c;
             g_compose_calls++;
             g_compose_pixels += (unsigned long)dw * (unsigned long)dh;
+            g_quad_row_path++;
             return 1;
         }
     }
     unsigned long written = 0;
     const double t0 = xform_now_ms();
+    g_quad_loop_path++;
     for (unsigned tri = 0; tri + 2u < q.n; tri++) {
         const unsigned ia = 0u, ib = tri + 1u, ic = tri + 2u;
         const float ax = q.x[ia], ay = q.y[ia], bx = q.x[ib], by = q.y[ib];
@@ -6162,14 +6299,26 @@ void p2_flip_write_note(unsigned long draw_no, int kind, const uint8_t *dst, uns
                 draw_no, kind, non_black);
 }
 
-/* Executes one draw of the guest's own copy chain. Returns 1 when it copied or blitted. */
+/* Executes one draw of the guest's own copy chain. Returns 1 when it copied or blitted. The time
+ * is credited to the submission in flight on this thread, so a frame's cost is attributed to the
+ * part of it that spends it (#bk next measurement). */
 static int compose_try(unsigned long draw_no, unsigned nverts)
+{
+    const double t0 = xform_now_ms();
+    const int rc = compose_try_inner(draw_no, nverts);
+    t_retire_compose_ms += xform_now_ms() - t0;
+    return rc;
+}
+
+static int compose_try_inner(unsigned long draw_no, unsigned nverts)
 {
     if (!compose_mode())
         return 0;
     /* The atlas decode is paced by the frame, not by the draw that needs it, so a texture keeps
      * decoding after the guest stops sampling it (2026-12-09 (bk)). */
     compose_atlas_advance();
+    compose_stats_print();
+    const double ct_pre0 = compose_stats_on() ? xform_now_ms() : 0.0;
     if (getenv("P2_GPU_UI_TRACE") &&
         ((uint32_t)g_xf.sh[0x10] == 0x1e61380u || (uint32_t)g_xf.sh[0x10] == 0x1e71380u)) {
         static unsigned told;
@@ -6297,9 +6446,10 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
         if (calls % 200000ul == 0ul)
             fprintf(stderr,
                     "[compose] %lu draw(s): %lu naming a registered buffer, %lu naming a known "
-                    "present source, %lu copied, %lu skipped, %lu refused, %.1f ms spent\n",
+                    "present source, %lu copied, %lu skipped, %lu refused, %lu on the full-target "
+                    "row path, %lu through the per-pixel loop, %.1f ms spent\n",
                     calls, scanout_seen, source_seen, g_compose_calls, g_compose_skipped,
-                    g_compose_refused, g_compose_ms_in_sec);
+                    g_compose_refused, g_quad_row_path, g_quad_loop_path, g_compose_ms_in_sec);
     }
     {
         static unsigned told;
@@ -7108,11 +7258,17 @@ ui_trace_done:;
                     draw_no, (unsigned)(uint32_t)im.base_field, kind, (unsigned)cb, covers, have_uv,
                     qu0, qv0, qu1, qv1, im.width, im.height, im.dfmt);
     }
+    if (compose_stats_on())
+        g_ct_pre_ms += xform_now_ms() - ct_pre0;
     if (kind != 1 || dfmt != 10u) {
         /* The textured quad is the ordinary path for every draw of this frame that is not a true
          * full-surface copy. The sampling blit stays as the fallback for a draw whose geometry does
          * not resolve, so no draw is silently dropped where the old code could execute it. */
-        if (kind == 2 && quad_exec(draw_no, dst, w, h, pitch, &im, nverts)) {
+        const double ct_q0 = compose_stats_on() ? xform_now_ms() : 0.0;
+        const int did_quad = kind == 2 && quad_exec(draw_no, dst, w, h, pitch, &im, nverts);
+        if (compose_stats_on())
+            g_ct_quad_ms += xform_now_ms() - ct_q0;
+        if (did_quad) {
             if (presented >= 0)
                 p2_flip_write_note(draw_no, 2, dst, w, h, pitch);
             return 1;
@@ -7127,7 +7283,11 @@ ui_trace_done:;
                 p2_flip_write_note(draw_no, 0, dst, w, h, pitch);
             return 1;
         }
-        if (compose_blit(draw_no, dst, w, h, pitch, &im, nverts)) {
+        const double ct_b0 = compose_stats_on() ? xform_now_ms() : 0.0;
+        const int did_blit = compose_blit(draw_no, dst, w, h, pitch, &im, nverts);
+        if (compose_stats_on())
+            g_ct_blit_ms += xform_now_ms() - ct_b0;
+        if (did_blit) {
             if (presented >= 0)
                 p2_flip_write_note(draw_no, 3, dst, w, h, pitch);
             return 1;
@@ -7164,10 +7324,17 @@ ui_trace_done:;
         }
     }
     const double t0 = xform_now_ms();
-    for (unsigned y = 0; y < h; y++)
-        memcpy(dst + (size_t)y * (size_t)pitch, src + (size_t)y * (size_t)sw * 4u,
-               (size_t)w * 4u);
+    if (pitch == w * 4u && sw == w) {
+        /* The same surface in one copy: the rows are contiguous on both sides. */
+        memcpy(dst, src, (size_t)w * (size_t)h * 4u);
+    } else {
+        for (unsigned y = 0; y < h; y++)
+            memcpy(dst + (size_t)y * (size_t)pitch, src + (size_t)y * (size_t)sw * 4u,
+                   (size_t)w * 4u);
+    }
     g_compose_ms_in_sec += xform_now_ms() - t0;
+    if (compose_stats_on())
+        g_ct_copy_ms += xform_now_ms() - t0;
     g_compose_calls++;
     g_compose_pixels += (unsigned long)w * (unsigned long)h;
     if (presented >= 0) {
@@ -10286,6 +10453,18 @@ static uint64_t h_draw_init_default_state(uint64_t buf, uint64_t size, uint64_t 
 static struct {
     double ms;
     unsigned long seq;
+    /* What the submission spent its time on, measured on the thread that submitted it. `decode`
+     * covers every buffer of the submission (each DCB and CCB); `compose` and `atlas` are inside
+     * it, so `decode - compose - atlas` is the packet walk and the register decode. `draws` is how
+     * many draws the submission carried, which is what makes a per-draw cost readable. `cpu_ms` is
+     * the same submission measured on the thread's own CPU clock: a wall time much larger than this
+     * is time the thread was not running, which is what a decode on another thread looks like on a
+     * two-core host (measured (bl)). */
+    double decode_ms;
+    double compose_ms;
+    double atlas_ms;
+    double cpu_ms;
+    unsigned long draws;
 } g_retire_top[3];
 static unsigned long g_retire_seq;
 
@@ -10308,10 +10487,40 @@ unsigned p2_gnm_top_retires(double *ms, unsigned long *seq, unsigned max)
     return n;
 }
 
+/* The same three submissions with the split, so the frame path's cost is attributed rather than
+ * named as one number: packet walk, composition and atlas decode. */
+unsigned p2_gnm_top_submissions(struct p2_gnm_submission *out, unsigned max)
+{
+    const unsigned n = max < 3u ? max : 3u;
+    for (unsigned k = 0; k < n; k++) {
+        if (!out)
+            break;
+        out[k].ms = g_retire_top[k].ms;
+        out[k].seq = g_retire_top[k].seq;
+        out[k].decode_ms = g_retire_top[k].decode_ms;
+        out[k].compose_ms = g_retire_top[k].compose_ms;
+        out[k].atlas_ms = g_retire_top[k].atlas_ms;
+        out[k].cpu_ms = g_retire_top[k].cpu_ms;
+        out[k].draws = g_retire_top[k].draws;
+    }
+    return n;
+}
+
+/* The submitting thread's own CPU clock, for the same span as the wall clock: the difference
+ * between the two is time the thread spent descheduled, not time this runtime spent working. */
+static double thread_cpu_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0)
+        return 0.0;
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
+}
+
 static long gnm_retire(uint64_t count, uint64_t dcbs, uint64_t dcb_sizes, uint64_t ccbs,
                        uint64_t ccb_sizes)
 {
     const double retire_t0 = xform_now_ms();
+    const double retire_cpu0 = thread_cpu_ms();
     g_retire_seq++;
     if (count == 0)
         return 0;
@@ -10326,6 +10535,10 @@ static long gnm_retire(uint64_t count, uint64_t dcbs, uint64_t dcb_sizes, uint64
      * frame this way, so it completes even in a phase where the draws that sample the texture have
      * stopped arriving (measured (bk): driving it from those draws stopped at row 199 of 1024). */
     compose_atlas_advance();
+    t_retire_compose_ms = 0.0;
+    t_retire_atlas_ms = 0.0;
+    const unsigned long draws_before = g_xf.draws;
+    const double decode_t0 = xform_now_ms();
     const uint32_t *addr = (const uint32_t *)(uintptr_t)dcbs;
     const uint32_t *size = (const uint32_t *)(uintptr_t)dcb_sizes;
     long total = 0;
@@ -10357,6 +10570,8 @@ static long gnm_retire(uint64_t count, uint64_t dcbs, uint64_t dcb_sizes, uint64
         }
         total += (long)size[i];
     }
+    const double decode_ms = xform_now_ms() - decode_t0;
+    const double retire_cpu_ms = thread_cpu_ms() - retire_cpu0;
     {
         const double ms = xform_now_ms() - retire_t0;
         unsigned slot = 3u;
@@ -10370,6 +10585,11 @@ static long gnm_retire(uint64_t count, uint64_t dcbs, uint64_t dcb_sizes, uint64
                 g_retire_top[k] = g_retire_top[k - 1u];
             g_retire_top[slot].ms = ms;
             g_retire_top[slot].seq = g_retire_seq;
+            g_retire_top[slot].decode_ms = decode_ms;
+            g_retire_top[slot].compose_ms = t_retire_compose_ms;
+            g_retire_top[slot].atlas_ms = t_retire_atlas_ms;
+            g_retire_top[slot].cpu_ms = retire_cpu_ms;
+            g_retire_top[slot].draws = g_xf.draws - draws_before;
         }
     }
     return total;

@@ -8520,3 +8520,64 @@ reused: nothing about the reference's rendering changed); `tools/frame_compare.p
 cost now that no decode is in it, and the three longest submissions (#673, #569, #620) are all in that
 class. Arm `P2_PROFILE=1` over flips 600-700 with `P2_GPU_DRAW_CENSUS` off, then split the submission's
 time between packet decode, `compose_try()` and the flip.
+
+## 2026-12-10 (bl) — the 180 ms submission is composition: the same full-target copy drawn 40 times, now skipped
+
+**What was changed.** Three edits in `src/runtime/modules/libgnmdriver.c`, all on the composition path,
+plus the instrument that named the cost. Nothing else moved.
+
+1. **The submission split (bk) asked for.** `gnm_retire()` now records, for each of the three longest
+   submissions, how much of it was the packet walk, how much was `compose_try()`, how much was an atlas
+   slice, and how much CPU time the submitting thread used (`CLOCK_THREAD_CPUTIME_ID`).
+   `p2_gnm_top_submissions()` (`src/runtime/modules.h`) publishes it and the timeout report prints it.
+2. **`quad_full_target_rows()`**: a full-target quad that samples a same-size surface at UV 0..1 with a
+   constant tint is that surface one texel per pixel, so it is written as rows instead of through the
+   barycentric per-pixel loop. The blend expression is the loop's own, with the sample read at the
+   pixel's own texel; the solid fill takes the same path with its tint as the colour.
+3. **Repeat-copy skip.** Two consecutive draws that copy the same full-target source into the same
+   target with no blend write the same bytes, so the second is dropped (`P2_GPU_COPY_DEDUPE=0` restores
+   the old behaviour). A single `memcpy` replaces the row loop when the target's pitch is its row width.
+
+**Measured: what the 180.7 ms submission spends.** 24 s run, `P2_GPU_ATLAS_SUM=1`:
+`longest submission: 182.3 ms (submission 0: 182.3 ms decode, 181.8 compose, 0.0 atlas, 124 draw(s);
+180.8 ms of it on this thread's CPU, so 1.5 ms was descheduled)`. So the answer to (bk)'s open question
+is **composition, on the submitting thread**: 1.5 ms per drawn quad, and the atlas decode is 0 of it.
+`P2_GPU_COMPOSE_STATS=1` then split the composition itself: "before the decision 2.5 ms, per-quad draw
+181.7 ms, blit 0.6 ms, identity copy 0.0 ms" per 2,000 draws, with the row path taking 146 of them.
+
+**Measured: what those quads are.** `P2_GPU_DRAW_CENSUS=16000` shows the guest submitting the same draw
+dozens of times in a row — `cb 0x01f88900 <- T# 0x01f9bf80 1920x1080 dfmt 10 quad (0.0,0.0)-(1920.0,1080.0)
+uv 1 (0.000,0.000)-(1.000,1.000)` on draws #16027..#16069 — so each drawn quad is an 8.3 MB
+full-target copy, and most of a submission's copies repeat the one before them.
+
+**Measured effect.** Final 24 s probe with `P2_GPU_COMPOSE_STATS=1`: `row path 18117, per-pixel loop 13;
+row writes 1221 (9658 MB, 16896 repeated the previous source and target, 16896 skipped)` — 93 % of the
+row-path draws are skipped, and the per-pixel loop runs on 13 draws instead of every full-target quad.
+Three consecutive 24 s probes on this host (2 cores, AMD BC-250): **54.6, 54.7, 54.5 flips/s**, 1,508-1,513
+command buffers, 501,077-508,005 packets, 53,886-55,054 draws, **0 not resolvable**, 352 exports, exit 0.
+The same probes before the change in this pass read 50.9 / 51.6 / 52.3 / 52.8 flips/s (and (bk) recorded
+51.6). Composition CPU over a run: **2,869 ms per 48,000 draws** before the skip, **1,996 ms per 52,000
+draws** after. `ctest` **19/19**, build warning-clean.
+
+**The picture, and what is not claimed.** At flip 520 the capture reads `512 distinct colour(s), most
+common 00000000 on 518160 pixel(s) (25.0%), 1555440 non-black` — but a second run of the same build
+captured **black** at the same guest draw (`P2_FLIP_AT_DRAW=24000`: 1 colour in one run, 512 in another),
+so the presented frame is not yet deterministic across runs and this pass claims no change to it. The
+median presented frame is still black and the app screen switch is still in state 1, so Gate 2 stays unmet.
+`tools/frame_compare.py` on the 8 first-flip dumps reads `frames=8 coloured=0` against the reference's
+`coloured=173`: those dumps are early flips, where the frame is black by construction.
+
+**Exact stop.** Timeout after 24 s, exit 0; the entry point does not stop on its own. Longest flip
+interval 317.9-363.6 ms across the runs (flip 291-294, present in every run since (bj) and not this
+pass's); longest submission 182.4-254.1 ms depending on where the run's heaviest submission lands.
+
+**Reference sweep.** `python3 tools/ref_search.py 'full target copy'`, `'redundant draw skip'` and
+`'render pass merge'`: **NOT COVERED** by all twenty checkouts. Recorded in
+`docs/BLOCKER-REFERENCES.md`; nothing was copied, because no reference merges or dedupes the guest's own
+draws.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run (nothing about the reference's
+rendering changed); `tools/frame_compare.py out/frames --against out/ref-reference/frames` read as above.
+
+**Next measurement.** Log the (source, target) pair of every copy in the heaviest submission, to drop
+the copies a later draw overwrites.

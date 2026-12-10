@@ -1,7 +1,7 @@
 {
  "title": "Symphony — Peggle 2 for PC",
  "subtitle": "CUSA00743 . measured on this dump, not estimated",
- "updated": "2026-12-09",
+ "updated": "2026-12-10",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -13,7 +13,7 @@
   "of": 3,
   "list": [
    "entry runs the game's own code (met)",
-   "present path: 51.6 flips/s, 0 unresolvable, 2 of 3 frames coloured at flip 520 - median frame black, under 60 fps, so not met",
+   "present path: 54.5-54.7 flips/s, 0 unresolvable at 1080p - under the 60 fps floor and the median frame is black, so not met",
    "plays a level at 1:1 (not met)"
   ]
  },
@@ -47,7 +47,7 @@
    ]
   ]
  },
-   "stop": "(bk) The atlas decode has left the presenting frame: the 4096x4096 BC3 atlas decodes in 171.4 ms on a worker thread, same checksum 0x7cfe5bb0296a0d79, and the longest submission is 180.7 ms against 245.7 ms with the decode back on the thread. At flip 520, 2 of 3 captured frames are the guest's own art. The median frame is still black: the app screen switch waits in state 1 for a field its own class only writes 0 to.",
+ "stop": "(bl) The frame path's 180 ms submission is composition, not a decode: 181.8 of its 182.3 ms is compose_try() on the submitting thread (180.8 ms of CPU), 1.5 ms per drawn quad. The guest draws the same full-target 1920x1080 copy dozens of times in a row; 16,896 of 18,117 such draws are now skipped and the rest run as rows. 54.5-54.7 flips/s in three consecutive 24 s probes. The median frame is still black: the app screen switch waits in state 1 for a field its own class only writes 0 to.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "decode 171.4 ms off-thread; 2 of 3 frames at flip 520 coloured",
-   "gap": "median frame black; no Vulkan draw; 180.7 ms submission"
+   "detail": "(bl) 54.5-54.7 flips/s; 16,896 repeat copies skipped; per-pixel loop 13 draws",
+   "gap": "median frame black (screen switch stuck in state 1); 125 distinct 8.3 MB copies per heavy submission; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,11 +104,11 @@
    "gap": "MP3 undecoded; no save written"
   }
  ],
- "next_measurement": "Name what a 180.7 ms submission spends its time on, now that no texture decode is in it: P2_PROFILE=1 over flips 600-700, split between packet decode, compose_try() and the flip.",
+ "next_measurement": "Log the (source, target) pair of every copy in the heaviest submission, to drop the copies a later draw overwrites.",
  "verified": [
-  "(bk) 4096x4096 BC3 atlas: 171.4 ms on a worker thread, checksum 0x7cfe5bb0296a0d79 unchanged",
-  "(bk) longest submission 180.7 ms, against 245.7 ms with the decode back on the thread",
-  "(bk) 24 s probe exit 0: 51.6 flips/s, 0 unresolvable, 352 exports; 2 of 3 frames at flip 520 coloured"
+  "(bl) 24 s probe exit 0: 54.6 flips/s, 0 unresolvable, 352 exports, 53,886 draws; ctest 19/19",
+  "(bl) longest submission 182.3 ms = 182.3 decode / 181.8 compose / 0.0 atlas over 124 draws, 180.8 ms CPU",
+  "(bl) 16,896 of 18,117 full-target copies skipped as repeats; per-pixel loop 13 draws in 52,000"
  ],
  "phases": [
   {
