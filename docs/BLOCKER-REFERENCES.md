@@ -2378,3 +2378,14 @@ opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, up
 | `screen+8` stays null after an install | the detach `0x402ecf80` destroys the sub (`call *0x38(vt)`) and drops the screen; the provider keeps returning the same object at `[+0xd0]`, so a legal re-install needs a **fresh** screen and none is built | the store that replaces `[provider+0xd0]` | open | detach disassembly; install store `rax=0x560a36136920` with `sub=0x0` |
 | Presented frame is black | the 1920x1080 surface the presentation samples (`0x1f9bf8000`, data_format 10, tiling 0) decodes to **0 non-black samples**, while a 4096x4096 tiled atlas decodes 173,784: the surface has no content | guest rendering into that surface, or a `data_format 10` decoder | open, and separate from the screen object | `[compose]` lines from a 20 s boot and from `--frames 2` |
 | Activation `*0x30(vt of sub)` never reached | consequence of the null sub; `0x402ed038` is a real guest call site, not a stub | the fresh screen | open | disassembly of `0x402ecff0`-`0x402ed061` |
+
+### Sweep 2026-12-10 (ct) — the present buffer's content
+
+`python3 tools/ref_search.py 'present buffer uniform black clear compose copy'` and
+`'frame buffer non black pixel measure'`: **NOT COVERED** by all twenty checkouts.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| "Decoded output never reaches the presented surface" | **ruled out**: the copies run every flip (`01f9bf80 -> 01f88900 -> 01fb1600`, 8100 KB each) and the presented buffer is one uniform black clear, so the chain has no content to lose | none | closed, corrects (cs) | `[copy]` trace rows plus `P2_FLIP_EVERY=10` measurements at flips 200/210/220 |
+| Presented frame is black | the guest's only visible layer is a black clear (`row-fill` from a null source); the 173,784 non-black samples are the 4096x4096 atlas texture, not a frame | front-end content, i.e. the screen's sub-object | open | same measurements |
+| `screen+8` re-install impossible | the detach destroys the sub (`0x402ecf99`) and drops the screen (`0x402ecf9c`); the provider keeps returning the same object at `[+0xd0]` and no store replaces it | a fresh screen from the provider | open | disassembly plus every install sample |

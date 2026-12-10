@@ -10497,3 +10497,69 @@ what a legal re-install needs. (2) The compose source: `data_format 10, tiling 0
 zero, so the presented surface has no content; either the guest never renders into that surface in this
 port, or `data_format 10` needs a decoder that this runtime does not have - `P2_CODE_COUNT` on the
 `data_format` decode switch names which.
+
+## 2026-12-10 (ct) — the present path is not the defect: the buffer the guest presents is one uniform black clear
+
+**What this pass measured.** The compositor and present chain were traced end to end with their own
+instruments, and none of them is broken.
+
+`P2_GPU_COPY_TRACE=1` shows the chain running every flip, with real byte counts:
+
+```
+[copy]   00000000 -> 01f9bf80 row-fill 1x 8100 KB (last draw 1, blend 0, tint alpha 255, source fully opaque 0)
+[copy]   01f9bf80 -> 01f88900 row-tex  1x 8100 KB (last draw 9)
+[copy]   01f88900 -> 01fb1600 row-tex  1x 8100 KB (last draw 47)
+```
+
+`P2_FLIP_EVERY=10` measures the registered buffer at the flip itself:
+
+```
+[hle] flip #200 ... buffer 1: 2073600 pixel(s), 1 distinct colour(s), most common 00000000 on
+      2073600 pixel(s) (100.0%), 0 non-black
+[hle] flip #210 ... 1 distinct colour(s), 00000000 on 2073600 (100.0%), 0 non-black
+[hle] flip #220 ... 1 distinct colour(s), 00000000 on 2073600 (100.0%), 0 non-black
+```
+
+**Conclusion, and it corrects (cs).** The decoded output that carries 173,784 non-black samples is the
+**4096x4096 atlas texture**, not a composition of the frame. What the guest composes and presents is a single
+uniform fill: the `row-fill` from a null source is the guest's own clear, and the two `row-tex` copies carry
+that clear faithfully into the scanout buffer. Nothing in the compose entry, the source-surface selection,
+the decode, or the present copy drops content: there is no content to drop. The frame is black because the
+title's only visible layer at this point in its life is a black clear, which is the same cause as the screen
+deadlock, not a separate rendering defect.
+
+**The two contract questions, answered with `file:line`.**
+
+- **May the detach release the sub-object?** Yes, and it does. `0x402ecf8d mov 0x8(%rax),%rdi` loads the
+  screen's sub, `0x402ecf99 call *0x38(%rax)` destroys it, and `0x402ecf9c movq $0x0,0x30(%rbx)` drops the
+  screen. The detach does not clear the screen's own `+8`; the destroyed sub's own destructor is what leaves
+  it 0. So re-installing the *same* screen object cannot work, by the guest's own contract.
+- **Does any guest path replace `[provider+0xd0]`?** No. The install reads it at `0x402ed024
+  mov 0xd0(%rax),%rax` and stores it at `0x402ed02b`, and in every run and every sample the value is the same
+  object before and after the load edge. No store to that word was observed, so the provider never rebuilds
+  its screen in this title's current state.
+
+**Activation is not in scope by the owner's own rule.** The draws are not gated on `0x402ed038`: 30,288 draws
+run and the compose chain executes with real copies while the activation is skipped. The gate is the missing
+front-end content, not the activation call.
+
+**Result.** `module+0x30` nonzero in 18 of 20 samples past the edge; install body `0x402ecff0` reached;
+`C=0`; presented frame **1 distinct colour, 0 of 2,073,600 pixels non-black** at flips 200, 210 and 220.
+
+**No code change this pass.** Every candidate in the present path was measured and is working; painting
+pixels the guest did not draw would be fabrication, which the rules forbid. The pass therefore records the
+measurement that redirects the work, which is the deepest honest step available.
+
+**Runs.** Build warning-clean; `ctest` 22/22 with `gate_terms` unchanged; guest runs exit 0.
+
+**Reference sweep.** `python3 tools/ref_search.py 'present buffer uniform black clear compose copy'` and
+`'frame buffer non black pixel measure'`: **NOT COVERED** by all twenty checkouts.
+
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not run: the
+question was internal (does this port drop content it decodes?), no checkout describes this compose chain,
+and both builds present the same uniform buffer, so a reference frame would differ only by title content.
+
+**Next measurement.** The screen's `+8` needs a *fresh* screen from the provider. `0x402ed024` reads
+`[provider+0xd0]`; the store that would replace it is the missing guest step. `P2_WATCH_LIST` on that word
+plus `P2_CODE_COUNT` over the provider's own update (found by `tools/disasm_range.py` around its vtable) is
+the next read.

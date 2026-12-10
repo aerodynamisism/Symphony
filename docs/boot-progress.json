@@ -63,7 +63,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(cs) Two named stops. The detach (0x402ecf80) destroys the screen's +8 sub and the provider keeps returning the same screen, so the install bails at 0x402ed033. Separately the surface the presentation samples (1920x1080 at 0x1f9bf8000, data_format 10, tiling 0) decodes to 0 non-black samples while a 4096x4096 tiled atlas decodes 173784, so the frame has no content to present. module+0x30 is nonzero in 18 of 20 samples; C=0; frame 0 of 2073600 pixels.",
+  "stop": "(ct) The present path is not the defect: the registered buffer is one uniform colour 0x00000000 on 2073600 pixels at flips 200/210/220, and the copy trace shows the guest's own clear carried faithfully (row-fill from a null source, then two row-tex copies). The 173784 non-black samples belong to the 4096x4096 atlas texture, not to a frame. module+0x30 is nonzero in 18 of 20 samples; C=0.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -120,11 +120,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Find the store that replaces the provider's [+0xd0] (a fresh screen) and check whether data_format 10 needs a decoder this runtime lacks, since the presented surface decodes to zero while tiled formats decode fine.",
+  "next_measurement": "The provider never replaces [provider+0xd0] and the detach destroys the screen's +8, so a fresh screen is the missing guest step: watch that word and count the provider's own update path.",
   "verified": [
-    "(cs) detach 0x402ecf80 destroys [screen+8] via vt[0x38] and clears module+0x30; the install re-stores the same screen, +8 stays 0, 0x402ed033 bails",
-    "(cs) compose source 1920x1080 at 0x1f9bf8000 (data_format 10, tiling 0) decodes to 0 non-black samples; a tiled 4096x4096 atlas decodes 173784",
-    "(cs) module+0x30 nonzero in 18 of 20 samples past the edge, C=0, frames 0 of 2073600 non-black; ctest 22/22, build warning-clean"
+    "(ct) flip 200/210/220: 1 distinct colour 0x00000000 on 2073600 pixels (100%), 0 non-black",
+    "(ct) copy trace: row-fill 00000000->01f9bf80 then row-tex 01f9bf80->01f88900 and 01f88900->01fb1600, 8100 KB each, every flip",
+    "(ct) detach 0x402ecf8d/0x402ecf99/0x402ecf9c destroys the sub and drops the screen; no store to [provider+0xd0] observed; ctest 22/22"
   ],
   "phases": [
     {
