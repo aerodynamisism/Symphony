@@ -1072,6 +1072,23 @@ static void gate_report(const char *tag, const char *label, uint64_t module, con
      * `P2_BREAK_GUEST=402eceb8` traps on the instruction right after `call *0x40(%rax)` and
      * `p2_break_rax_at` hands back that rax, whose low byte is C. Without that arm the term is
      * *unknown*, printed `C=?`, and the gate is printed as `?` instead of a fabricated 0. */
+    /* The record that owns this module: `0x40807318` stops a screen with `rdi = entry + 0x30`,
+     * so `module - 0x30` is that entry, and the router's own show test is
+     * `0x40807339 cmpq $0,0x18(%rax,%rcx,1)` / `0x4080733f cmpq $0,0x8(...)`: an entry is
+     * activated only when its `+0x8` or `+0x18` is non-zero, and it is hidden when its
+     * `+0x48` or `+0x38` is non-zero. `+0x34` is the id the entry asks the router to move to
+     * (`0x40807032 mov -0x34(%rbx),%ebx`). These are plain reads of the entry the manager
+     * really is, so a wrong `+0x8`/`+0x18` state is visible instead of inferred. */
+    uint64_t r_e8 = 0, r_e18 = 0, r_e48 = 0, r_e38 = 0;
+    unsigned r_want = 0xffffffffu;
+    if (module > 0x10000 && p2_hle_guest_pointer(module - 0x30, 0x68)) {
+        const uint64_t rec = module - 0x30;
+        memcpy(&r_e8, (const void *)(uintptr_t)(rec + 0x08), 8);
+        memcpy(&r_e18, (const void *)(uintptr_t)(rec + 0x18), 8);
+        memcpy(&r_want, (const void *)(uintptr_t)(rec + 0x34), sizeof(r_want));
+        memcpy(&r_e38, (const void *)(uintptr_t)(rec + 0x38), 8);
+        memcpy(&r_e48, (const void *)(uintptr_t)(rec + 0x48), 8);
+    }
     char c_text[8], gate_text[4];
     if (sub && vtable && p2_hle_guest_pointer(vtable + 0x40, 8)) {
         memcpy(&c_fn, (const void *)(uintptr_t)(vtable + 0x40), sizeof(c_fn));
@@ -1095,11 +1112,15 @@ static void gate_report(const char *tag, const char *label, uint64_t module, con
     fprintf(stderr,
             "[gate] %s %s 0x%llx vt=0x%llx b(0x3c)=%u s(0x38)=%u screen=0x%llx sub=0x%llx "
             "subvt=0x%llx Cfn=0x%llx locator=0x%llx R=0x%llx R+0x88=%u scr_from_R=0x%llx | "
+            "| rec(0x30) e8=0x%llx e18=0x%llx want(0x34)=%u e38=0x%llx e48=0x%llx show=%d "
             "A=%u(app 0x%llx) C=%s D=%u%s E=%u gate=%s flips=%lu\n",
             tag, label, (unsigned long long)module, (unsigned long long)mvt, bflag, s38,
             (unsigned long long)screen, (unsigned long long)sub, (unsigned long long)vtable,
             (unsigned long long)c_fn, (unsigned long long)locator, (unsigned long long)r_obj,
-            ready_r, (unsigned long long)screen_r, term_a, (unsigned long long)lookup_app,
+            ready_r, (unsigned long long)screen_r,
+            (unsigned long long)r_e8, (unsigned long long)r_e18, r_want,
+            (unsigned long long)r_e38, (unsigned long long)r_e48,
+            (r_e8 != 0 || r_e18 != 0), term_a, (unsigned long long)lookup_app,
             c_text, term_d,
             term_d ? "" : "(b8e: only the App ctor 0x40176477 writes it, so D cannot be 1)",
             term_e, gate_text, (unsigned long)g_flips_total);

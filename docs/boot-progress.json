@@ -63,7 +63,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(ck) The screen's clear is a legitimate stop: router 0x4080731d -> stop slot 0x4033e6f0 -> detach 0x402ecf80 -> store 0x402ecf9c. The install handler is reached but refused 428 times in 28 s because the latch app+0x3c stays 1 and only a start (slot 0x18 -> reset 0x402ecf70) clears it. The replacement screen is never created (0x402f7d80, 0 hits), and the gate's C term is now measured from the guest's own call instead of being printed as 0.",
+  "stop": "(cl) The router is handed an armed record (show=1, e8=0x80, want(0x34)=0), so the lost-replacement theory is closed. The deadlock is ordering: A (app loaded, +0x6ee) turns 1 in the same frame the loading controller's screen is cleared, so the gate A && B && ((C|D) && E) never sees a live screen and 0x403001c9 returns state 0 forever. The front-end creator path (0x402f7d80, 0x408089e0, 0x402f7bd0) therefore measures 0 hits.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -120,11 +120,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Break at 0x4080731d with P2_BREAK_STACK=1 and read [entry+0x8] and [entry+0x18] for the registry entry the router moves to, then find the app step that arms them; the front-end screen itself (0x402f7d80) never runs.",
+  "next_measurement": "Find the writer of the manager record's +0x48 (falls 1 -> 0 at the load edge) and of the loading pump's 0x101 store at 0x40179012; decide whether the app arms the next screen before it clears +0x48.",
   "verified": [
-    "(ck) module+0x30 has two writers: 0x402ed02b (install) and 0x402ecf9c (stop, ret=0x4033e708 from slot 0x4033e6f0, ret=0x40807321 from the router)",
-    "(ck) install body 0x402ecff0: 428 hits in 28 s with [msg+8]=1, refused by the latch +0x3c=1; 0x402f7d80 (creator) 0 hits with 21 faults elsewhere",
-    "(ck) gate entry peek: 1640 entries with a live [module+0x30]; 0x402eceb8 returns al=1; ctest 22/22, build warning-clean"
+    "(cl) gate_report prints the record at module-0x30: e8=0x80, e18 set, want=0, show=1 on both sides of the edge; e48 1 -> 0 at the edge",
+    "(cl) 26 s run: flip 58 A=0 with a live screen; flip 581 A=1 with screen=0x0, so gate 0 and the app stays in state 0",
+    "(cl) creator path 0x402f7d80 / 0x408089e0 / 0x402f7bd0 / 0x40809ea0 all 0 hits; build warning-clean, ctest green"
   ],
   "phases": [
     {

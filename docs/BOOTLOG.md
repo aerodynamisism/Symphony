@@ -10048,3 +10048,70 @@ behaviour or rendering was in question, the presented image is unchanged, and th
 `0x4080732b-0x40807343` starts a registry entry only when `[entry+0x18] != 0` or `[entry+0x8] != 0`; break at
 `0x4080731d` with `P2_BREAK_STACK=1` and read `[entry+0x8]` and `[entry+0x18]` for the entry the index moved
 to, then find which app step stores them.
+
+## 2026-12-10 (cl) — the router gets an armed record; the deadlock is that `A` turns on in the frame the screen turns off
+
+**What this pass measured, and the hypothesis it killed.** (ck) ended with two candidates for why the
+router's move at the load edge loses its replacement: a registry entry handed over with a wrong
+`[entry+0x8]`/`[entry+0x18]` state, or a post-load step that never fires. This pass reads the record
+itself and rules the first one out.
+
+**The entry the manager really is.** `0x40807318` stops a screen with `rdi = entry + 0x30`, so the
+record that owns the controller is `module - 0x30`. `gate_report`
+(`src/runtime/modules/libvideoout.c:1099-1113`) now prints that record's own fields. Two samples of a
+26 s run:
+
+```
+flip  58  screen=0x5647a50cc920  rec e8=0x80 e18=0x5647a4e23a40 want(0x34)=0 e38=0x40c2f000 e48=0x1 show=1  A=0 C=? gate=0
+flip 581  screen=0x0             rec e8=0x80 e18=0x5647a4e23a40 want(0x34)=0 e38=0x40c2f000 e48=0x0 show=1  A=1 C=0 gate=0
+```
+
+`show` is the guest's own test at `0x40807339`/`0x4080733f` (`[entry+0x18] != 0 || [entry+0x8] != 0`)
+and it is **1 both before and after the edge**. The router is therefore *not* handed a bare entry: the
+loading record stays armed, its `want` id stays 0, and `+0x48` falls from 1 to 0 exactly at the edge.
+The "wrong `[entry+0x8]`/`[entry+0x18]`" hypothesis is dead.
+
+**The deadlock, now exact.** The gate is `A && B && ((C|D) & E)` (`0x402ece70`), and its `A` is the app's
+loaded flag (`app+0x6ee`). In a 26 s run `A` is **0 with a live screen** (flip 58) and **1 with no screen**
+(flip 581): the load-finished frame sets `A` and empties `module+0x30` in the same iteration. From then on
+`C = 0` by the guest's own test (`test %rdi,%rdi; je`, which really yields 0 when the screen is null), the
+gate is 0, and `0x403001c9` returns state 0 forever (`test %cl,%cl; je 0x40300212`). Everything the front
+end needs sits behind that gate, which is why the whole creator path measures zero this pass:
+`0x402f7d80` (creator) 0, `0x408089e0` (the job enqueue its tail calls) 0, `0x402f7bd0` (its lambda) 0,
+`0x40809ea0` 0 - all with `P2_CODE_COUNT` on a 22 s run whose instrument reported 428 hits for
+`0x402ecff0` in the previous pass, so the counters are not deaf. The app is stuck in state 0, and the
+front-end builder is only reached from the front-end screen's state machine `0x402f7441`.
+
+So the teardown is **genuine and the replacement is genuinely missing, and the two are ordered wrongly**:
+nothing arms the next screen before the loading controller detaches, and the only path that would arm it
+runs behind the gate that needs a live screen.
+
+**Shipped change.** `gate_report` (`src/runtime/modules/libvideoout.c:1099`) prints the manager record's
+`e8`, `e18`, `want(0x34)`, `e38`, `e48` and the guest's `show` result next to the module, so a wrong entry
+state can no longer be inferred from a table the probe fails to locate (`find_screen_driver` returns 0 on
+this title, so the older `[gate] ... driver`/`cur_entry` lines never print). Read-only; no guest memory is
+written and no guest function is called.
+
+**Honest result.** The screen does **not** survive past the load edge and the presented frame is still
+empty. No host-side remedy was applied: forcing a start, an install or an `A` value would write guest
+state or call guest functions, which is fabrication. The install body `0x402ecff0` still records 0 hits
+that pass the latch `0x402ecffd` in this run.
+
+**Runs.** Build warning-clean; guest 26 s run exit 0. `ctest` green including `gate_terms`.
+
+**Reference sweep.** `python3 tools/ref_search.py 'registry record show hide entry state'` and
+`'screen record current index want id'`: **NOT COVERED** by all twenty checkouts (recorded in
+`docs/BLOCKER-REFERENCES.md`, sweep (cl)). Nothing was copied; every address in this entry is the guest's
+own.
+
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not run, and no
+checkout was used as a source, because none of the twenty carries a screen registry with per-record
+show/hide state: the `+0x8`/`+0x18` show test (`0x40807339`) and the `+0x34` wanted id (`0x40807032`) are
+read from the guest's own code and the behaviour they must reproduce is the guest's, not an emulator's. No
+presented frame was compared either: the frame stays empty on the changed build and on the previous one, so
+there is nothing to difference. **Porting status:** nothing ported, nothing to attribute.
+
+**Next measurement.** The ordering is the blocker: find the writer of `rec+0x48` (it falls 1 -> 0 at the
+edge) and the writer of the loading pump's `0x101` (`0x40179012`), then decide whether the app is meant to
+arm the next record *before* it clears `+0x48`. `P2_WATCH_SCREEN`-style write watches on the record word
+`module-0x30+0x48` name the writer; `P2_CODE_COUNT=40179012` names the pump path.
