@@ -9232,3 +9232,46 @@ recorded comparison stands at port median 1 colour against shadPS4's median 1,35
 
 **Next measurement.** Make the probe re-protect the page after each hit, or move it onto the `0xCC`/`SIGTRAP` path at
 `src/boot/boot.c:2581`, and calibrate on `0x39e6d3` until it reproduces about 56 hits/s.
+
+## 2026-12-10 (bw) — the counter counts, and the app is not slow
+
+**The fix.** `src/boot/boot.c`, the fetch counter's disarm test: `if (g_code_count_hits >= g_code_count_max)` read
+`0 >= 0` when the cap was 0 and disarmed the probe on its **first** hit, which is why an uncapped run reported
+exactly one hit for an address that runs every frame. It is now `if (g_code_count_max && ...)`, so a cap of 0 counts
+every hit and the page keeps re-arming through the single-step path.
+
+**Calibration, as required.** `P2_CODE_COUNT=39e6d3` on the guest's own frame limiter
+(`sceKernelUsleep(0x2ee0)`, one execution per frame): **387 hits** against **396 flips** in the same run at
+**55.8 flips/s**. The counter agrees with the runner's independent measure within 2.3 %, and the flip rate did not
+fall (55.8 against the 55.7-56.4 baseline), so counting is no longer a throttle.
+
+**Measured cadences, one 18 s run each, all exit 0** (`limit 0`, so no cap applies):
+
+| Address | Role | Hits in 18 s | ~/s |
+| --- | --- | --- | --- |
+| `0x4039ea30` | `DoUpdateFrames` | 2,830 | 157 |
+| `0x403000a0` | app state machine | 1,936 | 108 |
+| `0x405d5e00` | `UpdateAll` | 840 | 47 |
+| `0x4033e6c0` | front-end start latch | 5 | 0.3 |
+| `0x40303ae0` | user-service listener dispatch | 1 | 0.06 |
+| `0x402fb300` | MainController message entry | **0** | 0 |
+
+**What that means.** The app layer is *not* starved: its state machine runs about twice per frame. It sits in
+state 2 because `[switch+0x90]+0x48` is 0 and no one writes it. The writer would be the front-end controller, whose
+start latch `0x4033e6c0` runs 5 times per run and whose `rdi` peeks are `0x40c2e000`, `0x40c2fd70` and `0x40c37d20`
+— never the `0x40c2f8f0` vtable of `MainMenuStateController`. The MainController's own message entry `0x402fb300`
+is never called at all, so its per-frame step `0x402fb020` cannot run either. These supersede the "0.44 Hz app tick"
+and "app thread starved" readings of passes (bv) and earlier.
+
+**Runs.** `cmake --build build` warning-clean (0 warning/error lines). Guest runs `--timeout 18`, exit 0,
+396-420 flips, 55.8 flips/s. Frame baseline unchanged: flip 520 = 41,037 colours / 1,375,820 non-black,
+flip 521 = 1 colour / 0 non-black.
+
+**Reference sweep.** `python3 tools/ref_search.py 'code coverage counter'` and `'breakpoint instruction count'`:
+**NOT COVERED** by all twenty checkouts; this is harness code for this port, nothing vendored.
+**Reference comparison.** No frame path changed, so `scripts/reference_probe.sh` was not re-run; the recorded
+comparison stands (port median 1 colour, shadPS4 median 1,358).
+
+**Next measurement.** Count the guest's widget-registration site `0x40178058` and MainWidget's update slot
+`0x40302650`: if the add happens and the update never arrives, `UpdateAll`'s walk does not reach the widget the
+guest added, and that container is the port-side gate.

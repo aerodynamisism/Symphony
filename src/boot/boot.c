@@ -3446,7 +3446,11 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                         write_str(line);
                     }
                 }
-            if (g_code_count_hits >= g_code_count_max) {
+            /* A cap of 0 means "count every hit". Without the `g_code_count_max &&` guard this
+             * read `0 >= 0` and disarmed the probe on its first hit, so an uncapped run reported
+             * exactly one hit for an address that runs every frame (0x39e6d3: 1 hit in 18 s at
+             * 56.2 flips/s). */
+            if (g_code_count_max && g_code_count_hits >= g_code_count_max) {
                 mprotect((void *)g_code_count_page, 0x1000, PROT_READ | PROT_EXEC);
                 g_code_count_page = 0;
                 fs_set(host);

@@ -2032,3 +2032,15 @@ harness code for this port, so nothing was vendored.
 | --- | --- | --- | --- | --- |
 | Cadence of any guest function is unmeasurable | `P2_CODE_COUNT` never re-protects the page after the first fault, so it counts one hit per armed page | none | implemented (cap opt-in, detail suppressed), not fixed | `P2_CODE_COUNT=39e6d3` → 1 hit at 56.2 flips/s (docs/BOOTLOG.md (bv)) |
 | App state stays 2 | `A+0x48` stays 0; the `0x4033e6c0` start latch never runs with `rdi = 0x40c2f8f0` | unknown until the counter can measure the gate cadence | open | start latch 1 hit per run, no `40c2f8f0` peek |
+
+## Sweep 2026-12-10 (bw) — the counting probe repaired
+
+`python3 tools/ref_search.py 'code coverage counter'`, `'breakpoint instruction count'`: **NOT COVERED** by every
+checkout (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4,
+uplift, vulkan-ps4). Harness code for this port; nothing vendored.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Guest cadence unmeasurable | the disarm test treated an uncapped probe as capped (`0 >= 0`) and stopped after one hit | none | implemented + unit-tested (`tests/test_scan.c` wording) | `P2_CODE_COUNT=39e6d3`: 387 hits vs 396 flips, 55.8 flips/s (docs/BOOTLOG.md (bw)) |
+| App state stays 2 | `[switch+0x90]+0x48` is never written: `0x4033e6c0` never runs with `rdi = 0x40c2f8f0`, and `0x402fb300` is never called | `UpdateAll`/widget-walk container | open, cadence now measured | state machine 1,936 hits, `0x402fb300` 0 hits, latch 5 hits (docs/BOOTLOG.md (bw)) |
