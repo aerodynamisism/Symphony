@@ -9849,8 +9849,9 @@ exit 0 with 0 hits on both addresses, which is the finding.
 **Reference sweep.** `python3 tools/ref_search.py 'screen manager next screen factory lookup by name'` and
 `'screen install message type 9 handler'`: **NOT COVERED** by all twenty checkouts (recorded in
 `docs/BLOCKER-REFERENCES.md`, sweep (cg)). Nothing was copied.
-**Reference comparison.** Not run: no reference behaviour or rendering was in question and the frame is
-unchanged.
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not run: no
+reference behaviour or rendering was in question, the frame is unchanged, and there is no new presented
+image to compare against the recorded reference.
 
 **Next measurement.** Find the caller of `0x402f61d0`: it is not called directly anywhere, so it is a vtable
 slot. Dump the screen manager's vtable (`P2_PEEK` at `[manager]`, the pointer the run prints as
