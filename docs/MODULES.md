@@ -271,6 +271,13 @@ texture pixels into GPU memory, so `IMAGE_SAMPLE` samples a surface no write eve
 **Next step.** Name and implement the copy that should put the decompressed image into the allocated
 texture; the T# texel decode is correct and has nothing to read.
 
+**Measured, as of (bp).** `P2_GPU_COPY_TRACE` prints the full-target copies of each flip folded by (source,
+target, path) with bytes and the issuing draw, plus every copy or per-quad draw that costs 2 ms or more. Measured:
+two copies per flip of 8100 KB, 3.1 ms each at 2.7 GB/s, both load-bearing - the already-equal rule fired 0 times
+and skipping the never-sampled sink stopped the boot. The exact work that was cut is in `quad_exec_one()` (each
+triangle walked over its own bounds) and `quad_full_target_rows()` (a row of opaque texels is a row copy, a row of
+clear texels is a no-op). Status `partial`: 47-49 flips/s, and the 50/s floor is not reached.
+
 **Measured, as of (bo).** `compose_budget_ok()` is charged in bytes written per presented flip
 (`P2_GPU_COMPOSE_BUDGET_MB`, default 8, reset at each flip, read from `g_compose_pixels`), so which offscreen draws
 run is a function of the guest's own stream and not of host speed. That made the capture reproducible: three 26 s

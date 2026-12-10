@@ -12,6 +12,13 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (bp): the copy trace names the cost. Two full-target copies per flip (01f88900 <-> 01f9bf80 and
+  one into the flip buffer plus one offscreen), 8100 KB each, 3.1 ms each at this host's 2.7 GB/s; both are
+  load-bearing (the already-equal rule fired 0 times; skipping the never-sampled sink stopped the boot). Exact
+  per-pixel work was cut instead - per-triangle bounds, per-row opaque/clear fast paths, non-temporal stores - and
+  the run moved from 37.3 to 46.9-52.7 flips/s (median ~48) at the same 8 MB allowance. The 50/s bar is NOT met.
+  Determinism is kept (3 x sha256 365a395e..., 171,640 colours, 1,375,820 non-black) and the sweep is unchanged.
+  Next: print the blend/tint of the flip-buffer copy and skip it by presenting the source surface, or blit it.
 - Current stop (bo): the same flip is now the same picture. The composition gate was milliseconds per wall-clock
   second, so which offscreen draws ran - and so the presented pixels - depended on host speed; it is now charged in
   bytes written per presented flip, a function of the guest's own stream. Three fresh 26 s runs at `P2_FLIP_AT=520`
@@ -244,6 +251,9 @@ Vulkan validation errors, and a frame capture shows the expected geometry. The
 phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
+
+State (bp): the copy trace is in and the frame path is faster but still short of 50 flips/s; the two 8.3 MB
+copies per flip are load-bearing and cost 6 ms of a 21 ms frame.
 
 State (bo): the presented frame at a given flip is byte-identical over three runs under a gate that depends only
 on the guest's stream; the remaining black flips are the guest's own empty composite. The rate is 37.3 flips/s and

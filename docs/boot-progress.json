@@ -13,7 +13,7 @@
   "of": 3,
   "list": [
    "entry runs the game's own code (met)",
-   "present path: flip 520 is byte-identical over three runs and no flip after 480 is black - the rate is 37.3/s against a 50/s floor, so not met",
+   "present path: flip 520 is byte-identical over three runs; the rate moved from 37.3 to ~48/s with the 8 MB allowance unchanged, so the 50/s bar is still not met",
    "plays a level at 1:1 (not met)"
   ]
  },
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(bo) The same flip is now the same picture. The composition gate was milliseconds per wall-clock second, so the presented pixels depended on host speed; it is now charged in bytes per presented flip, a function of the guest's own stream. Three 26 s runs at P2_FLIP_AT=520 give the same sha256 (365a395e...), 171,640 distinct colours and 1,375,820 non-black each. Cost: 37.3 flips/s, because the art needs a second 8.3 MB full-target copy per flip.",
+ "stop": "(bp) The copy trace shows two 8.3 MB full-target copies per flip (01f88900 <-> 01f9bf80 plus one into the flip buffer and one offscreen), each timed at ~3 ms (2.7 GB/s), and both are load-bearing: the already-equal rule fired 0 times and skipping the never-sampled sink stopped the boot. Exact changes to the per-pixel path took the run from 37.3 to ~48 flips/s (46.9-52.7 over eight samples); the 50/s bar is not met. Determinism is kept: three runs at flip 520 give sha256 365a395e..., 171,640 colours, 1,375,820 non-black.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 84,
-   "detail": "(bo) flip 520 reproducible (same sha256, 3 runs); art from flip 480; 37.3 flips/s",
-   "gap": "rate 37.3/s: the art needs a second 8.3 MB full-target copy per flip; boot flips 280-440 black from an empty guest source; no Vulkan draw; gpu/ unlinked"
+   "detail": "(bp) copy trace per flip; 2 x 8.3 MB copies at 3 ms each; 37.3 -> ~48 flips/s",
+   "gap": "the 50/s bar is not met (46.9-52.7 over eight samples): two load-bearing 8.3 MB copies per flip at 2.7 GB/s; boot flips 280-440 black from an empty guest source; no Vulkan draw"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,11 +104,11 @@
    "gap": "MP3 undecoded; no save written"
   }
  ],
- "next_measurement": "Log each full-target copy's (source, target) in the heaviest submission and skip a copy a later draw fully overwrites; the flip #520 digest must not change and the rate must pass 50/s.",
+ "next_measurement": "Print the blend and tint of the flip-buffer copy; if it is a plain same-size copy, skip it and let the flip read the source surface (3 ms per flip), otherwise move the copy to vkCmdBlitImage.",
  "verified": [
-  "(bo) three runs at flip 520: sha256 365a395e..., 171640 colours, 1375820 non-black each",
-  "(bo) the byte gate is the cliff: <=7 MB 58.2-58.5 flips/s and no art, 8 MB 37.3 flips/s with art",
-  "(bo) black flips 280-440 are kind 2/3 writes over a 0 non-black source; art from flip 480"
+  "(bp) copy trace: 2 x 8100 KB per flip, pairs 01f88900<->01f9bf80, 3.1 ms each at 2.7 GB/s",
+  "(bp) three runs at flip 520: sha256 365a395e..., 171640 colours, 1375820 non-black, cmp equal",
+  "(bp) flips/s 46.9-52.7 over eight samples (was 37.3); ctest 19/19; art at flip 480/520/560"
  ],
  "phases": [
   {

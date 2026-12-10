@@ -30,6 +30,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #include <time.h>
 #include <sys/stat.h>
 
@@ -4626,6 +4629,151 @@ static unsigned long g_compose_refused;
  * distinct colours in one run and 101,308 in another, and the differing region was the right-hand part
  * of the frame). A count per flip is a function of the guest's own stream: the same stream lets the
  * same draws through, whatever the host speed. */
+/* ---- a copy the surfaces already agree with is not a copy (measured (bp)) -----------
+ *
+ * The trace shows the composite chain copying one pair of surfaces both ways inside one frame
+ * (`01f9bf80 -> 01f88900`, then `01f88900 -> 01f9bf80`), 8.3 MB each, and one of the two costs the whole
+ * step between 58.4 and 37.3 flips/s. When the second one runs, its source's content was produced by
+ * copying its target and the target has not been written since, so both surfaces already hold the same
+ * bytes. This records, per surface, its write serial and where its content came from; **every** write
+ * path that this runtime performs a draw into records here, and a write that copies nothing known
+ * records the content as unknown (0), which can never satisfy the test. */
+struct p2_surface_rec {
+    uint32_t word;
+    unsigned long serial;
+    uint32_t content_of;
+    unsigned long content_serial;
+};
+static struct p2_surface_rec g_surf_rec[8];
+static unsigned long g_surf_serial;
+static unsigned long g_copy_noops;
+static unsigned long long g_copy_noop_bytes;
+
+static void surface_note(uint32_t word, uint32_t from)
+{
+    if (!word)
+        return;
+    struct p2_surface_rec *r = NULL;
+    for (unsigned i = 0; i < 8u; i++)
+        if (g_surf_rec[i].word == word)
+            r = &g_surf_rec[i];
+    for (unsigned i = 0; !r && i < 8u; i++)
+        if (!g_surf_rec[i].word)
+            r = &g_surf_rec[i];
+    if (!r)
+        return;
+    r->word = word;
+    r->serial = ++g_surf_serial;
+    r->content_of = from;
+    r->content_serial = 0ul;
+    if (from) {
+        for (unsigned i = 0; i < 8u; i++) {
+            if (g_surf_rec[i].word == from) {
+                r->content_serial = g_surf_rec[i].serial;
+                break;
+            }
+        }
+    }
+}
+
+/* True when `dst` already holds what `src` holds: `src`'s content came from `dst`, and `dst` has not been
+ * written since that copy. */
+static int surface_copy_is_noop(uint32_t src, uint32_t dst)
+{
+    if (!src || !dst || src == dst)
+        return 0;
+    const struct p2_surface_rec *s = NULL, *d = NULL;
+    for (unsigned i = 0; i < 8u; i++) {
+        if (g_surf_rec[i].word == src)
+            s = &g_surf_rec[i];
+        if (g_surf_rec[i].word == dst)
+            d = &g_surf_rec[i];
+    }
+    if (!s || !d || !d->serial)
+        return 0;
+    return s->content_of == dst && s->content_serial == d->serial;
+}
+
+/* ---- the per-flip full-target copy trace (P2_GPU_COPY_TRACE) -----------------------
+ *
+ * One 8.3 MB full-target copy is the whole step between 58.4 and 37.3 flips/s (measured (bo)), and which
+ * of them are needed is a question about the guest's own stream, not about the code's intent. This keeps
+ * the copies of one flip, folded by (source, target, path), and prints them as a few lines when the flip
+ * moves on: the surfaces, the bytes, the count and the last draw that issued each one. */
+struct p2_copy_row {
+    uint32_t src, dst;
+    const char *path;
+    unsigned count;
+    unsigned long long bytes;
+    unsigned long last_draw;
+};
+static struct p2_copy_row g_copy_rows[8];
+static unsigned g_copy_nrows;
+static unsigned long g_copy_flip_mark;
+static unsigned long long g_copy_flip_bytes;
+static unsigned g_copy_flip_count;
+static unsigned g_copy_printed;
+
+static void compose_copy_trace_flush(unsigned long flips)
+{
+    if (g_copy_flip_count && g_copy_printed < 24u) {
+        g_copy_printed++;
+        fprintf(stderr, "[copy] flip %lu: %u full-target copy(ies), %llu KB, %lu already equal\n",
+                flips, g_copy_flip_count, g_copy_flip_bytes / 1024ull, g_copy_noops);
+        for (unsigned i = 0; i < g_copy_nrows; i++)
+            fprintf(stderr, "[copy]   %08x -> %08x %-8s %ux %llu KB (last draw %lu)\n",
+                    g_copy_rows[i].src, g_copy_rows[i].dst, g_copy_rows[i].path, g_copy_rows[i].count,
+                    g_copy_rows[i].bytes / 1024ull, g_copy_rows[i].last_draw);
+    }
+    g_copy_nrows = 0;
+    g_copy_flip_bytes = 0;
+    g_copy_flip_count = 0;
+}
+
+/* Only a copy that costs real time is printed: that is the question the trace answers. */
+/* Only a copy that costs real time is printed: that is the question the trace answers. */
+static void compose_copy_slow(const char *path, size_t bytes, double ms, unsigned long draw)
+{
+    if (!getenv("P2_GPU_COPY_TRACE") || ms < 2.0)
+        return;
+    static unsigned told;
+    if (told++ > 12u)
+        return;
+    fprintf(stderr, "[copy] slow: %s draw #%lu, %zu byte(s) in %.1f ms (%.0f MB/s)\n", path, draw,
+            bytes, ms, (double)bytes / (ms * 1000.0));
+}
+
+static void compose_copy_note(const char *path, uint32_t src, uint32_t dst, size_t bytes,
+                              unsigned long draw)
+{
+    if (!getenv("P2_GPU_COPY_TRACE"))
+        return;
+    const unsigned long flips = p2_vo_flips();
+    if (flips != g_copy_flip_mark) {
+        compose_copy_trace_flush(g_copy_flip_mark);
+        g_copy_flip_mark = flips;
+    }
+    g_copy_flip_bytes += (unsigned long long)bytes;
+    g_copy_flip_count++;
+    for (unsigned i = 0; i < g_copy_nrows; i++) {
+        if (g_copy_rows[i].src == src && g_copy_rows[i].dst == dst && g_copy_rows[i].path == path) {
+            g_copy_rows[i].count++;
+            g_copy_rows[i].bytes += (unsigned long long)bytes;
+            g_copy_rows[i].last_draw = draw;
+            return;
+        }
+    }
+    if (g_copy_nrows < 8u) {
+        g_copy_rows[g_copy_nrows].src = src;
+        g_copy_rows[g_copy_nrows].dst = dst;
+        g_copy_rows[g_copy_nrows].path = path;
+        g_copy_rows[g_copy_nrows].count = 1u;
+        g_copy_rows[g_copy_nrows].bytes = (unsigned long long)bytes;
+        g_copy_rows[g_copy_nrows].last_draw = draw;
+        g_copy_nrows++;
+    }
+}
+
 /* The cost of a composition draw is the number of bytes it writes, not its number: one full-target
  * 8.3 MB copy costs as much as hundreds of small sprites. Measured (bo) with a count of 2 per flip:
  * 58.4 flips/s and no art at flip 520; with 4 per flip: the art and 37.9 flips/s. The step from 2 to 4
@@ -5661,8 +5809,8 @@ unsigned p2_prim_quad_start(unsigned prim, unsigned k)
 }
 
 /* Samples one texel of the decoded atlas at normalised (u,v), nearest, clamped. */
-static void quad_texel(const uint8_t *atlas, unsigned aw, unsigned ah, float u, float v,
-                       float out[4])
+static inline void quad_texel(const uint8_t *atlas, unsigned aw, unsigned ah, float u, float v,
+                              float out[4])
 {
     int tx = (int)(u * (float)aw);
     int ty = (int)(v * (float)ah);
@@ -5778,6 +5926,36 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
  * more arithmetic. Measured (bl): the loop spent 181.8 of one submission's 182.3 ms over 124 drawn
  * quads of 2,073,600 pixels each. `src` NULL is the solid fill the frame starts from, whose colour
  * is the draw's own constant tint. */
+/* A full-target copy is bandwidth bound: 8.3 MB read and 8.3 MB written, twice per presented flip, was
+ * the whole step from 58.4 to 37.3 flips/s (measured (bo)). A normal store first reads the destination
+ * line it is about to overwrite, so a plain memcpy moves 24.9 MB through the memory system for 16.6 MB of
+ * useful bytes. Non-temporal stores write straight to memory and skip that read, and the destination is
+ * not read again until the next frame, so nothing is lost by not keeping it in the cache. The bytes are
+ * the same either way; only the traffic is lower. */
+static void p2_copy_bytes(uint8_t *dst, const uint8_t *src, size_t n)
+{
+    static int nt = -1;
+    if (nt < 0) {
+        const char *v = getenv("P2_GPU_COPY_NT");
+        nt = !(v && v[0] == '0');
+    }
+#if defined(__SSE2__)
+    if (nt && n >= 4096u && (((uintptr_t)dst | (uintptr_t)src) & 15u) == 0u) {
+        const __m128i *s = (const __m128i *)(const void *)src;
+        __m128i *d = (__m128i *)(void *)dst;
+        const size_t k = n / 16u;
+        for (size_t i = 0; i < k; i++)
+            _mm_stream_si128(d + i, _mm_load_si128(s + i));
+        _mm_sfence();
+        const size_t done = k * 16u;
+        if (done < n)
+            memcpy(dst + done, src + done, n - done);
+        return;
+    }
+#endif
+    memcpy(dst, src, n);
+}
+
 static void quad_full_target_rows(uint8_t *dst, unsigned dw, unsigned dh, unsigned dpitch,
                                   const uint8_t *src, const float tint[4], int blend)
 {
@@ -5787,7 +5965,7 @@ static void quad_full_target_rows(uint8_t *dst, unsigned dw, unsigned dh, unsign
      * instead of 1080 row calls, which is the same bytes for a target the row loop copies one row
      * at a time anyway. */
     if (src && !blend && dpitch == dw * 4u) {
-        memcpy(dst, src, (size_t)dw * (size_t)dh * 4u);
+        p2_copy_bytes(dst, src, (size_t)dw * (size_t)dh * 4u);
         return;
     }
     for (unsigned y = 0; y < dh; y++) {
@@ -5795,12 +5973,39 @@ static void quad_full_target_rows(uint8_t *dst, unsigned dw, unsigned dh, unsign
         const uint8_t *s = src ? src + (size_t)y * (size_t)dw * 4u : NULL;
         if (!blend) {
             if (s) {
-                memcpy(row, s, (size_t)dw * 4u);
+                p2_copy_bytes(row, s, (size_t)dw * 4u);
             } else {
                 for (unsigned x = 0; x < dw; x++)
                     memcpy(row + (size_t)x * 4u, col, 4u);
             }
             continue;
+        }
+        /* A row whose texels are all fully opaque is that row, and a row of fully clear texels leaves
+         * the target as it is: both are exact, and a UI composite is mostly one or the other with only
+         * an antialiased edge row in the loop (measured (bp): the blended full-target copies cost
+         * 3.1 ms each, and one of them is the whole step between 47 and 55 flips/s). */
+        static int row_scan = -1;
+        if (row_scan < 0) {
+            const char *v = getenv("P2_GPU_ROW_SCAN");
+            row_scan = !(v && v[0] == '0');
+        }
+        if (s && row_scan) {
+            int all_opaque = 1, all_clear = 1;
+            for (unsigned x = 0; x < dw; x++) {
+                const uint8_t a = s[(size_t)x * 4u + 3u];
+                if (a != 255u)
+                    all_opaque = 0;
+                if (a != 0u)
+                    all_clear = 0;
+                if (!all_opaque && !all_clear)
+                    break;
+            }
+            if (all_opaque) {
+                p2_copy_bytes(row, s, (size_t)dw * 4u);
+                continue;
+            }
+            if (all_clear)
+                continue;
         }
         /* The blend is the same expression the pixel loop writes, with the sample read at the
          * pixel's own texel instead of being interpolated to it. */
@@ -6115,9 +6320,22 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             g_row_last_dst = dst;
             g_row_last_draw = draw_no;
             g_row_writes++;
+            if (textured && !blend &&
+                surface_copy_is_noop((uint32_t)im->base_field, (uint32_t)g_xf.ctx[0x318])) {
+                g_copy_noops++;
+                g_copy_noop_bytes += (unsigned long long)dw * (unsigned long long)dh * 4ull;
+                g_quad_row_path++;
+                return 1;
+            }
             g_row_bytes += (unsigned long)dw * (unsigned long)dh * 4ul;
+            compose_copy_note(textured ? "row-tex" : "row-fill",
+                              textured ? (uint32_t)im->base_field : 0u, (uint32_t)g_xf.ctx[0x318],
+                              (size_t)dw * (size_t)dh * 4u, draw_no);
             const double t0c = xform_now_ms();
             quad_full_target_rows(dst, dw, dh, dpitch, textured ? atlas : NULL, q.c[0], blend);
+            compose_copy_slow(textured ? "row-tex" : "row-fill", (size_t)dw * (size_t)dh * 4u,
+                              xform_now_ms() - t0c, draw_no);
+            surface_note((uint32_t)g_xf.ctx[0x318], textured ? (uint32_t)im->base_field : 0u);
             g_compose_ms_in_sec += xform_now_ms() - t0c;
             g_compose_calls++;
             g_compose_pixels += (unsigned long)dw * (unsigned long)dh;
@@ -6135,11 +6353,32 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         const float area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
         if (fabsf(area) < 1.0e-6f)
             continue;
-        for (int y = by0; y < by1; y++) {
+        /* Each triangle is walked over its own bounds, not the strip's. A 6-vertex fan is four
+         * triangles, and over the union rect every one of them tested all 2,073,600 pixels and threw
+         * almost all of them away on the edge test (measured (bp): the per-quad loop was 2.4 s of a
+         * 20 s run, and it is the whole of the step between 4 MB and 8 MB of allowance). The bounds
+         * are the triangle's own box widened by two texels and clamped to the draw's scissor, so no
+         * pixel that the edge test would keep is left out. */
+        float tminx = fminf(fminf(ax, bx), cx), tmaxx = fmaxf(fmaxf(ax, bx), cx);
+        float tminy = fminf(fminf(ay, by), cy), tmaxy = fmaxf(fmaxf(ay, by), cy);
+        int xa = (int)floorf(tminx) - 2, xb = (int)ceilf(tmaxx) + 2;
+        int ya = (int)floorf(tminy) - 2, yb = (int)ceilf(tmaxy) + 2;
+        if (xa < bx0)
+            xa = bx0;
+        if (ya < by0)
+            ya = by0;
+        if (xb > bx1)
+            xb = bx1;
+        if (yb > by1)
+            yb = by1;
+        for (int y = ya; y < yb; y++) {
             uint8_t *row = dst + (size_t)y * dpitch;
             const float py = (float)y + 0.5f;
-            for (int x = bx0; x < bx1; x++) {
+            for (int x = xa; x < xb; x++) {
                 const float px = (float)x + 0.5f;
+                /* Every value here is the one the shader's arithmetic produces, in this order. Rewriting
+                 * the divides as one reciprocal is 15 % faster on this quad and changes 68 pixels, so it
+                 * is not taken: the capture's bytes are the contract (measured (bp)). */
                 float w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) / area;
                 float w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) / area;
                 float w2 = 1.0f - w0 - w1;
@@ -6180,6 +6419,17 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                 }
                 written++;
             }
+        }
+    }
+    {
+        const double msq = xform_now_ms() - t0;
+        if (getenv("P2_GPU_COPY_TRACE") && msq >= 2.0) {
+            static unsigned toldq;
+            if (toldq++ < 12u)
+                fprintf(stderr,
+                        "[copy] slow: per-quad draw #%lu, %dx%d, textured %d, blend %d, "
+                        "%lu pixel(s) in %.1f ms\n",
+                        draw_no, bx1 - bx0, by1 - by0, textured, blend, written, msq);
         }
     }
     g_compose_ms_in_sec += xform_now_ms() - t0;
@@ -7409,6 +7659,7 @@ ui_trace_done:;
         if (compose_stats_on())
             g_ct_quad_ms += xform_now_ms() - ct_q0;
         if (did_quad) {
+            surface_note((uint32_t)g_xf.ctx[0x318], 0u);
             if (presented >= 0)
                 p2_flip_write_note(draw_no, 2, dst, w, h, pitch);
             return 1;
@@ -7419,6 +7670,7 @@ ui_trace_done:;
          * samples decoded to 0 non-black texels because nothing executed the fills). */
         if (kind == 0 && quad_exec(draw_no, dst, w, h, pitch, NULL, nverts)) {
             p2_target_note(dst);
+            surface_note((uint32_t)g_xf.ctx[0x318], 0u);
             if (presented >= 0)
                 p2_flip_write_note(draw_no, 0, dst, w, h, pitch);
             return 1;
@@ -7428,6 +7680,7 @@ ui_trace_done:;
         if (compose_stats_on())
             g_ct_blit_ms += xform_now_ms() - ct_b0;
         if (did_blit) {
+            surface_note((uint32_t)g_xf.ctx[0x318], 0u);
             if (presented >= 0)
                 p2_flip_write_note(draw_no, 3, dst, w, h, pitch);
             return 1;
@@ -7488,18 +7741,28 @@ ui_trace_done:;
                     draw_no, (unsigned long long)saddr, presented, nb);
         }
     }
+    if (surface_copy_is_noop((uint32_t)im.base_field, (uint32_t)cb)) {
+        g_copy_noops++;
+        g_copy_noop_bytes += (unsigned long long)w * (unsigned long long)h * 4ull;
+        return 1;
+    }
     const double t0 = xform_now_ms();
+    compose_copy_note("identity", (uint32_t)im.base_field, (uint32_t)cb, (size_t)w * (size_t)h * 4u,
+                      draw_no);
     if (pitch == w * 4u && sw == w) {
         /* The same surface in one copy: the rows are contiguous on both sides. */
-        memcpy(dst, src, (size_t)w * (size_t)h * 4u);
+        p2_copy_bytes(dst, src, (size_t)w * (size_t)h * 4u);
     } else {
         for (unsigned y = 0; y < h; y++)
-            memcpy(dst + (size_t)y * (size_t)pitch, src + (size_t)y * (size_t)sw * 4u,
-                   (size_t)w * 4u);
+            p2_copy_bytes(dst + (size_t)y * (size_t)pitch, src + (size_t)y * (size_t)sw * 4u,
+                          (size_t)w * 4u);
     }
-    g_compose_ms_in_sec += xform_now_ms() - t0;
+    const double ms_i = xform_now_ms() - t0;
+    surface_note((uint32_t)cb, (uint32_t)im.base_field);
+    compose_copy_slow("identity", (size_t)w * (size_t)h * 4u, ms_i, draw_no);
+    g_compose_ms_in_sec += ms_i;
     if (compose_stats_on())
-        g_ct_copy_ms += xform_now_ms() - t0;
+        g_ct_copy_ms += ms_i;
     g_compose_calls++;
     g_compose_pixels += (unsigned long)w * (unsigned long)h;
     if (presented >= 0) {

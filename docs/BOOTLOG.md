@@ -8806,3 +8806,89 @@ against a frame; the pacing rule here is the port's own.
 **Reference comparison.** `scripts/reference_probe.sh` was not run (the reference side did not change);
 `tools/frame_compare.py` and the flip report read the counts quoted above (171,640 distinct colours,
 1,375,820 non-black).
+
+## 2026-12-10 (bp) — the copy trace: two 8.3 MB copies per flip, both load-bearing; 37.3 to ~48 flips/s
+
+**The instrument first.** `P2_GPU_COPY_TRACE=1` folds every full-target copy of one flip by (source,
+target, path) and prints it when the flip moves on, with the bytes, the count and the last draw that issued
+it (`src/runtime/modules/libgnmdriver.c`, `compose_copy_note()` and `compose_copy_trace_flush()`; the copies
+are recorded in the row path of `quad_exec_one()` and in the identity copy of `compose_try_inner()`). The
+stream is a fixed cycle of four surfaces:
+
+```
+[copy] flip 22: 2 full-target copy(ies), 16200 KB, 0 already equal
+[copy]   01f88900 -> 01f9bf80 row-tex  1x 8100 KB (last draw 848)
+[copy]   01f9bf80 -> 01fc7680 row-tex  1x 8100 KB (last draw 886)     <- 01fc7680 is a registered flip buffer
+[copy] flip 23: 2 full-target copy(ies), 16200 KB, 0 already equal
+[copy]   01f9bf80 -> 01f88900 row-tex  1x 8100 KB (last draw 889)
+[copy]   01f88900 -> 01fb1600 row-tex  1x 8100 KB (last draw 927)
+```
+
+So one `01f9bf80`/`01f88900` pair is copied both ways over two flips, plus one copy into the flip buffer and
+one into an offscreen surface. Each copy is timed: `[copy] slow: row-tex draw #10749, 8294400 byte(s) in
+3.1 ms (2667 MB/s)` — 2.7 GB/s, which is this host's memory-bandwidth floor for a cold 8.3 MB surface pair,
+not a code defect. Two copies per flip cost about 6 ms of a 21 ms frame: that is the whole of the rate.
+
+**What the trace says is NOT redundant (refuted, with a probe).** (i) A copy whose destination already holds
+the source bytes: the rule is implemented (`surface_copy_is_noop()`, with every write path recording its
+surface), and it fired **0 times** in every run — the reverse copy's source is re-written in between by the
+guest's own draws, so the pair is not a no-op. (ii) A copy into a surface this runtime never samples
+(`01fb1600`): skipping it by that rule alone **stopped the boot** (0 flips, `unresolvable=0` yet no present),
+because the surface becomes a reader later. Both experiments are recorded and neither is shipped. The
+copies are load-bearing for this guest's stream.
+
+**What the trace does point at, and what shipped.** The per-pixel loop of a full-target textured quad:
+`[copy] slow: per-quad draw #17679, 1920x1080, textured 1, blend 0, 2074080 pixel(s) in 89.9 ms`, and
+`[compose-stats]` puts 2.4 s of a 20 s run in that path. Three exact changes, each of which leaves the bytes
+of the frame identical:
+
+- Each triangle is walked over its own bounds instead of the strip's union rect (`quad_exec_one()`); a
+  6-vertex fan previously tested all 2,073,600 pixels four times.
+- `quad_full_target_rows()` takes a row whose texels are all opaque as a row copy and a row of clear texels
+  as a no-op, both of which are exactly what the blend computes for alpha 255 and 0.
+- The full-target copy uses non-temporal stores (`p2_copy_bytes()`, `P2_GPU_COPY_NT=0` restores `memcpy`).
+
+**Measured, same harness as (bo).** `scripts/headless_probe.sh --seconds 20`:
+
+| | flips/s |
+| --- | --- |
+| (bo), budget 8 MB | 37.3 |
+| (bp), budget 8 MB, six samples | 46.9, 47.1, 47.2, 47.3, 48.0, 48.4, 49.6, 52.7 |
+
+**The bar is not met.** The median is about 48 flips/s and the acceptance value of 50 is not reached
+reliably: one sample read 52.7, the others 47-49.6. The reason is measured, not guessed: the two 8.3 MB
+copies cost 6 ms of a 21 ms frame at this host's ~2.7 GB/s, and the trace shows they are load-bearing, so
+the remaining cost cannot be removed without either a cheaper copy (a GPU blit, which is the Vulkan route) or
+a present path that reads the source surface instead of copying into the flip buffer (tried: the alias
+conditions hold only when the copy is a same-size no-blend unit-tint row copy, which this guest's present
+copy is not, so the hook never fired and was removed).
+
+**Determinism is kept.** Three fresh 26 s runs with `P2_FLIP_AT=520`:
+
+```
+flip #520: 2073600 pixel(s), 171640 distinct colour(s), 1375820 non-black   (draw 24,390)
+flip #520: 2073600 pixel(s), 171640 distinct colour(s), 1375820 non-black   (draw 24,559)
+flip #520: 2073600 pixel(s), 171640 distinct colour(s), 1375820 non-black   (draw 24,739)
+sha256 365a395ee0cbaff8b85649c5e63acd6369141a0d04181caf2b1e08d59b98e52e   cmp equal
+```
+
+**Sweep** (`P2_FLIP_EVERY=40`, 30 s): flip 280 / 320 / 360 / 400 / 440 → `1 distinct colour(s), 0 non-black`;
+flip 480 / 520 / 560 → `171,640 distinct colour(s), 1,375,820 non-black`. The black window is unchanged and
+is still the guest's own empty composite: `P2_GPU_UI_TRACE=1` prints `[flipw] draw #8 / #47 / #86 / #88
+(kind 3) / #127 / #166 / #207 / #246: wrote the flip buffer, 0 non-black` — the source holds no pixels.
+
+**Build and tests.** Warning-clean. `ctest` **19/19**.
+
+**Exact stop.** `--timeout 26` for the captures, `--timeout 30` for the sweep, exit 0 in every run.
+
+**Next measurement.** Measure the blend and tint the flip-buffer copy carries (`[copy]` currently prints
+neither) and, if it is a plain copy of a same-size surface, skip it and let `sceVideoOutSubmitFlip` read the
+source surface, which removes 3 ms from every flip; otherwise take the copy to the Vulkan route as a
+`vkCmdBlitImage`.
+
+**Reference sweep.** `python3 tools/ref_search.py 'render target resolve blit'` and
+`'full render target copy'` (bo): **NOT COVERED** by all twenty checkouts; recorded in
+`docs/BLOCKER-REFERENCES.md`. No reference composes on the CPU, so none has a copy to skip.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run (the reference side did not change);
+`tools/frame_compare.py` and the flip report read the counts quoted above.

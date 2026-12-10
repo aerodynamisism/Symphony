@@ -1967,3 +1967,15 @@ whose target is a registered flip buffer. Nothing was copied.
 guest's command buffer to the GPU, where a copy costs a command and not a memcpy on the submitting thread.
 This port must pace its own CPU composition, and (bo) made the pacing a function of the guest's own stream
 (bytes per presented flip) rather than of wall-clock time. Nothing was copied.
+
+## Sweep 2026-12-10 (bp) — copying a render target on the CPU
+
+| Pattern | Hits (path:line) | Misses |
+| --- | --- | --- |
+| `render target resolve blit` | none | all twenty checkouts |
+| `full render target copy` | none | all twenty checkouts (also run in (bo)) |
+
+**What the sweep changed.** No reference copies a render target on the CPU: a copy is a command
+(`vkCmdBlitImage` or a draw) in every one of them, so none has a full-target copy to skip. This port must do
+the copy itself until `gpu/` carries it, which is why the trace's 2 x 8100 KB per flip is a cost here and not
+upstream. Nothing was copied.
