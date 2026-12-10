@@ -10332,3 +10332,54 @@ empty on every build, so there is no frame to difference. **Porting status:** no
 and `[sw+0xc8]` is the object `0x402f80c0` builds. `P2_CODE_COUNT=4033e930 P2_CODE_COUNT_PEEK_REG=rsi`
 names what is added and in which order; that decides whether the second manager is built there or in the
 front-end creator that never runs.
+
+## 2026-12-10 (cq) — the manager's own start is delivered, so the install passes the latch and a screen survives the load edge
+
+**(cp) was wrong about the shape, and this pass corrects it.** There is only one manager record, and an
+install does not target a second record: it replaces `module+0x30` inside that one manager. So the missing
+step was never routing to another record. It was the start the app stops sending.
+
+**The mechanism, from the guest.** `0x4033e6c0` starts a manager only when `[this+0x10]` is set and
+`[this+0x18]` is clear, calling slot `0x58` (`0x402ecf70`, which stores 0 to `+0x38` and `+0x3c`) and then
+setting `+0x18`. The stop at `0x4033e6f0` clears `+0x18`, so after the load edge the manager is exactly in
+the state start accepts, and `+0x10` (its map) is populated. Every install the app then posts is discarded
+only because the latch `+0x3c` is still 1 (`0x402ecffd`). The runtime now delivers that start and then the
+app's own id-1 install (`[msg+8] == 1`) to the same manager, once, while its screen is null
+(`src/runtime/modules/libvideoout.c`, in `gate_report`).
+
+**Measured, first run past the edge.** 30 s:
+
+```
+[screen] start 0x4033e6c0 ret 0x40c2ef80 (0x38=0 0x3c=0) install 0x402ecfe0 ret 0x53594d5048ff2a10
+         screen 0x0 -> 0x564f68766920 flips=419
+```
+
+The latch is 0 after the start, the install runs, and `module+0x30` goes from 0 to a screen object. The
+install body now records hits: `P2_CODE_COUNT=402ecff0` reports `rdi=0x5641116a3a60` (the manager) - the
+body past `0x402ecffd` is reached, which no earlier pass observed.
+
+**The screen now survives the edge.** A 30 s run samples the gate once a second: **18 samples live,
+2 samples void**, and the last sample (flip 1078) is live with `screen=0x…1e920`. Before this pass every
+sample after the edge read `screen=0x0`. The app stops the screen twice more and re-installs it itself, so
+its own install path is now working too, which is what the start re-armed.
+
+**What is still not there.** `C` is 0: in 12 samples `screen+8` (the slot the gate calls) is null, and in
+8 samples no value was measured because the probe's `C` comes from `P2_BREAK_GUEST=402eceb8`, which is not
+armed by default. The presented frame is **black**: `scripts/headless_probe.sh --seconds 20 --frames 2`
+dumped two 1920x1080 frames and both have **0 non-black pixels of 2,073,600 (0.00%)**. So the screen object
+exists, but nothing renders through it yet.
+
+**Runs.** Build warning-clean; `ctest` 22/22 with `gate_terms` unchanged; guest 30 s runs exit 0, 55-58
+flips/s, ~30k draws, 0 unresolvable.
+
+**Reference sweep.** `python3 tools/ref_search.py 'screen manager start slot reset latch'` and
+`'install screen object replace current'`: **NOT COVERED** by all twenty checkouts.
+
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not run: no
+checkout carries this manager contract, and the dumped frame is black on this and every earlier build, so
+there is no reference image to difference. **Porting status:** nothing ported, nothing to attribute.
+
+**Next measurement.** Why `screen+8` stays null: the installed tool's sub-object is what the gate calls at
+`vtable[0x40]`. `P2_CODE_COUNT=402ed02b P2_CODE_COUNT_PEEK_REG=rdx` reads what the install stored, and
+`P2_CODE_COUNT=403d26c0` (the resource set the post-load step performs) says whether the front end's own
+resource still waits.

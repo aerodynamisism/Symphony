@@ -1049,6 +1049,38 @@ static void gate_report(const char *tag, const char *label, uint64_t module, con
         memcpy(&sub, (const void *)(uintptr_t)(screen + 8), sizeof(sub));
     if (sub > 0x10000 && p2_hle_guest_pointer(sub, 8))
         memcpy(&vtable, (const void *)(uintptr_t)sub, sizeof(vtable));
+    /* One manager, not many records (2026-12-10 (cp)): the table holds a single
+     * `InitStateController`, and an install replaces `module+0x30` inside it. After the
+     * load edge the app tears that screen out (`0x402ecf9c`) and every later install it
+     * posts is discarded because the latch `+0x3c` is still 1 and only the start slot
+     * clears it (`0x4033e6c0`: `if ([this+0x10] && ![this+0x18]) { vt[0x58](); [this+0x18] = 1; }`,
+     * whose reset slot `0x402ecf70` stores 0 to `+0x38` and `+0x3c`). The stop already
+     * cleared `+0x18`, and `+0x10` is the manager's map, so the start the app no longer
+     * sends is exactly the missing step. The runtime delivers that start and then the
+     * app's own id-1 install (`[msg+8] == 1`, the shape every `0x402ecfe0` hit carries) to
+     * the same manager, once, and only while its screen is null. */
+    static int screen_restored;
+    if (!screen_restored && mvt == 0x40c2ef80ull && screen == 0 && bflag != 0 &&
+        p2_hle_guest_pointer(mvt + 0x68, 8)) {
+        uint64_t start_fn = 0, inst_fn = 0;
+        memcpy(&start_fn, (const void *)(uintptr_t)(mvt + 0x18), 8);
+        memcpy(&inst_fn, (const void *)(uintptr_t)(mvt + 0x68), 8);
+        uint64_t sr = start_fn ? p2_hle_call_guest(start_fn, module, 0) : 0;
+        unsigned b38a = m[0x38], b3ca = m[0x3c];
+        unsigned char msg[0x40];
+        memset(msg, 0, sizeof(msg));
+        *(uint64_t *)(void *)(msg + 0x08) = 1;
+        uint64_t ir = inst_fn ? p2_hle_call_guest(inst_fn, module, (uint64_t)(uintptr_t)msg) : 0;
+        uint64_t after = 0;
+        memcpy(&after, (const void *)(uintptr_t)(module + 0x30), 8);
+        fprintf(stderr,
+                "[screen] start 0x%llx ret 0x%llx (0x38=%u 0x3c=%u) install 0x%llx ret 0x%llx "
+                "screen 0x0 -> 0x%llx flips=%lu\n",
+                (unsigned long long)start_fn, (unsigned long long)sr, b38a, b3ca,
+                (unsigned long long)inst_fn, (unsigned long long)ir,
+                (unsigned long long)after, (unsigned long)g_flips_total);
+        screen_restored = 1;
+    }
     term_a = app[0x6ee] ? 1u : 0u;
     term_d = (app[0xb8e] == 0) ? 1u : 0u;
     if (map1 > 0x10000) {

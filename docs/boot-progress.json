@@ -63,7 +63,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(cp) The sanctioned install delivery cannot reach a destination: the manager's table holds one record only (walk-back gives base==self, index 0, and the next 0x90 block has no controller), so the app never constructs the second screen manager that a post-load install would target. module+0x30 stays 0 and the frame stays black.",
+  "stop": "(cq) The manager's own start (0x4033e6c0) is now delivered before the app's id-1 install, so the latch clears (0x38=0 0x3c=0) and the install body at 0x402ecff0 is reached with rdi = the manager. module+0x30 is nonzero past the load edge (18 of 20 samples live, last at flip 1078). Gate term C is still 0 because screen+8 is null, and the presented frame is black (0 of 2073600 pixels non-black).",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -120,11 +120,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Trace 0x4033e930 with P2_CODE_COUNT_PEEK_REG=rsi to name what the switch builder adds (sw+0x1a8 and [sw+0xc8]) and decide whether the second screen manager is built there or in the front-end creator that never runs.",
+  "next_measurement": "Find why the installed screen's +8 sub-object stays null: read what 0x402ed02b stored (PEEK_REG=rdx) and whether the front-end resource set at 0x403d26c0 ever runs.",
   "verified": [
-    "(cp) the manager table has a single record: walk-back base==self, index 0, and the next 0x90 block's +0x30 reads 0 (P2_INSTALL_TRACE)",
-    "(cp) the sanctioned runtime delivery was implemented, found unable to fire (no destination controller), and reverted rather than shipped as dead code",
-    "(cp) screen unchanged: module+0x30 is 0 past the load edge, gate 0, frame black; build warning-clean, ctest green"
+    "(cq) [screen] line: start 0x4033e6c0 leaves 0x38=0 0x3c=0, install 0x402ecfe0 stores a screen (0x0 -> a heap object) at flip 419",
+    "(cq) 30 s run: module+0x30 nonzero in 18 of 20 gate samples past the edge (2 void); install body 0x402ecff0 hit with rdi = the manager",
+    "(cq) C=0 (screen+8 null in 12 samples, unmeasured in 8); dumped frames 0 of 2073600 pixels non-black; ctest 22/22, build warning-clean"
   ],
   "phases": [
     {

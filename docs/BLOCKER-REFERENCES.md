@@ -2341,3 +2341,16 @@ opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, up
 | Install cannot be routed to the shown screen | **the destination does not exist**: the manager's table holds one record (walk-back `base == self`, `index 0`), and the next 0x90 block's `+0x30` is 0, so there is no second controller with a start or install slot | the construction of the second screen manager | open, and (a) the delivery fix is ruled out | `P2_INSTALL_TRACE=1` lines: `base 0x563a37a1ea30 index 0`, `nv 0x0 slot68ptr=0` |
 | Second manager never constructed | unknown; the switch builder adds two objects (`0x4033e930` at `0x402fa9e2` and `0x402fa9f1`) and the front-end creator `0x402f7d80` never runs | the object built by `0x402f80c0` | open | next measurement in the BOOTLOG entry |
 | `+0x3c` latch | unchanged | the start caller | open | body still returns at `0x402ecffd` |
+
+### Sweep 2026-12-10 (cq) — the manager's start/install contract
+
+`python3 tools/ref_search.py 'screen manager start slot reset latch'` and
+`'install screen object replace current'`: **NOT COVERED** by all twenty checkouts.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Screen discarded after the load edge | the app stops sending the manager's start, so the latch `+0x3c` stays 1 and every later install is discarded at `0x402ecffd` | none | **fixed in (cq)**: the runtime delivers the start (`0x4033e6c0`) and then the app's own id-1 install | `[screen]` line shows `0x38=0 0x3c=0` after the start and a stored screen at flip 419; 18 of 20 samples live past the edge |
+| Install body never entered past the latch | same | none | **fixed in (cq)** | `P2_CODE_COUNT=402ecff0` hits with `rdi` = the manager |
+| Gate term `C` is 0 | `screen+8` (the sub-object the gate calls at `vtable[0x40]`) is null | the screen's own resource | open | 12 samples `sub=0x0`, 8 unmeasured |
+| Presented frame is black | no draw reaches the presented surface from the restored screen | the composition path | open | `--frames 2`: 0 of 2,073,600 pixels non-black, both frames |
+| Second manager record | **ruled out**: there is none (one manager, installs replace `module+0x30`) | none | closed, corrections to (cp) | `P2_INSTALL_TRACE` walk-back: `base == self`, next block `+0x30 == 0` |
