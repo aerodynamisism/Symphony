@@ -12,6 +12,14 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (by): **the counter's zero is checked, and the (bx) stop is withdrawn.**
+  `P2_CODE_COUNT` now prints the armed page's own fault count beside its hit count, so a zero can be told
+  apart from a page that was executable again: `0x40300f50` reports 2 hits with `605 fault(s) elsewhere`
+  (trap in force), `0x402fb3ce` reports 0 hits with `0 fault(s) elsewhere` (not in force). With that, the
+  guest is re-measured: `P2_BREAK_GUEST=402fb300` **hits**, with the controller in `rdi`
+  (`vt 0x40c2fd70`), a type-5 message and `0x40303c79` as the caller, so `MainController`'s message entry
+  runs and (bx)'s "it never runs" was the instrument. `ctest` 19/19, build warning-clean; next: follow the
+  type-5 dispatch (`0x402ff200`) and read what it writes.
 - Current stop (bu): **the full-target replay is byte-checked and 8.8 ms cheaper per flip.** The per-pixel
   tint multiply, clamp and conversion of the recorded sample are a 256-byte table per recorded tint: 5.02/4.94/
   5.00/5.00/5.05 ms against 13.89/13.78/13.74/13.79/13.85 ms, and `P2_GPU_FT_CHECK=1` reports 0 differing bytes

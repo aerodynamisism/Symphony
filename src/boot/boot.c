@@ -348,6 +348,15 @@ static volatile uintptr_t g_code_count_page;
 static volatile uintptr_t g_code_count_target;
 static volatile sig_atomic_t g_code_count_step;
 static volatile unsigned g_code_count_hits;
+/* Faults on the armed page that landed on another address in it. A page whose trap is in force
+ * reports them (the page is not executable at all); a page that reports none and also no hits has
+ * lost the trap, which is not the same answer as "the code never ran" (measured 2026-12-10: with
+ * `P2_CODE_COUNT=402fb3ce` the count was 0 while `P2_BREAK_GUEST=402fb3ce` hit, so the zero was
+ * the instrument, not the guest). */
+static volatile unsigned g_code_count_offtarget;
+/* Snapshot of the counted page, kept after the cap disarms the trap (`g_code_count_page` is set to 0
+ * there), so the summary still names the page it counted. */
+static volatile uintptr_t g_code_count_page_armed;
 /* 0 counts every hit; P2_CODE_COUNT_MAX sets a cap. The default used to be 8, so every hot
  * function reported exactly "8 hit(s)" whatever its real cadence: the number was the
  * instrument's cap, and it was read as a rate. A capped count answers "did it run", never
@@ -379,6 +388,34 @@ int p2_code_count_format(char *out, size_t cap, unsigned hits, unsigned long lon
                      "[gate] code count summary: %u hit(s) at guest 0x%llx (limit %u, last rdi "
                      "0x%llx)\n",
                      hits, guest, limit, last_rdi);
+    if (n < 0)
+        return 0;
+    return (size_t)n < cap ? n : (int)(cap - 1);
+}
+
+/* The trap's own state, printed beside the summary.
+ *
+ * `code count summary: 0 hit(s)` means two opposite things: the guest never fetched that address, or
+ * the page was executable again, so no fetch could fault (this build's probes re-protect pages RWX,
+ * and so does every path that patches code). The hit count alone cannot tell them apart, and (bx)
+ * read such a zero as "the controller's message entry never runs" for a page where
+ * `P2_BREAK_GUEST=402fb300` hits on the first frame. A fetch anywhere else on the armed page proves
+ * the protection was in force at that moment, so the fault total on the page is printed with the
+ * hits: `elsewhere > 0` makes the zero a measured zero, and `elsewhere == 0` says the zero is silent
+ * about why. Signal-safe (no allocation, no locks). Read-only. */
+int p2_code_count_page_format(char *out, size_t cap, unsigned long long page,
+                              unsigned offtarget);
+int p2_code_count_page_format(char *out, size_t cap, unsigned long long page,
+                              unsigned offtarget)
+{
+    if (!out || cap == 0)
+        return 0;
+    int n = snprintf(out, cap,
+                     "[gate] code count page 0x%llx: %u fault(s) elsewhere, so the trap was %s\n",
+                     page, offtarget,
+                     offtarget ? "in force and the count above is measured"
+                               : "not shown in force: check P2_BREAK_GUEST before reading a zero as "
+                                 "\"never ran\"");
     if (n < 0)
         return 0;
     return (size_t)n < cap ? n : (int)(cap - 1);
@@ -3215,6 +3252,8 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
         uintptr_t gcoff = (uintptr_t)ip - (uintptr_t)g_image->base;
         int gate_seq_want = gate_seq_on && (gcoff == 0x2ad552 || gcoff == 0x2ad568 ||
                                            gcoff == 0x2ad606 || gcoff == 0x2ad5fa);
+        if ((uintptr_t)ip != g_code_count_target && !gate_seq_want)
+            g_code_count_offtarget++;
         if (((uintptr_t)ip == g_code_count_target || gate_seq_want) &&
             (g_code_count_max == 0u || g_code_count_hits < g_code_count_max)) {
             g_code_count_hits++;
@@ -3650,6 +3689,10 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                                       (g_image ? (uint64_t)(uintptr_t)g_image->base : 0)),
                                  g_code_count_max, (unsigned long long)g_code_count_last_rdi);
             write_str(cl);
+            char pl[256];
+            p2_code_count_page_format(pl, sizeof(pl), (unsigned long long)g_code_count_page_armed,
+                                      g_code_count_offtarget);
+            write_str(pl);
         }
         _exit(0);
     }
@@ -4638,6 +4681,10 @@ static void report_hle_stats(void)
                              (unsigned long long)(g_code_count_target -
                                   (g_image ? (uint64_t)(uintptr_t)g_image->base : 0)),
                              g_code_count_max, (unsigned long long)g_code_count_last_rdi);
+        write_str(line);
+        p2_code_count_page_format(line, sizeof(line),
+                                  (unsigned long long)g_code_count_page_armed,
+                                  g_code_count_offtarget);
         write_str(line);
     }
     const char *summary = getenv("P2_IMPORT_SUMMARY");
@@ -5750,6 +5797,7 @@ void p2_boot_run(p2_image *img, int timeout_seconds)
             }
             if (arm_rc == 0) {
                 g_code_count_page = page;
+                g_code_count_page_armed = page;
                 g_code_count_target = (uintptr_t)(img->base + target);
                 snprintf(probe_line, sizeof(probe_line),
                          "[gate] code count armed at guest 0x%llx (page 0x%llx, %s), max %u\n",

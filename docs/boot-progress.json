@@ -51,6 +51,7 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **55.7-55.8 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
+      "(by) `P2_CODE_COUNT` no longer reports a bare zero: it prints the armed page's own fault count, and the first run with it withdraws the (bx) stop, because `P2_BREAK_GUEST=402fb300` hits with the controller in `rdi` and a type-5 message.",
       "(bu) turned the recorded sample's per-pixel tint multiply into a 256-byte table per recorded tint: the 1920x1080 replay is 5.0 ms, from 13.7 ms, and `P2_GPU_FT_CHECK=1` reports 0 differing bytes in 6.2 M checked.",
       "The flip-520 capture is unchanged by this pass: 41,037 colours and 1,375,820 non-black, before and after, captured the same way.",
       "The reference emulator (shadPS4, lavapipe) presents 180 frames with a median of 1,358 colours and 100 % lit; the port's median captured frame is still 1 colour.",
@@ -58,7 +59,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(bx) The per-frame routing is measured end to end: the controller's widget update 0x40300f50 runs 486 times, the router pump 0x40806aa0 1,936, the listener broadcast 0x4033e8e0 1,636 and the delegate dispatch 0x4033e720 8,260 in 18 s, yet the controller's own message entry 0x402fb300 and its step 0x402fb020 run 0 times.",
+  "stop": "(by) The counter's zero is checked: 0x40300f50 reads 2 hits with 605 faults elsewhere on its page, while 0x402fb000 reads 0 and 0. So the (bx) stop is withdrawn: 0x402fb300 hits under P2_BREAK_GUEST, with the controller in rdi and a type-5 message.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -115,11 +116,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Find who registers a listener on [controller+0x180]: count 0x40806af0 and dump the listener container at [controller+0x180]+0x10/+0x28 to name the missing registrant.",
+  "next_measurement": "Follow the type-5 message 0x402fb300 receives from 0x40303c79: arm P2_BREAK_GUEST=402ff200 and read what that handler writes.",
   "verified": [
-    "(bx) 18 s: 0x40300f50 486, 0x40806aa0 1936, 0x4033e8e0 1636, 0x4033e720 8260, 0x402fb300 0, 0x402fb020 0 hits",
-    "(bx) widget add site 0x40178058 1 hit, AddWidget 0x405d4f00 1, container Add 0x405d4e70 4, MainWidget slot 0x40302650 0",
-    "(bx) 0x402fb020 is present in the live vtable at 0x40c2fdd0 (P2_SCAN_FN), so the slot is filled and the caller is what is missing"
+    "(by) 40300f50: 2 hits, 605 fault(s) elsewhere on page 0x40300000, so the trap was in force",
+    "(by) 402fb3ce: 0 hits, 0 fault(s) elsewhere on page 0x402fb000, so the trap was not in force",
+    "(by) P2_BREAK_GUEST=402fb300 hits: rdi.vt 0x40c2fd70, msg type 5, ret 0x40303c79"
   ],
   "phases": [
     {

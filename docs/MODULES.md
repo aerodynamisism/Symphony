@@ -2996,7 +2996,16 @@ summary read as "the function never ran". Three changes, all in `src/boot/boot.c
   kernel accepted (this image refuses a `PROT_READ`-only downgrade on its text pages);
 - the summary is formatted by `p2_code_count_format()` and printed on the late-fault path as well, and
   an alarm gives the armed page its execute permission back before the report runs, because a guest
-  thread still executing inside the measured page used to fault during the report and replace it.
+  thread still executing inside the measured page used to fault during the report and replace it;
+- (by) a second line states whether the trap was in force: `p2_code_count_page_format()` prints the page
+  and how many faults landed on it at *other* addresses, kept in `g_code_count_offtarget`. A fault
+  anywhere else on the armed page proves the fetch protection was real at that moment, so
+  `0x40300000` reads `605 fault(s) elsewhere, so the trap was in force and the count above is
+  measured`, while `0x402fb000` reads `0 fault(s) elsewhere, ... check P2_BREAK_GUEST before reading a
+  zero as "never ran"`. The page is remembered in `g_code_count_page_armed`, because the cap disarms
+  the trap and clears `g_code_count_page`. The same pass withdrew the (bx) claim that `0x402fb300`
+  never runs: `P2_BREAK_GUEST=402fb300` hits with `rdi` = the controller (`vt 0x40c2fd70`), a type-5
+  message in `rsi` and `0x40303c79` as the caller (docs/BOOTLOG.md (by)).
 
 `tests/test_scan.c` asserts the zero case, the wording, a short buffer and a NULL buffer. Pages
 `0x40346000`, `0x40347000` and `0x40178000` now all arm; on those pages the chain above measures

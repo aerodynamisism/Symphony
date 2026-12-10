@@ -9317,3 +9317,61 @@ comparison stands (port median 1 colour, shadPS4 median 1,358).
 
 **Next measurement.** Find who registers a listener on `[controller+0x180]`: count `0x40806af0` and dump the
 container at `[controller+0x180]+0x10`/`+0x28` to name the registrant that never runs.
+
+## 2026-12-10 (by) — the counter's zero is checked: the page's own fault count, and 0x402fb300 does run
+
+**Why this pass exists.** (bx) ended with "the controller's own message entry `0x402fb300` and its step
+`0x402fb020` run 0 times, so the missing piece is the listener registration". That conclusion came from one
+instrument, `P2_CODE_COUNT`, and the instrument could not tell two opposite things apart: a page that was never
+fetched, and a page that was executable again, so no fetch could fault at all. The pass fixes the instrument and
+re-measures the claim before any more work is built on it.
+
+**The fix** (`src/boot/boot.c`). Every hit already lands in the SIGSEGV handler through the armed page, so a
+fault at any *other* address on the same page is proof that the fetch protection was really in force at that
+moment. That count is now kept (`g_code_count_offtarget`) and printed beside every summary by
+`p2_code_count_page_format()`, together with the page it belongs to (kept in `g_code_count_page_armed`, because
+the cap disarms the trap and clears `g_code_count_page`): a page with faults elsewhere makes the hit count a
+measured count, and a page with neither a hit nor a fault now says so and points at `P2_BREAK_GUEST` instead of
+being read as "never ran". `tests/test_scan.c` asserts both wordings and the NULL buffer.
+
+**Measured, one run per address, all exit 0:**
+
+| Probe | Hits | Page line |
+| --- | --- | --- |
+| `P2_CODE_COUNT=40300f50 P2_CODE_COUNT_MAX=2` (`--timeout 14`) | 2 | `page 0x40300000: 605 fault(s) elsewhere, so the trap was in force and the count above is measured` |
+| `P2_CODE_COUNT=402fb3ce` (`--timeout 14`) | 0 | `page 0x402fb000: 0 fault(s) elsewhere, so the trap was not shown in force: check P2_BREAK_GUEST before reading a zero as "never ran"` |
+
+So `0x40300f50`'s count is trustworthy and `0x402fb000`'s is not, and the difference is now readable in the log
+instead of hidden. A second measured fact explains the 8 s zeros in this pass's own first runs: `0x40300f50`
+returns `0 hit(s)` at `--timeout 8` and hits at 14-16 s, so a short window also reports a false zero — the probe
+prints its count either way, and the window has to be long enough for the front end to start.
+
+**The 0x402fb000 trap is not lost for every address, and the guest is not the defect.**
+`P2_BREAK_GUEST=402fb3ce` hits, and that address is on the same page the count could not trap. `P2_BREAK_GUEST`
+writes an INT3 into the page, which shows the page is writable and executed; `P2_CODE_COUNT` protects the same
+page with `mprotect(PROT_READ)` and something later gives the page `PROT_EXEC` back. The pass does not guess
+which path does that: the rule now is that a zero on a page with no fault elsewhere is not evidence.
+
+**The (bx) stop is withdrawn with a guest hit.** `P2_BREAK_GUEST=402fb300` hits on the first frame:
+
+```
+[trace] break hit guest 0x2fb300 tid 1792609 rdi=0x557daa469f00 rsi=0x207efe48 rdx=0x407654f3 ... ret=0x40303c79 msg.type=0x5 rdi.vt=0x40c2fd70 rdi18=0x1 rdi20=0x40c352f0 rdi88=0xd0
+```
+
+`rdi` is the controller itself (`vtable 0x40c2fd70`, the table that holds `0x402fb020` at slot `0x60`), `rsi` is
+a message of type **5**, and the caller is `0x40303c79`. So `MainController`'s message entry runs, and (bx)'s
+"it never runs" was the instrument. `0x402fb020` was armed for 10 s with no hit; a one-shot arm says "did not
+reach it in this window", not "never runs", so the step's cadence is unmeasured rather than zero.
+
+**Runs.** `cmake --build build` warning-clean; `ctest` **19/19**. Guest runs `--timeout 14`, exit 0, 59.2 flips/s
+on the probe run (the 20 s frame baseline is unchanged: 55.7-56.0 flips/s, flip 520 capture untouched — no
+frame-path code changed).
+
+**Reference sweep.** `python3 tools/ref_search.py 'mprotect PROT_NONE fetch breakpoint'` and
+`'instruction fetch trap single step'`: **NOT COVERED** by all twenty checkouts. The probe is this port's own
+harness; nothing was vendored.
+**Reference comparison.** No frame path changed, so `scripts/reference_probe.sh` and
+`tools/frame_compare.py` were not re-run; the recorded comparison stands (port median 1 colour, shadPS4 median
+1,358 colours, 175 of 180 frames presented).
+
+**Next measurement.** Follow the type-5 message 0x402fb300 receives from 0x40303c79: arm P2_BREAK_GUEST=402ff200 and read what that handler writes.

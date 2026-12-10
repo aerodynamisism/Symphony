@@ -2054,3 +2054,15 @@ checkout. The listener container is the engine's own guest C++, so no reference 
 | --- | --- | --- | --- | --- |
 | App state stays 2 | the controller is not among the listeners its own router broadcasts to, so `0x402fb300` and `0x402fb020` never run and `[switch+0x90]+0x48` is never written | who registers on `[controller+0x180]` | open, chain measured | 486 / 1,936 / 1,636 / 8,260 hits upstream, 0 at `0x402fb300` and `0x402fb020` (docs/BOOTLOG.md (bx)) |
 | Guest cadence unmeasurable | fixed in (bw): uncapped probe disarmed on `0 >= 0` | none | implemented + guest-verified | `0x39e6d3` 387 hits vs 396 flips, 55.8 flips/s |
+
+## Sweep 2026-12-10 (by) — the counter's zero, and the controller's message entry
+
+`python3 tools/ref_search.py 'mprotect PROT_NONE fetch breakpoint'`, `'instruction fetch trap single step'`:
+**NOT COVERED** by every checkout (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). The probe is this port's harness, so nothing was vendored.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| A zero hit count was read as "never runs" | `P2_CODE_COUNT` reported only hits; a page that was executable again (something restores `PROT_EXEC`) cannot fault, so the zero carried no information | none | implemented + unit-tested + guest-verified: the page's own fault count is printed beside every zero | `40300f50` 2 hits with `605 fault(s) elsewhere` (trap in force); `402fb3ce` 0 hits with `0 fault(s) elsewhere` (not in force), docs/BOOTLOG.md (by) |
+| App state stays 2 | not the message entry, as (bx) claimed: `0x402fb300` runs on the controller with a type-5 message; `[switch+0x90]+0x48` is still unwritten | which handler the type-5 dispatch reaches | open, next pass follows the message | `P2_BREAK_GUEST=402fb300` hit, rdi.vt `0x40c2fd70`, msg type 5, ret `0x40303c79`, docs/BOOTLOG.md (by) |

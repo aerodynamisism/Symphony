@@ -19,6 +19,9 @@ unsigned p2_scan_guest_words(uint64_t lo, uint64_t hi, uint64_t want,
 int p2_code_count_format(char *out, size_t cap, unsigned hits, unsigned long long guest,
                          unsigned limit, unsigned long long last_rdi);
 
+int p2_code_count_page_format(char *out, size_t cap, unsigned long long page,
+                              unsigned offtarget);
+
 #define BASE 0x1000u
 #define LEN  0x80u
 
@@ -100,6 +103,24 @@ int main(void)
                   strlen(small) < sizeof(small),
               "a short buffer is truncated, not overrun");
         CHECK(p2_code_count_format(NULL, 16u, 1u, 0x1ull, 1u, 0x0ull) == 0,
+              "no buffer writes nothing");
+    }
+    /* A zero hit count means "never ran" only if the trap was in force. A fault elsewhere on the
+     * armed page proves it was, and the page line must say which of the two a zero is: a false
+     * zero read as "the function never runs" sent two passes after a guest that was running
+     * (2026-12-10, 0x402fb300: count 0, `P2_BREAK_GUEST` hits). */
+    {
+        char buf[256];
+        CHECK(p2_code_count_page_format(buf, sizeof(buf), 0x40300000ull, 605u) > 0,
+              "the page line is formatted");
+        CHECK(strstr(buf, "code count page 0x40300000: 605 fault(s) elsewhere") != NULL,
+              "the page's own fault count is stated");
+        CHECK(strstr(buf, "in force and the count above is measured") != NULL,
+              "faults elsewhere make the zero a measured zero");
+        p2_code_count_page_format(buf, sizeof(buf), 0x402fb000ull, 0u);
+        CHECK(strstr(buf, "check P2_BREAK_GUEST") != NULL,
+              "a page with no fault and no hit warns instead of claiming a zero");
+        CHECK(p2_code_count_page_format(NULL, 16u, 1ull, 0u) == 0,
               "no buffer writes nothing");
     }
 
