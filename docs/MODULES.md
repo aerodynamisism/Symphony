@@ -378,6 +378,26 @@ that consecutive draws change nothing was that probe's blind spot, not the guest
 quads are the full target. So the port receives the per-draw state and the geometry it selects is one quad: the
 sprite rectangles are absent from the stream, and the reason is the update gate below.
 
+### The composition's texture decode runs off the submission (2026-12-09 (bk))
+
+Observed: at the first draw whose T# names a texture the cache does not hold, the guest's submission
+waits for `compose_atlas_prepare()`, which used to decode the whole surface in that call. For the
+guest's 4096x4096 BC3 atlas at `0x1e6138000` (data_format 37, tiling 13) that is 16,777,216 texels and
+137.9-171.4 ms inside `gnm_retire()`, the call the guest blocks on.
+
+Behaviour now (status **done** for the behaviour, **partial** for the cache as a whole): registration
+resolves the guest range once, stores the descriptor, and starts a worker thread that decodes the
+surface in 1/64-sized row chunks; the slot is published with a release store, and until then
+`compose_atlas_prepare()` answers -2 and the sampling draw is refused, so no frame samples a
+half-decoded texture. `P2_GPU_ATLAS_THREAD=0` (or a host that refuses the thread) selects the
+frame-sliced fallback: at most one slice per frame, gated by `p2_compose_slice_allowed()` and bounded
+by `p2_compose_slice_more()`. The decode itself is unchanged: the same bytes (checksum
+`0x7cfe5bb0296a0d79`, 173,784 non-black samples) and the same PS4 8x8 Morton tile order as (bn)/(bj).
+
+Not done: the cache holds four surfaces (`P2_ATLAS_MAX`), a decode is never retried once it is whole,
+and the guest's upload is still detected only by whether the memory holds bytes. The Vulkan route
+(`gpu/`) will need the same work in the form of an image upload; that is not started.
+
 ### The state-2 controller's attach chain ends on a no-op (2026-12-09 (ag))
 
 The switch constructor base-inits each member with `call *0x30` (`0x402fa834`, `0x402fa845`,

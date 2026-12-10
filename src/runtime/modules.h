@@ -107,6 +107,12 @@ const p2_hle_fp_export *p2_hle_lookup_fp(const char *library, uint64_t nid);
  * only when its memory now holds bytes and at most once every three seconds. */
 int p2_compose_should_retry_empty_atlas(int has_bytes, double now_ms, double last_ms);
 
+/* The composition's atlas-decode slicing rule (libgnmdriver.c): a 137.9 ms decode of a 4096x4096
+ * atlas is spread over frames, one slice per frame, each slice bounded by P2_GPU_ATLAS_SLICE_MS. */
+int p2_compose_slice_allowed(unsigned long flips, unsigned long last_flips, double now_ms,
+                             double last_ms);
+int p2_compose_slice_more(double spent_ms, double budget_ms);
+
 /* The tables each module file provides; terminated by an entry with fn == NULL. */
 extern const p2_hle_export p2_hle_libc[];
 extern const p2_hle_export p2_hle_libkernel[];
@@ -228,6 +234,12 @@ void *p2_heap_resolve_gpu(uint64_t gpu_addr, uint64_t len);
 void p2_gnm_stats(unsigned long *dcbs, unsigned long *packets, unsigned long *draws,
                   unsigned long *unresolved);
 
+/* The longest time one GNM submission spent inside this runtime, and which submission it was: the
+ * frame path's own cost at the call the guest waits on. */
+double p2_gnm_longest_retire_ms(unsigned long *at_seq);
+/* The three longest submissions in this runtime, largest first, with the submission number. */
+unsigned p2_gnm_top_retires(double *ms, unsigned long *seq, unsigned max);
+
 /* The type-3 opcodes the run's command buffers carried, highest count first. */
 unsigned p2_gnm_opcodes(unsigned *op, unsigned long *count, unsigned max);
 const char *p2_gnm_opcode_name(unsigned op);
@@ -235,6 +247,11 @@ void p2_vo_stats(unsigned long *flips, unsigned long *dumps);
 void p2_kernel_sync_report(void);
 void p2_kernel_thread_report(void);
 unsigned long p2_vo_flips(void);
+/* The longest interval between two presented flips, and the flip that ended it: the frame path's
+ * own stall, measured at the present rather than from the composition's accounting. */
+double p2_vo_longest_flip_gap_ms(unsigned long *at_flip);
+/* The three longest gaps between two presented flips, largest first, with the flip each one ended. */
+unsigned p2_vo_top_flip_gaps(double *ms, unsigned long *flip, unsigned max);
 
 /* Where a guest 32-bit address resolves: registered region, host base, size, offset. */
 int p2_direct_describe(uint32_t gpu32, uint64_t len, char *buf, size_t cap);

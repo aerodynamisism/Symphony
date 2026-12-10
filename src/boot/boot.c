@@ -3733,6 +3733,45 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                                                      : 0.0);
             write_str(eq_line);
             {
+                /* The longest gap between two presented flips: the frame path's own stall, measured
+                 * at the present, so a decode or a copy inside one frame cannot hide from it. */
+                unsigned long at = 0;
+                const double gap = p2_vo_longest_flip_gap_ms(&at);
+                double tops[3] = {0.0, 0.0, 0.0};
+                unsigned long top_at[3] = {0, 0, 0};
+                const unsigned ntops = p2_vo_top_flip_gaps(tops, top_at, 3u);
+                char gap_line[384];
+                int n = snprintf(gap_line, sizeof(gap_line),
+                                 "       longest flip interval: %.1f ms (flip %lu ended it); 16.7 ms "
+                                 "is 60 fps, 20.0 ms is 50 fps\n",
+                                 gap, at);
+                n += snprintf(gap_line + n, sizeof(gap_line) - (size_t)n, "       the three longest: ");
+                for (unsigned k = 0; k < ntops && n > 0 && (size_t)n < sizeof(gap_line); k++)
+                    n += snprintf(gap_line + n, sizeof(gap_line) - (size_t)n, "%s%.1f ms (flip %lu)",
+                                  k ? ", " : "", tops[k], top_at[k]);
+                snprintf(gap_line + n, sizeof(gap_line) - (size_t)n, "\n");
+                write_str(gap_line);
+            }
+            {
+                /* The same question from the guest's side: how long its worst submission waited in
+                 * this runtime. A decode on this thread is here at its full size; the same decode on
+                 * a worker thread is not. */
+                unsigned long seq = 0;
+                double rms[3] = {0.0, 0.0, 0.0};
+                unsigned long rseq[3] = {0, 0, 0};
+                const unsigned nret = p2_gnm_top_retires(rms, rseq, 3u);
+                char retire_line[256];
+                int m = snprintf(retire_line, sizeof(retire_line),
+                                 "       longest submission: %.1f ms (submission %lu); the frame "
+                                 "budget is 16.7 ms at 60 fps; the three longest: ",
+                                 p2_gnm_longest_retire_ms(&seq), seq);
+                for (unsigned k = 0; k < nret && m > 0 && (size_t)m < sizeof(retire_line); k++)
+                    m += snprintf(retire_line + m, sizeof(retire_line) - (size_t)m,
+                                  "%s%.1f ms (#%lu)", k ? ", " : "", rms[k], rseq[k]);
+                snprintf(retire_line + m, sizeof(retire_line) - (size_t)m, "\n");
+                write_str(retire_line);
+            }
+            {
                 /* What the guest's command buffers are made of, across the whole run. */
                 unsigned ops[12];
                 unsigned long counts[12];

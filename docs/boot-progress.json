@@ -13,7 +13,7 @@
   "of": 3,
   "list": [
    "entry runs the game's own code (met)",
-   "present path: 52.8 flips/s, 0 unresolvable, 1 of 3 frames coloured - median frame black, under 60 fps, so not met",
+   "present path: 51.6 flips/s, 0 unresolvable, 2 of 3 frames coloured at flip 520 - median frame black, under 60 fps, so not met",
    "plays a level at 1:1 (not met)"
   ]
  },
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(bj) The frame path's own stall is measured and reduced: the BC3 atlas decode on the presenting frame cost 688.2 ms and costs 137.9 ms now, byte for byte the same output, and 1 of 3 captured frames at flip 500 is coloured where the build before it captured none. The median frame is still black: the app screen switch waits in state 1 for a field its own class only writes 0 to.",
+   "stop": "(bk) The atlas decode has left the presenting frame: the 4096x4096 BC3 atlas decodes in 171.4 ms on a worker thread, same checksum 0x7cfe5bb0296a0d79, and the longest submission is 180.7 ms against 245.7 ms with the decode back on the thread. At flip 520, 2 of 3 captured frames are the guest's own art. The median frame is still black: the app screen switch waits in state 1 for a field its own class only writes 0 to.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 80,
-   "detail": "1 of 3 frames coloured; decode 137.9 ms",
-   "gap": "median frame black; no Vulkan draw"
+   "detail": "decode 171.4 ms off-thread; 2 of 3 frames at flip 520 coloured",
+   "gap": "median frame black; no Vulkan draw; 180.7 ms submission"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,11 +104,11 @@
    "gap": "MP3 undecoded; no save written"
   }
  ],
- "next_measurement": "Move the atlas decode off the presenting frame: decode each atlas on the first bind that is not a presented draw, then measure the longest single-frame stall.",
+ "next_measurement": "Name what a 180.7 ms submission spends its time on, now that no texture decode is in it: P2_PROFILE=1 over flips 600-700, split between packet decode, compose_try() and the flip.",
  "verified": [
-  "(bj) BC3 atlas decode 137.9 ms for 16,777,216 texels, was 688.2 ms, same checksum 0x7cfe5bb0296a0d79",
-  "(bj) headless probe exit 0: 52.8 flips/s, 0 unresolvable, 352 exports; ctest 18/18",
-  "(bj) 1 of 3 captured frames at flip 500 coloured (1,745 colours) in two runs; median frame black"
+  "(bk) 4096x4096 BC3 atlas: 171.4 ms on a worker thread, checksum 0x7cfe5bb0296a0d79 unchanged",
+  "(bk) longest submission 180.7 ms, against 245.7 ms with the decode back on the thread",
+  "(bk) 24 s probe exit 0: 51.6 flips/s, 0 unresolvable, 352 exports; 2 of 3 frames at flip 520 coloured"
  ],
  "phases": [
   {

@@ -19,6 +19,17 @@ State legend: **done**, **in progress**, **queued**.
 - With `P2_GPU_COMPOSE_OFFSCREEN=1` the composite reaches a flip buffer: 6 of 6 captured frames coloured,
   1,745 colours, 51.7 % lit, 49.1 flips/s, against the reference's 1,361 median colours and 100 % lit. On the
   default path 0 frames reach a flip and the flip samples an empty surface.
+- Current stop (bk): the atlas decode has left the presenting frame. `compose_atlas_prepare()` started a
+  worker thread that decodes the surface in 1/64 row chunks and publishes it with a release store; a draw
+  that samples a texture still being decoded is refused, so no frame ever samples a half-decoded surface.
+  Measured, 24 s: the guest's 4096x4096 BC3 atlas decodes in **171.4 ms on a worker thread**, checksum
+  `0x7cfe5bb0296a0d79` (byte for byte the (bj) value, 173,784 non-black samples), and the longest
+  submission is **180.7 ms** against **245.7 ms** when the same decode is put back on the presenting thread
+  (`P2_GPU_ATLAS_THREAD=0 P2_GPU_ATLAS_SLICE_MS=1000`, which prints `154.0 ms`). `scripts/headless_probe.sh
+  --seconds 24`: exit 0, 51.6 flips/s, 0 unresolvable, 352 exports. At flip 520, 2 of 3 captured frames are
+  coloured (1,745 colours, 51.7 % lit); at flip 500 the capture falls inside the decode and is black, which
+  is the trade this pass records. The frame path's largest cost is now that 180.7 ms submission (#673); the
+  three longest (#673, #569, #620) are all in the 173-181 ms class and none is a decode.
 - Current stop (bj): the frame path's own stall is measured and reduced. The guest's 4096x4096 BC3 atlas
   was decoded on the presenting frame in **688.2 ms** (the decoder rebuilt the block's two palettes for
   each of its sixteen texels); it is **137.9 ms** now, byte for byte the same output (checksum

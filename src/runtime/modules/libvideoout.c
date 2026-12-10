@@ -81,10 +81,43 @@ static double g_first_flip_ms;
 /* Flips presented on every port since start: the driver's late-window instrument needs
  * to know when the guest has finished loading, and that is measured in presented frames. */
 static unsigned long g_flips_total;
+/* The longest interval between two presented flips, and the flip that ended it. This is the frame
+ * path's own stall measured where the picture reaches the screen: a decode or a copy inside one
+ * frame shows up as a gap of the same size, and no accounting the composition does of itself can
+ * hide it (2026-12-09 (bk)). */
+static double g_longest_flip_gap_ms;
+static unsigned long g_longest_flip_gap_flip;
+static double g_last_flip_ms;
+/* The three longest gaps, so a run says where its stalls were and not only how big the worst one was:
+ * a 155 ms atlas decode on the presenting thread is a gap beside the flip that paid it, and the same
+ * decode off that thread leaves no such gap (2026-12-09 (bk)). */
+static struct {
+    double ms;
+    unsigned long flip;
+} g_top_gaps[3];
 
 unsigned long p2_vo_flips(void)
 {
     return g_flips_total;
+}
+
+double p2_vo_longest_flip_gap_ms(unsigned long *at_flip)
+{
+    if (at_flip)
+        *at_flip = g_longest_flip_gap_flip;
+    return g_longest_flip_gap_ms;
+}
+
+unsigned p2_vo_top_flip_gaps(double *ms, unsigned long *flip, unsigned max)
+{
+    unsigned n = max < 3u ? max : 3u;
+    for (unsigned k = 0; k < n; k++) {
+        if (ms)
+            ms[k] = g_top_gaps[k].ms;
+        if (flip)
+            flip[k] = g_top_gaps[k].flip;
+    }
+    return n;
 }
 
 double p2_vo_first_flip_ms(void)
@@ -3694,6 +3727,32 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
     load_state_probe();
     guest_stack_probe("present");
     app_state_probe("present");
+    {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        const double now = (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+        if (g_last_flip_ms > 0.0) {
+            const double gap = now - g_last_flip_ms;
+            if (gap > g_longest_flip_gap_ms) {
+                g_longest_flip_gap_ms = gap;
+                g_longest_flip_gap_flip = g_flips_total;
+            }
+            /* Keep the three largest, largest first. */
+            unsigned slot = 3u;
+            for (unsigned k = 0; k < 3u; k++)
+                if (gap > g_top_gaps[k].ms) {
+                    slot = k;
+                    break;
+                }
+            if (slot < 3u) {
+                for (unsigned k = 2u; k > slot; k--)
+                    g_top_gaps[k] = g_top_gaps[k - 1u];
+                g_top_gaps[slot].ms = gap;
+                g_top_gaps[slot].flip = g_flips_total;
+            }
+        }
+        g_last_flip_ms = now;
+    }
     g_flips_total++;
     if (dump_frame(p, buffer_index) < 0)
         return -1; /* the surface's geometry is unknown: nothing was presented */

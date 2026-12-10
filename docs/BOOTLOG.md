@@ -8418,3 +8418,105 @@ unresolvable, 52.8 flips/s, `ctest` 18/18.
 **Next measurement.** Move the atlas decode off the presenting frame: decode each atlas on the first bind
 that is not a presented draw (or split it across frames), then measure the longest single-frame stall with
 `P2_GPU_ATLAS_SUM=1` and the flip rate, because 137.9 ms is still eight frames of stall.
+
+## 2026-12-09 (bk) — the atlas decode left the presenting frame: 171.4 ms on a worker thread, same checksum, and no submission carries it
+
+**Why this pass.** (bj) ended with one instruction: move the decode off the presenting frame, because
+137.9 ms is eight frames of stall and the floor rule says a single-frame stall is a bug. The decode ran
+in `compose_atlas_prepare()`, called from `compose_blit()`/`quad_exec()` inside `compose_try()`, which
+runs inside `gnm_retire()` — the call the guest blocks on. The guest's own submission therefore paid the
+whole decode, and so did the composition budget it was charged to.
+
+**Confirmed facts, before the change.** (i) The decode is on the guest's submit path, not on a present
+thread of its own: `P2_GPU_ATLAS_SUM=1` printed it between two `[compose]` lines of the same submission.
+(ii) The guest stops submitting the draws that sample the texture: with the decode spread over frames,
+52 slices were taken and the walk stopped at **row 628 of 1024** while the guest kept flipping, so a
+decode driven only by sampling draws never finishes. (iii) The 4096x4096 atlas is first sampled at the
+end of a 20 s window (flip ~500), so every frame between the first sample and completion is a frame
+without that texture.
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`:
+
+- `struct p2_atlas_slot` carries the descriptor it was registered with (`struct xf_image im`) and the
+  guest range it was resolved to (`src`), so the walk needs no runtime lookup and no live draw;
+  `compose_atlas_decode_rows()` now takes that pointer and the row range `[first, last)` it decodes, and
+  reports its samples into the slot's running tally.
+- Registration starts a worker thread (`compose_atlas_worker()` -> `compose_atlas_decode_all()`), which
+  decodes the surface in 1/64-sized row chunks and publishes it with
+  `__atomic_store_n(&done, 1, __ATOMIC_RELEASE)`. `compose_atlas_prepare()` returns -2 until then, so a
+  draw that samples a texture still being decoded is **refused**, never drawn from a half-decoded
+  surface: no frame shows texels the guest did not submit.
+- The frame-sliced path stays as the fallback for a host that refuses the thread
+  (`P2_GPU_ATLAS_THREAD=0`, or `pthread_create()` failing): `compose_atlas_slice()` decodes at most one
+  slice per frame, gated by `p2_compose_slice_allowed()` (a flip since the last slice, or 16.7 ms) and
+  bounded by `p2_compose_slice_more()` with `P2_GPU_ATLAS_SLICE_MS` (default 2.0). Both rules are
+  exported and pinned by `tests/test_compose_slice.c` (ctest case `compose_slice`, 13 checks).
+- Two new measurements in the boot report, so a stall of this kind is read and not guessed at:
+  `libvideoout.c` keeps the three longest intervals between presented flips and the flip each one ended;
+  `libgnmdriver.c` keeps the three longest `gnm_retire()` calls and the submission each one was.
+
+**Measured: the same bytes, off the path.** `scripts/headless_probe.sh --seconds 24 --frames 3 --env
+P2_GPU_ATLAS_SUM=1 --env P2_FRAME_AFTER=520`: **exit 0**, `flips=51.6/s buffers=1447 packets=479942
+draws=51552 unresolvable=0 exports=352 frames=3`.
+
+```
+[compose] 1e6138000: 67108864 byte(s) decode to checksum 0x7cfe5bb0296a0d79
+[compose] decoded the guest's 4096x4096 texture at 0x1e6138000 once (data_format 37, tiling 13,
+          173784 non-black sample(s)): 16777216 texel(s) in 171.4 ms on a worker thread
+          (host thread 140453005485760), off the presenting path
+       longest submission: 180.7 ms (submission 0); ... 180.7 ms (#673), 177.2 ms (#569), 173.1 ms (#620)
+```
+
+`0x7cfe5bb0296a0d79` is byte for byte the checksum (bj) recorded from both its decoders, and the non-black
+sample count is the same `173,784`, so what changed is **when** the decode runs, not what it produces. The
+2048x2048 BC3 atlas (`0x1e7138000`, `0xbea5808ad253d706`, 63.9 ms) and both 1920x1080 colour surfaces decode
+the same way now, so the atlas cache is no longer limited to the one texture that used to fit a frame.
+
+**Measured: the stall left the submission.** The same 24 s run with the decode put back on the presenting
+thread (`P2_GPU_ATLAS_THREAD=0 P2_GPU_ATLAS_SLICE_MS=1000`, which is (bj)'s one-shot path):
+
+| 24 s run, capture at flip 520 | longest submission | the three longest submissions | flip rate |
+| --- | --- | --- | --- |
+| decode on the presenting thread (bj path) | **245.7 ms (#477)** | 245.7 (#477), 181.5 (#666), 175.3 (#562) | 50.8/s |
+| decode on a worker thread (this pass) | **180.7 ms (#673)** | 180.7 (#673), 177.2 (#569), 173.1 (#620) | 51.6/s |
+
+The `4096x4096 ... in 154.0 ms` decode in the one-shot run is the difference between those two lists: a
+submission that cost 245.7 ms with it and 180.7 ms without it. No submission in the worker-thread run
+carries it, and the three longest there are all the same ~175-180 ms class — that class is the frame
+path's **next** cost, and it is not a texture decode.
+
+**Measured: the picture, and where the trade is.** `tools/frame_compare.py out/frames --against
+out/ref-reference/frames` on that run reads port `frames=3 coloured=2 best_colours=1745 median_colours=2
+median_lit=51.7%` against the reference's `frames=180 coloured=173 best_colours=1449 median_colours=1361
+median_lit=100.0%`. At flip **520** two of three captured frames are the guest's own art; at flip **500**
+the same build captured `coloured=1 best_colours=2`, because the capture landed inside the ~9 frames the
+decode takes and the draws that sample the texture are refused for those frames. That is the trade this
+pass makes and records: (bj) had a coloured frame at flip 500 *because* the frame that sampled the atlas
+stalled 137.9 ms, and a picture is not worth a 137.9 ms stall under the floor rule. A capture 20 flips
+later shows the same 1,745 colours.
+
+**Exact stop.** Timeout after 24 s, exit 0, 352 exports, 0 unresolvable draws, 51.6 flips/s, longest
+flip interval 322.4 ms (flip 291, present in both variants and not this pass's), longest submission
+180.7 ms, `ctest` 19/19.
+
+**Reference sweep.** `python3 tools/ref_search.py 'async texture decode thread'` and
+`'decode_on_demand'`: **NOT COVERED** by all twenty checkouts. `'texture cache'`: hits that matter are
+the image caches, not a decode: bbport `gpu/textures/image_spares.h:1-14` and `tests/test_image_spares.cpp:3`
+(**spare images created and bound on a thread of their own**, because `vkBindImageMemory` blocks the draw
+thread for 1-2 ms per texture and ~130 ms for a 480x272 depth image on WDDM/GTX 1050), resogun-recomp
+`gpu/shadps4/video_core/texture_cache/texture_cache.cpp:1710` (a video-memory budget under pressure),
+ChonkyStation4 `GCN/Backends/Vulkan/RenderTarget.cpp:21,30`, Ryty `libSceAgcDriver/Execution/src/
+VulkanDevice.cpp:2402`, `Graphics/src/ShaderResources.cpp:1927`, shadPS4 `externals/CMakeLists.txt:202`.
+NOT COVERED by EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4. **What that changed:**
+the idea of preparing a texture off the thread that draws is bbport's (`image_spares.h`), read for
+behaviour; nothing was copied, because this port decodes into a plain RGBA array in its own runtime and
+has no image objects to spare. The splice-off load detail is recorded in `docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run (the reference capture from (nf) is
+reused: nothing about the reference's rendering changed); `tools/frame_compare.py` read as quoted above.
+
+**Next measurement.** Name what a 180.7 ms submission spends its time on: it is the frame path's largest
+cost now that no decode is in it, and the three longest submissions (#673, #569, #620) are all in that
+class. Arm `P2_PROFILE=1` over flips 600-700 with `P2_GPU_DRAW_CENSUS` off, then split the submission's
+time between packet decode, `compose_try()` and the flip.

@@ -71,6 +71,13 @@ add_test(NAME compose_cache COMMAND test_compose_cache)
 
 # libSceUserService's event queue: one Login event for the one user, consumed once,
 # with the 8-byte {event, userId} record the guest's polling loop reads.
+# The decode is spread over frames so no presented frame pays the whole 137.9 ms: one slice per frame
+# and each slice bounded by its own budget (2026-12-09 (bk)).
+add_executable(test_compose_slice test_compose_slice.c)
+target_link_libraries(test_compose_slice PRIVATE p2core)
+p2_warnings(test_compose_slice)
+add_test(NAME compose_slice COMMAND test_compose_slice)
+
 add_executable(test_user_event test_user_event.c)
 target_link_libraries(test_user_event PRIVATE p2core)
 p2_warnings(test_user_event)

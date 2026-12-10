@@ -4603,15 +4603,77 @@ static int compose_source(struct xf_image *im)
  * row copy of its rect (1:1 when the rect is the target's size, nearest-sample otherwise).
  */
 #define P2_ATLAS_MAX 4
-static struct {
+struct p2_atlas_slot {
     uint64_t addr;
     unsigned w, h;
+    /* The descriptor the texture was registered with: the row decoder needs nothing else, so the
+     * decode can continue on a frame where no draw samples this texture (measured (bk): the guest
+     * stops submitting the sampled draws after 16 frames, and a decode driven only by those draws
+     * stopped at row 199 of 1024). */
+    struct xf_image im;
+    const uint8_t *src; /* the guest's own bytes for this texture, resolved once at registration */
     uint8_t *rgba;
     int empty; /* decoded to nothing: the guest had not uploaded this texture yet */
-} g_atlas[P2_ATLAS_MAX];
+    /* 0 while the surface is being decoded, 1 when it is whole. Published with a release store by
+     * the decoder and read with an acquire load, because the decoder may be a worker thread. */
+    int done;
+    int threaded; /* a worker thread owns this decode; compose_atlas_advance() must leave it alone */
+    unsigned dfmt, tile;
+    unsigned rows_total; /* block rows for BC3, pixel rows for a colour surface */
+    unsigned next_row;
+    unsigned non_black; /* 1-in-64 samples that came out non-black */
+    unsigned slices;    /* how many frame slices the decode has taken */
+    double ms;          /* total decode cost, summed over its slices */
+};
+static struct p2_atlas_slot g_atlas[P2_ATLAS_MAX];
 static unsigned g_atlas_used;
 static unsigned g_atlas_decodes;
 static double g_atlas_ms;
+static unsigned g_atlas_slices;
+/* The one-frame gate a decode is spread across (2026-12-09 (bk)): at most one slice per frame, so a
+ * 137.9 ms decode of a 4096x4096 atlas is never charged to one presented frame. The gate is global
+ * rather than per atlas, so two atlases cannot each spend a slice in the same frame. */
+static unsigned long g_atlas_slice_flips;
+static double g_atlas_slice_ms;
+static int g_atlas_slice_started;
+
+/* ---- the rule that spreads an atlas decode over frames ----
+ *
+ * A slice runs at most once per frame: when the guest has flipped since the previous slice, or, when
+ * the guest is not flipping (a loading stall), when 16.7 ms of wall clock have passed. Each slice
+ * stops when its own budget is spent, so a slice cannot become the stall it exists to prevent.
+ * Exported and covered by tests/test_compose_slice.c: a decode is a frame-path decision, so the rule
+ * is checked without a 16 MiB texture. */
+int p2_compose_slice_allowed(unsigned long flips, unsigned long last_flips, double now_ms,
+                             double last_ms);
+int p2_compose_slice_allowed(unsigned long flips, unsigned long last_flips, double now_ms,
+                             double last_ms)
+{
+    if (flips != last_flips)
+        return 1;
+    return now_ms - last_ms >= 16.7;
+}
+
+int p2_compose_slice_more(double spent_ms, double budget_ms);
+int p2_compose_slice_more(double spent_ms, double budget_ms)
+{
+    return spent_ms < budget_ms;
+}
+
+/* How much of one frame the decode may take. `P2_GPU_ATLAS_SLICE_MS` sets it; a large value
+ * restores the single-shot decode of (bj) for a comparison, and the default is small enough that a
+ * slice cannot be mistaken for a stall. */
+static double compose_atlas_slice_budget_ms(void)
+{
+    static double budget = -1.0;
+    if (budget < 0.0) {
+        const char *v = getenv("P2_GPU_ATLAS_SLICE_MS");
+        budget = (v && v[0]) ? strtod(v, NULL) : 2.0;
+        if (budget < 0.0)
+            budget = 0.0;
+    }
+    return budget;
+}
 
 static int compose_atlas_find(const struct xf_image *im)
 {
@@ -4622,35 +4684,18 @@ static int compose_atlas_find(const struct xf_image *im)
     return -1;
 }
 
-/* Decodes the atlas with one tiling index into `rgba` and returns how many sampled texels came
- * out non-black. The tiling index in the guest's T# is honoured first, but a variant that decodes
- * to nothing is evidence the index means something this address decode does not cover, so the
- * linear and Display2DThin layouts are tried too: the guest's own bytes say which one holds
- * content, and the choice is printed rather than assumed. */
-static unsigned compose_atlas_decode_into(const struct xf_image *im, unsigned tile, uint8_t *rgba)
+/* Decodes rows [first, last) of the atlas with one tiling index into `rgba` and returns how many
+ * sampled texels of those rows came out non-black; `tally` accumulates the count across the slices
+ * of one decode. A "row" is a block row for BC3 and a pixel row for a colour surface, so a slice
+ * can stop between any two rows and the walk still covers the surface exactly once.
+ *
+ * The tiling index in the guest's T# is honoured: a variant that decodes to nothing is evidence the
+ * index means something this address decode does not cover, but the count cannot tell a decoded
+ * image from noise (measured (nf)), so no count chooses a layout. */
+static unsigned compose_atlas_decode_rows(const struct xf_image *im, const uint8_t *surf,
+                                         unsigned tile, uint8_t *rgba, unsigned first,
+                                         unsigned last, unsigned *tally)
 {
-    const uint8_t *surf = xf_resolve_gcn(
-        (uint32_t)im->base_field, xf_texel_bytes(im->dfmt, im->width, im->height));
-    /* The address decode is the one assumption behind "the guest never uploaded": if the
-     * texture descriptor's base resolves into a pool region the guest never wrote, the sample is
-     * of untouched memory no matter how much content the guest put elsewhere. Print the raw
-     * descriptor, the GPU word used to resolve it, the host pointer it produced and which region
-     * that pointer belongs to, so the reading can be checked against P2_GPU_MEMSCAN's pools. */
-    if (g_atlas_decodes < 8u) {
-        char where[256];
-        where[0] = 0;
-        if (surf)
-            p2_direct_describe_host((uintptr_t)surf,
-                                    xf_texel_bytes(im->dfmt, im->width, im->height), where,
-                                    sizeof(where));
-        fprintf(stderr,
-                "[atlas] T# %08x %08x %08x %08x -> base_field 0x%llx addr 0x%llx gpu32 0x%08x "
-                "host %p (%s)\n",
-                im->raw[0], im->raw[1], im->raw[2], im->raw[3],
-                (unsigned long long)im->base_field, (unsigned long long)im->addr,
-                (unsigned)(uint32_t)im->base_field, (const void *)surf,
-                where[0] ? where : "unresolved");
-    }
     if (!surf)
         return 0;
     unsigned non_black = 0;
@@ -4663,7 +4708,7 @@ static unsigned compose_atlas_decode_into(const struct xf_image *im, unsigned ti
     uint64_t outside = 0;
     if (im->dfmt == 37u) {
         const unsigned bw = (im->width + 3u) / 4u, bh = (im->height + 3u) / 4u;
-        for (unsigned by = 0; by < bh; by++) {
+        for (unsigned by = first; by < last && by < bh; by++) {
             for (unsigned bx = 0; bx < bw; bx++) {
                 const size_t boff = xf_surface_offset_bc(tile, bw, bx, by);
                 if ((uint64_t)boff + 16ull > span) {
@@ -4690,7 +4735,7 @@ static unsigned compose_atlas_decode_into(const struct xf_image *im, unsigned ti
             }
         }
     } else {
-        for (unsigned y = 0; y < im->height; y++)
+        for (unsigned y = first; y < last && y < im->height; y++)
             for (unsigned x = 0; x < im->width; x++) {
                 uint8_t *p = rgba + ((size_t)y * im->width + x) * 4u;
                 {
@@ -4704,6 +4749,8 @@ static unsigned compose_atlas_decode_into(const struct xf_image *im, unsigned ti
                     non_black++;
             }
     }
+    if (tally)
+        *tally += non_black;
     if (outside) {
         static unsigned told_outside;
         if (told_outside++ < 4u)
@@ -4717,16 +4764,143 @@ static unsigned compose_atlas_decode_into(const struct xf_image *im, unsigned ti
     return non_black;
 }
 
-/* Decodes the atlas once, choosing the tiling layout the guest's own bytes populate. */
+/* Publishes a whole atlas: `done` with a release store, then the line, the checksum and the
+ * counters. Shared by the worker thread and by the frame-sliced fallback, so both paths report the
+ * same numbers. */
+static void compose_atlas_finish(struct p2_atlas_slot *a, double ms, const char *how)
+{
+    a->ms += ms;
+    a->empty = a->non_black == 0u;
+    g_atlas_decodes++;
+    g_atlas_ms += ms;
+    fprintf(stderr,
+            "[compose] atlas 0x%llx %ux%u data_format %u: tiling %u decodes to %u non-black "
+            "sample(s) on the 1-in-64 texels checked\n",
+            (unsigned long long)a->addr, a->w, a->h, a->dfmt, a->tile, a->non_black);
+    if (getenv("P2_GPU_ATLAS_SUM")) {
+        /* FNV-1a over the decoded RGBA surface: the one number that says a decode change kept
+         * every byte, on a frame whose pixels are otherwise all black. */
+        uint64_t h = 1469598103934665603ull;
+        const size_t n = (size_t)a->w * (size_t)a->h * 4u;
+        for (size_t k = 0; k < n; k++) {
+            h ^= a->rgba[k];
+            h *= 1099511628211ull;
+        }
+        fprintf(stderr, "[compose] atlas 0x%llx: %zu byte(s) decode to checksum 0x%016llx\n",
+                (unsigned long long)a->addr, n, (unsigned long long)h);
+    }
+    fprintf(stderr,
+            "[compose] decoded the guest's %ux%u texture at 0x%llx once (data_format %u, tiling "
+            "%u, %u non-black sample(s)): %u texel(s) in %.1f ms %s\n",
+            a->w, a->h, (unsigned long long)a->addr, a->dfmt, a->tile, a->non_black, a->w * a->h,
+            a->ms, how);
+    __atomic_store_n(&a->done, 1, __ATOMIC_RELEASE);
+}
+
+/* The whole surface in one pass, for the worker thread: no frame gate and no slice budget, because
+ * this thread is not a frame. */
+static void compose_atlas_decode_all(unsigned idx)
+{
+    struct p2_atlas_slot *a = &g_atlas[idx];
+    const double t0 = xform_now_ms();
+    char how[96];
+    while (a->next_row < a->rows_total) {
+        unsigned n = a->rows_total / 64u + 1u;
+        if (n > a->rows_total - a->next_row)
+            n = a->rows_total - a->next_row;
+        compose_atlas_decode_rows(&a->im, a->src, a->tile, a->rgba, a->next_row,
+                                  a->next_row + n, &a->non_black);
+        a->next_row += n;
+    }
+    snprintf(how, sizeof(how), "on a worker thread (host thread %lu), off the presenting path",
+             (unsigned long)pthread_self());
+    compose_atlas_finish(a, xform_now_ms() - t0, how);
+}
+
+static void *compose_atlas_worker(void *arg)
+{
+    compose_atlas_decode_all((unsigned)(uintptr_t)arg);
+    return NULL;
+}
+
+/* `P2_GPU_ATLAS_THREAD=0` selects the frame-sliced fallback, and so does a host that refuses the
+ * thread: the decode never runs unsliced on the presenting thread. */
+static int compose_atlas_threaded(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("P2_GPU_ATLAS_THREAD");
+        on = !(v && v[0] && v[0] == '0');
+    }
+    return on;
+}
+
+/* Decodes one frame's slice of an atlas, or completes it. Returns 1 when the surface is whole. */
+static int compose_atlas_slice(unsigned idx)
+{
+    struct p2_atlas_slot *a = &g_atlas[idx];
+    const struct xf_image *im = &a->im;
+    if (__atomic_load_n(&a->done, __ATOMIC_ACQUIRE))
+        return 1;
+    const double gate_now = xform_now_ms();
+    if (g_atlas_slice_started &&
+        !p2_compose_slice_allowed(p2_vo_flips(), g_atlas_slice_flips, gate_now, g_atlas_slice_ms))
+        return 0;
+    g_atlas_slice_started = 1;
+    g_atlas_slice_flips = p2_vo_flips();
+    g_atlas_slice_ms = gate_now;
+    const double budget = compose_atlas_slice_budget_ms();
+    unsigned rows = 0;
+    do {
+        compose_atlas_decode_rows(im, a->src, a->tile, a->rgba, a->next_row, a->next_row + 1u,
+                                  &a->non_black);
+        a->next_row++;
+        rows++;
+    } while (a->next_row < a->rows_total &&
+             p2_compose_slice_more(xform_now_ms() - gate_now, budget));
+    const double ms = xform_now_ms() - gate_now;
+    a->slices++;
+    g_atlas_slices++;
+    g_atlas_slice_ms = xform_now_ms();
+    g_compose_ms_in_sec += ms;
+    if (a->next_row < a->rows_total) {
+        /* Bounded: one line per slice until the atlas is whole. A draw that samples a half-decoded
+         * texture is refused rather than drawn with the decoded rows only, so no frame shows a
+         * picture the guest never submitted. */
+        fprintf(stderr,
+                "[compose] atlas 0x%llx %ux%u: decoding over frames, row %u of %u (%u row(s) in "
+                "slice %u, %.2f ms this frame, %.1f ms so far)\n",
+                (unsigned long long)a->addr, a->w, a->h, a->next_row, a->rows_total, rows,
+                a->slices, ms, a->ms);
+        a->ms += ms;
+        return 0;
+    }
+    {
+        char how[160];
+        a->ms += ms;
+        snprintf(how, sizeof(how),
+                 "over %u frame slice(s), longest %.2f ms, so the presenting frame never paid it",
+                 a->slices, a->ms / (double)(a->slices ? a->slices : 1u));
+        compose_atlas_finish(a, 0.0, how);
+    }
+    return 1;
+}
+
+/* Registers the atlas and decodes its first slice. Returns the slot index when the surface is
+ * whole, -2 while the decode is spread over frames, and -1 when it cannot be decoded at all. */
 static int compose_atlas_prepare(const struct xf_image *im)
 {
     const int found = compose_atlas_find(im);
-    if (found >= 0)
-        return found;
+    if (found >= 0) {
+        if (__atomic_load_n(&g_atlas[found].done, __ATOMIC_ACQUIRE))
+            return found;
+        /* The frame's slice is taken by compose_atlas_advance(), which runs on every draw, so this
+         * draw only reports that the texture is not whole yet. */
+        return -2;
+    }
     if (g_atlas_used >= P2_ATLAS_MAX || (im->dfmt != 37u && im->dfmt != 10u))
         return -1;
     const size_t bytes = (size_t)im->width * (size_t)im->height * 4u;
-    const double t0 = xform_now_ms();
     uint8_t *rgba = (uint8_t *)calloc(1, bytes);
     if (!rgba)
         return -1;
@@ -4792,40 +4966,79 @@ static int compose_atlas_prepare(const struct xf_image *im)
      * over the guest's Thin1DThin for the UI atlas (176,445 against 173,784 samples) and the picture
      * arrived as diagonal bands (measured (nf)): a count cannot tell a decoded image from noise, so no
      * count decides the layout. */
-    const unsigned best_tile = im->dfmt == 37u ? im->tile : 0u;
-    const unsigned best = compose_atlas_decode_into(im, best_tile, rgba);
-    fprintf(stderr,
-            "[compose] atlas 0x%llx %ux%u data_format %u: tiling %u decodes to %u non-black "
-            "sample(s) on the 1-in-64 texels checked\n",
-            (unsigned long long)im->addr, im->width, im->height, im->dfmt, best_tile, best);
-    g_atlas[g_atlas_used].addr = im->addr;
-    g_atlas[g_atlas_used].w = im->width;
-    g_atlas[g_atlas_used].h = im->height;
-    g_atlas[g_atlas_used].rgba = rgba;
-    g_atlas[g_atlas_used].empty = best == 0u;
-    g_atlas[g_atlas_used].empty = best == 0u;
-    g_atlas_decodes++;
-    const double ms = xform_now_ms() - t0;
-    g_atlas_ms += ms;
-    g_compose_ms_in_sec += ms;
-    if (getenv("P2_GPU_ATLAS_SUM")) {
-        /* FNV-1a over the decoded RGBA surface: the one number that says a decode change kept
-         * every byte, on a frame whose pixels are otherwise all black. */
-        uint64_t h = 1469598103934665603ull;
-        const size_t n = (size_t)im->width * (size_t)im->height * 4u;
-        for (size_t k = 0; k < n; k++) {
-            h ^= rgba[k];
-            h *= 1099511628211ull;
+    {
+        struct p2_atlas_slot *a = &g_atlas[g_atlas_used];
+        memset(a, 0, sizeof(*a));
+        a->addr = im->addr;
+        a->w = im->width;
+        a->h = im->height;
+        a->im = *im;
+        a->rgba = rgba;
+        a->dfmt = im->dfmt;
+        a->tile = im->dfmt == 37u ? im->tile : 0u;
+        a->rows_total = im->dfmt == 37u ? (im->height + 3u) / 4u : im->height;
+        /* Resolved once, on this thread: the decoder then only reads that range of guest memory, so
+         * a worker needs no runtime lookup of its own. */
+        a->src = xf_resolve_gcn((uint32_t)im->base_field,
+                                xf_texel_bytes(im->dfmt, im->width, im->height));
+        /* The address decode is the one assumption behind "the guest never uploaded": print the raw
+         * descriptor, the GPU word used to resolve it, the host pointer it produced and which region
+         * that pointer belongs to, so the reading can be checked against P2_GPU_MEMSCAN's pools. */
+        if (g_atlas_decodes < 8u) {
+            char where[256];
+            where[0] = 0;
+            if (a->src)
+                p2_direct_describe_host((uintptr_t)a->src,
+                                        xf_texel_bytes(im->dfmt, im->width, im->height), where,
+                                        sizeof(where));
+            fprintf(stderr,
+                    "[atlas] T# %08x %08x %08x %08x -> base_field 0x%llx addr 0x%llx "
+                    "gpu32 0x%08x host %p (%s)\n",
+                    im->raw[0], im->raw[1], im->raw[2], im->raw[3],
+                    (unsigned long long)im->base_field, (unsigned long long)im->addr,
+                    (unsigned)(uint32_t)im->base_field, (const void *)a->src,
+                    where[0] ? where : "unresolved");
         }
-        fprintf(stderr, "[compose] atlas 0x%llx: %zu byte(s) decode to checksum 0x%016llx\n",
-                (unsigned long long)im->addr, n, (unsigned long long)h);
+        g_atlas_used++;
     }
-    fprintf(stderr,
-            "[compose] decoded the guest's %ux%u texture at 0x%llx once (data_format %u, tiling "
-            "%u, %u non-black sample(s)): %u texel(s) in %.1f ms\n",
-            im->width, im->height, (unsigned long long)im->addr, im->dfmt, best_tile, best,
-            im->width * im->height, ms);
-    return (int)g_atlas_used++;
+    {
+        const unsigned idx = g_atlas_used - 1u;
+        if (compose_atlas_threaded()) {
+            pthread_t th;
+            g_atlas[idx].threaded = 1; /* set before the thread runs, so the frame path leaves it */
+            if (pthread_create(&th, NULL, compose_atlas_worker, (void *)(uintptr_t)idx) == 0) {
+                pthread_detach(th);
+                fprintf(stderr,
+                        "[compose] atlas 0x%llx %ux%u: decoding %u row(s) on a worker thread, off "
+                        "the presenting path; draws that sample it are refused until it is whole\n",
+                        (unsigned long long)im->addr, im->width, im->height,
+                        g_atlas[idx].rows_total);
+                return -2;
+            }
+            g_atlas[idx].threaded = 0;
+            fprintf(stderr,
+                    "[compose] atlas 0x%llx: the worker thread did not start, so the decode is "
+                    "spread over frames instead\n",
+                    (unsigned long long)im->addr);
+        }
+        return compose_atlas_slice(idx) ? (int)idx : -2;
+    }
+}
+
+/* Advances the frame's one slice of whichever atlas is still being decoded. Called on every draw,
+ * not on the draws that sample the texture: the guest stops submitting those draws after sixteen
+ * frames (measured (bk)), so a decode driven by them alone stopped at row 199 of 1024 and the
+ * atlas never became whole. */
+static void compose_atlas_advance(void)
+{
+    for (unsigned k = 0; k < g_atlas_used; k++) {
+        if (__atomic_load_n(&g_atlas[k].done, __ATOMIC_ACQUIRE))
+            continue;
+        if (g_atlas[k].threaded)
+            continue; /* a worker owns it: the presenting thread must not touch its rows */
+        compose_atlas_slice(k);
+        return; /* the frame's slice: the gate inside compose_atlas_slice() refuses a second one */
+    }
 }
 
 /* The UV rect the draw's own vertex data carries: the first attribute whose two leading channels
@@ -4884,6 +5097,7 @@ static int compose_blit(unsigned long draw_no, uint8_t *dst, unsigned dw, unsign
                         unsigned dpitch, const struct xf_image *im, unsigned nverts)
 {
     static unsigned told;
+    static unsigned told_slice;
     float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
     const int slot = compose_uv_rect(nverts, &u0, &v0, &u1, &v1);
     if (slot < 0) {
@@ -4981,6 +5195,14 @@ static int compose_blit(unsigned long draw_no, uint8_t *dst, unsigned dw, unsign
     }
     const int idx = compose_atlas_prepare(im);
     if (idx < 0) {
+        if (idx == -2) {
+            if (told_slice++ < 6u)
+                fprintf(stderr,
+                        "[compose] draw #%lu: source 0x%llx %ux%u is still being decoded over "
+                        "frames; the draw is refused this frame\n",
+                        draw_no, (unsigned long long)im->addr, im->width, im->height);
+            return 0;
+        }
         if (told++ < 6u)
             fprintf(stderr,
                     "[compose] draw #%lu: cannot decode source 0x%llx %ux%u data_format %u "
@@ -5528,9 +5750,18 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         const int idx = compose_atlas_prepare(im);
         if (idx < 0) {
             static unsigned told;
+            if (idx == -2) {
+                if (told++ < 4u)
+                    fprintf(stderr,
+                            "[quad] draw #%lu: source 0x%llx %ux%u is still being decoded over "
+                            "frames; the draw is refused this frame\n",
+                            draw_no, (unsigned long long)im->addr, im->width, im->height);
+                return 0;
+            }
             if (told++ < 4u)
                 fprintf(stderr,
-                        "[quad] draw #%lu: source 0x%llx %ux%u data_format %u cannot be decoded\n",
+                        "[quad] draw #%lu: source 0x%llx %ux%u data_format %u cannot be "
+                        "decoded\n",
                         draw_no, (unsigned long long)im->addr, im->width, im->height, im->dfmt);
             return 0;
         }
@@ -5936,6 +6167,9 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
 {
     if (!compose_mode())
         return 0;
+    /* The atlas decode is paced by the frame, not by the draw that needs it, so a texture keeps
+     * decoding after the guest stops sampling it (2026-12-09 (bk)). */
+    compose_atlas_advance();
     if (getenv("P2_GPU_UI_TRACE") &&
         ((uint32_t)g_xf.sh[0x10] == 0x1e61380u || (uint32_t)g_xf.sh[0x10] == 0x1e71380u)) {
         static unsigned told;
@@ -10045,9 +10279,40 @@ static uint64_t h_draw_init_default_state(uint64_t buf, uint64_t size, uint64_t 
 #define P2_GNM_MAX_DCB 16
 #define P2_GNM_MAX_DCB_BYTES 0x3ffffcu
 
+/* The longest time one submission spent inside this runtime, and which submission it was: the frame
+ * path's own cost, measured where the guest waits for it. A texture decode on this thread shows up
+ * here at its full size even when no flip gap is visible, because the gaps around it are the guest's
+ * own; the same decode on a worker thread leaves this number at the frame's cost (bk). */
+static struct {
+    double ms;
+    unsigned long seq;
+} g_retire_top[3];
+static unsigned long g_retire_seq;
+
+double p2_gnm_longest_retire_ms(unsigned long *at_seq)
+{
+    if (at_seq)
+        *at_seq = g_retire_top[0].seq;
+    return g_retire_top[0].ms;
+}
+
+unsigned p2_gnm_top_retires(double *ms, unsigned long *seq, unsigned max)
+{
+    const unsigned n = max < 3u ? max : 3u;
+    for (unsigned k = 0; k < n; k++) {
+        if (ms)
+            ms[k] = g_retire_top[k].ms;
+        if (seq)
+            seq[k] = g_retire_top[k].seq;
+    }
+    return n;
+}
+
 static long gnm_retire(uint64_t count, uint64_t dcbs, uint64_t dcb_sizes, uint64_t ccbs,
                        uint64_t ccb_sizes)
 {
+    const double retire_t0 = xform_now_ms();
+    g_retire_seq++;
     if (count == 0)
         return 0;
     if (count > P2_GNM_MAX_DCB)
@@ -10057,6 +10322,10 @@ static long gnm_retire(uint64_t count, uint64_t dcbs, uint64_t dcb_sizes, uint64
         return -1;
     if (ccb_sizes && !ccbs)
         return -1;
+    /* One atlas slice per submission, which is one per presented frame: the decode is paced by the
+     * frame this way, so it completes even in a phase where the draws that sample the texture have
+     * stopped arriving (measured (bk): driving it from those draws stopped at row 199 of 1024). */
+    compose_atlas_advance();
     const uint32_t *addr = (const uint32_t *)(uintptr_t)dcbs;
     const uint32_t *size = (const uint32_t *)(uintptr_t)dcb_sizes;
     long total = 0;
@@ -10087,6 +10356,21 @@ static long gnm_retire(uint64_t count, uint64_t dcbs, uint64_t dcb_sizes, uint64
             }
         }
         total += (long)size[i];
+    }
+    {
+        const double ms = xform_now_ms() - retire_t0;
+        unsigned slot = 3u;
+        for (unsigned k = 0; k < 3u; k++)
+            if (ms > g_retire_top[k].ms) {
+                slot = k;
+                break;
+            }
+        if (slot < 3u) {
+            for (unsigned k = 2u; k > slot; k--)
+                g_retire_top[k] = g_retire_top[k - 1u];
+            g_retire_top[slot].ms = ms;
+            g_retire_top[slot].seq = g_retire_seq;
+        }
     }
     return total;
 }

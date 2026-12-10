@@ -1892,3 +1892,24 @@ rewritten; it decodes the same block format, so the test a replacement must pass
 recorded: the FNV-1a checksum of the decoded surface (`P2_GPU_ATLAS_SUM=1`), `0x7cfe5bb0296a0d79` for
 the 4096x4096 atlas. Nothing was copied this pass: the change is a local optimisation of the port's own
 decoder, measured byte-identical to the path it replaced.
+
+## Sweep 2026-12-09 (bk) — the texture decode off the presenting thread
+
+| Pattern | Hits (path:line) | Misses |
+| --- | --- | --- |
+| `async texture decode thread` | none | all twenty checkouts |
+| `decode_on_demand` | none | all twenty checkouts |
+| `texture cache` | bbport `gpu/textures/image_spares.h:1-14` (spare images created and bound **on a thread of their own**: `vkBindImageMemory` costs 1-2 ms per texture and ~130 ms for a 480x272 depth image on WDDM/GTX 1050); bbport `tests/test_image_spares.cpp:3`; bbport `README.md:402` (`BB_GC_BUDGET_MB`); resogun-recomp `gpu/shadps4/video_core/texture_cache/texture_cache.cpp:1710` (videomemory budget under pressure); resogun-recomp `src/runtime_memory.c:550`; ChonkyStation4 `GCN/Backends/Vulkan/RenderTarget.cpp:21,30`; Ryty `core/libs/prx/libSceAgcDriver/Execution/src/VulkanDevice.cpp:2402`, `Graphics/src/ShaderResources.cpp:1927`; shadPS4 `externals/CMakeLists.txt:202` (texture cache exceptions); opengnm `docs/reference/driver.md:1693` (TCA unit count) | NOT COVERED by EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+| `bc3_decode` (re-run to confirm the decoder itself is unchanged) | none | all twenty checkouts — the two `bcdec.h` copies from (bj) are found by `DXT5`/`BC3`, not by this name |
+
+**What the sweep changed.** The idea of preparing a texture away from the thread that draws is bbport's:
+`gpu/textures/image_spares.h` keeps images created and bound by a spare thread and hands them over,
+because binding a new image blocks the draw thread. This port has no image objects to spare and decodes
+into a plain RGBA array in the runtime, so nothing was copied; the reference is cited as the behaviour a
+Vulkan-side upload will need. No checkout decodes a block-compressed texture on a worker thread or splits
+a decode across frames (`async texture decode thread` and `decode_on_demand` are covered by none of the
+twenty), so the scheduling rule is this port's own and is pinned by `tests/test_compose_slice.c`.
+
+**The blocker's other half, recorded as a miss.** `texture cache` also misses in
+peggle2recomp — the reference that maps this title's formats — so there is no per-title hint about when
+the game uploads an atlas: the port still infers it from the texture memory holding bytes.
