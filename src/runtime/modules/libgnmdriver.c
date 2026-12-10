@@ -1204,7 +1204,25 @@ static struct {
     uint32_t ctx[0x4000]; /* 0x318 CB_COLOR0_BASE and 0x210F PA_CL_VPORT_XSCALE */
     uint32_t uc[0x400];
     unsigned long draws;
+    /* Which context registers the guest ever wrote (measured (bt)). A register the guest wrote to
+     * zero is not the same thing as one it never wrote: the hardware default of the scissor and
+     * the viewport is a full-surface rectangle for the first and nothing usable for the second,
+     * so the port has to know which ones are the guest's own values before it substitutes any. */
+    uint8_t ctx_written[0x4000];
 } g_xf;
+
+static int xf_ctx_written(unsigned reg)
+{
+    return reg < 0x4000u && g_xf.ctx_written[reg];
+}
+
+static int xf_ctx_range_written(unsigned first, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++)
+        if (xf_ctx_written(first + i))
+            return 1;
+    return 0;
+}
 
 /* SPI_PS_INPUT_CNTL_n (context 0x191+n) maps a pixel-program interpolation parameter to the
  * vertex attribute slot the fetch stage binds for it: bits[4:0] are OFFSET. V_INTERP's attr
@@ -1453,6 +1471,7 @@ static void xform_track(unsigned op, const uint32_t *payload, uint32_t payload_w
             /* The pixel and vertex stages' viewport lives at 0x210F..0x2112, above the old limit;
              * dropping those registers left the transform to the target-size fallback. */
             g_xf.ctx[r] = payload[i];
+            g_xf.ctx_written[r] = 1u;
             {
                 /* Which context registers the guest writes at all, each printed once: the register
                  * list is the map of the state the port can read, and a per-sprite rectangle can only
@@ -5810,6 +5829,14 @@ static int quad_prepare_from(unsigned first, unsigned nverts, struct p2_quad *q,
         ys = xf_ctx_float(0x2111u);
         yo = xf_ctx_float(0x2112u);
     }
+    /* A viewport the guest itself set to zero collapses every vertex onto the same point, so the
+     * draw covers no pixel and writes nothing. The fallback below is for a viewport the guest never
+     * wrote; it must not replace one it did write (measured (bt): the draws that sample the guest's
+     * 4096x4096 atlas carry `viewport 0 0 y 0 0` and an empty scissor, and substituting a full-target
+     * viewport made the port draw the whole atlas page over the composite). */
+    const int vport_written = xf_ctx_range_written(0x10Fu, 4u) || xf_ctx_range_written(0x210Fu, 4u);
+    if (vport_written && xs == 0.0f && xo == 0.0f && ys == 0.0f && yo == 0.0f)
+        return 0;
     if (!p2_vport_sane(xs, xo, ys, yo, tw, th)) {
         /* The mapping the guest's own full-screen passes use (draw #1's registers: 960/960 and
          * -540/540 for a 1920x1080 surface): the matrix already carries NDC, so the viewport is the
@@ -6011,6 +6038,67 @@ static uint64_t g_ft_prev;
 static float *g_ft_tint;
 static size_t g_ft_tint_cap;
 static unsigned g_ft_cint_drops;
+/* The replay's per-byte table (measured (bt)). Every pixel of the recorded quad multiplies its texel by
+ * the same interpolated tint and converts the same way, so the whole replay is a byte permutation of
+ * the source: `lut[p] = (uint8_t)(min((float)p / 255.0f * c, 1.0f) * 255.0f)` for the recording pass's
+ * own `c`. Built once from the recorded values and used only when every kept pixel recorded the same
+ * `c`; otherwise the float path below stays, so no byte can change. Non-zero when usable. */
+#define P2_FT_MAX_TINTS 8u
+static uint8_t g_ft_lut[P2_FT_MAX_TINTS][256];
+static uint8_t *g_ft_id; /* per pixel: which of the recorded tints it used */
+static size_t g_ft_id_cap;
+static int g_ft_lut_ok;
+/* `P2_GPU_FT_CHECK=1` only: bytes where the table and the float arithmetic differ. */
+static unsigned long g_ft_check_ok, g_ft_check_bad;
+
+/* Reads the recorded table's tint back and builds the byte table when it is one value for the whole
+ * transparent-cut and opaque pixels alike. Called when the recording pass ends. */
+static void quad_ft_finalize(unsigned dw, unsigned dh)
+{
+    g_ft_lut_ok = 0;
+    if (!g_ft_idx || !g_ft_tint || !g_ft_cap || !g_ft_tint_cap)
+        return;
+    const size_t need = (size_t)dw * (size_t)dh;
+    if (need > g_ft_cap || need > g_ft_tint_cap)
+        return;
+    if (g_ft_id_cap < need) {
+        uint8_t *grown = (uint8_t *)realloc(g_ft_id, need);
+        if (!grown) {
+            g_ft_id_cap = 0;
+            return;
+        }
+        g_ft_id = grown;
+        g_ft_id_cap = need;
+    }
+    float tint[P2_FT_MAX_TINTS];
+    unsigned ntints = 0;
+    for (size_t i = 0; i < need; i++) {
+        if (g_ft_idx[i] == 0xFFFFFFFFu)
+            continue;
+        const float c = g_ft_tint[i];
+        unsigned k = 0;
+        for (; k < ntints; k++)
+            if (tint[k] == c)
+                break;
+        if (k == ntints) {
+            if (ntints == P2_FT_MAX_TINTS)
+                return; /* more tints than the table keeps: the float path stays */
+            tint[ntints++] = c;
+        }
+        g_ft_id[i] = (uint8_t)k;
+    }
+    if (!ntints)
+        return;
+    const float *t = quad_255_tab();
+    for (unsigned k = 0; k < ntints; k++)
+        for (int p = 0; p < 256; p++) {
+            float cv = t[p] * tint[k];
+            if (cv > 1.0f)
+                cv = 1.0f;
+            g_ft_lut[k][p] = (uint8_t)(cv * 255.0f);
+        }
+    g_ft_lut_ok = 1;
+}
 
 static uint64_t quad_ft_hash(const struct p2_quad *q, unsigned aw, unsigned ah, unsigned dw,
                              unsigned dh)
@@ -6434,12 +6522,19 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
      * must not clip anything. */
     {
         unsigned tl = g_xf.ctx[0x190u], br = g_xf.ctx[0x191u];
+        int scissor_written = xf_ctx_written(0x190u) || xf_ctx_written(0x191u);
         if (!(tl | br)) {
             tl = g_xf.ctx[0x00u];
             br = g_xf.ctx[0x01u];
+            scissor_written = xf_ctx_written(0x00u) || xf_ctx_written(0x01u);
         }
         const int sx0 = (int)(tl & 0x3FFFu), sy0 = (int)((tl >> 16) & 0x7FFFu);
         const int sx1 = (int)(br & 0x3FFFu), sy1 = (int)((br >> 16) & 0x7FFFu);
+        /* A scissor the guest wrote as an empty rectangle clips the whole draw. Ignoring it is how
+         * a draw the console discards (measured (bt): the atlas draws carry `scissor 0 0`) was
+         * drawn here. A rectangle the guest never wrote still clips nothing. */
+        if (scissor_written && (sx1 <= sx0 || sy1 <= sy0))
+            return 0;
         if (sx1 > sx0 && sy1 > sy0 && sx1 <= (int)dw && sy1 <= (int)dh) {
             if (bx0 < sx0)
                 bx0 = sx0;
@@ -6595,6 +6690,46 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                 g_ft_tint_cap >= need) {
                 const double t0f = xform_now_ms();
                 const float *t = quad_255_tab();
+                if (g_ft_lut_ok) {
+                    /* Every pixel multiplies by one of the recorded tints: the multiply, the clamp and
+                     * the conversion are a table per tint, so the replay reads four bytes and writes
+                     * four. Same values as the float path below, by construction (see
+                     * quad_ft_finalize()). */
+                    const uint8_t *id = g_ft_id;
+                    for (unsigned y = 0; y < dh; y++) {
+                        uint8_t *row = dst + (size_t)y * dpitch;
+                        const unsigned *ip = g_ft_idx + (size_t)y * (size_t)dw;
+                        for (unsigned x = 0; x < dw; x++, ip++, id++) {
+                            if (*ip == 0xFFFFFFFFu)
+                                continue;
+                            const uint8_t *tp = atlas + (size_t)*ip * 4u;
+                            const uint8_t *L = g_ft_lut[*id];
+                            uint8_t *o = row + (size_t)x * 4u;
+                            o[0] = L[tp[0]];
+                            o[1] = L[tp[1]];
+                            o[2] = L[tp[2]];
+                            o[3] = L[tp[3]];
+                            /* `P2_GPU_FT_CHECK=1` re-runs the float arithmetic the table
+                             * replaces and counts a pixel whose bytes differ: the check is
+                             * made on the guest's own draw, not on a synthetic one. */
+                            static int ft_check = -1;
+                            if (ft_check < 0)
+                                ft_check = getenv("P2_GPU_FT_CHECK") != NULL;
+                            if (ft_check) {
+                                const float cc = g_ft_tint[(size_t)y * (size_t)dw + (size_t)x];
+                                for (unsigned k = 0; k < 4u; k++) {
+                                    float cv = t[tp[k]] * cc;
+                                    if (cv > 1.0f)
+                                        cv = 1.0f;
+                                    if (o[k] != (uint8_t)(cv * 255.0f))
+                                        g_ft_check_bad++;
+                                    else
+                                        g_ft_check_ok++;
+                                }
+                            }
+                        }
+                    }
+                } else
                 for (unsigned y = 0; y < dh; y++) {
                     uint8_t *row = dst + (size_t)y * dpitch;
                     const unsigned *ip = g_ft_idx + (size_t)y * (size_t)dw;
@@ -6612,6 +6747,10 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                         }
                     }
                 }
+                if (g_ft_lut_ok && getenv("P2_GPU_FT_CHECK"))
+                    fprintf(stderr,
+                            "[copy] LUT check: %lu byte(s) equal the float arithmetic, %lu differ\n",
+                            g_ft_check_ok, g_ft_check_bad);
                 g_compose_ms_in_sec += xform_now_ms() - t0f;
                 g_compose_calls++;
                 g_compose_pixels += (unsigned long)dw * (unsigned long)dh;
@@ -6645,6 +6784,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             if (g_ft_cap >= need && g_ft_tint_cap >= need) {
                 memset(g_ft_idx, 0xFF, need * sizeof *g_ft_idx);
                 g_ft_key = key;
+                g_ft_lut_ok = 0;
                 ft_record = 1;
                 g_ft_records++;
                 if (getenv("P2_GPU_COPY_TRACE"))
@@ -6792,6 +6932,10 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             }
         }
     }
+    /* The recording pass is over: its per-pixel tints are what the replay will apply, so the byte
+     * table is built here, once, and the next pass over this geometry uses it. */
+    if (ft_record)
+        quad_ft_finalize(dw, dh);
     {
         const double msq = xform_now_ms() - t0;
         if (getenv("P2_GPU_COPY_TRACE") && msq >= 2.0) {
@@ -7069,6 +7213,37 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
     return rc;
 }
 
+/* P2_GPU_COPY_TRACE only: the draws the guest's own raster state removed. */
+static unsigned long g_compose_clipped;
+
+/* True when the draw's own raster state removes it from the frame: a viewport the guest set to zero
+ * maps every vertex onto one point, and a scissor rectangle the guest wrote empty clips every pixel.
+ * Both are checked before any composition path is chosen, because a path that has no geometry of its
+ * own (the sampling blit) would otherwise draw the whole source the guest clipped away (measured
+ * (bt): the draws that sample the 4096x4096 atlas carry `viewport 0 0 y 0 0` and `scissor 0 0`). A
+ * register the guest never wrote is not treated as zero: the fallback viewport and no clip stay in
+ * effect for it. */
+static int compose_state_clips(void)
+{
+    if (xf_ctx_range_written(0x10Fu, 4u) && g_xf.ctx[0x10Fu] == 0u && g_xf.ctx[0x110u] == 0u &&
+        g_xf.ctx[0x111u] == 0u && g_xf.ctx[0x112u] == 0u)
+        return 1;
+    unsigned tl = g_xf.ctx[0x190u], br = g_xf.ctx[0x191u];
+    int written = xf_ctx_written(0x190u) || xf_ctx_written(0x191u);
+    if (!(tl | br)) {
+        tl = g_xf.ctx[0x00u];
+        br = g_xf.ctx[0x01u];
+        written = xf_ctx_written(0x00u) || xf_ctx_written(0x01u);
+    }
+    if (written) {
+        const unsigned sx0 = tl & 0x3FFFu, sy0 = (tl >> 16) & 0x7FFFu;
+        const unsigned sx1 = br & 0x3FFFu, sy1 = (br >> 16) & 0x7FFFu;
+        if (sx1 <= sx0 || sy1 <= sy0)
+            return 1;
+    }
+    return 0;
+}
+
 static int compose_try_inner(unsigned long draw_no, unsigned nverts)
 {
     if (!compose_mode())
@@ -7086,6 +7261,20 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                     (unsigned)g_xf.sh[0x10], (unsigned)g_xf.ctx[0x318]);
     }
     const uint64_t cb = (uint64_t)g_xf.ctx[0x318];
+    /* The guest's own raster state is the first gate: a draw it clipped away covers no pixel, and
+     * no composition path may substitute a rectangle for it. */
+    if (compose_state_clips()) {
+        if (getenv("P2_GPU_UI_TRACE") && g_compose_clipped++ < 6u)
+            fprintf(stderr,
+                    "[ui] draw #%lu: the guest's viewport or scissor removes it (vport %g %g %g %g,"
+                    " scissor %08x %08x); no path draws it\n",
+                    draw_no, (double)xf_ctx_float(0x10Fu), (double)xf_ctx_float(0x110u),
+                    (double)xf_ctx_float(0x111u), (double)xf_ctx_float(0x112u), g_xf.ctx[0x190u],
+                    g_xf.ctx[0x191u]);
+        else
+            g_compose_clipped++;
+        return 0;
+    }
     /* Every draw that samples something other than the two composite surfaces, logged before any
      * budget or classification can drop it: the sprite draws were invisible in the trace precisely
      * because the earlier lines sit after those gates. */

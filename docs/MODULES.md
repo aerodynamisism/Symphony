@@ -278,6 +278,17 @@ interpolated tint once per geometry and replays them (12.6-15.2 ms, same bytes),
 256 `(float)p / 255.0f` values so a textured pixel runs two divides instead of six. Every 20 s sample is now at or
 above 50 flips/s.
 
+**Measured, as of (bu).** The recorded replay's per-pixel `(float)tint * t[p]`, clamp and `* 255.0f` are a
+256-byte table per recorded tint (`quad_ft_finalize()`, up to eight tints, one id per pixel in `g_ft_id`), built
+from the recording pass's own tints; more than eight tints keeps the float path, so no byte can change. Measured:
+the 1920x1080 replay is 5.02/4.94/5.00/5.00/5.05 ms against 13.89/13.78/13.74/13.79/13.85 ms, and
+`P2_GPU_FT_CHECK=1` re-runs the float arithmetic beside the table and reports 0 differing bytes over 6.2 M
+checked. The same pass adds `compose_state_clips()`: a draw whose own written viewport is zero (every vertex on
+one point) or whose written scissor is empty is executed by no path, because the sampling blit has no geometry
+of its own and used to draw the whole source instead. It fires 0 times on this frame: the atlas draw's own state
+is a full-target viewport (`960 960 -540 540`) with a 1920x1080 pixel-to-NDC matrix and UV `0..1`, so the guest
+itself commands the whole-sheet draw. Status `done` for both rules, `partial` for the frame.
+
 **Measured, as of (br).** `P2_GPU_FLIP_COST=1` reports one flip's whole composition time and its stages. It found
 the frame's real cost: one `compose_blit()` of a scaled surface at 182.6 ms, from a 64-bit division per pixel. The
 horizontal map is now a per-draw table (and a target row that repeats a source row is a row copy), the per-quad

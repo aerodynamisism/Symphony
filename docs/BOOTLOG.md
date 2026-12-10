@@ -9127,3 +9127,72 @@ sampling geometry to cache.
 **Reference comparison.** `scripts/reference_probe.sh` was not run this pass: the reference side did not
 change, and no reference checkout samples a full-target quad on the CPU to compare a replay against. The
 flip counts and the per-flip intervals quoted above come from this run's own `tools/` reports.
+
+## 2026-12-10 (bu) — the replay's tint multiply becomes a byte table: the 1920x1080 sample 13.7 to 5.0 ms, byte for byte
+
+**The cost left in the recorded replay.** (bs) recorded, per pixel, the texel index and the interpolated tint
+of the full-target 1920x1080 sample, and replayed them. The replay still did, per pixel, `(float)tint * t[p]`,
+a clamp and a `* 255.0f` conversion for each of the four channels: 13.7-13.9 ms for 2,073,600 pixels, every
+flip that draw appears in.
+
+**The fix: the same arithmetic, evaluated once per byte value.** The replay's whole job is a byte
+permutation of the atlas, because every pixel multiplies by a tint: `lut[p] = (uint8_t)(min((float)p/255.0f
+* c, 1.0f) * 255.0f)` for the recording pass's own `c` is exactly what the per-pixel code computes. The table
+is built at the end of the recording pass from the recorded tints themselves (`quad_ft_finalize()`): up to
+eight distinct tints get a 256-byte table each and every pixel stores which one it used (`g_ft_id`), and a
+geometry with more than eight tints keeps the float path, so no byte can change. Where the work landed
+(`src/runtime/modules/libgnmdriver.c`): `g_ft_lut`/`g_ft_id`/`quad_ft_finalize()`, the table branch before the
+triangle loop of `quad_exec_one()`'s replay block.
+
+**Verified on the guest's own draw, not asserted.** `P2_GPU_FT_CHECK=1` runs the float arithmetic beside the
+table and counts a byte whose value differs:
+
+```
+[copy] LUT check: 6221760 byte(s) equal the float arithmetic, 0 differ
+[copy] replay: draw #17795 sampled from the recorded geometry table, 1920x1080 in 19.00 ms (with the check on)
+```
+
+Three sampled replays of one 26 s run reported **0 differing bytes** over 6,221,760 / 12,443,520 / 18,665,280
+cumulative bytes; with the check off the same run's replay is **5.02 / 4.94 / 5.00 / 5.00 / 5.05 ms** against
+**13.89 / 13.78 / 13.74 / 13.79 / 13.85 ms** for the build before this change — 8.8 ms off every flip that uses
+that draw, and the same bytes.
+
+**A draw the guest's own raster state removes is drawn by no path.** `compose_state_clips()` refuses, before
+any composition path is chosen, a draw whose viewport the guest wrote as zero (every vertex lands on one point)
+or whose scissor the guest wrote empty. It fires **0 times** on this frame, and that is the measurement: the
+atlas draw's own state is `vport 960 960 -540 540` (a full-target viewport), its projection matrix is the
+pixel-to-NDC map of a 1920x1080 target (`2/1920, -2/1080, -1, 1`), and its vertices are `(0,0)-(1920,1080)`
+with UV `0..1` at slot 1. The guest's own command draws the whole 4096x4096 atlas over the composite; the port
+is not substituting a rectangle for a clipped draw. That corrects the (M3) reading that called this placement.
+
+**Measured, same harness.** `scripts/headless_probe.sh --seconds 20`, twice: **55.8 and 55.7 flips/s**, 0
+unresolvable, 352 exports, exit 0 (the (bs) build measured 54.8 flips/s in the same harness on this host before
+this change). At flip 520, `P2_FRAME_DUMP=3`: 1 of 3 captured flips carries **41,037 colours and 1,375,820
+non-black** pixels (the same lit-pixel count and the same picture as (bs)); the other two are black, as before.
+
+**Build and tests.** Warning-clean, `ctest` **19/19**.
+
+**Exact stop.** `--timeout 26` (captures and traces), `--timeout 20` (probes); exit 0.
+
+**Next measurement.** The guest's own composite is the 4096 atlas drawn over the whole target, so the next
+question is *where the guest builds that texture*: sample the 4096x4096 surface at 0x1e6138000 across a run and
+name the draw, or the CPU write, that first gives it UI content at screen positions rather than sheet positions.
+
+**Reference sweep.** `python3 tools/ref_search.py 'per-pixel texel index table'`: **NOT COVERED** by all
+twenty checkouts; recorded in `docs/BLOCKER-REFERENCES.md`. They sample on the GPU, so they have no CPU
+per-pixel replay to table.
+
+**Reference comparison.** `scripts/reference_probe.sh --seconds 90 --name bu --compare out/frames-520` ran
+here: the emulator is `out/shadps4-build/shadps4` on lavapipe under a private Xvfb, `rc=124` at its own 90 s
+budget, 0 crash lines, 180 frames captured. `tools/frame_compare.py` (the shared colour measure on both sides):
+
+```
+port      out/frames-520: frames=3  coloured=1 best_colours=2216 median_colours=1    median_lit=0.0%
+shadPS4   out/ref-bu/frames: frames=180 coloured=175 best_colours=1444 median_colours=1358 median_lit=100.0%
+DIFF median_colours +1357 (B-A)  colour_ratio 0.001  median_lit +100.0 pp
+```
+
+The reference emulator presents a rendered screen on 175 of 180 frames (median 1,358 colours, 100 % lit); this
+port presents the same picture on 1 of 3 sampled flips and black on the others. The 41,037 colours quoted
+above are `PIL.getcolors()` on the captured PNG; `frame_compare.py`'s shared measure calls the same frame 2,216,
+so the two figures are not the same measurement and neither is a regression.

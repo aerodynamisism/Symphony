@@ -2009,3 +2009,13 @@ the span and the sample map are its own to compute once instead of per pixel. No
 **What the sweep changed.** None of the twenty has a CPU sampler, so none has a sampling geometry to record:
 they sample on the GPU every frame. This port samples in C on the submitting thread, which is why recording the
 index and the interpolated tint once per geometry is its own to do. Nothing was copied.
+
+## Sweep 2026-12-10 (bu) — a table that replaces a per-pixel tint multiply
+
+| Pattern | Hits (path:line) | Misses |
+| --- | --- | --- |
+| `per-pixel texel index table` | none | all twenty checkouts |
+
+**What the sweep changed.** No checkout samples a texture on the CPU, so none has a per-pixel replay whose
+multiply could become a byte table: their sampling is one GPU instruction per fragment. This port replays a
+recorded geometry on the submitting thread, which is why the table is its own to build. Nothing was copied.

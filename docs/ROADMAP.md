@@ -12,6 +12,16 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (bu): **the full-target replay is byte-checked and 8.8 ms cheaper per flip.** The per-pixel
+  tint multiply, clamp and conversion of the recorded sample are a 256-byte table per recorded tint: 5.02/4.94/
+  5.00/5.00/5.05 ms against 13.89/13.78/13.74/13.79/13.85 ms, and `P2_GPU_FT_CHECK=1` reports 0 differing bytes
+  over 6.2 M checked. Probes 55.8 and 55.7 flips/s, exit 0, 352 exports; flip 520 unchanged (41,037 colours,
+  1,375,820 non-black before and after). The same pass measures what the composite is: the atlas draw's own
+  viewport is `960 960 -540 540` with a 1920x1080 pixel-to-NDC matrix and UV `0..1`, so the guest commands the
+  whole 4096 sheet over the whole target - placement is not a port substitution. Reference comparison ran:
+  shadPS4 presents 175 of 180 frames (median 1,358 colours, 100 % lit) against the port's 1 of 3 (median 1
+  colour). `ctest` 19/19, sweep NOT COVERED by all twenty checkouts. Next: find where the 4096 surface at
+  0x1e6138000 gets its content.
 - Current stop (bs): **the 50 flips/s gate is met on every sample.** The interval/CPU-clock split showed the
   composition was not what gated the rate; one full-target 1920x1080 quad sampling a 4096x4096 surface cost
   83-89 ms per flip. Its per-pixel texel index and interpolated tint are now recorded once per geometry and
@@ -271,6 +281,10 @@ Vulkan validation errors, and a frame capture shows the expected geometry. The
 phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
+
+State (bu): the full-target replay is a byte table per recorded tint (5.0 ms, was 13.7 ms, 0 differing bytes
+checked), a draw the guest's own viewport or scissor removes is executed by no path, and the guest's own
+composite command is measured to be the whole atlas sheet over the whole target.
 
 State (bs): every 20 s sample is at or above 50 flips/s, and the frame is still byte-identical.
 
