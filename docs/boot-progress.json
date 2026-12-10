@@ -60,7 +60,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(ch) No screen can be installed: the screen manager starter 0x402f61d0 never runs (both exits 0 hits), so [manager+0x50] stays 0, the type-9 install message is refused, and [app+0x6ee] can never be set. No HLE value is on that path, and [controller+0x60] is an interior pointer, not the manager object.",
+  "stop": "(ci) The scan tools were dead without P2_APP_STATE and that is fixed; with them the owner is named: 0x402f61d0 is ChangeProfileState slot 0x58 (vtable 0x40c2f830), whose attach helper 0x402f61a0 would call it. The frame is still flat because that attach never runs.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -117,11 +117,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Locate the screen manager object itself (the pointer at [controller+0x60] is interior) and the slot that holds 0x402f61d0, then break on the caller of that slot.",
+  "next_measurement": "Break on 0x402f61a0 and on the state-machine call of slot 0x18 for a ChangeProfileState, and read whether [state+0x10] is null there.",
   "verified": [
-    "(ch) [gate] mgr_state(0x50)=0 in every sample; the type-9 install message needs 1",
-    "(ch) both exits of the manager starter, 0x402f6267 and 0x402f6242, report 0 hits",
-    "(ch) state 0 compares only [app+0x6ee]; no port value on that path; frame still 0 non-black"
+    "(ci) P2_SCAN_FN=402f61d0 alone now prints held at 0x40c2f888; P2_DUMP_VT=40c3b540 alone names OrbisProfileData",
+    "(ci) P2_DUMP_VT=40c2f830 names ChangeProfileState, whose slot 0x58 is 0x402f61d0",
+    "(ci) frame unchanged: four 1920x1080 surface copies, 0 non-black pixels; SIGSEGV at 0x18317 seen once"
   ],
   "phases": [
     {

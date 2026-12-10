@@ -1258,8 +1258,12 @@ static void app_state_probe(const char *tag)
         const char *e = getenv("P2_APP_STATE");
         on = e && *e && *e != '0';
     }
-    if (!on)
-        return;
+    /* `P2_SCAN_FN` and `P2_DUMP_VT` are independent instruments: each is a one-shot read that
+     * answers "which interface owns this function" and "which class is this vtable". They used to
+     * sit *after* the `P2_APP_STATE` gate below, so running either of them alone printed nothing
+     * and read as "0 live slots" / "no vtable" - measured 2026-12-10 (ci), where `P2_SCAN_FN=402f61d0`
+     * alone printed no line at all while `P2_APP_STATE=1 P2_SCAN_FN=...` printed a hit. The gate is
+     * applied after them now, so a scan never depends on an unrelated flag. */
     /* P2_SCAN_FN=<hex>: name every live word that holds a guest function address. The loader
      * applies RELA relocations to its copy of the image, so a pointer table can reference a
      * function that the file image never spells out — a file scan is blind to exactly the
@@ -1332,6 +1336,8 @@ static void app_state_probe(const char *tag)
             }
         }
     }
+    if (!on)
+        return;
     static double start_ms = -1.0;
     if (start_ms < 0.0) {
         const char *s = getenv("P2_APP_STATE_MS");

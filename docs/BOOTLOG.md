@@ -9868,3 +9868,52 @@ the first pixel.
 next pass does not read those words as screen fields a third time. `mgr_state(0x50)=0` is unaffected and
 remains the finding: it is a direct read of the manager's own state word, the same word the install-message
 guard tests.
+
+## 2026-12-10 (ci) — `P2_SCAN_FN`/`P2_DUMP_VT` were dead without `P2_APP_STATE`; with them fixed the owner of `0x402f61d0` is named
+
+**Why this pass exists.** The task named the obstacle: nothing calls the screen starter, so first find which
+object holds it. The tools for exactly that question - `P2_SCAN_FN` (which live words hold a function) and
+`P2_DUMP_VT` (which class a vtable belongs to) - printed nothing when run alone, and that silence had been
+read as "0 hits" in (ch) and in earlier passes.
+
+**The defect.** Both instruments sat inside `app_state_probe()` **after** its `if (!on) return;`, where `on`
+is `P2_APP_STATE`. So `P2_SCAN_FN=<hex>` and `P2_DUMP_VT=<hex>` required an unrelated flag, and without it
+they did nothing at all - no line, not even an error. Fixed in `src/runtime/modules/libvideoout.c:1263-1276`:
+the two one-shot reads now run first and the `P2_APP_STATE` gate is applied after them, so a scan never
+depends on another switch. Proven both ways: `P2_SCAN_FN=402f61d0` alone now prints its hit, and
+`P2_DUMP_VT=40c3b540` alone prints `name=N4Sexy16OrbisProfileDataE`, matching `docs/ENVIRONMENT.md`.
+
+**What the repaired tools answered** (`P2_SCAN_FN` scans the relocated live image, so a table the file leaves
+zeroed is visible):
+
+```
+[scan] fn 0x402f61d0 held at 0x40c2f888 (slot 273 of 0x40c2f000)
+[vt] 0x40c2f830 typeinfo=0x40c2f9a0 slots: 00=0x40809d10 ... 18=0x402f61a0 20=0x4033e6f0 28=0x4033e720 30=0x4033e5d0 ... 50=0x40801ff0 58=0x402f61d0 60=0x402f62c0 68=0x402f62d0 ...
+[vt] 0x40c2f830 name=ChangeProfileState
+```
+
+So `0x40c2f888` is `0x40c2f830 + 0x58`: the starter is **slot 0x58 of `ChangeProfileState`**, and the object
+around it is a state of the `InitStateController` family (`0x40c2f000`, name printed by the same tool), not a
+stand-alone screen manager. That corrects (ch)'s label. The class's slot `0x18` is `0x402f61a0`, which is
+`if (this+0x10) { vt[0x58](); this+0x18 = 1; }` - the attach helper that would call the starter - and its
+slot `0x28` is `0x4033e720`, the draw receiver of (cb), with slot `0x68` = `0x402f62d0`, the message handler
+(ch) read. Both `0x402f61a0` and slot `0x18` have no direct call in the image, so either is reached only
+through a vtable at run time; that is the next lever, not a zero hit.
+
+**The frame is unchanged.** No pixels moved: still four (target, texture) 1920x1080 surface copies and 0
+non-black. This entry claims an instrument repair and the identification it unlocked, not a frame.
+
+**Runs.** `cmake --build build` warning-clean under `-Wall -Wextra`; `ctest` **20/20**; guest runs exit 0. The
+intermittent guest `SIGSEGV` at `0x18317` was seen once in this pass's runs (`[boot] SIGSEGV: address 0x0`,
+`rip 0x40018317`) and is still recorded.
+
+**Reference sweep.** `python3 tools/ref_search.py 'ChangeProfileState push screen'` and
+`'function pointer table scan broken gate'`: **NOT COVERED** by all twenty checkouts (recorded in
+`docs/BLOCKER-REFERENCES.md`, sweep (ci)). Nothing was copied; the class name comes from the guest's own RTTI.
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not run: no
+reference behaviour or rendering was in question and the presented image is unchanged.
+
+**Next measurement.** Break on the attach helper `0x402f61a0` and on the state-machine switch that calls slot
+`0x18` of a `ChangeProfileState` (its table lives in the `InitStateController` family, `0x40c2f000`), and read
+which object owns the state and whether `[state+0x10]` is null at that moment. If `+0x10` is null, the state
+has no app and the starter is skipped for a reason the port can see.

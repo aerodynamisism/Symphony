@@ -2198,3 +2198,19 @@ Correction recorded in this sweep: `[controller+0x60]` (`ctl60` in the `[gate]` 
 pointer**, not the screen manager's object base - its word 0 is `0x43800000780`, not an image vtable. The
 `+0x8`/`+0x40` values printed by (cf) therefore describe a pointer's inside, and the `[gate]` line now says so
 when the vtable check fails. The `+0x50` state word is read directly and is unaffected.
+
+## Sweep 2026-12-10 (ci) — `ChangeProfileState` and the repaired scan
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `ChangeProfileState push screen` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4 |
+| `function pointer table scan broken gate` | none | the same twenty checkouts |
+
+Nothing was copied. The class name in this sweep is the guest's own RTTI, read by the repaired `P2_DUMP_VT`.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| `P2_SCAN_FN`/`P2_DUMP_VT` printed nothing alone | both sat after `app_state_probe()`'s `if (!on) return;`, where `on` is `P2_APP_STATE` | none | fixed and guest-verified | `P2_SCAN_FN=402f61d0` alone prints `held at 0x40c2f888`; `P2_DUMP_VT=40c3b540` alone prints `name=N4Sexy16OrbisProfileDataE`; `src/runtime/modules/libvideoout.c:1263-1276` |
+| Owner of `0x402f61d0` unknown | it is `ChangeProfileState`'s vtable slot `0x58` (vtable `0x40c2f830`), not a screen manager | the state machine that calls slot `0x18`/`0x58` | identified | `P2_DUMP_VT=40c2f830 name=ChangeProfileState`; `P2_SCAN_FN=402f61d0` one live slot at `0x40c2f888` |
+| Presented frame is black | the state that would push a screen is never attached or never started; `[app+0x6ee]` stays 0 | the caller of slot `0x18` on this state | open | four (target, texture) pairs; 0 non-black pixels; `[app] loaded(0x6ee)=0` |
+| Intermittent `SIGSEGV` at guest `0x18317` | null call after a `_ZdlPv` answer; `rip 0x40018317` | unknown | open, still recorded | seen once in this pass's runs; other runs exit 0 |
