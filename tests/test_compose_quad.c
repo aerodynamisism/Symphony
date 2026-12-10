@@ -19,6 +19,7 @@ int p2_compose_copy_kind(int quad_covers_target, int have_uv, float u0, float v0
 int p2_vport_sane(float xs, float xo, float ys, float yo, unsigned tw, unsigned th);
 int p2_target_was_written(const void *p);
 uint64_t p2_compose_target_addr(uint32_t cb, uint32_t map_tag, int form);
+int p2_compose_pair_new(uint32_t *pairs, unsigned *count, unsigned cap, uint32_t cb, uint32_t src);
 int p2_compose_route(uint32_t tex_base, uint32_t color_base, int covers, int have_uv, float u0,
                      float v0, float u1, float v1);
 int p2_unit_has_aperture(uint32_t unit);
@@ -245,6 +246,25 @@ int main(void)
         CHECK(p2_compose_target_addr(0xffffffffu, 0u, 0) == 0xffffffff00ull);
         CHECK(p2_compose_target_addr(0x01f88900u, 0x2u, 1) == 0x01f88900ull);
         CHECK(p2_compose_target_addr(0u, 0u, 0) == 0ull);
+    }
+
+    {
+        /* The pair inventory (pass ce). The whole-run count is what says whether any draw samples
+         * an atlas, so a pair must never be reported twice and a full table must not write past its
+         * end. Both properties are checked here, plus that two pairs which differ only in the
+         * texture are kept apart. */
+        uint32_t pairs[8] = {0};
+        unsigned n = 0;
+        CHECK(p2_compose_pair_new(pairs, &n, 4u, 0x01f88900u, 0x01f9bf80u) == 1);
+        CHECK(p2_compose_pair_new(pairs, &n, 4u, 0x01f88900u, 0x01f9bf80u) == 0);
+        CHECK(n == 1u);
+        CHECK(p2_compose_pair_new(pairs, &n, 4u, 0x01f9bf80u, 0x01f88900u) == 1);
+        CHECK(p2_compose_pair_new(pairs, &n, 4u, 0x01fc7680u, 0x01f9bf80u) == 1);
+        CHECK(p2_compose_pair_new(pairs, &n, 4u, 0x01fb1600u, 0x01f88900u) == 1);
+        CHECK(n == 4u);
+        CHECK(p2_compose_pair_new(pairs, &n, 4u, 0x01e61380u, 0x01f9bf80u) == 0);
+        CHECK(n == 4u);
+        CHECK(p2_compose_pair_new(NULL, &n, 4u, 1u, 2u) == 0);
     }
 
     if (test_prim_quad_split() != 0)

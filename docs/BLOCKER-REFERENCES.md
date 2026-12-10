@@ -2127,3 +2127,19 @@ is this title's own register convention, already encoded in `p2_unit_byte_addres
 | --- | --- | --- | --- | --- |
 | Composite surface stays empty | the offscreen composite path resolved `CB_COLOR0_BASE` as the raw word, which also resolves, so writes landed in a wrong mapped region (`0xf9bf8000` had 262,144 non-zero bytes through the restored form; `0xf8890000` had 0) | none | fixed, unit-tested, guest-verified resolution | `[compose] offscreen target: cb 0x1f88900 -> 0x1f8890000 (256-byte-unit form) resolves`; docs/BOOTLOG.md (cd) |
 | Presented frame still black | the composite draws sample atlases that hold no bytes and carry colour `ff000000`; `0x1e6138000` / `0x1e7138000` decode to 0 non-black | where the title uploads its textures | open, next measurement | `frame-0000.png` 0 non-black pixel(s); `[xform] draw #9: ... colour attribute ff000000` |
+
+## Sweep 2026-12-10 (ce) — the draw-census and the screen manager
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `per-draw constant cursor context 0x102` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4 |
+| `widget layer composite copy previous frame` | none | the same twenty checkouts |
+
+Nothing was copied. The (target, texture) census in `src/runtime/modules/libgnmdriver.c` is this port's own
+instrument, and no reference implements this title's compositor or screen-manager state.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Presented frame is black | the guest submits only fills and surface-to-surface copies: four (target, texture) pairs in a whole run, and no draw binds the atlases `0x1e6138000` / `0x1e7138000` (483,119 and 650,934 non-zero bytes present) | the guest's screen-manager transition | open, census implemented and unit-tested | `[pair]` four lines, all `dfmt 10 1920x1080` surface pairs; `frame-0000.png` 0 non-black, sha256 `a2f5c083…` |
+| Screen transition never starts | `[gate] present screen mgr ... pstate(0x8)=-1 timer(0x40)=0x0 elapsed=0.000`; `sw90_48=0`, app state 2 | next measurement: the writer of the screen's `+0x8` | open | `src/runtime/modules/libvideoout.c:2117-2131`, `src/boot/boot.c:2994-3016` |
+| Intermittent `SIGSEGV` at guest `0x18317` | null call after `sceNetCtlGetInfo(14)`; one run in five | unknown | open, recorded | `[boot] SIGSEGV: address 0x0 ... rdi 0xdddddddddddddddd`, two reruns exit 0 |

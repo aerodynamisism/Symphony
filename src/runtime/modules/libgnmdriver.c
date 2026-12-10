@@ -7200,6 +7200,30 @@ uint64_t p2_compose_target_addr(uint32_t cb, uint32_t map_tag, int form)
     return ((uint64_t)cb << 8) | (uint64_t)map_tag;
 }
 
+/* The (target, texture) pair inventory behind `P2_GPU_COMPOSE_STATS`.
+ *
+ * Returns 1 when the pair is new and records it; 0 when it was already recorded; 1 (recorded or
+ * not) when the table is full, so a caller never reports the same pair twice and never writes past
+ * the end. Keys are packed into 64 bits so two words compare as one. Exported and covered by
+ * tests/test_compose_quad.c: the inventory is what says whether any draw samples an atlas, so the
+ * rule must not be able to hide a pair.
+ */
+int p2_compose_pair_new(uint32_t *pairs, unsigned *count, unsigned cap, uint32_t cb, uint32_t src);
+int p2_compose_pair_new(uint32_t *pairs, unsigned *count, unsigned cap, uint32_t cb, uint32_t src)
+{
+    if (!pairs || !count || cap == 0u)
+        return 0;
+    for (unsigned i = 0; i < *count; i++)
+        if (pairs[i * 2u] == cb && pairs[i * 2u + 1u] == src)
+            return 0;
+    if (*count >= cap)
+        return 0;
+    pairs[*count * 2u] = cb;
+    pairs[*count * 2u + 1u] = src;
+    (*count)++;
+    return 1;
+}
+
 /* Executes one draw of the guest's own copy chain. Returns 1 when it copied or blitted. The time
  * is credited to the submission in flight on this thread, so a frame's cost is attributed to the
  * part of it that spends it (#bk next measurement). */
@@ -7950,6 +7974,18 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
     }
     const int kind = p2_compose_route((uint32_t)im.base_field, (uint32_t)cb, covers, have_uv, qu0,
                                       qv0, qu1, qv1);
+    /* `P2_GPU_COMPOSE_STATS`: the inventory of (target, texture) pairs, printed the first time each
+     * pair appears. The trace lines are capped, so a run's picture had to be inferred from a window;
+     * this prints every pair a draw actually uses, with the draw that used it first, which is what
+     * says whether any draw samples an atlas at all. */
+    if (getenv("P2_GPU_COMPOSE_STATS")) {
+        static uint32_t pairs[96];
+        static unsigned np;
+        if (p2_compose_pair_new(pairs, &np, 48u, (uint32_t)cb, (uint32_t)im.base_field))
+            fprintf(stderr, "[pair] #%lu: cb 0x%08x <- T# 0x%08x dfmt %u %ux%u (pair %u)\n",
+                    draw_no, (unsigned)(uint32_t)cb, (unsigned)(uint32_t)im.base_field, im.dfmt,
+                    im.width, im.height, np);
+    }
     /* `P2_GPU_UI_TRACE_AFTER=<draw>` starts the trace at that draw: the loading phase alone fills the
      * line caps, so without it the title-screen frames are never printed. */
     if (getenv("P2_GPU_UI_TRACE")) {
@@ -8006,6 +8042,16 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                     have_pos ? vpos.stride : 0u,
                     (unsigned long long)(have_uvs ? vuv.base : 0ull),
                     have_uvs ? vuv.stride : 0u);
+            /* The pixel stage's whole user block, for the first draws of the wire: the texture
+             * descriptor `compose_source()` reads is SH 0x0c..0x13, and whether the guest writes it
+             * per draw is the question. A block that does not change between two draws that sample
+             * different surfaces means the descriptor is not this draw's. */
+            if (told_chain <= 40u) {
+                fprintf(stderr, "[ui] #%lu: SH 0c..17 =", draw_no);
+                for (unsigned r = 0x0cu; r < 0x18u; r++)
+                    fprintf(stderr, " %08x", g_xf.sh[r]);
+                fprintf(stderr, "\n");
+            }
         }
     }
     if (getenv("P2_GPU_UI_TRACE") &&

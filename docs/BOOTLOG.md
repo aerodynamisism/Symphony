@@ -9590,3 +9590,70 @@ composite path agree with it.
 **Next measurement.** Find where this title uploads its textures: `memdump` of the first 16 KiB the UI draws name
 (`0x1e6138000`, `0x1e7138000`) is zero, so name the writer of that pool — which GNM opcode or copy the guest
 uses to fill it — and compare with shadPS4's `vk_texture_cache.cpp` upload path for CUSA00743.
+
+## 2026-12-10 (ce) — the guest's whole stream has four (target, texture) pairs and no draw binds an atlas
+
+**Why this pass exists.** The task named "the surfaces the UI draws sample hold zero bytes" as the wall and
+asked for whoever fills them to be found. This pass built the census that answers it for the whole run
+instead of a log window, and the answer retracts the premise: **the UI draws never sample a texture at all.**
+
+**The instrument** (`src/runtime/modules/libgnmdriver.c`). `p2_compose_pair_new()` plus a `[pair]` line behind
+`P2_GPU_COMPOSE_STATS`, printed the first time each (target, texture) pair a draw uses appears, and a
+`[ui] #N: SH 0c..17 = ...` block behind `P2_GPU_UI_TRACE` that prints the pixel stage's whole user block for
+the first 40 draws of the wire. `tests/test_compose_quad.c` pins the inventory rule: a pair is reported once,
+two pairs that differ only in the texture stay apart, a full table truncates instead of writing past its end.
+
+**What the census says** (`P2_GPU_COMPOSE_STATS=1`, `--timeout 16`, exit 0, 59 flips/s):
+
+```
+[pair] #8:  cb 0x01fc7680 <- T# 0x01f9bf80 dfmt 10 1920x1080 (pair 1)
+[pair] #9:  cb 0x01f88900 <- T# 0x01f9bf80 dfmt 10 1920x1080 (pair 2)
+[pair] #47: cb 0x01fb1600 <- T# 0x01f88900 dfmt 10 1920x1080 (pair 3)
+[pair] #48: cb 0x01f9bf80 <- T# 0x01f88900 dfmt 10 1920x1080 (pair 4)
+```
+
+Four pairs in the whole run. Every one is a 1920x1080 surface copied onto another 1920x1080 surface. The
+per-draw texture descriptor is real and set (`[ui] #8000: SH 0c..17 = 00000000 00000000 00000000 00000000
+01f9bf80 00a00000 010dc77f 94a00f2e 00efe000 0 0 0` decodes to base 0x1f9bf80, `DATA_FORMAT` 10,
+1920x1080), so the guest is genuinely asking for a surface, not an atlas.
+
+**The rest of the frame is fills and nothing else.** `[quad] draw #9: ... colour attribute ff000000` is the
+only fill of the chain, and it writes transparent black. The two atlases do hold data (`P2_GPU_MEM_DUMP`:
+`0x01e61380` 483,119 of 1 MiB non-zero, `0x01e71380` 650,934), but **no draw in the run names either of
+them**, and the sprite vertex staging buffer is empty (`0x01fa3f000` 0 of 1 MiB non-zero, while
+`0x01fb9f80` holds the compositor's own full-screen quad). So the chain that the previous three passes
+worked on is correct and complete: it is a compositor copying one empty surface onto another, 38 times a
+frame, and there is no content draw anywhere in the stream.
+
+**The frame is unchanged.** `P2_FRAME_DUMP=1 P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=300`: `frame-0000.png`,
+1920x1080 from `0x6001fb160000`, **0 non-black pixel(s)**, sha256 `a2f5c083ace2cfed008fd148d32c12f1febc5b5e9b1fa6481fe2e7677c1fee6f` — the same all-black frame as (cb), so this pass moves no pixels and
+does not claim to.
+
+**An intermittent fault, seen once in five runs.** One 18 s run ended in `[boot] SIGSEGV: address 0x0`, rip
+guest `0x18317` (inside the LOAD 0 header region, not a real function), `rdi 0xdddddddddddddddd`, after
+`sceNetCtlGetInfo(14)`; the note names the last import `libc _ZdlPv` (NID 0xcfe3fec429d62c19, from guest
+`0x766388`) as the call that returned 0. Two default reruns and two identical flag-gated reruns all exit 0,
+so the fault is not deterministic and not caused by this pass's flags; it is recorded here because a signal
+outranks a call count, and it is a blocker in its own right.
+
+**The wall, named.** The guest is running its compositor and nothing that draws content, so the blocker is
+the guest's screen/state progression, not this runtime's decoder:
+
+- `src/runtime/modules/libvideoout.c:2117-2131` (the gate instrument): `[gate] present screen mgr ... pstate(0x8)=-1 cur(0x90)=0x55ff4ca697e0 timer(0x40)=0x0 tflag=-1 elapsed=0.000 dur=0.000` — the screen manager's transition never starts and its timer never advances.
+- `src/boot/boot.c:2994-3016`: `sw90_48=0` in every sample, app state 2.
+- Failing measurement for the "content" condition: `P2_FRAME_DUMP` 0 non-black pixels at every flip, `[pair]` 4 of 4 pairs are surface-to-surface, and no `[pair]` line names `0x01e61380` or `0x01e71380`.
+
+**Runs.** `cmake --build build` warning-clean under `-Wall -Wextra`; `ctest` **19/19** with the extended
+`compose_quad` case; guest runs above exit 0 at 59 flips/s except the one fault recorded.
+
+**Reference sweep.** `python3 tools/ref_search.py 'per-draw constant cursor context 0x102'` and
+`'widget layer composite copy previous frame'`: **NOT COVERED** by all twenty checkouts (recorded in
+`docs/BLOCKER-REFERENCES.md`, sweep (ce)). Nothing was copied: the census is this port's own code, and no
+reference implements a compositor state machine for this title.
+**Reference comparison.** Not re-run: the frame is still 0 non-black, so `scripts/reference_probe.sh` and
+`tools/frame_compare.py` have nothing new to compare; the recorded comparison stands.
+
+**Next measurement.** At the screen manager the instrument already prints (`0x55ff4c48ad50`, `pstate` at
+`+0x8`), find what sets `pstate` to -1 and what should advance it: break on the writer of `+0x8` with
+`P2_BREAK_GUEST`, and check the guest's own frame delta (`sceKernelGetProcessTime` is monotonic microseconds
+and does advance) against the value the transition uses.
