@@ -2403,3 +2403,17 @@ to cite for the pattern — the rule is "do not truncate".
 | Rasterized draws never appeared in any surface | `compose_try` resolved an offscreen/fill target with `(uint32_t)cba`, which strips the mapping tag; `xf_resolve_gcn` then answered a different, still-mapped extent than the copy's source read | none | **fixed (cu)** | `[tscan]` before/after: `obj 0x6001bf800000` vs `src 0x6001f9bf8000 [00000000]` becomes both `0x6001f9bf8000`, `src [ff000000]` |
 | Presented frame is black | the frame holds only a `0 0 0 1` clear and identity copies of it; no draw samples the atlas (`431` scans, all `0 non-black`; `173,784` atlas samples are a load-time decode) | front-end art draws, i.e. the screen's sub-object | open, narrowed | `[tscan]` line per draw plus 190 flip measurements |
 | `screen+8` never returns | the detach destroys the sub (`0x402ecf99`) and the provider never replaces `[+0xd0]` | a fresh screen | open | disassembly plus install samples |
+
+### Sweep 2026-12-10 (cv) — a draw that needs a surface being decoded
+
+`python3 tools/ref_search.py 'texture decode worker thread draw waits instead of skipping'` and
+`'guest atlas upload decode cache before sampling'`: **NOT COVERED** by all twenty checkouts. Every
+reference decodes inside its GPU layer and blocks the sampler: shadPS4 CUSA00743 v01.00's
+`gpu/texture_cache.cpp` decodes on the sampling path, so no draw is ever skipped for a pending decode.
+Nothing in the checkouts has a worker decode that a draw joins.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The draw that first uses a surface was dropped for its frame | `compose_atlas_prepare` returned `-2` right after starting the worker, so the frame drew nothing from that surface and this engine never re-submits the draw | none | **fixed (cv)** | `refused this frame` 7 -> 0 in a 45 s run |
+| Presented frame black | **closed (cv)**: the art arrives after the 20 s window every earlier probe used | none | closed | `flip #395`: 1,073,256 non-black, 15,124 distinct colours, from `T# 0x01e61380 -> cb 0x01f88900` |
+| App never enters the front end | `mode(0x220)=1`; the gate needs `sub->[+0x40]==0` (C), the provider's `+0x88` (E) and the app's own flag at the same time; `sub` is populated right after the install and detached later | the screen+8 / provider +0xd0 path | open | `[gate]` samples with `subvt=0x40c41170`, `Cfn=0x40625960`; break at `0x402eceb8` gives `rax` low byte 1 |

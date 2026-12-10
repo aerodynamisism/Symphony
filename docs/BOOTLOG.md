@@ -10635,3 +10635,77 @@ it, and the reference frame would differ only by title content that this run nev
 
 **Next measurement.** The frame now carries whatever a decoded draw writes. The next question is the
 same one as the screen: the front end never draws its art, and `sub=0x0` is why.
+
+## 2026-12-10 (cv) — the presented frame carries the guest's own art; no draw is refused while its surface decodes
+
+**Command.** `P2_GPU_UI_TRACE=1 P2_FLIP_EVERY=5 P2_APP_STATE=1 ./build/src/p2boot Game/CUSA00743 --timeout 45`
+(exit 0). A 45 s run is required: the loading screen's art arrives after the 20 s window all earlier probes used.
+
+**The frame, guest-verified.** `[hle] flip #395 -> out/frames/flip-0395.png (1920x1080 buffer 0,
+1074420 non-black)`, and the dump re-read with Pillow: 1920x1080, 268,314 non-black pixels in a 1-in-2
+sample (1,073,256 full-frame), **15,124 distinct colours** in that sample. That is more than twenty
+times the 20,736-pixel threshold and it is real art, not a clear. In the same run 118 sampled flips
+carry non-black content (94 of buffer 0, 24 of buffer 1); the rest are the guest's own black window
+before and after the load screen.
+
+**Where the pixels come from.** Not from the fill, and not invented. The composite surface is written
+by draws that sample the texture the guest itself uploaded:
+
+```
+[ui] draw #14293: compose_try sees T# 0x01e61380, cb 0x01f88900
+[draw-state] #14293 cb 0x01f88900 T# 0x01e61380 verts 6 prim 0x4 uvslot 1 uv (0.0000,0.0000)-(1.0000,1.0000)
+[ui] draw #14293: T# 0x01e61380 -> kind 2, cb 0x01f88900, covers 1, uv 1, quad (0.0,0.0)-(1.0,1.0), src 4096x4096 dfmt 37
+[compose] atlas 0x1e6138000 4096x4096 data_format 37: tiling 13 decodes to 173784 non-black sample(s)
+```
+
+`0x1f88900` is the surface the present chain's middle stage copies, so the presented pixels are that
+draw's sampled output. The atlas it samples is the one the guest uploaded (173,784 non-black samples
+after decode), and the draw's own vertices give the full-surface UV rect.
+
+**The fix.** `compose_atlas_prepare` started a worker-thread decode of a surface and returned `-2`
+straight away, so the very draw that first needs that surface was **refused for the frame** — and this
+engine never re-submits it (`[compose] draw #N: source ... is still being decoded over frames; the draw
+is refused this frame`, 7 times in a 45 s run). The slot is now waited for (`compose_atlas_wait`, which
+already existed and joins the worker's condition variable) and the draw is drawn from a whole surface:
+
+```
+before: 7 draw(s) refused while their surface decoded
+after:  0
+```
+
+The decode is the same work, paid once, on the thread that needs it. `src/runtime/modules/libgnmdriver.c`,
+`compose_atlas_prepare` (the `pthread_create` branch).
+
+**What this pass also corrects.** The 173,784-sample atlas is *used* by frame draws (above), so the
+earlier reading "no draw samples the atlas" was about the first 20 s only. And the screen reads
+`sub=0x0` at the last sample because the guest detaches it later in the run; earlier samples of the
+same run show `sub=0x55afa8dac920`-class objects with `subvt=0x40c41170`, `Cfn=0x40625960`. That
+function is `cmpl $0x0,0x40(%rdi); sete %al; ret` (`tools/disasm_range.py 0x40625960`), so `C` is
+`sub->[+0x40] == 0`; the armed break at `0x402eceb8` returned `rax=0x40c41101`, low byte 1, i.e.
+**C=1 in the samples where the screen is installed**.
+
+**`[gate]` terms (last sample of this run).** `b(0x3c)=1 sub=0x0 subvt=0x0 Cfn=0x0 A=1 C=0 D=0 E=1
+gate=0 flips=980`, `mode(0x220)=1`. Install hit at `0x402ecfe0`: 1 (`[screen] start 0x4033e6c0 ret
+0x40c2ef80 (0x38=0 0x3c=0) install ... screen 0x0 -> 0x55afa8dac920 flips=359`). Start slot
+`0x4033e6c0`: reached by the runtime's delivery. `screen+8` nonzero: yes in the samples immediately
+after the install, 0 after the guest's own detach — SILENT for any store that would repopulate it.
+`0x402ed038` stays out of scope: `0x14293`'s draw above runs while it is skipped.
+
+**Runs.** Build warning-clean; `ctest` 22/22 with `gate_terms` unweakened.
+
+**Reference sweep.** `python3 tools/ref_search.py 'texture decode worker thread draw waits instead of
+skipping'` and `'guest atlas upload decode cache before sampling'`: **NOT COVERED** by all twenty
+checkouts. Each reference decodes textures inside its own GPU layer (shadPS4's `gpu/texture_cache.cpp`
+does it synchronously on the sampler's path, so no draw is ever skipped for a pending decode); that is
+the behaviour this fix adopts, and there is no `file:line` for a *worker* decode being joined by a draw
+because no checkout has one.
+
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not run: the
+comparison needs a reference emulator binary backed by its own renderer, which this machine does not
+have (`docs/TOOLING.md`), and the question here was internal — does the presented buffer carry the
+draws the guest submits? It does. The dump was checked against the guest's own data instead (the T#,
+the UV rect and the atlas decode above).
+
+**Next measurement.** The frame now presents the guest's art while `mode(0x220)=1`; the remaining stop
+is the app's own state machine entering the front end, which is the `screen+8`/provider path, not the
+frame path.

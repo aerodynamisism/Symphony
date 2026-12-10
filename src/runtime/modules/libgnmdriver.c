@@ -5452,9 +5452,18 @@ static int compose_atlas_prepare(const struct xf_image *im)
                 pthread_detach(th);
                 fprintf(stderr,
                         "[compose] atlas 0x%llx %ux%u: decoding %u row(s) on a worker thread, off "
-                        "the presenting path; draws that sample it are refused until it is whole\n",
+                        "the presenting path; the draw that needs it waits for it to be whole\n",
                         (unsigned long long)im->addr, im->width, im->height,
                         g_atlas[idx].rows_total);
+                /* The draw that arrives with the surface's first use is the one that puts the
+                 * surface's own content into the frame, so it must not be dropped. Refusing it left
+                 * the frame without that content and put it back only on a later frame, which the
+                 * guest may never submit again (measured 2026-12-10 (cv): 7 `the draw is refused this
+                 * frame` lines in a 45 s run, each one a draw whose content reached no flip). The
+                 * worker is already decoding the whole surface, so waiting here is the same decode,
+                 * paid once, and the draw is then drawn from a whole surface. */
+                if (compose_atlas_wait(idx))
+                    return (int)idx;
                 return -2;
             }
             g_atlas[idx].threaded = 0;

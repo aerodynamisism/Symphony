@@ -63,7 +63,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(cu) Real fix: compose_try resolved an offscreen or fill target by truncating the tagged address to 32 bits, so the clear painted 0x6001bf800000 while every copy read 0x6001f9bf8000. Both target resolutions now use the tagged address first (the source read's own form); writers and readers name the same bytes and a decoded draw lands where the compositor reads. The frame stays black because its only draws are a 0 0 0 1 clear and identity copies of it: 431 row-path scans all read 0 non-black.",
+  "stop": "(cv) The presented 1920x1080 frame carries the guest's own art: flip #395 dumps 1,073,256 of 2,073,600 pixels non-black across 15,124 distinct colours, from draw #14293 sampling the guest's 4096x4096 atlas (T# 0x01e61380, dfmt 37) into the composite 0x1f88900. No draw is refused while its surface decodes (7 -> 0). The app itself stays in mode 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -110,7 +110,7 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(cj) 55.7-56.0 flips/s; the load's first frame tail lands at flip ~397; the full-target replay is 5.0 ms (was 13.7), byte-checked",
+      "detail": "(cv) 55-56 flips/s; the presented frame now carries the guest's atlas art (flip #395: 1,073,256 non-black, 15,124 colours) and no draw is refused while a surface decodes",
       "gap": "no screen is installed after the load, so the guest's composite is the 4096 atlas drawn over the whole target (viewport 960/960/-540/540, UV 0..1) and the presented frame holds 0 non-black pixels; no Vulkan draw"
     },
     {
@@ -120,11 +120,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "With the target extent fixed, the remaining stop is the front end: sub=0x0 keeps the screen unactivated, so no art draw is ever submitted. Watch [provider+0xd0] for the store that would supply a fresh screen.",
+  "next_measurement": "The frame path presents guest art; the next stop is the app's own state machine entering the front end, which is the screen+8 / provider +0xd0 path.",
   "verified": [
-    "(cu) before: [tscan] draw 1 obj 0x6001bf800000, draw 9 src 0x6001f9bf8000 [00000000]; after: both 0x6001f9bf8000, src [ff000000]",
-    "(cu) 431 row-path target scans, 0 non-black each: the frame's only draws are the black clear and identity copies of it",
-    "(cu) 190 flips sampled: 1 distinct colour 00000000 on 2073600 pixels, 0 non-black; gate=0, sub=0x0; ctest 22/22"
+    "(cv) flip #395: 1,073,256 of 2,073,600 non-black, 15,124 distinct colours, from draw #14293 sampling T# 0x01e61380",
+    "(cv) atlas 0x1e6138000 4096x4096 dfmt 37 decodes to 173,784 non-black samples; the same run presents them",
+    "(cv) draws refused while their surface decodes: 7 before this pass, 0 after; ctest 22/22"
   ],
   "phases": [
     {
