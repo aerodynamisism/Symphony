@@ -9426,3 +9426,48 @@ were not re-run; the recorded comparison stands (port median 1 colour, shadPS4 m
 **Next measurement.** Name what sets `Widget+0x18`: arm `P2_BREAK_GUEST` on the store sites of `0x18` in the
 `Widget` constructor region (`0x408704e0`-`0x40870700`) and on `Widget::AddedToManager`, and compare a widget
 whose `+0x18` is non-null (the one `0x405d60b0` drew) with `MainWidget`'s zero.
+
+## 2026-12-10 (ca) — MainWidget's Draw runs 266 times in 14 s; the previous zero was a false one
+
+**Why this pass exists.** (bz) closed on "`0x403015b0` (Draw) reads 0 hits". That came from one-shot
+`P2_BREAK_GUEST` arms, which report "not reached in this window", not "never runs" — and the (by) entry already
+warned about exactly that trap for a different address. The cadence is now counted with `P2_CODE_COUNT`, which
+keeps counting, and it supersedes (bz)'s fourth point and its three-address zero list.
+
+**Measured, `./build/src/p2boot Game/CUSA00743 --timeout 14`, exit 0:**
+
+```
+[gate] code count 3 at 0x403015b0: rdi=0x558f9d8ea4a8 rsi=0x207ef8b0 rdx=0x0 rcx=0x4 rax=0x403015b0 rbx=0x207ef8a0 ret=0x405d623f
+[gate] code count summary: 266 hit(s) at guest 0x3015b0 (limit 100000, last rdi 0x558f9d8ea4a8)
+[gate] code count page 0x40301000: 52801 fault(s) elsewhere, so the trap was in force and the count above is measured
+```
+
+So the front-end widget's `Draw` runs **266 times in 14 s** at 59.4 flips/s, always on the same object
+(`vt 0x40c2ffb8`), and always from `0x405d623f` — the branch `DrawAll` takes when `Widget+0x18` is null
+(`0x405d6225` → `0x403015b0`). The null field does not skip the draw; it only skips the clip/lock prologue.
+(bz)'s "the null gate skips Draw" is withdrawn.
+
+**What the draw submits.** `0x403015b0` builds a draw context (`0x4036b520`), binds it (`0x403b8a90`), submits
+a command of **type 3** to `[this+0x178]->vt[0x28]` (`0x40301621`-`0x4030162b`), then calls `0x405d4400`
+(`MarkDirty`, argument `999`). The primary-interface entries (`0x40302510`/`0x40302650`/`0x40302770`) submit a
+command of **type 0xe** to `[this+0x180]->vt[0x28]`, so the widget has two command receivers and the draw uses
+the first one.
+
+**What this means for the gate.** The draw path is not the wall: it executes, on the real `MainWidget`, many
+times per run. The front end still presents the intro because the app state machine stays in state 2 — `[gate]`
+reads `sw90_48=0` in every sample of this run, as in (bz). The remaining question is therefore what the draw
+submits and whether the receiver flushes it (type 3 on `[+0x178]`), not whether the widget draws.
+
+**Runs.** `cmake --build build` warning-clean; `ctest` **19/19**; guest run exit 0 at 59.4 flips/s; the presented
+frame is unchanged (no frame-path code changed).
+
+**Reference sweep.** Recorded in `docs/BLOCKER-REFERENCES.md`, sweep (bz): `WidgetManager::DrawScreen`
+(PopCapFramework `WidgetManager.cpp:398-430`, `WidgetContainer.cpp:555`) and **NOT COVERED** by the other
+nineteen checkouts. No new pattern was needed: the draw walk matches the reference; the command submission is
+this game's own code.
+**Reference comparison.** No frame path changed, so `scripts/reference_probe.sh` and `tools/frame_compare.py`
+were not re-run; the recorded comparison stands (port median 1 colour, shadPS4 median 1,358, 175 of 180 frames).
+
+**Next measurement.** Find the receiver of command type 3: `P2_PEEK` `[MainWidget+0x178]` at a Draw hit, then arm
+`P2_BREAK_GUEST` on its `vt[0x28]` implementation and count it against the 266 draws, to show whether the
+command is consumed, dropped, or queued and never flushed.
