@@ -10178,3 +10178,60 @@ difference. **Porting status:** nothing ported, nothing to attribute.
 
 **Next measurement.** `P2_BREAK_GUEST=40807325` for the id the router moves to, and
 `P2_CODE_COUNT=40806f90 P2_CODE_COUNT_PEEK_REG=r15` for the table the selector reads.
+
+## 2026-12-10 (cn) — the router moves from id 0 to id 1 at flip 396, the destination is armed and shown, and the install messages still go to the id-0 manager
+
+Supersedes (cm)'s "nothing arms a record in the new location": the destination is armed.
+
+**The move, measured.** `P2_BREAK_GUEST=40807325` (`mov %ebx,0x78(%r14)`) gives `rbx=0x1` and
+`r14vt=0x40c2eb20`, so the router moves its current id to **1**; the call comes from the switch update
+`0x402fb3ce` under `0x40300fb7` (the `UpdateMessage` path). The new `[rt]` line
+(`src/runtime/modules/libvideoout.c:1546-1578`) samples it per second:
+
+```
+flip  58  router 0x…a0a8 vt=0x40c2eb20 id=0 rec=0x…b550 r8=0x40300240 r18=0x…9f00 want=0 shown=1
+flip 396  router 0x…a0a8 vt=0x40c2eb20 id=1 rec=0x…b5e0 r8=0x403002a0 r18=0x…9f00 want=0 shown=1
+```
+
+So the destination record (`table+1*0x90`) is **armed** (`r8=0x403002a0`, `r18` non-zero) and
+`0x40807333` therefore takes the show branch at `0x408072e0`, which calls `*0x28(record)`. The router is not
+skipping a bare destination.
+
+**The exact router semantics, read from the guest.** `0x408072fa`-`0x40807349`:
+`rax = [router+0x10]` (table), `old = [router+0x78]`; stop `table+old*0x90` when `+0x48 != 0`
+(`0x40807308`) or `+0x38 != 0` (`0x40807310`), calling slot `0x58` with `rdi = entry+0x30`
+(`0x40807318`); then `[router+0x78] = new` (`0x40807325`) and show `table+new*0x90` when `+0x18 != 0`
+(`0x40807333`) or `+0x8 != 0` (`0x4080733b`). Because the loading record's `+0x38` is its second vtable
+(`0x40c2f000`, non-zero), the stop half is always armed: every id change discards the old screen.
+
+**Where the install requests go.** `P2_CODE_COUNT=402ecfe0 P2_CODE_COUNT_PEEK_REG=rdi` gives
+`rdi=0x…c24920` (the same address on every hit) with `ret=0x40806ada`, i.e. the router's message dispatch
+inside the record table. That receiver is the **id-0** manager, the one the stop already detached; the
+id-1 destination never receives an install message. The install body still stops at the `+0x3c` latch and
+`+0x30` stays 0.
+
+**The start slot is not specific to the screen class.** `P2_CODE_COUNT=4033e6c0 P2_CODE_COUNT_PEEK_REG=rdi`
+shows three different receivers with three different vtables (`0x40c2fd70` from `0x40178231`, `0x40c37d20`
+from `0x402fa920`, `0x40c2e000` from `0x402fa945`): `0x4033e6c0` is a shared `start(owner)` helper used by
+several classes. So "start never runs again" means "no caller passes the id-0 manager again", not "the
+function is dead".
+
+**Honest result.** The screen is still not live past the edge: id 0's `module+0x30` is 0 (`C=0`,
+`gate=0`), the id-1 destination is shown but never installed into, and the presented frame is black. No guest
+memory was written and no guest function was called from the host. This pass's code change is the read-only
+`[rt]` line; it is the measurement that closes the "unarmed destination" hypothesis, not a fix.
+
+**Runs.** Build warning-clean; guest 26 s run exit 0; `ctest` green.
+
+**Reference sweep.** `python3 tools/ref_search.py 'screen router id move table record'` and
+`'record armed show gate screen'`: **NOT COVERED** by all twenty checkouts.
+
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not run: no
+checkout covers this router or its record table, so there is no upstream behaviour to compare, and the
+presented frame is empty on both builds, so there is no frame to difference. **Porting status:** nothing
+ported, nothing to attribute.
+
+**Next measurement.** Why the id-1 destination gets no install message: `P2_WATCH_LIST` on
+`table+1*0x90+0x30` (the destination controller) for writes, and `P2_CODE_COUNT=40806ada
+P2_CODE_COUNT_PEEK_REG=rsi` to read the message's `+8` id per dispatch and confirm every one is addressed to
+id 0.

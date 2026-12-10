@@ -2290,3 +2290,23 @@ switch update (`0x402fa9fd`) are the title's own code, and no checkout carries a
 | "the switch has no armed replacement" | **closed, false**: the pending pair `[sw+0x1b8]`/`[sw+0x1c0]` is non-empty and armed (`p8=0x40300240`, `p18` set) on every sample, and the show callback at `0x402faff0` runs | none | closed | 26 s run `[sw] present pending ... armed=1` at flips 0..880; `P2_CODE_COUNT=40300240` reports the callback |
 | Screen still not live past the edge | the router moves its own table (`router+0x10`, stride 0x90) away from the loading record while the switch's queue (stride 0x68) stays armed: two different tables | the router's id change | open | `module+0x30` 0 past the edge, `C=0`, frame black |
 | `swmode(0x220)` read as app state | `0x402fafc8` clears that word every switch update; it is scratch | none | fixed in (cm) | disassembly plus the printed samples |
+
+### Sweep 2026-12-10 (cn) — the router's id move and its destination record
+
+`python3 tools/ref_search.py 'screen router id move table record'` and
+`'record armed show gate screen'`:
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `screen router id move table record` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4 |
+| `record armed show gate screen` | none | the same twenty checkouts |
+
+Nothing was copied: the router (`0x408072d0`), its selector (`0x40806f90`) and the record table are the
+title's own code, and no checkout carries an equivalent.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| "the new record is unarmed" | **closed, false**: the router moves to id 1 at flip 396 and `table+0x90` has `r8=0x403002a0`, `r18` set, so `0x40807333` takes the show branch | none | closed | `[rt]` samples: id 0 shown=1 before, id 1 shown=1 after; `P2_BREAK_GUEST=40807325` gives `rbx=1` |
+| Install requests never reach the shown record | every `0x402ecfe0` hit has the same `rdi` (the id-0 manager) and `ret=0x40806ada`; the id-1 destination is never addressed | the dispatcher's target index | open | `P2_CODE_COUNT=402ecfe0 P2_CODE_COUNT_PEEK_REG=rdi`, constant receiver across hits |
+| Old screen always discarded on an id change | the record's `+0x38` is its second vtable (`0x40c2f000`, non-zero), so the hide half at `0x40807310` is always armed | none | measured | `0x408072fa`-`0x4080731d` plus the record fields from (cl) |
+| `+0x3c` latch | unchanged | the start caller | open | body still returns at `0x402ecffd` |

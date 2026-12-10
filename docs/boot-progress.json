@@ -63,7 +63,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(cm) The load-finished thread runs (0x401790b0 and the 0x101 store at 0x40179012 each fire once) and the switch keeps an armed, non-empty pending record (p8=0x40300240, p18 set, armed=1) whose show callback runs every frame, yet the router still moves its own table away from the loading record, so module+0x30 is 0 past the edge. swmode(0x220) was per-frame scratch (0x402fafc8), not the app's state.",
+  "stop": "(cn) The router moves from id 0 to id 1 at flip 396 and the destination record is armed and shown (r8=0x403002a0, shown=1), so the destination is not bare. The install messages still address the id-0 manager (rdi constant, ret=0x40806ada), which the stop already detached, and the +0x3c latch still refuses the body. module+0x30 is 0 past the edge and the frame is black.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -120,11 +120,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Break at 0x40807325 for the id the router moves to, and P2_CODE_COUNT=40806f90 with P2_CODE_COUNT_PEEK_REG=r15 for the table the selector reads.",
+  "next_measurement": "Watch table+0x90+0x30 (the id-1 controller) for writes and read the dispatcher's message id at 0x40806ada, to confirm every install request is addressed to id 0 and never to the shown destination.",
   "verified": [
-    "(cm) load-finished thread: 0x401790b0 and the A store at 0x40179012 each hit once; no 'Group %s failed to load' line, so the load path completes",
-    "(cm) router caller is the switch update 0x402faff6 from 0x403000a0 via 0x40c2eaa0; router object is sw+0x1a8 with vtable 0x40c2eb20",
-    "(cm) pending record pair non-empty and armed (p8=0x40300240) on all samples, show callback 0x402faff0 runs; module+0x30 still 0 past the edge"
+    "(cn) router id 0 -> 1 at flip 396 (0x40807325 rbx=1); destination record armed (r8=0x403002a0) and shown=1 on every later sample",
+    "(cn) install handler 0x402ecfe0 receives a constant rdi (the id-0 manager) from dispatch 0x40806ada; body still stops at the +0x3c latch",
+    "(cn) 0x4033e6c0 is a shared start helper (three vtables, callers 0x40178231, 0x402fa920, 0x402fa945); module+0x30 still 0 past the edge"
   ],
   "phases": [
     {

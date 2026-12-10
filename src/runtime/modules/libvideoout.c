@@ -1616,6 +1616,43 @@ static void app_state_probe(const char *tag)
                         p34, (unsigned long long)p38, (unsigned long long)p48,
                         (p8 != 0 || p18 != 0), (unsigned long)g_flips_total);
             }
+            /* The screen router is the object at `sw+0x1a8` (measured: its vtable reads
+             * `0x40c2eb20` at `0x408072d0`). `0x408072f2` compares the selector's result with
+             * `[router+0x78]`; when they differ it stops `table+old*0x90` (`0x40807308`-`0x4080731d`)
+             * and then, after `0x40807325 mov %ebx,0x78(%r14)`, shows `table+new*0x90` only when
+             * that record's `+0x18` or `+0x8` is non-zero (`0x40807333`/`0x4080733b`); otherwise it
+             * re-selects and the id stays moved with nothing shown. The record's controller is
+             * embedded at `+0x30`, so its screen is `record+0x60`, its latch `record+0x6c` and its
+             * wanted id `record+0x34`. Printing the destination record says whether the router is
+             * skipping an unarmed destination. */
+            if (p2_hle_guest_pointer(sw_obj + 0x1a8, 0x80)) {
+                const uint64_t rtr = sw_obj + 0x1a8;
+                uint64_t rvt2 = 0, tbl = 0;
+                unsigned rid2 = 0;
+                memcpy(&rvt2, (const void *)(uintptr_t)rtr, 8);
+                memcpy(&tbl, (const void *)(uintptr_t)(rtr + 0x10), 8);
+                memcpy(&rid2, (const void *)(uintptr_t)(rtr + 0x78), sizeof(rid2));
+                const uint64_t rec = tbl + (uint64_t)rid2 * 0x90u;
+                uint64_t q8 = 0, q18 = 0, scr = 0;
+                unsigned want = 0xffffffffu, latch = 0xffu;
+                if (tbl > 0x10000 && p2_hle_guest_pointer(rec, 0x90)) {
+                    memcpy(&q8, (const void *)(uintptr_t)(rec + 0x08), 8);
+                    memcpy(&q18, (const void *)(uintptr_t)(rec + 0x18), 8);
+                    memcpy(&want, (const void *)(uintptr_t)(rec + 0x34), sizeof(want));
+                    if (p2_hle_guest_pointer(rec + 0x60, 8))
+                        memcpy(&scr, (const void *)(uintptr_t)(rec + 0x60), 8);
+                    latch = ((const unsigned char *)(uintptr_t)rec)[0x6c];
+                }
+                fprintf(stderr,
+                        "[rt] %s router 0x%llx vt=0x%llx id=%u table=0x%llx rec=0x%llx "
+                        "r8=0x%llx r18=0x%llx want=%u shown=%d screen=0x%llx latch=0x%x "
+                        "flips=%lu\n",
+                        tag, (unsigned long long)rtr, (unsigned long long)rvt2, rid2,
+                        (unsigned long long)tbl, (unsigned long long)rec,
+                        (unsigned long long)q8, (unsigned long long)q18, want,
+                        (rid2 < 0x40u && (q8 != 0 || q18 != 0)),
+                        (unsigned long long)scr, latch, (unsigned long)g_flips_total);
+            }
             /* The front-end router is not behind a global pointer: it is embedded in the switch
              * at `+0x1a8`. Measured: `0x402faaa3` calls the router's builder `0x40806af0` with
              * `rdi = this+0x1a8` and `esi = 8`, the embedded first word reads the router vtable
