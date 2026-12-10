@@ -9196,3 +9196,39 @@ The reference emulator presents a rendered screen on 175 of 180 frames (median 1
 port presents the same picture on 1 of 3 sampled flips and black on the others. The 41,037 colours quoted
 above are `PIL.getcolors()` on the captured PNG; `frame_compare.py`'s shared measure calls the same frame 2,216,
 so the two figures are not the same measurement and neither is a regression.
+
+## 2026-12-10 (bv) — the fetch counter cannot count, measured against a known cadence
+
+**What was measured.** `P2_CODE_COUNT=39e6d3` armed on the guest's own frame limiter — the instruction after
+`sceKernelUsleep(0x2ee0)` in the app pump, which runs once per frame — reports
+`[gate] code count summary: 1 hit(s) at guest 0x39e6d3 (limit 0, last rdi 0x0)` in an 18 s run that presented
+**403 flips at 56.2/s**. One hit for an address that executes about 1,010 times in that window is the instrument's
+own answer: the fetch probe counts **one hit per armed page**, because nothing re-protects the page after the first
+fault, so the guest runs the rest of the run unmeasured.
+
+**Why this matters.** Every cadence figure in the last three passes came from this probe: "8 hits in 18 s" for
+`UpdateAll`, `0x402fb300`, `0x403000a0` and the `0x4033e6c0` start latch. The 8 was the probe's default cap
+(`g_code_count_max = 8`) and the 1 is the re-arm defect, so none of those numbers was a rate. The two conclusions
+built on them — "the app layer ticks at 0.44 Hz" and "the app thread is starved" — are withdrawn. What survives is
+what other evidence shows: `DoUpdateFrames` returns into `0x4039d92b` inside `Run`, `UpdateAll`/`UpdateFrames`/
+`0x402fb300` are reached, the app thread's 12 ms `sceKernelUsleep(0x2ee0)` at guest `0x39e6d3` is a frame limiter,
+`0x4039eb60` is `sceUserServiceGetEvent` (stub 195) fanning out to `app+0x118` listeners, and the front-end start
+latch `0x4033e6c0` runs once per run with `rdi` never equal to the `0x40c2f8f0` vtable.
+
+**What changed** (`src/boot/boot.c`). The count cap is opt-in (`P2_CODE_COUNT_MAX`, default 0 = count every hit)
+and the per-hit detail line, peeks included, prints only for the first three hits unless `P2_CODE_COUNT_ALL=1`.
+The detailed line cost a 200-byte write and a dozen guest reads per hit, which is itself a throttle on a per-frame
+address. The summary now states `limit 0` so an uncapped run cannot be mistaken for a capped one.
+Status: `implemented`, **not** fixed — the count still stops at one hit per page, and that is the next change.
+
+**Runs.** `cmake --build build` warning-clean. Guest runs at `--timeout 18`, exit 0: 403 flips / 56.4 flips/s,
+420 / 58.6, 403 / 56.2 against the 55.7-56.4 baseline. Frame baseline unchanged: flip 520 = 41,037 colours /
+1,375,820 non-black, flip 521 = 1 colour / 0 non-black.
+
+**Reference sweep.** `python3 tools/ref_search.py 'single step instruction counter'`: no checkout in
+`third_party/refs/` implements a guest code counter; this is harness code for this port, so nothing was vendored.
+**Reference comparison.** No frame path changed this pass, so `scripts/reference_probe.sh` was not re-run; the
+recorded comparison stands at port median 1 colour against shadPS4's median 1,358.
+
+**Next measurement.** Make the probe re-protect the page after each hit, or move it onto the `0xCC`/`SIGTRAP` path at
+`src/boot/boot.c:2581`, and calibrate on `0x39e6d3` until it reproduces about 56 hits/s.

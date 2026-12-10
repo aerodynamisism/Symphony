@@ -2019,3 +2019,16 @@ index and the interpolated tint once per geometry is its own to do. Nothing was 
 **What the sweep changed.** No checkout samples a texture on the CPU, so none has a per-pixel replay whose
 multiply could become a byte table: their sampling is one GPU instruction per fragment. This port replays a
 recorded geometry on the submitting thread, which is why the table is its own to build. Nothing was copied.
+
+## Sweep 2026-12-10 (bv) — the counting probe, and the app tick
+
+`python3 tools/ref_search.py 'single step instruction counter'` and `'frame tick counter'`: **NOT COVERED** — no
+checkout in `third_party/refs/` (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4) counts guest instruction executions for measurement. The probe is
+harness code for this port, so nothing was vendored.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Cadence of any guest function is unmeasurable | `P2_CODE_COUNT` never re-protects the page after the first fault, so it counts one hit per armed page | none | implemented (cap opt-in, detail suppressed), not fixed | `P2_CODE_COUNT=39e6d3` → 1 hit at 56.2 flips/s (docs/BOOTLOG.md (bv)) |
+| App state stays 2 | `A+0x48` stays 0; the `0x4033e6c0` start latch never runs with `rdi = 0x40c2f8f0` | unknown until the counter can measure the gate cadence | open | start latch 1 hit per run, no `40c2f8f0` peek |

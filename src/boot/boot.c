@@ -348,7 +348,12 @@ static volatile uintptr_t g_code_count_page;
 static volatile uintptr_t g_code_count_target;
 static volatile sig_atomic_t g_code_count_step;
 static volatile unsigned g_code_count_hits;
-static unsigned g_code_count_max = 8;
+/* 0 counts every hit; P2_CODE_COUNT_MAX sets a cap. The default used to be 8, so every hot
+ * function reported exactly "8 hit(s)" whatever its real cadence: the number was the
+ * instrument's cap, and it was read as a rate. A capped count answers "did it run", never
+ * "how often", so the cap is opt-in now and the run reports in the summary how many hits it
+ * actually saw. */
+static unsigned g_code_count_max;
 static volatile uintptr_t g_code_count_last_rdi;
 
 /* The `this` the count probe last saw, for the module probes: the driver object that owns the
@@ -3211,9 +3216,20 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
         int gate_seq_want = gate_seq_on && (gcoff == 0x2ad552 || gcoff == 0x2ad568 ||
                                            gcoff == 0x2ad606 || gcoff == 0x2ad5fa);
         if (((uintptr_t)ip == g_code_count_target || gate_seq_want) &&
-            g_code_count_hits < g_code_count_max) {
+            (g_code_count_max == 0u || g_code_count_hits < g_code_count_max)) {
             g_code_count_hits++;
             g_code_count_last_rdi = (uintptr_t)uc->uc_mcontext.gregs[REG_RDI];
+            /* Counting must be cheap. The detailed line and the peeks cost a 200-byte write
+             * and a dozen guest reads per hit; on a per-frame function that cost changed the
+             * thing being measured (it is why an armed hot page looked like a 0.44 Hz app
+             * tick). The first three hits print; the rest are counted silently and the total
+             * is stated once in the summary. P2_CODE_COUNT_ALL=1 prints every hit again. */
+            static int cc_all = -1;
+            if (cc_all < 0) {
+                const char *e = getenv("P2_CODE_COUNT_ALL");
+                cc_all = e && *e && *e != '0';
+            }
+            const int cc_verbose = cc_all || g_code_count_hits <= 3u || gate_seq_want;
             unsigned cc_msg_type = 0;
             {
                 uint64_t mp = (uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_RSI];
@@ -3250,7 +3266,8 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                      (unsigned)cc_msg_type, (unsigned long long)cc14, (unsigned long long)cc15,
                      (unsigned long long)ccsel, ccsel == (uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_RBX],
                      (unsigned long long)cc80, (unsigned long long)cc88);
-            write_str(line);
+            if (cc_verbose)
+                write_str(line);
             /* P2_CODE_COUNT_PEEK=1: the first four qwords at rdi, so the object a state
              * machine is testing can be named by its vtable without a second run (the heap
              * address changes every time). */
@@ -3264,7 +3281,7 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                 /* The guest's own allocator hands out host heap, which is not inside the
                  * image or stack range, so the pointer range check would reject the very
                  * object being asked about; a live `this` is aligned and mapped. */
-                if (peek && arg > 0x10000 && (arg & 7u) == 0) {
+                if (cc_verbose && peek && arg > 0x10000 && (arg & 7u) == 0) {
                     uint64_t w[4];
                     memcpy(w, (const void *)(uintptr_t)arg, sizeof(w));
                     snprintf(line, sizeof(line),
@@ -3283,7 +3300,7 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                     peek_off = (e && *e) ? (uintptr_t)strtoull(e, NULL, 16) : 0;
                     peek_off_init = 1;
                 }
-                if (peek_off && arg > 0x10000 && (arg & 7u) == 0) {
+                if (cc_verbose && peek_off && arg > 0x10000 && (arg & 7u) == 0) {
                     uint64_t w[8];
                     memcpy(w, (const void *)(uintptr_t)(arg + peek_off), sizeof(w));
                     snprintf(line, sizeof(line),
