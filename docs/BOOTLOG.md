@@ -9275,3 +9275,45 @@ comparison stands (port median 1 colour, shadPS4 median 1,358).
 **Next measurement.** Count the guest's widget-registration site `0x40178058` and MainWidget's update slot
 `0x40302650`: if the add happens and the update never arrives, `UpdateAll`'s walk does not reach the widget the
 guest added, and that container is the port-side gate.
+
+## 2026-12-10 (bx) — the per-frame message chain runs; the controller's own entry is not in it
+
+**Method.** The counter repaired in (bw) was calibrated again before any figure was read: `P2_CODE_COUNT=39e6d3` on the
+frame limiter reports **387 hits against 396 flips** at **55.8 flips/s**, so the probe still agrees with the runner
+within 2.3 % and still does not throttle (flip rate unchanged against the 55.8 baseline).
+
+**Measured, one 18 s run per address, all exit 0:**
+
+| Address | Role | Hits | ~/s |
+| --- | --- | --- | --- |
+| `0x4033e720` | delegate dispatch wrapper (`vt[0x28]`) | 8,260 | 459 |
+| `0x4033e8e0` | listener broadcast | 1,636 | 91 |
+| `0x40806aa0` | router pump (`pts` at `0x40c2eb20`) | 1,936 | 108 |
+| `0x40300f50` | controller per-frame body, driven by MainWidget's update | 486 | 27 |
+| `0x402fb300` | **MainController message entry** | **0** | 0 |
+| `0x402fb020` | **MainController per-frame step (`vt[0x60]`)** | **0** | 0 |
+
+Widget registration is real: the guest's add site `0x40178058` runs **1**, `WidgetContainer::AddWidget`
+`0x405d4f00` **1**, the generic `Add` `0x405d4e70` **4**, and MainWidget's own slot `0x40302650` **0**. So the widget
+is added and the widget walk runs, but the controller's step and message entry are outside it.
+
+`0x402fb020` is **present** in the live vtable (`P2_SCAN_FN=402fb020` → `held at 0x40c2fdd0`, i.e. slot `0x60` of
+`0x40c2fd70`), so no vtable fill is missing: the function exists, its slot is filled, and nothing calls it.
+
+**Conclusion, stated plainly.** The stall is guest-side C++ that the port already executes faithfully: the
+controller's per-frame body `0x40300f50` posts a type-1 message to `[controller+0x180]`, the router pumps and
+broadcasts it to listeners 1,636 times, but the controller itself is not among those listeners, so its entry
+`0x402fb300` never runs, its step `0x402fb020` never runs, and `[switch+0x90]+0x48` is never written. No HLE call,
+handle or queue of the port's is involved at that point, so this pass did not invent a port change for it — a
+fabricated one is how the forbidden shortcuts start.
+
+**Runs.** `cmake --build build` warning-clean (no change since (bw)); guest runs `--timeout 18`, exit 0, 396-420
+flips, 55.8 flips/s. Frame baseline unchanged: flip 520 = 41,037 colours / 1,375,820 non-black, flip 521 = 1 / 0.
+
+**Reference sweep.** `python3 tools/ref_search.py 'widget listener registration'` and `'update listener list'`:
+**NOT COVERED** by all twenty checkouts — the engine's own listener container is guest code.
+**Reference comparison.** No frame path changed, so `scripts/reference_probe.sh` was not re-run; the recorded
+comparison stands (port median 1 colour, shadPS4 median 1,358).
+
+**Next measurement.** Find who registers a listener on `[controller+0x180]`: count `0x40806af0` and dump the
+container at `[controller+0x180]+0x10`/`+0x28` to name the registrant that never runs.

@@ -58,7 +58,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(bw) The counter counts now: 0x39e6d3 reports 387 hits against 396 flips (55.8/s). With it, the app is not slow: the state machine 0x403000a0 runs 1,936 times in 18 s (108/s) and UpdateAll 840 (47/s), but the MainController message entry 0x402fb300 runs 0 times and the 0x4033e6c0 start latch never sees rdi = 0x40c2f8f0.",
+  "stop": "(bx) The per-frame routing is measured end to end: the controller's widget update 0x40300f50 runs 486 times, the router pump 0x40806aa0 1,936, the listener broadcast 0x4033e8e0 1,636 and the delegate dispatch 0x4033e720 8,260 in 18 s, yet the controller's own message entry 0x402fb300 and its step 0x402fb020 run 0 times.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -115,11 +115,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Count the guest's widget-registration site 0x40178058 and MainWidget's update slot 0x40302650 to see whether UpdateAll's walk reaches the widget the guest added.",
+  "next_measurement": "Find who registers a listener on [controller+0x180]: count 0x40806af0 and dump the listener container at [controller+0x180]+0x10/+0x28 to name the missing registrant.",
   "verified": [
-    "(bw) P2_CODE_COUNT=39e6d3: 387 hits vs 396 flips at 55.8/s, so the repaired counter agrees with the runner within 2.3 %",
-    "(bw) 18 s runs: state machine 0x403000a0 1,936 hits, UpdateAll 0x405d5e00 840, DoUpdateFrames 2,830, 0x402fb300 0, 0x40303ae0 1",
-    "(bw) start latch 0x4033e6c0 5 hits, peeks 0x40c2e000/0x40c2fd70/0x40c37d20, never 0x40c2f8f0; flips 55.8/s, flip 520 41,037 colours"
+    "(bx) 18 s: 0x40300f50 486, 0x40806aa0 1936, 0x4033e8e0 1636, 0x4033e720 8260, 0x402fb300 0, 0x402fb020 0 hits",
+    "(bx) widget add site 0x40178058 1 hit, AddWidget 0x405d4f00 1, container Add 0x405d4e70 4, MainWidget slot 0x40302650 0",
+    "(bx) 0x402fb020 is present in the live vtable at 0x40c2fdd0 (P2_SCAN_FN), so the slot is filled and the caller is what is missing"
   ],
   "phases": [
     {

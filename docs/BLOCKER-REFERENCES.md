@@ -2044,3 +2044,13 @@ uplift, vulkan-ps4). Harness code for this port; nothing vendored.
 | --- | --- | --- | --- | --- |
 | Guest cadence unmeasurable | the disarm test treated an uncapped probe as capped (`0 >= 0`) and stopped after one hit | none | implemented + unit-tested (`tests/test_scan.c` wording) | `P2_CODE_COUNT=39e6d3`: 387 hits vs 396 flips, 55.8 flips/s (docs/BOOTLOG.md (bw)) |
 | App state stays 2 | `[switch+0x90]+0x48` is never written: `0x4033e6c0` never runs with `rdi = 0x40c2f8f0`, and `0x402fb300` is never called | `UpdateAll`/widget-walk container | open, cadence now measured | state machine 1,936 hits, `0x402fb300` 0 hits, latch 5 hits (docs/BOOTLOG.md (bw)) |
+
+## Sweep 2026-12-10 (bx) — the per-frame message chain
+
+`python3 tools/ref_search.py 'widget listener registration'`, `'update listener list'`: **NOT COVERED** by every
+checkout. The listener container is the engine's own guest C++, so no reference supplies it.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| App state stays 2 | the controller is not among the listeners its own router broadcasts to, so `0x402fb300` and `0x402fb020` never run and `[switch+0x90]+0x48` is never written | who registers on `[controller+0x180]` | open, chain measured | 486 / 1,936 / 1,636 / 8,260 hits upstream, 0 at `0x402fb300` and `0x402fb020` (docs/BOOTLOG.md (bx)) |
+| Guest cadence unmeasurable | fixed in (bw): uncapped probe disarmed on `0 >= 0` | none | implemented + guest-verified | `0x39e6d3` 387 hits vs 396 flips, 55.8 flips/s |
