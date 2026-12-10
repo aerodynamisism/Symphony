@@ -63,7 +63,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(cv) The presented 1920x1080 frame carries the guest's own art: flip #395 dumps 1,073,256 of 2,073,600 pixels non-black across 15,124 distinct colours, from draw #14293 sampling the guest's 4096x4096 atlas (T# 0x01e61380, dfmt 37) into the composite 0x1f88900. No draw is refused while its surface decodes (7 -> 0). The app itself stays in mode 1.",
+  "stop": "(cw) The (cv) frame claim is wrong: measured against out/ref-reference/frames, the port's frames are 1,745 colours best and 0.0% median lit against the reference's 1,449 best and 100.0% median lit, ratio 0.001. The port draws one quad per UI batch, so the atlas page is painted instead of the scene. The app is held at 0x403000ed on [app+0x88]+0x1c, which only its own reset writes.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -120,11 +120,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "The frame path presents guest art; the next stop is the app's own state machine entering the front end, which is the screen+8 / provider +0xd0 path.",
+  "next_measurement": "Read the 6- and 12-vertex batch draws' own positions and UVs and derive the strip order from them, then draw every quad and compare with tools/frame_compare.py until the port's median colours rise from 1 toward 1,361.",
   "verified": [
-    "(cv) flip #395: 1,073,256 of 2,073,600 non-black, 15,124 distinct colours, from draw #14293 sampling T# 0x01e61380",
-    "(cv) atlas 0x1e6138000 4096x4096 dfmt 37 decodes to 173,784 non-black samples; the same run presents them",
-    "(cv) draws refused while their surface decodes: 7 before this pass, 0 after; ctest 22/22"
+    "(cw) frame diff: port 1745 colours best / 0.0% median lit vs reference 1449 best / 100.0% median lit, ratio 0.001",
+    "(cw) watch-span fix: 0 SIGSEGV (was 1) and the armed object's stores reported; [app+0x88]+0x1c written only by its reset 0x40350cfb",
+    "(cw) controller advance 0x40353320/0x40353420: 0 hits (SILENT); mode(0x220) takes 0 and 1 only; ctest 22/22"
   ],
   "phases": [
     {

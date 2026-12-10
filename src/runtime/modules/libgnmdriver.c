@@ -6334,11 +6334,15 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
                      unsigned dpitch, const struct xf_image *im, unsigned nverts)
 {
     /* One quad per draw, as this port has always drawn. Drawing every quad of a batched strip was
-     * tried (measured (ni)): the title screen's atlas draws carry 6 and 12 vertices, and drawing all
-     * of their quads gave a black frame with one diagonal wedge (2,995 colours) where the single
-     * quad gave the atlas page (13,643), so the strip's own vertex order is not yet understood and
-     * the batch stays out of the draw path. `p2_prim_quad_count()` is kept, pinned by ctest, for the
-     * pass that works out that order. */
+     * tried twice now: (measured (ni)) gave a black frame with one diagonal wedge, and (measured
+     * 2026-12-10 (cw)) with `p2_prim_quad_start()`'s two-vertex stride gave **no** content at all —
+     * 454 of 454 sampled flips black, 149 flips in 45 s (3.3/s) against 980 before the change — so
+     * the strip's own vertex order and stride are still not understood. What that comparison did
+     * establish is the shape of the defect: the port's title frame is one quad spanning the union of
+     * the batch's rectangles with the union of its UVs, so the atlas page is painted instead of the
+     * scene (6,715 distinct colours against the reference title screen's 33,047, logo split, white
+     * diagonal across the lower half). `p2_prim_quad_count()` stays pinned by ctest for the pass that
+     * works out the order from the vertices themselves. */
     (void)P2_BATCH_MAX_VERTICES;
     return quad_exec_one(draw_no, dst, dw, dh, dpitch, im, 0u, nverts);
 }

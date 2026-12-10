@@ -106,6 +106,19 @@ def main() -> int:
     else:
         print("compare:  recorded (%d chars)" % len(comparison))
 
+    # A claim that the presented frame carries content is not a measurement of whether the frame
+    # is *right*. AGENTS.md point 8: such an entry must carry the measured two-sided figures from
+    # tools/frame_compare.py on a `frame diff:` line. The rule exists because (cv) reported the
+    # loading screen from a frame whose own comparison reads 1,745 colours against the reference's
+    # 1,449 best and a median lit of 0.0 % against 100.0 % (measured 2026-12-10 (cw)).
+    if re.search(r"(?i)non-black|presented frame|carries the guest", entry):
+        if not re.search(r"(?m)^\s*frame diff:.*colours.*lit", entry):
+            problems.append("the %s entry claims presented-frame content but has no `frame diff:` "
+                            "line: run tools/frame_compare.py against the reference capture and "
+                            "record both sides' colours and lit percentage" % latest)
+        else:
+            print("framediff: recorded")
+
     # scripts/progress_image.py writes the dashboard block in README.md from the same
     # JSON and stamps it with that file's sha256. A mismatch means the page shows a
     # table the data has moved past, which is the drift this check exists to stop.

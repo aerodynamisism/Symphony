@@ -2319,12 +2319,48 @@ static void app_state_probe(const char *tag)
             }
             if (p2_hle_guest_pointer(sw_obj + 0xb0, 8))
                 memcpy(&swb0, (const void *)(uintptr_t)(sw_obj + 0xb0), sizeof(swb0));
+            /* The controller's own class, read from its first word: `app+0x88` is the object the
+             * app's state-1 handler waits on (`cmpl $0x1,0x1c(%rdi)` at `0x403000ed`), so its vtable
+             * is what names the update that is supposed to write `+0x1c`. */
+            uint64_t ctl_vt = 0;
+            if (ctl && p2_hle_guest_pointer(ctl, 8))
+                memcpy(&ctl_vt, (const void *)(uintptr_t)ctl, sizeof(ctl_vt));
+            /* `P2_WATCH_CTLOBJ=1`: the whole controller object, so every store the guest makes into
+             * it is printed with its rip. The app's state-1 handler reads `+0x1c` and nothing in the
+             * run writes that word, so the question is which of the controller's own writes happen
+             * at all: a watch on the object answers it in one run instead of one per candidate. */
+            if (ctl && getenv("P2_WATCH_CTLOBJ")) {
+                static int armed_obj;
+                if (!armed_obj && p2_hle_guest_pointer(ctl, 0x220)) {
+                    p2_watch_write_obj((uintptr_t)ctl, 0x220);
+                    armed_obj = 1;
+                    fprintf(stderr, "[ctlobj] watching controller 0x%llx for 0x220 byte(s)\n",
+                            (unsigned long long)ctl);
+                }
+            }
+            /* `P2_DUMP_CTLVT=1`: the controller's vtable entries, so the update that should write
+             * `+0x1c` can be named instead of searched for. Printed once. */
+            if (ctl_vt && getenv("P2_DUMP_CTLVT")) {
+                static int told_vt;
+                if (told_vt < 1) {
+                    told_vt++;
+                    fprintf(stderr, "[ctlvt] vtable 0x%llx:", (unsigned long long)ctl_vt);
+                    for (int i = 0; i < 64; i++) {
+                        uint64_t e = 0;
+                        if (p2_hle_guest_pointer(ctl_vt + (uint64_t)i * 8, 8))
+                            memcpy(&e, (const void *)(uintptr_t)(ctl_vt + (uint64_t)i * 8), 8);
+                        fprintf(stderr, " %d:0x%llx", i, (unsigned long long)e);
+                    }
+                    fprintf(stderr, "\n");
+                }
+            }
             fprintf(stderr,
                     "[gate] %s switch 0x%llx mode(0x220)=%u module(0x80)=0x%llx ctl(0x88)=0x%llx "
-                    "phase(0x1c)=%u inner(0x20)=%u ctl60=0x%llx ctl60+0x88=%u "
+                    "ctlv=0x%llx phase(0x1c)=%u inner(0x20)=%u ctl60=0x%llx ctl60+0x88=%u "
                     "ctl38=0x%llx ctl38[0]=%u sw90=0x%llx sw90vt=0x%llx sw90_48=%d swb0=0x%llx\n",
                     tag, (unsigned long long)sw_obj, sw_mode, (unsigned long long)m,
-                    (unsigned long long)ctl, ctl_phase, ctl_inner, (unsigned long long)ctl60,
+                    (unsigned long long)ctl, (unsigned long long)ctl_vt, ctl_phase, ctl_inner,
+                    (unsigned long long)ctl60,
                     ctl_ready, (unsigned long long)ctl38, ctl_flag38, (unsigned long long)sw90,
                     (unsigned long long)sw90vt, sw90_48, (unsigned long long)swb0);
             /* The screen manager behind ctl+0x60, sampled once a second as plain memory.

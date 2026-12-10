@@ -332,6 +332,13 @@ static volatile sig_atomic_t g_run_ended;
  * the instruction and thread. The write is then allowed and the page protected
  * again after the instruction retires (single-step in between). */
 static volatile uintptr_t g_watch_page;
+/* The whole span of pages the watch protected, not only the first one: an object whose
+ * `[addr, addr+len)` crosses a page boundary has two read-only pages, and the fault handler
+ * used to recognise only `g_watch_page`. A store into the second page then fell through to
+ * the fatal-signal path and took the process down with SIGSEGV at an address this runtime
+ * had itself made read-only (measured 2026-12-10 (cw): `[boot] SIGSEGV: address 0x...e5c8`,
+ * the second page of a `0x220`-byte object watch, run dead at 30 s). */
+static volatile uintptr_t g_watch_lo_page, g_watch_hi_page;
 /* When set, write reports are limited to this span of the watched page: a heap page holds
  * neighbouring objects whose stores would otherwise use up the report budget before the
  * object of interest is written. */
@@ -1319,6 +1326,8 @@ void p2_watch_write_page(uintptr_t addr)
         return;
     if (mprotect((void *)page, 4096, PROT_READ) == 0) {
         g_watch_page = page;
+        g_watch_lo_page = page;
+        g_watch_hi_page = page + 4096u;
         char line[160];
         snprintf(line, sizeof(line), "[gate] watching page 0x%llx for writes (block 0x%llx)\n",
                  (unsigned long long)page, (unsigned long long)addr);
@@ -1342,9 +1351,12 @@ void p2_watch_write_obj(uintptr_t addr, uint64_t len)
     g_watch_obj_lo = addr;
     g_watch_obj_hi = addr + len;
     g_watch_page = lo;
+    g_watch_lo_page = lo;
+    g_watch_hi_page = hi;
     char line[160];
-    snprintf(line, sizeof(line), "[gate] watching object 0x%llx..0x%llx for writes\n",
-             (unsigned long long)addr, (unsigned long long)(addr + len));
+    snprintf(line, sizeof(line), "[gate] watching object 0x%llx..0x%llx for writes (%llx byte(s) of pages)\n",
+             (unsigned long long)addr, (unsigned long long)(addr + len),
+             (unsigned long long)(hi - lo));
     write_str(line);
 }
 
@@ -3588,7 +3600,9 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
         return;
     }
     if (g_watch_page && sig == SIGSEGV &&
-        ((uintptr_t)si->si_addr & ~(uintptr_t)0xfff) == g_watch_page) {
+        ((uintptr_t)si->si_addr & ~(uintptr_t)0xfff) >= g_watch_lo_page &&
+        ((uintptr_t)si->si_addr & ~(uintptr_t)0xfff) < (g_watch_hi_page ? g_watch_hi_page
+                                                                         : g_watch_lo_page + 4096u)) {
         unsigned long long guest = 0;
         if (g_image && ip >= (unsigned long long)(uintptr_t)g_image->base)
             guest = ip - (unsigned long long)(uintptr_t)g_image->base;
@@ -3627,12 +3641,15 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
             /* The log is complete. Keeping the page read-only would trap every store into it
              * for the rest of the run, and a page of live engine objects is written every
              * frame: disarm instead of starving the guest. */
-            mprotect((void *)g_watch_page, 4096, PROT_READ | PROT_WRITE);
+            mprotect((void *)g_watch_lo_page, (size_t)(g_watch_hi_page - g_watch_lo_page),
+                     PROT_READ | PROT_WRITE);
             g_watch_page = 0;
+            g_watch_lo_page = g_watch_hi_page = 0;
             g_watch_step = 0;
             return;
         }
-        mprotect((void *)g_watch_page, 4096, PROT_READ | PROT_WRITE);
+        mprotect((void *)g_watch_lo_page, (size_t)(g_watch_hi_page - g_watch_lo_page),
+                 PROT_READ | PROT_WRITE);
         uc->uc_mcontext.gregs[REG_EFL] |= 0x100; /* TF: trap after this instruction */
         g_watch_step = 1;
         return;
@@ -3655,7 +3672,7 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
          * ours, so clear TF and re-protect regardless of the flag. */
         g_watch_step = 0;
         uc->uc_mcontext.gregs[REG_EFL] &= ~0x100;
-        mprotect((void *)g_watch_page, 4096, PROT_READ);
+        mprotect((void *)g_watch_lo_page, (size_t)(g_watch_hi_page - g_watch_lo_page), PROT_READ);
         return;
     }
     if (sig == SIGSEGV && si->si_addr) {

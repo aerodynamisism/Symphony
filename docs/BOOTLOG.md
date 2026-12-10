@@ -10709,3 +10709,68 @@ the UV rect and the atlas decode above).
 **Next measurement.** The frame now presents the guest's art while `mode(0x220)=1`; the remaining stop
 is the app's own state machine entering the front end, which is the `screen+8`/provider path, not the
 frame path.
+
+## 2026-12-10 (cw) — the previous pass's frame claim is wrong: measured against the reference, the port's frame is not the title screen
+
+**Command.** `P2_FLIP_EVERY=5 ./build/src/p2boot Game/CUSA00743 --timeout 45` (exit 0, 178 frames
+dumped to `out/frames`), then `python3 tools/frame_compare.py out/frames --against
+out/ref-reference/frames`.
+
+**This entry supersedes (cv)'s interpretation, not its measurements.** (cv) called the frame at flip
+#395 "the loading screen". The owner compared it with the reference capture and it is not: the port
+paints atlas pieces at the wrong places over a white diagonal wedge. The comparison, in the project's
+own measure (5-bit colours, lit percentage):
+
+frame diff: port out/frames 178 frames, 65 with colour, best 1745 colours, median 1 colour, median lit 0.0% | reference out/ref-reference/frames 180 frames, 173 with colour, best 1449 colours, median 1361 colours, median lit 100.0% | colour ratio 0.001, median lit +100.0 pp for the reference
+
+The reference presents a full-screen image on 173 of 180 frames (median lit 100.0 %, 1,361 colours:
+the title screen's sky). The port presents black on most frames (median 1 colour, 0.0 % lit) and, on
+the frames that do carry something, 1,745 colours of misplaced atlas content.
+
+**Root cause of the wrong picture.** `quad_exec()` draws **one** quad per draw
+(`src/runtime/modules/libgnmdriver.c`). A UI batch here is one strip carrying many quads (6 and 12
+vertices), so the single quad spans the union of the batch's rectangles with the union of its UVs:
+the atlas page is painted across the screen instead of the scene. That is exactly the frame the
+owner compared.
+
+**What was tried and reverted.** Drawing every quad with `p2_prim_quad_start()`'s two-vertex stride
+made it worse: **454 of 454 sampled flips black**, 149 flips in 45 s (3.3/s) against 980 before the
+change. So the strip's stride is not two vertices, and the vertex order has to be read from the
+vertices themselves. The change was reverted in this pass; the comment in `quad_exec()` records both
+attempts and their numbers.
+
+**The fix this pass ships** (`src/boot/boot.c`): `p2_watch_write_obj()` protects every page of
+`[addr, addr+len)`, but the fault handler recognised only the first page (`g_watch_page`). A store
+into the second page therefore fell through to the fatal-signal path and killed the run — measured
+`[boot] SIGSEGV: address 0x...e5c8` on a `0x220`-byte object watch, the second page of the span. The
+handler now matches the whole protected span (`g_watch_lo_page`/`g_watch_hi_page`) and re-protects
+and releases that same span. Verified: the same watch run now exits 0 with **0 SIGSEGV** (was 1) and
+reports the stores it was armed for.
+
+**What that fix then measured, for the next pass.** With the watch working, the controller the app's
+state-1 handler waits on (`[app+0x88]`, class vtable `0x40c37300`) is written at
+`+0x1c` by `0x40350cfb` — which is `movq $0x0,0x1c(%r14)`, the object's own **reset**, not an
+advance. `phase(0x1c)` reads 0 in all 14 samples of the run, `mode(0x220)` takes 0 and 1 only, and the
+controller's advance methods `0x40353320` (vt[41]) and `0x40353420` (vt[53]) report **0 hits**
+(SILENT). The app is held at `0x403000ed cmpl $0x1,0x1c(%rdi)`.
+
+**`[gate]` terms.** `sub=0x0 subvt=0x0 Cfn=0x0 C=0 E=1 gate=0` at the last sample; `module+0x30`
+nonzero past the load edge; one install hit at `0x402ecfe0`; start slot `0x4033e6c0` reached (6 hits,
+one from the router `0x408072e8` with `rax=0x40c37300`). `0x402ed038` stays out of scope: the draws
+run while it is skipped.
+
+**Runs.** Build warning-clean; `ctest` 22/22 with `gate_terms` unweakened.
+
+**Reference sweep.** `python3 tools/ref_search.py 'triangle strip quad batch vertex order UI'` and
+`'write watch read-only page fault single step'`: **NOT COVERED** by all twenty checkouts. No
+checkout carries a UI batcher's strip order, and none has a guarded-page write watch.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run in this pass: the capture it
+produces already exists at `out/ref-reference/frames` (180 frames, 1280x720, from the earlier
+probe run), and the comparison above is `tools/frame_compare.py` against exactly that capture. The
+port side is this pass's own 178 dumped frames.
+
+**Next measurement.** Read the batch's own vertices: dump the 6- and 12-vertex draws' positions and
+UVs (`P2_GPU_VB_DUMP`) and derive the strip order from them, then draw every quad and compare again
+with `tools/frame_compare.py` — the port's median colours must rise from 1 toward the reference's
+1,361 before any frame is called right.

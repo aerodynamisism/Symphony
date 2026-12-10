@@ -2417,3 +2417,16 @@ Nothing in the checkouts has a worker decode that a draw joins.
 | The draw that first uses a surface was dropped for its frame | `compose_atlas_prepare` returned `-2` right after starting the worker, so the frame drew nothing from that surface and this engine never re-submits the draw | none | **fixed (cv)** | `refused this frame` 7 -> 0 in a 45 s run |
 | Presented frame black | **closed (cv)**: the art arrives after the 20 s window every earlier probe used | none | closed | `flip #395`: 1,073,256 non-black, 15,124 distinct colours, from `T# 0x01e61380 -> cb 0x01f88900` |
 | App never enters the front end | `mode(0x220)=1`; the gate needs `sub->[+0x40]==0` (C), the provider's `+0x88` (E) and the app's own flag at the same time; `sub` is populated right after the install and detached later | the screen+8 / provider +0xd0 path | open | `[gate]` samples with `subvt=0x40c41170`, `Cfn=0x40625960`; break at `0x402eceb8` gives `rax` low byte 1 |
+
+### Sweep 2026-12-10 (cw) — the batch's strip order, and a guarded-page write watch
+
+`python3 tools/ref_search.py 'triangle strip quad batch vertex order UI'` and
+`'write watch read-only page fault single step'`: **NOT COVERED** by all twenty checkouts. No
+checkout carries a UI batcher's strip order, and none has a guarded-page write watch.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The presented frame is not the scene | `quad_exec()` draws one quad per draw, so a multi-quad UI batch paints the union rect with the union UVs: the atlas page instead of the title screen | the batch's own vertex order | open, measured | `frame diff:` port 1,745 colours best / 0.0 % median lit vs reference 1,449 / 100.0 % |
+| Drawing every quad with a two-vertex stride | tried and reverted: 454 of 454 sampled flips black, 149 flips in 45 s (3.3/s) | the real stride | ruled out | same run |
+| A guarded-page write watch killed the run | `p2_watch_write_obj()` protected every page of the span but the handler matched only the first, so a store into the second page became a fatal SIGSEGV | none | **fixed (cw)** | `[boot] SIGSEGV` 1 -> 0, and the armed object's stores now reported |
+| The app is held at `mode(0x220)=1` | `0x403000ed cmpl $0x1,0x1c(%rdi)` on `[app+0x88]`; that word is written only by the object's own reset `0x40350cfb movq $0x0,0x1c(%r14)`, and its advance methods `0x40353320`/`0x40353420` never run | the controller's driver | open | 14 samples `phase=0`; 0 hits at both advance entries (SILENT) |

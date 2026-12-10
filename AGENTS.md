@@ -142,7 +142,16 @@ not be reported as done — until all of this is true in the same change:
    — `scripts/reference_probe.sh`, then `python3 tools/frame_compare.py` against `out/frames` — or
    why the harness cannot run here and what was compared instead. `ctest` case `pass_commit` fails
    when either record is missing, so neither step can be skipped quietly.
-8. **Make the pass commit.** Run `scripts/pass_commit.sh <id> "<summary>"` after the docs above
+8. **No frame claim without a measured comparison.** An entry that says the presented frame
+   carries content (any of `non-black`, `presented frame`, `carries the guest`) must also carry a
+   line that starts with `frame diff:` and holds the two sides' measured figures — the port's
+   frames against a reference capture, from `python3 tools/frame_compare.py out/frames --against
+   out/ref-*/frames`. Measured colours and lit percentage on both sides, and the ratio between
+   them, go on that line. "The frame has content" is not evidence that the frame is *right*: this
+   rule exists because (cv) claimed the loading screen from a frame whose own comparison shows
+   1,745 colours against the reference's 1,449 per-frame best and a median lit of 0.0 % against
+   100.0 % (measured 2026-12-10 (cw)). `ctest` case `pass_commit` fails while the line is missing.
+9. **Make the pass commit.** Run `scripts/pass_commit.sh <id> "<summary>"` after the docs above
    are written; it refuses when the newest `docs/BOOTLOG.md` entry is not `<id>`, commits the
    whole tree, and writes the message `pass <id>: <summary>`. `ctest` case `pass_commit` then
    fails if that commit is missing.
