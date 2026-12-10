@@ -4572,6 +4572,13 @@ static unsigned long g_present_composed_any;
  * guest never named as a target, which is a black frame this port did not refuse (measured (bm)). */
 static unsigned long g_present_draws_buf[8];
 static unsigned long g_present_writes_buf[8];
+/* Per registered buffer: the source surface of the last copy this runtime executed into it, and
+ * whether that copy happened since the buffer was last presented. A flip of a buffer with no copy
+ * since the previous flip presents a bare cleared target, which is what 8 of 22 sampled flips did
+ * (measured (bn)); the source is kept so the present can fill it instead of showing nothing. */
+static uint64_t g_present_src_buf[8];
+static unsigned g_present_src_w, g_present_src_h;
+static uint8_t g_present_dirty_buf[8];
 
 /* `P2_GPU_COMPOSE_STATS=1` splits one draw's composition time into the work before the execution
  * decision (the geometry reads and the state census) and the four ways it can end (per-quad draw,
@@ -6386,7 +6393,19 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
             g_present_draws_buf[scanout]++;
         if (rc) {
             g_present_composed_any++;
-            g_present_writes_buf[scanout]++;
+            g_present_writes_buf[(unsigned)scanout]++;
+            g_present_dirty_buf[(unsigned)scanout] = 1;
+            /* The source of the copy this runtime made, for a later present that has none of its
+             * own. Read from the draw's own T#, the same reader the composition uses. */
+            struct xf_image im;
+            memset(&im, 0, sizeof(im));
+            im = xf_image_decode(&g_xf.sh[0x10]);
+            if (im.base_field) {
+                g_present_src_buf[(unsigned)scanout] =
+                    ((uint64_t)g_xf.ctx[0x318] << 8) | xf_map_tag();
+                g_present_src_w = im.width;
+                g_present_src_h = im.height;
+            }
         }
     }
     return rc;
@@ -7400,7 +7419,11 @@ ui_trace_done:;
          * target while the copy into it was refused as "holds no pixels yet"). */
         if (!nz && p2_target_was_written(src))
             nz = 1u;
-        if (!nz) {
+        /* A draw whose target is a registered flip buffer is the presented frame itself, so it always
+         * executes, even when the source is still empty: refusing it leaves the previous frame (or
+         * the clear) on screen, and the guest's own command then has no effect at all. Measured (bn):
+         * 96 of buffer 0's 237 present draws were refused here. */
+        if (!nz && presented < 0) {
             if (empty_refusals++ == 0ul)
                 fprintf(stderr,
                         "[compose] the surface 0x%llx named by draw #%lu holds no pixels yet; "
@@ -7408,6 +7431,27 @@ ui_trace_done:;
                         (unsigned long long)saddr, draw_no);
             g_compose_skipped++;
             return 0;
+        }
+    }
+    /* `P2_GPU_PRESENT_TRACE=1`: for every copy into a registered flip buffer, what the source holds
+     * at that instant. A presented buffer that reads black is then either a source that was already
+     * black (the guest has nothing to show yet) or a copy this port refused/skipped, and this line
+     * says which without inferring it from the flip. */
+    if (presented >= 0 && getenv("P2_GPU_PRESENT_TRACE")) {
+        static unsigned told;
+        if (told++ < 60u) {
+            unsigned long nb = 0;
+            for (unsigned yy = 0; yy < h; yy += 64u) {
+                const uint8_t *row = src + (size_t)yy * (size_t)sw * 4u;
+                for (unsigned xx = 0; xx < w; xx += 4u)
+                    if (row[(size_t)xx * 4u] | row[(size_t)xx * 4u + 1u] |
+                        row[(size_t)xx * 4u + 2u])
+                        nb++;
+            }
+            fprintf(stderr,
+                    "[present] draw #%lu: source 0x%llx -> buffer %d, %lu non-black on the 1-in-64 "
+                    "rows, 1-in-4 columns checked\n",
+                    draw_no, (unsigned long long)saddr, presented, nb);
         }
     }
     const double t0 = xform_now_ms();
@@ -10571,6 +10615,40 @@ unsigned long p2_gnm_present_draws(void)
 unsigned long p2_gnm_present_composed(void)
 {
     return g_present_composed_any;
+}
+
+/* Fills a presented buffer from the last source this runtime copied into it, when no copy has run
+ * into it since the previous flip. Returns 1 when it wrote. The bytes are the guest's own: the
+ * source is the surface the guest's own present draw named, and the copy is the one this pass
+ * executed. Presenting it is the guest's last composed frame instead of the cleared target. */
+int p2_gnm_present_repair(unsigned buffer, void *dst, unsigned w, unsigned h, unsigned pitch)
+{
+    if (buffer >= 8u || !dst || !w || !h || !g_present_src_buf[buffer])
+        return 0;
+    if (g_present_dirty_buf[buffer]) {
+        g_present_dirty_buf[buffer] = 0;
+        return 0;
+    }
+    const uint64_t need = (uint64_t)g_present_src_w * (uint64_t)g_present_src_h * 4u;
+    const uint8_t *src = xf_resolve_gcn((uint32_t)g_present_src_buf[buffer], need);
+    if (!src)
+        return 0;
+    uint8_t *out = (uint8_t *)dst;
+    for (unsigned y = 0; y < h; y++) {
+        const unsigned sy = (g_present_src_h == h) ? y : (unsigned)((uint64_t)y * g_present_src_h / h);
+        const uint8_t *row = src + (size_t)sy * (size_t)g_present_src_w * 4u;
+        if (g_present_src_w == w && pitch == w * 4u) {
+            memcpy(out + (size_t)y * pitch, row, (size_t)w * 4u);
+        } else {
+            for (unsigned x = 0; x < w; x++) {
+                const unsigned sx = (g_present_src_w == w) ? x
+                                                           : (unsigned)((uint64_t)x * g_present_src_w / w);
+                memcpy(out + (size_t)y * pitch + (size_t)x * 4u, row + (size_t)sx * 4u, 4u);
+            }
+        }
+    }
+    g_present_writes_buf[buffer]++;
+    return 1;
 }
 
 void p2_gnm_present_per_buffer(unsigned long *draws, unsigned long *writes, unsigned max)

@@ -246,6 +246,9 @@ unsigned long p2_gnm_present_draws(void);
 unsigned long p2_gnm_present_composed(void);
 /* The same counts per registered buffer. */
 void p2_gnm_present_per_buffer(unsigned long *draws, unsigned long *writes, unsigned max);
+/* Fills a presented flip buffer from the last source this runtime copied into it, when no copy has
+ * run into it since the previous flip. Returns 1 when it wrote. */
+int p2_gnm_present_repair(unsigned buffer, void *dst, unsigned w, unsigned h, unsigned pitch);
 /* The three longest submissions in this runtime, largest first, with the submission number. */
 unsigned p2_gnm_top_retires(double *ms, unsigned long *seq, unsigned max);
 

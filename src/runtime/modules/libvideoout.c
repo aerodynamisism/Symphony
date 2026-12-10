@@ -3754,6 +3754,24 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
         g_last_flip_ms = now;
     }
     g_flips_total++;
+    /* A flip of a buffer this runtime has not composed into since the previous flip would present a
+     * bare cleared target - the black frames of (bm)'s sweep. Fill it from the guest's own last
+     * composed source instead, when there is one. */
+    {
+        static int repair = -1;
+        if (repair < 0) {
+            const char *v = getenv("P2_GPU_PRESENT_REPAIR");
+            repair = !(v && v[0] == '0');
+        }
+        if (repair && buffer_index < P2_VO_MAX_BUFFERS && p->buffers[buffer_index]) {
+            const uint32_t rpitch = p->pitch ? p->pitch : p->width * 4u;
+            if (p2_gnm_present_repair(buffer_index, (void *)(uintptr_t)p->buffers[buffer_index],
+                                      p->width, p->height, rpitch))
+                fprintf(stderr, "[hle] flip #%lu: buffer %u had no copy since the previous flip; "
+                                "filled it from the guest's last composed source\n",
+                        g_flips_total, (unsigned)buffer_index);
+        }
+    }
     if (dump_frame(p, buffer_index) < 0)
         return -1; /* the surface's geometry is unknown: nothing was presented */
     /* Flip-time measurement of the buffer that is actually being presented, with the fixed

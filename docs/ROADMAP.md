@@ -12,6 +12,14 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (bn): the black flip is named and one refusal is gone. Every write this runtime makes into a
+  registered flip buffer is a textured quad whose source logs 0 non-black in the boot phase, so the port copies
+  exactly what the guest's draw names; a present draw is now never refused by the empty-source gate. Measured in
+  the same 26 s sweep: the guest's art starts at flip 440 (was 620), every sampled flip to 680 shows it
+  (171,640 or 101,308 distinct colours), and only the boot flips 280-420 are black. 53.7 flips/s, `ctest` 19/19.
+  NOT met: three runs at one flip are still not byte-identical (171,640 / no capture / 101,308 colours) and the
+  guest's draw count at that flip differs by ~1,200, so the capture point is not one point in the stream. Next:
+  dump the differing draws over (1009,0)-(1920,1080) and name the guest's frame clock.
 - Current stop (bm): the boot frame is the guest's own art, and the two timing causes behind the black and
   inconsistent frames are named and fixed in one place. A draw that sampled a texture whose decode was still
   running was **refused**, so the pixels depended on a worker thread's progress; it now waits for the decode
@@ -228,6 +236,11 @@ Vulkan validation errors, and a frame capture shows the expected geometry. The
 phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
+
+State (bn): a present draw is never refused, and the black flip is proven to be a faithful copy of a black
+source (every flip-buffer write is a textured quad logging 0 non-black). The guest's art now starts at flip 440
+instead of 620 and no sampled flip after it is black. Byte-identical runs are not achieved: at one flip index the
+guest's own draw count differs by ~1,200.
 
 State (bm): the boot frame now carries the guest's own art because a draw that samples an undecoded texture
 waits for it instead of being refused; 14 of 22 sampled flips present 171,640 distinct colours and the median

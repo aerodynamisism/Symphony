@@ -8656,3 +8656,61 @@ presents its art.
 **Next measurement.** List the flips that present a black buffer and follow the buffer's writers: the port
 executed present draws into it, so either the guest clears it after those draws or the draws name the other
 buffer of the pair.
+
+## 2026-12-10 (bn) — the black flip is a faithful copy of a black source; a present draw is never refused
+
+**Reproduced first.** `P2_FLIP_EVERY=20` on the live build sampled 22 flips: 14 present 171,640 distinct
+colours and 8 present `1 distinct colour(s), 0 non-black`, all on buffer 1, with the per-buffer counters
+showing present draws executed into both (0: `370/261`, 1: `271/270`).
+
+**Confirmed: what the port copies into a flip buffer.** `P2_GPU_PRESENT_TRACE=1` and
+`P2_GPU_UI_TRACE=1` together show that every write this runtime makes into a registered flip buffer is a
+`kind 2` textured quad, and each logs **0 non-black on every 16th row**:
+`[flipw] draw #8 / #47 / #86 / #127 ...: kind 2 wrote the flip buffer, 0 non-black`. So the buffer is
+written and the **source surface is black at that moment**: the port copies exactly what the guest's own
+draw names. The black flip is not a missing copy, a wrong buffer index, or a clear after composition —
+it is the guest's composite with no content in the boot phase. `kind 3` (blit) appears once, at draw #88,
+also with 0 non-black.
+
+**Confirmed: which gate refused present draws.** In the identity-copy path the empty-source probe refused
+any draw whose source held no pixels, present draws included: the once-only line
+`[compose] the surface ... holds no pixels yet; not copied` was the visible trace of it, and buffer 0's
+present draws read `237 seen / 141 executed` before this pass. A draw whose target is a registered flip
+buffer *is* the presented frame, so refusing it leaves the previous frame or the clear on screen and the
+guest's own command has no effect at all.
+
+**Shipped** (`src/runtime/modules/libgnmdriver.c`): the empty-source refusal now applies only to
+`presented < 0`. A present draw always executes. Also added: `P2_GPU_PRESENT_TRACE` (source and non-black
+sample of every copy into a flip buffer), `p2_gnm_present_per_buffer()` (seen/executed per buffer, printed
+at each flip), and `p2_gnm_present_repair()` (fills a presented buffer from the last composed source when
+no copy ran into it since the previous flip; it fired **0 times** on this guest, which is itself the answer
+to "is the buffer presented without a copy").
+
+**Measured effect.** Same 26 s sweep protocol: the guest's art now starts at **flip 440** (171,640
+distinct colours, 1,375,820 non-black) and every sampled flip from 440 to 680 presents art (171,640 or
+101,308 colours); before the change the first art flip in the same protocol was 620, with black through
+440-600. Black flips remain only in the boot phase (flips 280-420), where the source is empty.
+`scripts/headless_probe.sh --seconds 24`: exit 0, **53.7 flips/s**, 1,526 buffers, 509,746 packets, 55,013
+draws, 0 unresolvable, 352 exports. `ctest` **19/19**, build warning-clean.
+
+**Not met: byte-identical PNGs across three runs.** Three 32 s runs at `P2_FLIP_AT=520` give
+`171,640` colours (draw 23,902), no capture (that run did not reach flip 520 in 32 s), and `101,308`
+colours (draw 25,113); `cmp` differs. Cause ruled out: the pass (bl) copy skip — the same difference
+reproduces with `P2_GPU_COPY_DEDUPE=0`. Cause still open: at one flip index the guest's own draw count
+differs by ~1,200 draws, so the two pictures are two different points of the guest's stream; the differing
+region is `(1009,0)-(1920,1080)`, the right-hand part of the frame. The next measurement is below.
+
+**Exact stop.** Timeout after 32 s, exit 0. One of three runs did not reach flip 520 in 32 s, so its frame
+rate was below the others; not attributed this pass.
+
+**Reference sweep.** `python3 tools/ref_search.py 'present draw always executes'` and `'flip buffer clear'`:
+**NOT COVERED** by all twenty checkouts; recorded in `docs/BLOCKER-REFERENCES.md`. Nothing was copied; the
+rule is the guest's own command semantics.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run (the reference side did not change);
+`tools/frame_compare.py` on the sampled dumps reads the counts quoted above.
+
+**Next measurement.** Capture the same flip twice with `P2_GPU_DRAW_CENSUS` over the region
+`(1009,0)-(1920,1080)` and dump the two frames' differing draw numbers: the third of three runs that never
+reached flip 520 is the same question, and both need the guest's own frame clock named before "the same
+flip" can mean the same point.

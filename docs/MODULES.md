@@ -271,6 +271,14 @@ texture pixels into GPU memory, so `IMAGE_SAMPLE` samples a surface no write eve
 **Next step.** Name and implement the copy that should put the decompressed image into the allocated
 texture; the T# texel decode is correct and has nothing to read.
 
+**Measured, as of (bn).** A draw whose target is a registered flip buffer is never refused: the empty-source
+gate of the identity-copy path now applies to offscreen targets only, because refusing a present draw leaves the
+previous frame or the clear on screen and the guest's own command has no effect. The flip report also prints the
+draws that named each buffer and the draws this runtime executed into it, and `P2_GPU_PRESENT_TRACE` prints the
+source and its non-black sample for every copy into a flip buffer. Measured: every such copy in the boot phase is
+a textured quad over a source with 0 non-black, so the black flip is the guest's empty composite, not a missing
+copy. Status: `partial`; byte-identical runs at one flip are still not achieved.
+
 **Measured, as of (bm).** A draw whose sampled texture is still being decoded no longer fails: it waits on
 the decode's condition variable (bounded at 5000 ms) and then samples the whole surface, so the same guest
 draw produces the same texels on every run. Before this, `compose_atlas_prepare()` answered `-2` and both

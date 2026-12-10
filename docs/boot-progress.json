@@ -13,7 +13,7 @@
   "of": 3,
   "list": [
    "entry runs the game's own code (met)",
-   "present path: 53.5 flips/s, 0 unresolvable, median captured frame is the guest art - under the 60 fps floor, so not met",
+   "present path: 53.7 flips/s, 0 unresolvable, art from flip 440 with no black flip after - runs at one flip differ and the rate is under 60 fps, so not met",
    "plays a level at 1:1 (not met)"
   ]
  },
@@ -47,7 +47,7 @@
    ]
   ]
  },
- "stop": "(bm) The boot frame now carries the guest's own art: a draw that samples a texture still decoding waits for it instead of being refused, so 14 of 22 sampled flips present 171,640 distinct colours (median is art, was black). Two of three runs at flip 520 are byte-identical; the third is a later stage of the guest's wall-clock animation. 53.5 flips/s, ctest 19/19. 8 of 22 flips still present a black buffer.",
+ "stop": "(bn) A black flip is the port copying a black source, not a refused or missing copy: every write into a flip buffer is a textured quad that logs 0 non-black, and the guest's own composite holds nothing until its art lands. Present draws are no longer refused when the source is empty; the art now starts at flip 440 (was 620) and no sampled flip after it is black. Byte-identical runs are still NOT achieved: at one flip the guest's draw count differs by ~1,200.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -94,8 +94,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 84,
-   "detail": "(bm) 14 of 22 flips present the guest art (171,640 colours); 53.5 flips/s",
-   "gap": "8 of 22 flips still black; guest timeline not pinned (same flip, different animation stage); no Vulkan draw; gpu/ unlinked"
+   "detail": "(bn) art from flip 440; present draws never refused; 53.7 flips/s",
+   "gap": "runs at one flip still differ (guest draw count varies by ~1,200); boot flips 280-420 black because the source is empty; no Vulkan draw; gpu/ unlinked"
   },
   {
    "name": "Audio, input, save, profile",
@@ -104,11 +104,11 @@
    "gap": "MP3 undecoded; no save written"
   }
  ],
- "next_measurement": "List the flips that present a black buffer and follow the buffer's writers, to see whether the guest clears it after the port composed it.",
+ "next_measurement": "Dump the differing draws of two captures at one flip over (1009,0)-(1920,1080), and name the guest's frame clock, so \"the same flip\" is one point.",
  "verified": [
-  "(bm) flip 520: 101308 / 171640 / 101308 colours, two of three PNGs identical",
-  "(bm) 22 flips sampled: 14 present 171640 colours, 8 black; the median is now art",
-  "(bm) 24 s probe exit 0: 53.5 flips/s, 0 unresolvable; ctest 19/19"
+  "(bn) black flip = kind 2 copy of a black source (0 non-black), 22 flips sampled",
+  "(bn) art starts at flip 440, none black after it; 53.7 flips/s; ctest 19/19",
+  "(bn) three runs at flip 520 are NOT byte-identical: 171640 / no capture / 101308"
  ],
  "phases": [
   {

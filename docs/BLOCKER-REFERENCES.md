@@ -1943,3 +1943,15 @@ for a draw that arrives while a background decode is in flight. The rule this pa
 waits on the decode's condition variable and then samples the whole surface, which is the pixels the guest
 asked for; the alternative (refuse the draw) was the cause of both the non-determinism and the black frame
 recorded in `docs/BOOTLOG.md` (bm). Nothing was copied.
+
+## Sweep 2026-12-10 (bn) — a present draw that must not be refused
+
+| Pattern | Hits (path:line) | Misses |
+| --- | --- | --- |
+| `present draw always executes` | none | all twenty checkouts |
+| `flip buffer clear` | none | all twenty checkouts |
+
+**What the sweep changed.** No reference checkout refuses or decides the guest's own present draw: they
+submit the guest's command buffer to the GPU, where a draw is always executed. This port had one gate that
+could refuse it (the empty-source probe in the identity-copy path), and (bn) removed the refusal for draws
+whose target is a registered flip buffer. Nothing was copied.
