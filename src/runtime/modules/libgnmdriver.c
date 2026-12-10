@@ -6663,6 +6663,47 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             }
             const double t0c = xform_now_ms();
             quad_full_target_rows(dst, dw, dh, dpitch, textured ? atlas : NULL, q.c[0], blend);
+            /* `P2_GPU_TARGET_SCAN=1`: what this copy just left in the target it wrote, counted through the
+             * very pointer the copy used. A zero count here means the rasterizer produced nothing (a
+             * degenerate quad, an empty scissor, a zero tint), not that the present path lost it. */
+            if (getenv("P2_GPU_TARGET_SCAN")) {
+                static int told, told_colour;
+                {
+                    const int scan = told < 4 || told_colour < 12;
+                    if (scan)
+                        told++;
+                    unsigned long nz = 0, nb = 0;
+                    uint32_t distinct_sample[4] = {0, 0, 0, 0};
+                    for (unsigned y = 0; y < dh; y += 7u) {
+                        const uint8_t *row = dst + (size_t)y * dpitch;
+                        for (unsigned x = 0; x < dw; x += 7u) {
+                            const uint32_t v = *(const uint32_t *)(const void *)(row + (size_t)x * 4u);
+                            if (v)
+                                nz++;
+                            if (v & 0x00ffffffu)
+                                nb++;
+                            if (distinct_sample[0] == 0u && v)
+                                distinct_sample[0] = v;
+                            else if (distinct_sample[0] && distinct_sample[1] == 0u && v != distinct_sample[0])
+                                distinct_sample[1] = v;
+                        }
+                    }
+                    if (nb > 0)
+                        told_colour++;
+                    if (scan)
+                    fprintf(stderr,
+                            "[tscan] draw %lu %dx%d obj 0x%llx %s: %lu non-zero, %lu non-black of the "
+                            "sampled grid, first %08x %08x, src 0x%llx [%08x], tint %.2f %.2f %.2f %.2f, "
+                            "blended %d, flip %d\n",
+                            draw_no, dw, dh, (unsigned long long)(uintptr_t)dst,
+                            textured ? "tex" : "fill", nz, nb, distinct_sample[0],
+                            distinct_sample[1],
+                            (unsigned long long)(uintptr_t)atlas,
+                            atlas ? *(const uint32_t *)(const void *)atlas : 0u,
+                            (double)q.c[0][0], (double)q.c[0][1],
+                            (double)q.c[0][2], (double)q.c[0][3], blend, flip_buf);
+                }
+            }
             compose_copy_slow(textured ? "row-tex" : "row-fill", (size_t)dw * (size_t)dh * 4u,
                               xform_now_ms() - t0c, draw_no);
             surface_note((uint32_t)g_xf.ctx[0x318], textured ? (uint32_t)im->base_field : 0u);
@@ -7886,7 +7927,14 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
              * (mt): `[memdump] 0xf9bf8000` 0 of 1 MiB non-zero while the fill reported 2,074,080
              * pixels written). */
             const uint64_t cba = (cb << 8) | xf_map_tag();
-            d = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cba, (uint64_t)dp * (uint64_t)h);
+            /* The tagged form first: it is the address the compositor's own source read uses, and
+             * truncating it to `(uint32_t)` handed the unit resolver a word that resolves as a byte
+             * address inside a different extent. The fill layer was written there while every copy
+             * read the tagged address, so the whole chain carried zeros (measured 2026-12-10 (ct):
+             * `[tscan] draw 1 obj 0x6001bf800000` while `[tscan] draw 9 src 0x6001f9bf8000`). */
+            d = (uint8_t *)(uintptr_t)xf_resolve(cba, (uint64_t)dp * (uint64_t)h);
+            if (!d)
+                d = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cba, (uint64_t)dp * (uint64_t)h);
             if (!d)
                 d = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cba, 0x1000u);
             fprintf(stderr, "[quad] fill dst: cb 0x%llx -> 0x%llx %s\n", (unsigned long long)cb,
@@ -7931,7 +7979,12 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
          * 1 MiB (the composite, written through the raw form). */
         int shifted = 1;
         uint64_t cba = p2_compose_target_addr((uint32_t)cb, xf_map_tag(), 0);
-        dst = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cba, (uint64_t)pitch * h);
+        /* The tagged 64-bit address first, the same call the source read above uses: truncating it
+         * to 32 bits let the unit resolver answer with a different, still-mapped extent, so the 38
+         * composite draws wrote where nothing reads them (measured 2026-12-10 (ct)). */
+        dst = (uint8_t *)(uintptr_t)xf_resolve(cba, (uint64_t)pitch * h);
+        if (!dst)
+            dst = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cba, (uint64_t)pitch * h);
         if (!dst)
             dst = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cba, 0x1000u);
         if (!dst) {

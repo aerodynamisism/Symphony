@@ -63,7 +63,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(ct) The present path is not the defect: the registered buffer is one uniform colour 0x00000000 on 2073600 pixels at flips 200/210/220, and the copy trace shows the guest's own clear carried faithfully (row-fill from a null source, then two row-tex copies). The 173784 non-black samples belong to the 4096x4096 atlas texture, not to a frame. module+0x30 is nonzero in 18 of 20 samples; C=0.",
+  "stop": "(cu) Real fix: compose_try resolved an offscreen or fill target by truncating the tagged address to 32 bits, so the clear painted 0x6001bf800000 while every copy read 0x6001f9bf8000. Both target resolutions now use the tagged address first (the source read's own form); writers and readers name the same bytes and a decoded draw lands where the compositor reads. The frame stays black because its only draws are a 0 0 0 1 clear and identity copies of it: 431 row-path scans all read 0 non-black.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -120,11 +120,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "The provider never replaces [provider+0xd0] and the detach destroys the screen's +8, so a fresh screen is the missing guest step: watch that word and count the provider's own update path.",
+  "next_measurement": "With the target extent fixed, the remaining stop is the front end: sub=0x0 keeps the screen unactivated, so no art draw is ever submitted. Watch [provider+0xd0] for the store that would supply a fresh screen.",
   "verified": [
-    "(ct) flip 200/210/220: 1 distinct colour 0x00000000 on 2073600 pixels (100%), 0 non-black",
-    "(ct) copy trace: row-fill 00000000->01f9bf80 then row-tex 01f9bf80->01f88900 and 01f88900->01fb1600, 8100 KB each, every flip",
-    "(ct) detach 0x402ecf8d/0x402ecf99/0x402ecf9c destroys the sub and drops the screen; no store to [provider+0xd0] observed; ctest 22/22"
+    "(cu) before: [tscan] draw 1 obj 0x6001bf800000, draw 9 src 0x6001f9bf8000 [00000000]; after: both 0x6001f9bf8000, src [ff000000]",
+    "(cu) 431 row-path target scans, 0 non-black each: the frame's only draws are the black clear and identity copies of it",
+    "(cu) 190 flips sampled: 1 distinct colour 00000000 on 2073600 pixels, 0 non-black; gate=0, sub=0x0; ctest 22/22"
   ],
   "phases": [
     {

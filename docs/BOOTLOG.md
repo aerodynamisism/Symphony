@@ -10563,3 +10563,75 @@ and both builds present the same uniform buffer, so a reference frame would diff
 `[provider+0xd0]`; the store that would replace it is the missing guest step. `P2_WATCH_LIST` on that word
 plus `P2_CODE_COUNT` over the provider's own update (found by `tools/disasm_range.py` around its vtable) is
 the next read.
+
+## 2026-12-10 (cu) — real fix: the rasterizer wrote the fill layer to a different host extent than every copy read
+
+**The defect.** `compose_try` resolved an offscreen target's CB word like this:
+
+```c
+const uint64_t cba = (cb << 8) | xf_map_tag();   /* 0x6001f9bf8000 */
+d = xf_resolve_gcn((uint32_t)cba, len);          /* 0xf9bf8000, the tag truncated away */
+```
+
+`xf_resolve_gcn` takes a **256-byte-unit** word, not a tagged byte address. Given `0xf9bf8000` it
+takes its "the word as a byte address" branch first, which answers with a resolvable but *different*
+extent. The compositor's own source read has always used the tagged form (`xf_resolve((base << 8) |
+tag)`), so the two sides of the same surface disagreed. Measured before the fix, in one run:
+
+```
+[tscan] draw   1 ... obj 0x6001bf800000 fill: 42625 non-zero, 0 non-black, first ff000000   <- the clear
+[tscan] draw   9 ... obj 0x6001f8890000 tex :      0 non-zero, 0 non-black, src 0x6001f9bf8000 [00000000]
+```
+
+The clear painted `0x6001bf800000`; every textured copy read `0x6001f9bf8000` and got zeros. That is
+why the whole chain carried zeros: not "decoded draws are dropped", but **two different host extents
+for one guest surface**.
+
+**The fix** (`src/runtime/modules/libgnmdriver.c`): both target resolutions now try the tagged 64-bit
+address first, exactly as the source read does, and only fall back to the unit resolver:
+
+- the solid-fill branch of `compose_try` (the `[quad] fill dst` path), and
+- the offscreen target branch of `compose_try` (the 38 composite draws' target).
+
+Measured after the fix, same run shape:
+
+```
+[tscan] draw   1 ... obj 0x6001f9bf8000 fill: 42625 non-zero, 0 non-black, first ff000000
+[tscan] draw   9 ... obj 0x6001f8890000 tex : 42625 non-zero, 0 non-black, first ff000000, src 0x6001f9bf8000 [ff000000]
+[tscan] draw  48 ... obj 0x6001f9bf8000 tex : 42625 non-zero, 0 non-black, src 0x6001f8890000 [ff000000]
+```
+
+Writers and readers now name the same bytes, and a decoded draw's output lands where the compositor
+reads it. The atlas decode also reacts: `[compose] atlas 0x1f9bf8000 ... decodes to 21315 non-black
+sample(s)` appears once (the retry after "now holds bytes"), where before the fix that surface decoded
+0 for the whole run.
+
+**What did not change, and why.** The presented frame is still black. With the scan now reporting
+every draw that leaves colour, **431 scans of the row path all read 0 non-black**, and all 190 sampled
+flips read `1 distinct colour, 00000000 on 2073600 pixels (100.0%), 0 non-black`. The frame's only
+draws are two solid fills whose tint is `0 0 0 1` (the guest's black clear) and full-target copies of
+that clear: `[tscan] draw 1 tint 0.00 0.00 0.00 1.00`, `[tscan] draw 9 tint 1.00 1.00 1.00 1.00`
+(unit tint, identity copy). No draw in this frame samples the 4096x4096 atlas: its 173,784 non-black
+samples come from the load-time decode of the guest's texture upload, not from a frame draw. So there
+is no art in the frame to present, and the black frame is the guest's own clear, now carried correctly.
+
+**Gate and screen numbers (unchanged by this pass).** `[gate] ... sub=0x0 subvt=0x0 Cfn=0x0` → `C=0`;
+`module+0x30` nonzero past the edge; one install hit at `0x402ecfe0` (`[screen] start 0x4033e6c0 ret
+... screen 0x0 -> 0x55eb96e3c7e0 flips=483`); `screen+8` stays 0 (SILENT for any store that would set
+it); `0x402ed038` not reached. The activation stays out of scope: 35,180 draws run while it is skipped.
+
+**Runs.** Build warning-clean; `ctest` 22/22 with `gate_terms` unchanged; guest run to flip 600, exit 0.
+
+**Reference sweep.** `python3 tools/ref_search.py 'guest surface address resolution 256 byte unit
+aperture tag'` and `'render target resolve mismatch fill layer zero'`: **NOT COVERED** by all twenty
+checkouts. The pattern is this port's own (a PS4 direct-memory pointer carries a mapping tag in bits
+40-47 that a 32-bit unit word cannot hold); shadPS4 CUSA00743 v01.00 keeps guest addresses as 64-bit
+values throughout and never truncates a resolved pointer, so there is no `file:line` to cite — the
+correct behaviour is simply "do not truncate", which the fix now follows.
+
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not run: the
+question is internal (do this port's writers and readers name the same extent?), no checkout covers
+it, and the reference frame would differ only by title content that this run never draws.
+
+**Next measurement.** The frame now carries whatever a decoded draw writes. The next question is the
+same one as the screen: the front end never draws its art, and `sub=0x0` is why.

@@ -2389,3 +2389,17 @@ opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, up
 | "Decoded output never reaches the presented surface" | **ruled out**: the copies run every flip (`01f9bf80 -> 01f88900 -> 01fb1600`, 8100 KB each) and the presented buffer is one uniform black clear, so the chain has no content to lose | none | closed, corrects (cs) | `[copy]` trace rows plus `P2_FLIP_EVERY=10` measurements at flips 200/210/220 |
 | Presented frame is black | the guest's only visible layer is a black clear (`row-fill` from a null source); the 173,784 non-black samples are the 4096x4096 atlas texture, not a frame | front-end content, i.e. the screen's sub-object | open | same measurements |
 | `screen+8` re-install impossible | the detach destroys the sub (`0x402ecf99`) and drops the screen (`0x402ecf9c`); the provider keeps returning the same object at `[+0xd0]` and no store replaces it | a fresh screen from the provider | open | disassembly plus every install sample |
+
+### Sweep 2026-12-10 (cu) — target address resolution
+
+`python3 tools/ref_search.py 'guest surface address resolution 256 byte unit aperture tag'` and
+`'render target resolve mismatch fill layer zero'`: **NOT COVERED** by all twenty checkouts. The
+mapping tag sits in bits 40-47 of a direct-memory pointer, which a 32-bit unit word cannot hold;
+shadPS4 CUSA00743 v01.00 never truncates a resolved 64-bit guest address, so there is no `file:line`
+to cite for the pattern — the rule is "do not truncate".
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Rasterized draws never appeared in any surface | `compose_try` resolved an offscreen/fill target with `(uint32_t)cba`, which strips the mapping tag; `xf_resolve_gcn` then answered a different, still-mapped extent than the copy's source read | none | **fixed (cu)** | `[tscan]` before/after: `obj 0x6001bf800000` vs `src 0x6001f9bf8000 [00000000]` becomes both `0x6001f9bf8000`, `src [ff000000]` |
+| Presented frame is black | the frame holds only a `0 0 0 1` clear and identity copies of it; no draw samples the atlas (`431` scans, all `0 non-black`; `173,784` atlas samples are a load-time decode) | front-end art draws, i.e. the screen's sub-object | open, narrowed | `[tscan]` line per draw plus 190 flip measurements |
+| `screen+8` never returns | the detach destroys the sub (`0x402ecf99`) and the provider never replaces `[+0xd0]` | a fresh screen | open | disassembly plus install samples |
