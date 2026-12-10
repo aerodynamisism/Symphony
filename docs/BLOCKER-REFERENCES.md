@@ -2270,3 +2270,23 @@ class `InitStateController`, and no checkout carries that class.
 | --- | --- | --- | --- | --- |
 | Router loses the replacement screen | the router is handed an **armed** record (`show=1`, `e8=0x80`, `want=0`); the real deadlock is ordering: `A` (app loaded, `+0x6ee`) turns 1 in the same frame that `module+0x30` is cleared, and the gate `A && B && ((C\|D) && E)` then never sees a live screen, so the app stays in state 0 and the front-end creator is never reached | nothing arms the next screen before the loading controller detaches | open, hypothesis "unarmed entry" closed | 26 s run: flip 58 `A=0` + live screen, flip 581 `A=1` + `screen=0x0`; record `e8=0x80 e18=0x..3a40 want=0 e38=0x40c2f000 e48 1->0 show=1`; `0x402f7d80`/`0x408089e0`/`0x402f7bd0`/`0x40809ea0` all 0 hits |
 | Install handler refused | unchanged from (ck): latch `+0x3c` stays 1, only the start slot clears it | the ordering above | open | `0x402ecff0` hits do not pass `0x402ecffd` |
+
+### Sweep 2026-12-10 (cm) — the load-finished step and the switch's pending queue
+
+`python3 tools/ref_search.py 'pending record show callback queue'` and
+`'switch update pending screen record'`:
+
+| Pattern | Hits | Not covered by |
+| --- | --- | --- |
+| `pending record show callback queue` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4 |
+| `switch update pending screen record` | none | the same twenty checkouts |
+
+Nothing was copied: the load-finished thread (`0x40178dc0`), its post-load setup (`0x401790b0`) and the
+switch update (`0x402fa9fd`) are the title's own code, and no checkout carries an equivalent.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| "the post-load step never fires" | **closed, false**: the load thread runs, resolves every group, runs `0x401790b0` and sets `A = 0x101` at `0x40179012` | none | closed | `P2_CODE_COUNT=401790b0` 1 hit, `P2_CODE_COUNT=40179012` 1 hit, no `Group %s failed to load` line |
+| "the switch has no armed replacement" | **closed, false**: the pending pair `[sw+0x1b8]`/`[sw+0x1c0]` is non-empty and armed (`p8=0x40300240`, `p18` set) on every sample, and the show callback at `0x402faff0` runs | none | closed | 26 s run `[sw] present pending ... armed=1` at flips 0..880; `P2_CODE_COUNT=40300240` reports the callback |
+| Screen still not live past the edge | the router moves its own table (`router+0x10`, stride 0x90) away from the loading record while the switch's queue (stride 0x68) stays armed: two different tables | the router's id change | open | `module+0x30` 0 past the edge, `C=0`, frame black |
+| `swmode(0x220)` read as app state | `0x402fafc8` clears that word every switch update; it is scratch | none | fixed in (cm) | disassembly plus the printed samples |

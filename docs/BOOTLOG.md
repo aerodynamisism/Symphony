@@ -10115,3 +10115,66 @@ there is nothing to difference. **Porting status:** nothing ported, nothing to a
 edge) and the writer of the loading pump's `0x101` (`0x40179012`), then decide whether the app is meant to
 arm the next record *before* it clears `+0x48`. `P2_WATCH_SCREEN`-style write watches on the record word
 `module-0x30+0x48` name the writer; `P2_CODE_COUNT=40179012` names the pump path.
+
+## 2026-12-10 (cm) — the load-finished thread runs and sets `A`; the switch's pending record is armed and shown every frame
+
+Supersedes the hypothesis in (cl) that the post-load step never fires, and the `swmode(0x220)` reading of
+several passes.
+
+**The load-finished path runs, measured.** `P2_CODE_COUNT=401790b0` 1 hit (`ret=0x40178fe1`) and
+`P2_CODE_COUNT=40179012` 1 hit: the thread proc `0x40178dc0` walks the group table at `0x40c1f0e0`,
+`0x407a8860` resolves each group, `0x4046f710` accepts it (`0x40178e7e`), the post-load setup `0x401790b0`
+runs (four `0x4036b5a0` colours, a resource lookup through `0x40486300`/`0x4048e790`/`0x4048e4c0`/
+`0x4048b730`, then `0x403d26c0` with the name at `0x40950a93`), and only then
+`0x40179012 movw $0x101,0x6ee(%rax)` sets `A` and clears `0xb8d`. A failing group would print
+`Group %s failed to load` (`0x40950a41`) at `0x40178e96` and return at `0x40179022` without setting `A`;
+no such line appears, so the load path completes and nothing on it is missing.
+
+**The router's caller, measured.** `P2_BREAK_GUEST=408072d0 P2_BREAK_STACK=1`:
+`ret=0x402faffb`, `[stk] 00=0x402faffb 08=0x40c2eaa0 10=0x403000a0`, so the app's state machine
+`0x403000a0` (via slot `0x40c2eaa0`) drives the switch update `0x402fa9fd..0x402fb019`, which calls the
+router at `0x402faff6`. The router object is `sw+0x1a8` with vtable **`0x40c2eb20`** (`rdi.vt=0x40c2eb20`
+at the break), so the object the probe looked for does exist.
+
+**Two false readings removed.** `0x402fafc8 movl $0x0,0x220(%rbx)` runs on every switch update: the
+`swmode(0x220)=0` line that several passes read as "the app is stuck in state 0" is per-frame scratch.
+The app's state is `[this+0x220]` of the object `0x403000a0` runs on, not of the switch.
+
+**The pending record is armed and shown every frame.** `gate_report` now prints the switch's pending pair
+`[sw+0x1b8]`/`[sw+0x1c0]` (`src/runtime/modules/libvideoout.c:1508-1530`), the gates the guest itself
+tests at `0x402fafd9`, `0x402fafe2`, `0x402fafe9`. A 26 s run:
+
+```
+[sw] present pending 0x561c4b441690 end 0x561c4b441b10 empty=0 p8=0x40300240 p18=0x561c4b350040
+     pwant=0x0 p38=0x40300270 p48=0x561c4b350040 armed=1 flips=0..880
+```
+
+The queue is **not empty**, the record is **armed** (`p8=0x40300240`, `p18` non-zero) and its show callback
+`*0x28(record)` at `0x402faff0` runs (`P2_CODE_COUNT=40300240` reports the address; the counter re-reports
+one execution, so treat it as "at least once", not as a rate). So the switch does hand a live, armed record
+to its own show path on every frame, and the router is called right after it.
+
+**What that leaves.** The screen is still not live past the edge this pass: the record the router stops is
+the manager record (`module-0x30`), whose own show gate is 1, while the pair above belongs to the switch's
+task queue; the two are different tables (`router+0x10`, stride 0x90 versus `sw+0x1b8`, stride 0x68).
+The replacement is therefore not missing from the switch: the switch keeps one armed record and the router
+still moves its own table away from the loading record. The next measurement is the router's index change
+itself: `P2_BREAK_GUEST=40807325` (right after `mov %ebx,0x78(%r14)`) names the id it moved to, and
+`P2_CODE_COUNT=40806f90` with `P2_CODE_COUNT_PEEK_REG=r15` names the table the selector read.
+
+**Honest result.** `module+0x30` is 0 past the load edge; `C=0` by the guest's own test; install body
+`0x402ecff0` still does not pass the `+0x3c` latch; the presented frame is still black. No guest state was
+written and no guest function was called from the host.
+
+**Runs.** Build warning-clean; guest 26 s run exit 0; `ctest` green.
+
+**Reference sweep.** `python3 tools/ref_search.py 'pending record show callback queue'` and
+`'switch update pending screen record'`: **NOT COVERED** by all twenty checkouts.
+
+**Reference comparison.** `scripts/reference_probe.sh` and `tools/frame_compare.py` were not run: no
+checkout covers this screen registry or task queue, so there is no upstream behaviour to compare, and the
+presented frame is still empty on both the changed and the previous build, so there is no frame to
+difference. **Porting status:** nothing ported, nothing to attribute.
+
+**Next measurement.** `P2_BREAK_GUEST=40807325` for the id the router moves to, and
+`P2_CODE_COUNT=40806f90 P2_CODE_COUNT_PEEK_REG=r15` for the table the selector reads.

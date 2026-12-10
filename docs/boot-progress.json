@@ -63,7 +63,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(cl) The router is handed an armed record (show=1, e8=0x80, want(0x34)=0), so the lost-replacement theory is closed. The deadlock is ordering: A (app loaded, +0x6ee) turns 1 in the same frame the loading controller's screen is cleared, so the gate A && B && ((C|D) && E) never sees a live screen and 0x403001c9 returns state 0 forever. The front-end creator path (0x402f7d80, 0x408089e0, 0x402f7bd0) therefore measures 0 hits.",
+  "stop": "(cm) The load-finished thread runs (0x401790b0 and the 0x101 store at 0x40179012 each fire once) and the switch keeps an armed, non-empty pending record (p8=0x40300240, p18 set, armed=1) whose show callback runs every frame, yet the router still moves its own table away from the loading record, so module+0x30 is 0 past the edge. swmode(0x220) was per-frame scratch (0x402fafc8), not the app's state.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -120,11 +120,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Find the writer of the manager record's +0x48 (falls 1 -> 0 at the load edge) and of the loading pump's 0x101 store at 0x40179012; decide whether the app arms the next screen before it clears +0x48.",
+  "next_measurement": "Break at 0x40807325 for the id the router moves to, and P2_CODE_COUNT=40806f90 with P2_CODE_COUNT_PEEK_REG=r15 for the table the selector reads.",
   "verified": [
-    "(cl) gate_report prints the record at module-0x30: e8=0x80, e18 set, want=0, show=1 on both sides of the edge; e48 1 -> 0 at the edge",
-    "(cl) 26 s run: flip 58 A=0 with a live screen; flip 581 A=1 with screen=0x0, so gate 0 and the app stays in state 0",
-    "(cl) creator path 0x402f7d80 / 0x408089e0 / 0x402f7bd0 / 0x40809ea0 all 0 hits; build warning-clean, ctest green"
+    "(cm) load-finished thread: 0x401790b0 and the A store at 0x40179012 each hit once; no 'Group %s failed to load' line, so the load path completes",
+    "(cm) router caller is the switch update 0x402faff6 from 0x403000a0 via 0x40c2eaa0; router object is sw+0x1a8 with vtable 0x40c2eb20",
+    "(cm) pending record pair non-empty and armed (p8=0x40300240) on all samples, show callback 0x402faff0 runs; module+0x30 still 0 past the edge"
   ],
   "phases": [
     {

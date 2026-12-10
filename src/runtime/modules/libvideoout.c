@@ -1587,6 +1587,35 @@ static void app_state_probe(const char *tag)
             unsigned sw_mode = 0;
             memcpy(&m, (const void *)(uintptr_t)(sw_obj + 0x80), sizeof(m));
             memcpy(&sw_mode, (const void *)(uintptr_t)(sw_obj + 0x220), sizeof(sw_mode));
+            /* `0x402fafc8 movl $0x0,0x220(%rbx)` runs on every switch update, so this word is
+             * per-frame scratch, not the app's state. The state the frame actually advances is
+             * `[this+0x220]` of the object `0x403000a0` runs on, not of the switch.
+             * The replacement record is the pair `[sw+0x1b8]` (current pending) and
+             * `[sw+0x1c0]` (end): `0x402fafd9` skips the show call when the two are equal and
+             * `0x402fafe2`/`0x402fafe9` call `*0x28(record)` only when the record's `+0x18` or
+             * `+0x8` is non-zero. Printing that pair and the pending record's own gate says
+             * whether the replacement is pending, armed, or already shown. */
+            {
+                uint64_t pend = 0, pend_end = 0;
+                memcpy(&pend, (const void *)(uintptr_t)(sw_obj + 0x1b8), 8);
+                memcpy(&pend_end, (const void *)(uintptr_t)(sw_obj + 0x1c0), 8);
+                uint64_t p8 = 0, p18 = 0, p38 = 0, p48 = 0;
+                unsigned p34 = 0xffffffffu;
+                if (pend > 0x10000 && p2_hle_guest_pointer(pend, 0x68)) {
+                    memcpy(&p8, (const void *)(uintptr_t)(pend + 0x08), 8);
+                    memcpy(&p18, (const void *)(uintptr_t)(pend + 0x18), 8);
+                    memcpy(&p34, (const void *)(uintptr_t)(pend + 0x34), sizeof(p34));
+                    memcpy(&p38, (const void *)(uintptr_t)(pend + 0x38), 8);
+                    memcpy(&p48, (const void *)(uintptr_t)(pend + 0x48), 8);
+                }
+                fprintf(stderr,
+                        "[sw] %s pending 0x%llx end 0x%llx empty=%d p8=0x%llx p18=0x%llx "
+                        "pwant=0x%x p38=0x%llx p48=0x%llx armed=%d flips=%lu\n",
+                        tag, (unsigned long long)pend, (unsigned long long)pend_end,
+                        pend == pend_end, (unsigned long long)p8, (unsigned long long)p18,
+                        p34, (unsigned long long)p38, (unsigned long long)p48,
+                        (p8 != 0 || p18 != 0), (unsigned long)g_flips_total);
+            }
             /* The front-end router is not behind a global pointer: it is embedded in the switch
              * at `+0x1a8`. Measured: `0x402faaa3` calls the router's builder `0x40806af0` with
              * `rdi = this+0x1a8` and `esi = 8`, the embedded first word reads the router vtable
