@@ -1999,3 +1999,13 @@ This port performs it on the CPU, so it can redirect the reader to the source in
 **What the sweep changed.** None of the twenty carries a CPU rasteriser: their spans are computed by the GPU
 driver, and their scaled copies are `vkCmdBlitImage`. This port rasterises in C on the submitting thread, so
 the span and the sample map are its own to compute once instead of per pixel. Nothing was copied.
+
+## Sweep 2026-12-10 (bs) — a sampling table keyed on a draw's geometry
+
+| Pattern | Hits (path:line) | Misses |
+| --- | --- | --- |
+| `geometry keyed sampling table` | none | all twenty checkouts |
+
+**What the sweep changed.** None of the twenty has a CPU sampler, so none has a sampling geometry to record:
+they sample on the GPU every frame. This port samples in C on the submitting thread, which is why recording the
+index and the interpolated tint once per geometry is its own to do. Nothing was copied.

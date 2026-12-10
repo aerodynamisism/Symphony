@@ -271,6 +271,13 @@ texture pixels into GPU memory, so `IMAGE_SAMPLE` samples a surface no write eve
 **Next step.** Name and implement the copy that should put the decompressed image into the allocated
 texture; the T# texel decode is correct and has nothing to read.
 
+**Measured, as of (bs).** The per-flip interval is now split into wall time and this thread's own CPU time, and
+the gap is the host's. It showed one 1920x1080 full-target textured quad sampling a 4096x4096 surface at 83-89 ms
+per flip: the largest item in the port. `quad_ft_hash()` records that draw's per-pixel texel index and
+interpolated tint once per geometry and replays them (12.6-15.2 ms, same bytes), and `quad_255_tab()` holds the
+256 `(float)p / 255.0f` values so a textured pixel runs two divides instead of six. Every 20 s sample is now at or
+above 50 flips/s.
+
 **Measured, as of (br).** `P2_GPU_FLIP_COST=1` reports one flip's whole composition time and its stages. It found
 the frame's real cost: one `compose_blit()` of a scaled surface at 182.6 ms, from a 64-bit division per pixel. The
 horizontal map is now a per-draw table (and a target row that repeats a source row is a row copy), the per-quad

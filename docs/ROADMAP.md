@@ -12,6 +12,11 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (bs): **the 50 flips/s gate is met on every sample.** The interval/CPU-clock split showed the
+  composition was not what gated the rate; one full-target 1920x1080 quad sampling a 4096x4096 surface cost
+  83-89 ms per flip. Its per-pixel texel index and interpolated tint are now recorded once per geometry and
+  replayed (12.6-15.2 ms, same bytes), with a 256-entry exact texel table. Samples 55.5/56.2/52.0/55.5/55.6/54.5,
+  flip #520 byte-identical over three runs, sweep unchanged, `ctest` 19/19.
 - Current stop (br): the composition is inside its budget. `P2_GPU_FLIP_COST` showed the frame was not paying a
   steady cost but 182.6 ms in one blit - `compose_blit()`'s scaled path did a 64-bit division per pixel. Its
   horizontal map is now computed once per draw (and repeated rows are row copies), the per-quad loop is clipped to
@@ -266,6 +271,8 @@ Vulkan validation errors, and a frame capture shows the expected geometry. The
 phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
+
+State (bs): every 20 s sample is at or above 50 flips/s, and the frame is still byte-identical.
 
 State (br): composition is 1.9 ms per flip (the 182.6 ms blit spike is gone) and the frame is still byte-identical;
 the flip rate of 48-51/s is now set by the guest's own frame and host scheduling.

@@ -9049,3 +9049,81 @@ checkouts; recorded in `docs/BLOCKER-REFERENCES.md`. Their rasterisers live in a
 
 **Reference comparison.** `scripts/reference_probe.sh` was not run (the reference side did not change);
 `tools/frame_compare.py` and the flip report read the counts quoted above.
+
+## 2026-12-10 (bs) — 50 flips/s on every sample: the 85 ms full-target sample is recorded once and replayed
+
+**Measured the gate before cutting.** `P2_GPU_FLIP_COST=2` now prints, per flip, the flip's interval split
+between the wall clock and this thread's own CPU clock (`xform_now_cpu_ms()`, `CLOCK_THREAD_CPUTIME_ID`):
+
+```
+[cost] flip 462: interval 17.41 ms wall / 4.31 ms on this thread (13.10 off it), composition 1.30 ms total
+```
+
+**Refuted the (br) hypothesis and found the real one.** The composition is not what gated the rate: at
+1.3-1.6 ms per flip the thread still sat idle 11-14 ms of a 17 ms interval, waiting on the guest. Re-reading
+the `P2_GPU_COPY_TRACE` per-quad lines showed a single draw: **one 1920x1080 full-target textured quad at
+83-89 ms**, every flip it appears in:
+
+```
+[copy] slow: per-quad draw #19035, 1920x1080, textured 1, blend 0, 2074080 pixel(s) in 88.5 ms
+             (atlas 4096x4096 uv 0.000000..1.000000 x 0.000000..1.000000, same 0)
+```
+
+It samples a 4096x4096 surface over the whole 0..1 UV range into the 1920x1080 target. A microbenchmark of
+the loop body (`/tmp/qb.c`) reproduced it: 2.07M pixels at ~26 ns each, six `divss` per pixel. Skipping the
+sample entirely changed nothing (64 ms vs 85 ms), so the cost is the barycentric arithmetic, not the texel
+lookup.
+
+**The fix, exact by construction.** The texel index per pixel is a function of the draw's geometry alone, and
+so is the interpolated tint. The first pass over a geometry records, per pixel, the texel index and the
+interpolated tint; later passes replay them:
+
+- `quad_ft_hash()` keys the table on the positions, UVs, source size and target size (FNV-1a over the float
+  bits).
+- the replay writes `(uint8_t)(min(t[p] * tint, 1.0) * 255.0)` — the same multiply, the same clamp, the same
+  conversion on the same values as the recording pass;
+- the interpolated tint is **0.99999994**, not 1.0 (the sum of the barycentric weights), so it is recorded
+  rather than assumed: a pixel whose four tint channels differ drops the table, as does a geometry change.
+- `quad_255_tab()` holds `(float)p / 255.0f` for all 256 bytes, computed once — the same floats the division
+  produces, and it removes four of the six divides per textured pixel.
+
+Where the work landed (`src/runtime/modules/libgnmdriver.c`): `quad_255_tab()` + `quad_texel()` (texel table),
+`quad_ft_hash()` and the replay block before the triangle loop of `quad_exec_one()`, the recording writes
+inside the pixel loop, gated behind the existing `P2_GPU_COPY_TRACE` for its report line.
+
+**Measured, same harness (`scripts/headless_probe.sh --seconds 20`, `P2_GPU_COMPOSE_BUDGET_MB=8` unchanged).**
+
+| | per-flip composition | samples (flips/s) |
+| --- | --- | --- |
+| (bs) start | 1.3-1.6 ms steady, **83-89 ms** on the full-target sample | 48.9, 48.5, 49.4 |
+| after the recorded replay | 1.4-1.6 ms steady; the sample 12.6-15.2 ms | **55.5, 56.2, 52.0, 55.5, 55.6, 54.5** |
+
+Per flip the recomposed cost is `[copy] record: draw #17907 ... (recorded once)` 101.8 ms once, then
+`[copy] replay: ... in 12.86 ms` / `12.60 ms` per flip: about **76 ms of CPU saved per flip** that uses the
+quad (a 6.7x cut), 0 bytes of extra copy, and the present copy's 8.1 MB per flip is still elided.
+
+**Determinism kept.** Three fresh 26 s runs, `P2_FLIP_AT=520`:
+
+```
+flip #520: 2073600 pixel(s), 171640 distinct colour(s), 1375820 non-black  (draws 24,097 / 24,341 / 23,067)
+sha256 365a395ee0cbaff8b85649c5e63acd6369141a0d04181caf2b1e08d59b98e52e    cmp equal
+```
+
+**Sweep** (`P2_FLIP_EVERY=40`, 30 s): flip 40-440 → `1 distinct colour(s), 0 non-black` (the guest's own empty
+composite); flip 480 / 520 / 560 / 600 / 640 / 680 / 720 → `171,640 distinct colour(s), 1,375,820 non-black`.
+
+**Build and tests.** Warning-clean, `ctest` **19/19**.
+
+**Exact stop.** `--timeout 26` (captures), `--timeout 22-24` (cost and trace runs), `--timeout 30` (sweep).
+
+**Next measurement.** With the gate met, the remaining wall time is the guest's own frame (16.6 ms) and the
+12.6 ms replay. The next lever is the replay itself: the same treatment for the other full-target sampled
+draws, then the guest's own front-end frame (`scripts/reference_probe.sh`, `tools/frame_compare.py`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'geometry keyed sampling table'`: **NOT COVERED** by all
+twenty checkouts; recorded in `docs/BLOCKER-REFERENCES.md`. They sample on the GPU, so they have no CPU
+sampling geometry to cache.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run this pass: the reference side did not
+change, and no reference checkout samples a full-target quad on the CPU to compare a replay against. The
+flip counts and the per-flip intervals quoted above come from this run's own `tools/` reports.

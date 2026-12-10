@@ -2352,6 +2352,16 @@ static double xform_now_ms(void)
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
 }
 
+/* The same instant on this thread's own CPU clock. The difference between the two is what the host took
+ * away from the thread (measured (bs)): the flip report of (br) showed a 12.9 ms submission with 4.1 ms
+ * of it on the thread, so a wall-clock number alone cannot say whether a cost is work or a preemption. */
+static double xform_now_cpu_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
 
 /* The GCN scalar/vector operand code space, bits[8:0] of a VOP1/VOP2 instruction
  * (third_party/refs/shadPS4/src/shader_recompiler/frontend/decode.cpp,
@@ -4621,14 +4631,27 @@ void p2_gnm_flip_cost_report(unsigned long flip)
 {
     if (!compose_cost_on())
         return;
+    /* The interval is tracked on every flip; only the printing is filtered. `P2_GPU_FLIP_COST=2` prints
+     * every flip, which is what a per-sample interval distribution is read from. */
+    static double last_wall, last_cpu;
+    const double wall = xform_now_ms(), cpu = xform_now_cpu_ms();
+    const double interval = last_wall > 0.0 ? wall - last_wall : 0.0;
+    const double busy = last_cpu > 0.0 ? cpu - last_cpu : 0.0;
+    last_wall = wall;
+    last_cpu = cpu;
     static unsigned told;
-    if (told > 40u || !(flip < 16u || (flip >= 440u && flip <= 560u) || flip % 200u == 0u))
+    const char *mode = getenv("P2_GPU_FLIP_COST");
+    const int all = mode && mode[0] == '2';
+    if (!all && (told > 40u || !(flip < 16u || (flip >= 440u && flip <= 560u) || flip % 200u == 0u)))
         return;
     told++;
+    /* The flip's interval on the wall clock and on this thread's CPU clock, next to the composition: the
+     * gap between them is time the host did not run this thread (measured (bs)). */
     fprintf(stderr,
-            "[cost] flip %lu: composition %.2f ms total (stages: before the decision %.2f, per-quad %.2f, "
-            "blit %.2f, copies %.2f)\n",
-            flip, g_all_compose_ms, g_ct_pre_ms, g_ct_quad_ms, g_ct_blit_ms, g_ct_copy_ms);
+            "[cost] flip %lu: interval %.2f ms wall / %.2f ms on this thread (%.2f off it), composition "
+            "%.2f ms total (stages: before the decision %.2f, per-quad %.2f, blit %.2f, copies %.2f)\n",
+            flip, interval, busy, interval - busy, g_all_compose_ms, g_ct_pre_ms, g_ct_quad_ms,
+            g_ct_blit_ms, g_ct_copy_ms);
     g_all_compose_ms = 0.0;
     g_ct_pre_ms = g_ct_quad_ms = g_ct_blit_ms = g_ct_copy_ms = 0.0;
 }
@@ -5929,6 +5952,21 @@ unsigned p2_prim_quad_start(unsigned prim, unsigned k)
 }
 
 /* Samples one texel of the decoded atlas at normalised (u,v), nearest, clamped. */
+/* `(float)p / 255.0f` for every byte value, computed once. There are only 256 inputs, so the table holds
+ * the very floats the division produces (checked for all 256), and it removes four of the six divides
+ * a textured pixel used to run. */
+static const float *quad_255_tab(void)
+{
+    static float t[256];
+    static int ready;
+    if (!ready) {
+        for (int i = 0; i < 256; i++)
+            t[i] = (float)i / 255.0f;
+        ready = 1;
+    }
+    return t;
+}
+
 static inline void quad_texel(const uint8_t *atlas, unsigned aw, unsigned ah, float u, float v,
                               float out[4])
 {
@@ -5943,10 +5981,52 @@ static inline void quad_texel(const uint8_t *atlas, unsigned aw, unsigned ah, fl
     if ((unsigned)ty >= ah)
         ty = (int)ah - 1;
     const uint8_t *p = atlas + ((size_t)ty * aw + (size_t)tx) * 4u;
-    out[0] = (float)p[0] / 255.0f;
-    out[1] = (float)p[1] / 255.0f;
-    out[2] = (float)p[2] / 255.0f;
-    out[3] = (float)p[3] / 255.0f;
+    const float *t = quad_255_tab();
+    out[0] = t[p[0]];
+    out[1] = t[p[1]];
+    out[2] = t[p[2]];
+    out[3] = t[p[3]];
+}
+
+/* ---- the full-target sampler's index table (measured (bs)) --------------------------------
+ *
+ * One full-target 1920x1080 textured quad of this frame samples a 4096x4096 surface over the whole 0..1
+ * UV range, unit tint, no blend, and costs 83-89 ms of every flip it appears in: the largest single
+ * item the port has. Its texel index per pixel is a function of the draw's geometry alone, so the first
+ * pass over a geometry records the index every kept pixel used and later passes replay it: the same
+ * texel, the same unit-tint multiply, the same clamp and the same conversion on the same values, so the
+ * bytes are the recording pass's. A geometry change (a hash of the positions, the UVs and the source and
+ * target sizes) discards the table, and a pass that meets an interpolated tint other than exactly 1.0
+ * keeps no table at all.
+ */
+#define P2_FT_MAX_PIXELS 4000000u
+static unsigned *g_ft_idx;
+static size_t g_ft_cap;
+static uint64_t g_ft_key = 1u;
+static unsigned long g_ft_replays, g_ft_records;
+static uint64_t g_ft_prev;
+/* The interpolated tint of every kept pixel of the recorded geometry (measured (bs): it is
+ * 0.99999994 for most pixels but not all of them, so the replay must apply each pixel's own value to
+ * be byte-exact). It is one float per pixel because the four channels of this quad's tint are equal. */
+static float *g_ft_tint;
+static size_t g_ft_tint_cap;
+static unsigned g_ft_cint_drops;
+
+static uint64_t quad_ft_hash(const struct p2_quad *q, unsigned aw, unsigned ah, unsigned dw,
+                             unsigned dh)
+{
+    uint64_t h = 1469598103934665603ull;
+    const float *parts[4] = {q->x, q->y, q->u, q->v};
+    for (unsigned p = 0; p < 4u; p++)
+        for (unsigned i = 0; i < q->n; i++) {
+            uint32_t bits;
+            memcpy(&bits, &parts[p][i], sizeof bits);
+            h = (h ^ bits) * 1099511628211ull;
+        }
+    const unsigned extra[4] = {aw, ah, dw, dh};
+    for (unsigned i = 0; i < 4u; i++)
+        h = (h ^ extra[i]) * 1099511628211ull;
+    return h ? h : 1u;
 }
 
 /* The draw's whole vertex layout, read from the table it named: every descriptor with its element
@@ -6218,6 +6298,8 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
     }
     unsigned aw = 0, ah = 0;
     const uint8_t *atlas = NULL;
+    int dbg_same_uv = 0;
+    float dbg_u[2] = {0.0f, 0.0f}, dbg_v[2] = {0.0f, 0.0f};
     /* `P2_GPU_SAMPLE_DUMP=1`: the bytes the draw samples, written at the moment of the draw in the
      * same run (measured (nb): the standing mem dump is a fixed-time snapshot taken before the
      * guest uploads, so it read 8 MiB of zeros on a surface the sampler reads colour from). */
@@ -6408,6 +6490,8 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
              * own texel, so the row path reads what quad_texel() would. */
             same_size_uv = atlas && aw == dw && ah == dh && umin <= ueps && vmin <= ueps &&
                            umax >= 1.0f - ueps && vmax >= 1.0f - ueps;
+            dbg_same_uv = same_size_uv;
+            dbg_u[0] = umin, dbg_u[1] = umax, dbg_v[0] = vmin, dbg_v[1] = vmax;
         }
         /* A textured draw with a non-unit tint still needs the multiply per pixel, so it keeps
          * the loop; its tint is the draw's pixel program's, which this frame never sets to
@@ -6494,6 +6578,84 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             return 1;
         }
     }
+    /* Replay the recorded sampling of a geometry already seen (see the table's note): the texel, the
+     * unit-tint multiply, the clamp and the conversion are the recording pass's operations on the same
+     * values, so every byte is the one that pass wrote. */
+    int ft_record = 0;
+    if (q.n == 4u && textured && atlas && !blend && full_target && dw * dh <= P2_FT_MAX_PIXELS) {
+        int exact_unit = 1;
+        for (unsigned i = 0; i < q.n && exact_unit; i++)
+            for (unsigned k = 0; k < 4u; k++)
+                if (q.c[i][k] != 1.0f)
+                    exact_unit = 0;
+        if (exact_unit) {
+            const uint64_t key = quad_ft_hash(&q, aw, ah, dw, dh);
+            const size_t need = (size_t)dw * (size_t)dh;
+            if (g_ft_idx && g_ft_tint && g_ft_key == key && g_ft_cap >= need &&
+                g_ft_tint_cap >= need) {
+                const double t0f = xform_now_ms();
+                const float *t = quad_255_tab();
+                for (unsigned y = 0; y < dh; y++) {
+                    uint8_t *row = dst + (size_t)y * dpitch;
+                    const unsigned *ip = g_ft_idx + (size_t)y * (size_t)dw;
+                    for (unsigned x = 0; x < dw; x++, ip++) {
+                        if (*ip == 0xFFFFFFFFu)
+                            continue;
+                        const uint8_t *tp = atlas + (size_t)*ip * 4u;
+                        uint8_t *o = row + (size_t)x * 4u;
+                        const float c = g_ft_tint[(size_t)y * (size_t)dw + (size_t)x];
+                        for (unsigned k = 0; k < 4u; k++) {
+                            float cv = t[tp[k]] * c;
+                            if (cv > 1.0f)
+                                cv = 1.0f;
+                            o[k] = (uint8_t)(cv * 255.0f);
+                        }
+                    }
+                }
+                g_compose_ms_in_sec += xform_now_ms() - t0f;
+                g_compose_calls++;
+                g_compose_pixels += (unsigned long)dw * (unsigned long)dh;
+                g_quad_loop_path++;
+                g_ft_replays++;
+                if (getenv("P2_GPU_COPY_TRACE") && g_ft_replays <= 6u)
+                    fprintf(stderr,
+                            "[copy] replay: draw #%lu sampled from the recorded geometry table, "
+                            "%ux%u in %.2f ms (recorded once)\n",
+                            draw_no, dw, dh, xform_now_ms() - t0f);
+                return 1;
+            }
+            if (g_ft_cap < need) {
+                unsigned *grown = (unsigned *)realloc(g_ft_idx, need * sizeof *grown);
+                if (grown) {
+                    g_ft_idx = grown;
+                    g_ft_cap = need;
+                } else {
+                    g_ft_cap = 0;
+                }
+            }
+            if (g_ft_tint_cap < need) {
+                float *grown_t = (float *)realloc(g_ft_tint, need * sizeof *grown_t);
+                if (grown_t) {
+                    g_ft_tint = grown_t;
+                    g_ft_tint_cap = need;
+                } else {
+                    g_ft_tint_cap = 0;
+                }
+            }
+            if (g_ft_cap >= need && g_ft_tint_cap >= need) {
+                memset(g_ft_idx, 0xFF, need * sizeof *g_ft_idx);
+                g_ft_key = key;
+                ft_record = 1;
+                g_ft_records++;
+                if (getenv("P2_GPU_COPY_TRACE"))
+                    fprintf(stderr,
+                            "[copy] record: draw #%lu n=%u %ux%u key %llx (previous key %llx)\n",
+                            draw_no, q.n, dw, dh, (unsigned long long)key,
+                            (unsigned long long)g_ft_prev);
+                g_ft_prev = key;
+            }
+        }
+    }
     unsigned long written = 0;
     const double t0 = xform_now_ms();
     g_quad_loop_path++;
@@ -6573,6 +6735,21 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                     const float u = w0 * q.u[ia] + w1 * q.u[ib] + w2 * q.u[ic];
                     const float v = w0 * q.v[ia] + w1 * q.v[ib] + w2 * q.v[ic];
                     quad_texel(atlas, aw, ah, u, v, tex);
+                    if (ft_record) {
+                        /* The index this pixel's sample used, so a later pass over the same geometry
+                         * reads the same texel without the barycentric arithmetic. */
+                        int tx = (int)(u * (float)aw), ty = (int)(v * (float)ah);
+                        if (tx < 0)
+                            tx = 0;
+                        if (ty < 0)
+                            ty = 0;
+                        if ((unsigned)tx >= aw)
+                            tx = (int)aw - 1;
+                        if ((unsigned)ty >= ah)
+                            ty = (int)ah - 1;
+                        g_ft_idx[(size_t)y * (size_t)dw + (size_t)x] =
+                            (unsigned)((size_t)ty * (size_t)aw + (size_t)tx);
+                    }
                 }
                 float cint[4];
                 for (unsigned k = 0; k < 4u; k++)
@@ -6588,6 +6765,17 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                     b = 1.0f;
                 if (a > 1.0f)
                     a = 1.0f;
+                if (ft_record) {
+                    /* The replay applies this pixel's own interpolated tint, so it needs the four
+                     * channels to be the same one (they are for every draw this path accepts). */
+                    if (cint[0] == cint[1] && cint[1] == cint[2] && cint[2] == cint[3])
+                        g_ft_tint[(size_t)y * (size_t)dw + (size_t)x] = cint[0];
+                    else {
+                        if (getenv("P2_GPU_COPY_TRACE") && g_ft_cint_drops++ < 3u)
+                            fprintf(stderr, "[copy] record: tint channels differ, table dropped\n");
+                        g_ft_key = 0u;
+                    }
+                }
                 uint8_t *o = row + (size_t)x * 4u;
                 if (blend) {
                     o[0] = (uint8_t)(r * a * 255.0f + (float)o[0] * (1.0f - a));
@@ -6611,8 +6799,9 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             if (toldq++ < 12u)
                 fprintf(stderr,
                         "[copy] slow: per-quad draw #%lu, %dx%d, textured %d, blend %d, "
-                        "%lu pixel(s) in %.1f ms\n",
-                        draw_no, bx1 - bx0, by1 - by0, textured, blend, written, msq);
+                        "%lu pixel(s) in %.1f ms (atlas %ux%u uv %.6f..%.6f x %.6f..%.6f, same %d)\n",
+                        draw_no, bx1 - bx0, by1 - by0, textured, blend, written, msq, aw, ah,
+                        dbg_u[0], dbg_u[1], dbg_v[0], dbg_v[1], dbg_same_uv);
         }
     }
     g_compose_ms_in_sec += xform_now_ms() - t0;
