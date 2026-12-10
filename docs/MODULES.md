@@ -309,6 +309,16 @@ and skipping the never-sampled sink stopped the boot. The exact work that was cu
 triangle walked over its own bounds) and `quad_full_target_rows()` (a row of opaque texels is a row copy, a row of
 clear texels is a no-op). Status `partial`: 47-49 flips/s, and the 50/s floor is not reached.
 
+**Measured, as of (cx).** A draw that fills a surface the presenter copies from is not charged to the
+composition's byte budget. `xf_present_paints()` matches the draw's target word against the presenter's own
+recorded source (`g_present_src_buf[]`, written by `compose_try()` when a present copy composes), because
+`xf_present_source()` is learned from draws that *sample* a surface and never held the surface the presenter
+*reads*. Measured before: `presented -1 present_source 0 budget 0` on the atlas draws that build the composite,
+i.e. every draw that puts content into the frame was dropped by the budget; after: 14 atlas draws reach
+`quad_exec()` in a 20 s run (0 before). Status `done` for the rule, `open` for the picture: those draws now stop at
+`quad_exec_one()` because the guest's own viewport registers for them are all zero
+(`[quad] draw #50: no quad from own window [0,4) (verts 6, target 1920x1080)`).
+
 **Measured, as of (bo).** `compose_budget_ok()` is charged in bytes written per presented flip
 (`P2_GPU_COMPOSE_BUDGET_MB`, default 8, reset at each flip, read from `g_compose_pixels`), so which offscreen draws
 run is a function of the guest's own stream and not of host speed. That made the capture reproducible: three 26 s

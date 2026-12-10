@@ -10774,3 +10774,80 @@ port side is this pass's own 178 dumped frames.
 UVs (`P2_GPU_VB_DUMP`) and derive the strip order from them, then draw every quad and compare again
 with `tools/frame_compare.py` — the port's median colours must rise from 1 toward the reference's
 1,361 before any frame is called right.
+
+## 2026-12-10 (cx) — the splice: the draws that build the presented surface were dropped by the byte budget, and the window each draw reads is record 0 of its V#
+
+**Command.** `P2_FLIP_EVERY=5 ./build/src/p2boot Game/CUSA00743 --timeout 45` (exit 0, 217 frames dumped to
+`out/frames`), then `python3 tools/frame_compare.py out/frames --against out/ref-reference/frames`, then
+`scripts/headless_probe.sh --seconds 20` (rc 0), `ctest --test-dir build --output-on-failure` (22/22).
+
+**What the previous pass asked for, measured first.** (cw)'s next measurement was to read the 6- and 12-vertex
+batches' own vertices. `P2_GPU_VB_DUMP` now prints the records at the draw's own base vertex index as well as the
+buffer head, and the answer is that the port reads the wrong records:
+
+- `ctx[0x102]` is GCN's `VGT_INDX_OFFSET`, the base vertex index a draw adds to every vertex ID. Measured with
+  `P2_GPU_SH_DIFF=18180`: it advances by exactly one draw's vertex count, `00000232>00000238>0000023e` (+6 each
+  draw), so it is a per-draw index and not a scratch word.
+- `[vbd] #18184 verts 6 prim 4 voff 0x148 base 0x1fb9f8000 stride 32`. Records `328..333` - the window
+  `[voff, voff+6)` - are one sprite: `(0.0,1080.0)` UV `(0.2084,0.4224)`, `(0.0,0.0)` UV `(0.2084,0.3226)`,
+  `(1781.4,0.0)` UV `(0.3730,0.3226)`, `(1781.4,1080.0)` UV `(0.3730,0.4224)`. Record 0 of the same buffer is a
+  full-target quad with UV 0..1 - the scaffold an earlier draw left - and that is what the port draws.
+- The 12-vertex batch does not exist in this run: 388 draws carry 6 vertices and 18 carry 4, all `prim 4`
+  (triangle fan), and `[vbd] #10` shows the fan is one real quad plus two degenerate vertices, so drawing the first
+  four vertices of a batch was already right.
+
+**The obvious fix was measured and does not work, so it was reverted.** Passing `first = ctx[0x102]` to
+`quad_exec_one()` makes the presented frame black: 230 frames, **0 coloured, best 1 colour, 0.0 % median lit**, and
+with `P2_GPU_COMPOSE_BUDGET_MB=400` the presented buffer holds `00000000` on all 2,073,600 pixels, i.e. the chain
+wrote nothing at all. So `VGT_INDX_OFFSET` is not the base of the records the guest means for these draws - the V#
+base the guest binds must already carry the offset - and the change is not in the tree. The instrument that
+measured it is, and `docs/BLOCKER-REFERENCES.md` (cx) records the negative result.
+
+**The fix this pass ships** (`src/runtime/modules/libgnmdriver.c`, `xf_present_paints()`): a draw that fills a
+surface the presenter copies from is not charged to the composition's byte budget. The budget's own comment states
+this rule, but the predicate that implemented it, `xf_present_source()`, is learned from draws that *sample* a
+surface, so the surface the presenter *reads* was never in that set and every draw that fills it was charged
+instead. Measured on the draws that build the composite, before:
+
+```
+[route] draw #17577: gates presented -1 present_source 0 cb 01f9bf80 resolve 0x6001f9bf8000 budget 0
+```
+
+and 0 dfmt-37 draws reached `quad_exec()` in a 20 s run. After the fix the same run reaches `quad_exec()`
+14 times and every one of them is executed or refused for a stated reason. The frame rate does not regress: the
+20 s headless probe reads **57.7 flips/s** (was 55.7-56.0), 32,644 draws, 0 unresolvable, 352 exports, rc 0.
+
+**The next stop, named by the fix.** The draws are now executed far enough to say why they draw nothing:
+
+```
+[quad] draw #50: no quad from own window [0,4) (verts 6, target 1920x1080)
+```
+
+`quad_prepare_from()` refuses them because the guest's own viewport registers (`PA_CL_VPORT_*`, `0x10F..0x112`) are
+all zero for these draws, and the port treats a zeroed written viewport as "covers no pixel" (measured (bt)). That
+is a new, precise stop: the sprite draws reach the executor and are turned away by the viewport, not by the budget.
+
+**Frame.** The picture is unchanged by this pass, and it is still not the title screen.
+
+frame diff: port out/frames 217 frames, 122 with colour, best 1745 colours, median 1745 colours, median lit 51.7 % | reference out/ref-reference/frames 180 frames, 173 with colour, best 1449 colours, median 1361 colours, median lit 100.0 % | colour ratio 0.780, median lit +48.3 pp for the reference
+
+**Runs.** Build warning-clean; `ctest` 22/22, `pass_commit`, `gate_terms` and `compose_quad` unweakened.
+`scripts/headless_probe.sh --seconds 20`: exit 0.
+
+**Reference sweep.** `python3 tools/ref_search.py 'VGT_INDX_OFFSET vertex index offset draw index auto'`,
+`'vertex offset from context register before draw auto'`,
+`'the draw that fills the surface the presenter copies from is not budget limited'` and
+`'composition byte budget skip draw presented surface'`: **NOT COVERED** by all twenty checkouts. No checkout has a
+per-draw base vertex index for `DrawIndexAuto` and none has a composition budget that decides which draws of a frame
+run; each draws every submitted draw. That is the behaviour `xf_present_paints()` moves this port toward, and there
+is no `file:line` for the rule because no checkout needs one. The sweep is recorded in
+`docs/BLOCKER-REFERENCES.md` (cx).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run: the capture it produces already exists at
+`out/ref-reference/frames` (180 frames, 1280x720, from the earlier probe run) and the harness needs a reference
+emulator backed by its own renderer, which `docs/TOOLING.md` records as unavailable here. The comparison above is
+`python3 tools/frame_compare.py out/frames --against out/ref-reference/frames` against exactly that capture, with
+this pass's own 217 dumped frames on the port side.
+
+**Next measurement.** Decide whether the zeroed PA_CL_VPORT_* (0x10F..0x112) of the sprite draws are unwritten or
+written to zero, then draw each sprite at its own rectangle and compare with tools/frame_compare.py.

@@ -13,7 +13,7 @@
     "of": 3,
     "list": [
       "entry runs the game's own code (met)",
-      "present path: every 20 s sample is at or above 50.0 flips/s (55.7-56.0) at the unchanged 8 MB allowance, composition 1.4-1.6 ms steady plus a 5.0 ms replayed full-target sample (was 13.7), and the flip-520 capture's lit-pixel count is unchanged",
+      "present path: every 20 s sample is at or above 50.0 flips/s (57.7, was 55.7-56.0) at the unchanged 8 MB allowance, and the draw that fills the surface the presenter copies from is no longer dropped by that allowance",
       "plays a level at 1:1 (not met)"
     ]
   },
@@ -49,8 +49,11 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **55.7-56.0 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **57.7 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
+      "(cx) The draws that build the surface the flip reads were being dropped by the composition's byte budget: the exemption exists, but `xf_present_source()` is learned from draws that *sample* a surface and never held the surface the presenter *reads*. Measured `presented -1 present_source 0 budget 0` on the atlas draws; `xf_present_paints()` now matches the presenter's recorded source, and 14 atlas draws reach `quad_exec()` in a 20 s run where 0 did.",
+      "(cx) Those draws now stop at the guest's own viewport: `[quad] draw #50: no quad from own window [0,4) (verts 6, target 1920x1080)`, because `PA_CL_VPORT_*` is zero for them and a zeroed written viewport covers no pixel.",
+      "(cx) The window each draw reads is record 0 of its V#, which holds an earlier full-target scaffold: `[vbd] #18184` shows the draw's own records at `ctx[0x102]` are a sprite (0,0)-(1781,1080) through UV (0.208,0.323)-(0.373,0.422). Reading that offset instead was measured and reverted: 230 frames, 0 coloured, and with a 400 MB allowance the presented buffer is `00000000` on every pixel.",
       "(ck) The store that clears the screen is a legitimate stop (`0x4080731d` -> slot `0x4033e6f0` -> detach `0x402ecf80` -> `0x402ecf9c`). The replacement is missing upstream: the front-end screen's creator `0x402f7d80` never runs, and the install handler's 428 id-1 messages in 28 s are refused by the latch `+0x3c` that only a start clears.",
       "(ck) The `[gate]` line printed `C=0` for a call it never made; `C` now comes from the guest's own call site `0x402eceb8` (measured `al=1`) and is `C=?` when unmeasured, through the new `p2_gate_value()` rule.",
       "(cj) The load does finish: `FinishLoadThreadProc` (`0x40178dc0`) runs on a `std::thread` (its return address is the trampoline `0x404b9a6f`) and its tail `0x40179012` writes `0x101` into the app's loading pair. The transition is now printed as an edge - `[app] present loading edge 0x0 -> 0x101 (load finished) at flip 397` - because a once-a-second sample missed it and eight passes read that miss as \"the flag is never set\".",
@@ -63,7 +66,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(cw) The (cv) frame claim is wrong: measured against out/ref-reference/frames, the port's frames are 1,745 colours best and 0.0% median lit against the reference's 1,449 best and 100.0% median lit, ratio 0.001. The port draws one quad per UI batch, so the atlas page is painted instead of the scene. The app is held at 0x403000ed on [app+0x88]+0x1c, which only its own reset writes.",
+  "stop": "(cx) The sprite draws now reach the executor and are turned away by the guest's own raster state: PA_CL_VPORT_* (0x10F..0x112) is zero for them, so quad_prepare_from() returns 0 (`[quad] draw #50: no quad from own window [0,4) (verts 6, target 1920x1080)`). The picture is unchanged: 1,745 colours and 51.7% median lit against the reference's 1,361 and 100.0%.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -110,8 +113,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(cv) 55-56 flips/s; the presented frame now carries the guest's atlas art (flip #395: 1,073,256 non-black, 15,124 colours) and no draw is refused while a surface decodes",
-      "gap": "no screen is installed after the load, so the guest's composite is the 4096 atlas drawn over the whole target (viewport 960/960/-540/540, UV 0..1) and the presented frame holds 0 non-black pixels; no Vulkan draw"
+      "detail": "(cx) 57.7 flips/s; the draws that fill the surface the flip reads are no longer dropped by the byte budget (14 atlas draws reach quad_exec in 20 s, was 0); prim 4 fans of 6 vertices are one quad plus two degenerate vertices",
+      "gap": "the guest's viewport registers are zero for the sprite draws, so the executor refuses them (no quad from own window) and the frame is still the record-0 scaffold: 1,745 colours, 51.7% lit against the reference's 1,361 and 100.0%; no Vulkan draw"
     },
     {
       "name": "Audio, input, save, profile",
@@ -120,11 +123,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Read the 6- and 12-vertex batch draws' own positions and UVs and derive the strip order from them, then draw every quad and compare with tools/frame_compare.py until the port's median colours rise from 1 toward 1,361.",
+  "next_measurement": "Decide whether the zeroed PA_CL_VPORT_* (0x10F..0x112) of the sprite draws are unwritten or written to zero, then draw each sprite at its own rectangle and compare with tools/frame_compare.py.",
   "verified": [
-    "(cw) frame diff: port 1745 colours best / 0.0% median lit vs reference 1449 best / 100.0% median lit, ratio 0.001",
-    "(cw) watch-span fix: 0 SIGSEGV (was 1) and the armed object's stores reported; [app+0x88]+0x1c written only by its reset 0x40350cfb",
-    "(cw) controller advance 0x40353320/0x40353420: 0 hits (SILENT); mode(0x220) takes 0 and 1 only; ctest 22/22"
+    "(cx) 14 atlas draws reach quad_exec in 20 s (0 before); headless 57.7 flips/s, rc 0",
+    "(cx) VGT_INDX_OFFSET tried and reverted: 0 coloured frames, 0.0% median lit",
+    "(cx) frame diff: port 1745 colours / 51.7% lit vs reference 1361 / 100.0%"
   ],
   "phases": [
     {

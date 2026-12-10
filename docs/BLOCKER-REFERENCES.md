@@ -2430,3 +2430,19 @@ checkout carries a UI batcher's strip order, and none has a guarded-page write w
 | Drawing every quad with a two-vertex stride | tried and reverted: 454 of 454 sampled flips black, 149 flips in 45 s (3.3/s) | the real stride | ruled out | same run |
 | A guarded-page write watch killed the run | `p2_watch_write_obj()` protected every page of the span but the handler matched only the first, so a store into the second page became a fatal SIGSEGV | none | **fixed (cw)** | `[boot] SIGSEGV` 1 -> 0, and the armed object's stores now reported |
 | The app is held at `mode(0x220)=1` | `0x403000ed cmpl $0x1,0x1c(%rdi)` on `[app+0x88]`; that word is written only by the object's own reset `0x40350cfb movq $0x0,0x1c(%r14)`, and its advance methods `0x40353320`/`0x40353420` never run | the controller's driver | open | 14 samples `phase=0`; 0 hits at both advance entries (SILENT) |
+
+### Sweep 2026-12-10 (cx) — the draw's own vertex window, and the budget that dropped the frame
+
+`python3 tools/ref_search.py 'VGT_INDX_OFFSET vertex index offset draw index auto'`,
+`'vertex offset from context register before draw auto'`,
+`'the draw that fills the surface the presenter copies from is not budget limited'` and
+`'composition byte budget skip draw presented surface'`: **NOT COVERED** by all twenty checkouts. No checkout
+carries a per-draw base vertex index for `DrawIndexAuto`, and none has a composition budget that decides which
+draws of a frame run.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The frame is the atlas page, not the scene | record 0 of each V# holds an earlier full-target scaffold (UV 0..1), so a draw that reads record 0 paints the whole atlas | the V# base of each draw | open, measured | `[vbd] #18184`: records 328..333 are a sprite (0,0)-(1781,1080) via UV (0.208,0.323)-(0.373,0.422); records 0..3 are the scaffold |
+| Reading each draw at `ctx[0x102]` (GCN `VGT_INDX_OFFSET`) | tried and reverted: 230 frames, 0 coloured, best 1 colour, 0.0 % median lit; with `P2_GPU_COMPOSE_BUDGET_MB=400` the presented buffer's every pixel is `00000000` (never written) | the V# base the guest actually binds | ruled out | two 45 s runs, `tools/frame_compare.py` |
+| The draws that build the presented surface were dropped | the byte budget refused them because `xf_present_source()` never learned the surface the presenter *reads* (it is learned from draws that *sample*) | none | **fixed (cx)** | `presented -1 present_source 0 budget 0` before; 14 atlas draws reach `quad_exec()` after (0 before) |
+| The atlas draws are refused once they run | the guest's viewport registers are all zero for those draws, so `quad_prepare_from()` returns 0 | the draw's own viewport | open, new stop | `[quad] draw #50: no quad from own window [0,4) (verts 6, target 1920x1080)` |

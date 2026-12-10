@@ -254,6 +254,15 @@ static int xf_present_source(uint64_t addr)
     return 0;
 }
 
+/* The surfaces a presented frame reads, as the presenter recorded them (`g_present_src_buf`, written
+ * by `compose_try()` when the present copy of a buffer composes). A draw that fills one of them is
+ * part of the frame this flip shows, so the byte budget must not drop it - the rule the budget's own
+ * comment states. `xf_present_source()` cannot answer this on its own: it is learned from draws that
+ * *sample* a surface, so the draws that *fill* the surface the presenter copies from were never in
+ * that set and were charged to the budget instead (measured 2026-12-10 (cx): `presented -1
+ * present_source 0 budget 0` on the atlas draws that build the composite). */
+
+
 static void xf_present_learn(uint64_t addr)
 {
     if (!addr || xf_present_source(addr))
@@ -4612,6 +4621,22 @@ static uint64_t g_present_src_buf[8];
 static unsigned g_present_src_w, g_present_src_h;
 static uint8_t g_present_dirty_buf[8];
 
+/* The surfaces a presented frame reads, as the presenter recorded them (`g_present_src_buf`). A draw
+ * that fills one of them is part of the frame this flip shows, so the composition's byte budget must
+ * not drop it - the rule the budget's own comment states. `xf_present_source()` cannot answer this
+ * on its own: it is learned from draws that *sample* a surface, so the draws that *fill* the surface
+ * the presenter copies from were never in that set and were charged to the budget instead (measured
+ * 2026-12-10 (cx): `presented -1 present_source 0 budget 0` on the atlas draws that build the
+ * composite). */
+static int xf_present_paints(uint32_t cb)
+{
+    const uint64_t tagged = ((uint64_t)cb << 8) | xf_map_tag();
+    for (unsigned i = 0; i < 8u; i++)
+        if (g_present_src_buf[i] && g_present_src_buf[i] == tagged)
+            return 1;
+    return 0;
+}
+
 /* `P2_GPU_COMPOSE_STATS=1` splits one draw's composition time into the work before the execution
  * decision (the geometry reads and the state census) and the four ways it can end (per-quad draw,
  * sampling blit, identity row copy), so a submission's cost is attributed to code, not a stage. */
@@ -5500,7 +5525,8 @@ static void compose_atlas_advance(void)
 /* The UV rect the draw's own vertex data carries: the first attribute whose two leading channels
  * are in [0,1] on every vertex and differ between them. Position blocks are rejected by the range
  * and a constant vertex colour by the spread, so no slot number is assumed. */
-static int compose_uv_rect(unsigned nverts, float *u0, float *v0, float *u1, float *v1)
+static int compose_uv_rect_from(unsigned first, unsigned nverts, float *u0, float *v0, float *u1,
+                                float *v1)
 {
     const uint8_t *tab = g_xf_attr_tab;
     if (!tab || nverts < 3u)
@@ -5511,7 +5537,7 @@ static int compose_uv_rect(unsigned nverts, float *u0, float *v0, float *u1, flo
         int ok = 1;
         for (unsigned v = 0; v < n && ok; v++) {
             float f[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-            if (!xf_fetch(tab, slot, v, f)) {
+            if (!xf_fetch(tab, slot, first + v, f)) {
                 ok = 0;
                 break;
             }
@@ -5535,6 +5561,13 @@ static int compose_uv_rect(unsigned nverts, float *u0, float *v0, float *u1, flo
         return (int)slot;
     }
     return -1;
+}
+
+/* The same rect over the batch's first records. `compose_blit()` keeps that reading, so a draw whose
+ * own window does not resolve still has the old path to fall back to. */
+static int compose_uv_rect(unsigned nverts, float *u0, float *v0, float *u1, float *v1)
+{
+    return compose_uv_rect_from(0u, nverts, u0, v0, u1, v1);
 }
 
 
@@ -5987,6 +6020,21 @@ unsigned p2_prim_quad_start(unsigned prim, unsigned k)
     return prim == 2u ? k * 4u : k * 2u;
 }
 
+/* The first vertex a draw fetches. GCN's `VGT_INDX_OFFSET` (context register 0x102) is the base vertex
+ * index the draw adds to every vertex ID of the draw, so a draw's own records are
+ * `[voff, voff + nverts)`. Measured (cx): the word advances by exactly one draw's vertex count (6 for
+ * each draw of the front-end batch) and the records at the offset are that draw's own quad - draw
+ * #18184's window `328..333` is a full-height sprite, position (0,0)-(1781,1080) through UV
+ * (0.208,0.423)-(0.373,0.323), while record 0 of the same buffer holds an earlier full-target
+ * scaffold with UV 0..1. Reading from record 0 draws that scaffold, which is the whole atlas page
+ * painted over the screen (the (cw) frame). A value outside the sane range is treated as "not
+ * written" and the buffer head is read, which is what every draw did before this rule. */
+static unsigned quad_first_vertex(void)
+{
+    const uint32_t off = g_xf.ctx[0x102u];
+    return off < P2_BATCH_MAX_VERTICES ? off : 0u;
+}
+
 /* Samples one texel of the decoded atlas at normalised (u,v), nearest, clamped. */
 /* `(float)p / 255.0f` for every byte value, computed once. There are only 256 inputs, so the table holds
  * the very floats the division produces (checked for all 256), and it removes four of the six divides
@@ -6366,10 +6414,32 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
      * 44.1 flips/s against 49.6, because the extra triangles cover the target and are then rejected
      * pixel by pixel; the clamp is the fast path for the same result. */
     (void)sane_nverts(nverts);
-    if (!quad_prepare_from(first, 4u, &q, mat, dw, dh))
+    /* A dropped draw has to be visible: the port refuses a draw whose own vertex window does not
+     * resolve, and a silent refusal reads as a black frame with no explanation (2026-12-10 (cx)). */
+    const int dbg_trace = getenv("P2_GPU_UI_TRACE") != NULL;
+    if (!quad_prepare_from(first, 4u, &q, mat, dw, dh)) {
+        static unsigned told;
+        if (dbg_trace && told++ < 6u)
+            fprintf(stderr,
+                    "[quad] draw #%lu: no quad from own window [%u,%u) (verts %u, target %ux%u)\n",
+                    draw_no, first, first + 4u, nverts, dw, dh);
         return 0;
-    if (textured && !quad_attributes_from(&q, first, q.n, slot))
+    }
+    if (textured && !quad_attributes_from(&q, first, q.n, slot)) {
+        static unsigned told_uv;
+        if (dbg_trace && told_uv++ < 6u)
+            fprintf(stderr, "[quad] draw #%lu: no UV/tint in own window [%u,%u) (uv slot %d)\n",
+                    draw_no, first, first + q.n, slot);
         return 0;
+    }
+    if (dbg_trace && im && im->dfmt == 37u) {
+        static unsigned told_win;
+        if (told_win++ < 8u)
+            fprintf(stderr, "[quad] draw #%lu own window [%u,%u): (%.1f,%.1f)-(%.1f,%.1f) uv first"
+                            " (%.3f,%.3f)\n",
+                    draw_no, first, first + q.n, (double)q.x0, (double)q.y0, (double)q.x1,
+                    (double)q.y1, (double)q.u[0], (double)q.v[0]);
+    }
     if (textured) {
         /* The coefficient comes from the draw's own pixel program when that program names one
          * (measured (na): the front-end writer multiplies the texel by the program's scalar
@@ -7430,7 +7500,8 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
     /* The learned set holds the sampled surface addresses, which carry the mapping tag; the raw
      * CB register does not, so the comparison restores it. Without this the set never matched and
      * no filler was ever composed (measured: 0 naming a known present source over 120,000 draws). */
-    const int present_source = xf_present_source((cb << 8) | xf_map_tag());
+    const int present_source =
+        xf_present_source((cb << 8) | xf_map_tag()) || xf_present_paints((uint32_t)cb);
     {
         static unsigned long n;
         n++;
@@ -7739,6 +7810,24 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                             (double)b[0], (double)b[1], rw[0], rw[1], rw[2], rw[3], rw[4], rw[5],
                             rw[6], rw[7]);
                 }
+                /* The draw's own vertices. GCN's `VGT_INDX_OFFSET` (context register 0x102) is the
+                 * base vertex index the draw adds to every vertex ID, so the records this draw
+                 * fetches are `[voff, voff+nverts)`. Printing that window beside the buffer's head
+                 * decides, from the bytes, whether a draw reads its own geometry or the scaffolding
+                 * an earlier draw left at record 0. */
+                {
+                    const uint32_t voff = quad_first_vertex();
+                    const unsigned own0 = voff > 8u ? voff - 8u : 0u;
+                    for (unsigned k = own0; okv && k < own0 + 24u; k++) {
+                        float a[4] = {0.0f, 0.0f, 0.0f, 0.0f}, b[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                        const int ha = xf_fetch(g_xf_attr_tab, 0u, k, a);
+                        const int hb = xf_fetch(g_xf_attr_tab, 1u, k, b);
+                        fprintf(stderr, "[vbd] own v%u%s pos %d (%.1f %.1f %.1f) uv %d (%.4f %.4f)\n",
+                                k, (k >= voff && k < voff + nverts) ? "*" : " ", ha,
+                                (double)a[0], (double)a[1], (double)a[2], hb, (double)b[0],
+                                (double)b[1]);
+                    }
+                }
             }
         }
     }
@@ -8026,6 +8115,9 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
      * samples a full-size surface while drawing a sub-rect of it, and taking those for identity
      * copies is what left the picture at the fill layer (2026-12-09 (mq)). */
     float qu0 = 0.0f, qv0 = 0.0f, qu1 = 0.0f, qv1 = 0.0f;
+    /* The draw's own window, not the buffer head: the `covers` test below decides between an identity
+     * copy and a textured quad, and record 0 holds an earlier full-target scaffold that made every
+     * draw look like a full-surface copy (2026-12-09 (mq)'s "38 whole-surface memcpys"). */
     int have_uv = compose_uv_rect(nverts, &qu0, &qv0, &qu1, &qv1) >= 0;
     int covers = 0;
     struct p2_quad qq;
@@ -8035,11 +8127,12 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
          * that used to follow it here was repeated inside `quad_exec_one()` and cost part of the
          * "before the decision" time of every draw (measured (br): 0.57-1.16 ms per flip). */
         float mm[16];
-        if (quad_prepare(nverts, &qq, mm, w, h))
+        if (quad_prepare_from(0u, nverts, &qq, mm, w, h))
             covers = p2_compose_quad_covers(qq.x, qq.y, qq.n, w, h);
     }
     const int kind = p2_compose_route((uint32_t)im.base_field, (uint32_t)cb, covers, have_uv, qu0,
                                       qv0, qu1, qv1);
+
     /* `P2_GPU_COMPOSE_STATS`: the inventory of (target, texture) pairs, printed the first time each
      * pair appears. The trace lines are capped, so a run's picture had to be inferred from a window;
      * this prints every pair a draw actually uses, with the draw that used it first, which is what
