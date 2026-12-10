@@ -9804,3 +9804,66 @@ code in this image. The gate is closed by guest-side code, not by an HLE answer.
 countdown: scan the loaded image for stores to `+0x34` on an object whose vtable is `0x40c37300`
 (`P2_SCAN_FN` on the store sites), and check whether the type-`0x1f` message's producer is reachable
 through the engine's message table rather than a `call *0x228` on a MainController.
+
+## 2026-12-10 (ch) — the screen manager's own starter never runs, so no screen can ever be installed
+
+**Why this pass exists.** The task asked what the app is actually waiting on in state 0, and whether that
+value comes from the port. This pass traced the one object between the wait and the screen: the screen
+manager, and found that its own start function has never executed.
+
+**The new field that answered it.** `src/runtime/modules/libvideoout.c` now prints `mgr_state(0x50)` in the
+`[gate]` line, because `+0x50` is the guard on the only message that can install a screen: the handler at
+`0x402f6360` honours a **type-9** message only while `[manager+0x50] == 1` (`0x402f6397`) and sets it to 2
+after calling the new screen's slot `0x50` (`0x402f6497`). Measured, in every sample of every run:
+
+```
+[gate] present screen mgr 0x55cd68aded50 has no transition pending (0x80=0); mgr_state(0x50)=0 current(0x90)=0x55cd68e15c00 raw(+0x8)=0x00000003 raw(+0x40)=0x55cd690c7ac0
+```
+
+**The starter, and the proof that it never runs.** Only `0x402f6267` writes 1 into `+0x50`, and it sits in
+`0x402f61d0`:
+`[+0x50]=0; factory = 0x402df5d0(app, 0x40c3cfb8); name = 0x40178c30(app); r12 = app->0x30->vt[0x28](name);
+if (!r12) r12 = app->0x920->vt[0x28](name); if (!r12) return; copy name; [+0x50]=1; factory->vt[0x80](r12, 0)`.
+Both exits of that function were armed with `P2_BREAK_GUEST` and **neither fires**:
+`P2_BREAK_GUEST=402f6267` -> 0 hits (the arm), `P2_BREAK_GUEST=402f6242` -> 0 hits (the "no screen found"
+exit). So `+0x50` is still the constructor's 0, the type-9 message is refused by the guard, no screen is
+entered, `0x402f5be0` never runs, `0x40178cd0` never sets `[app+0x6ee]`, and the app's state 0 keeps polling
+a byte that nothing can write. This pass also confirms (cf)'s read of `0x40178c30` from the other side: it is
+a name getter (`app->0x900->vt[0x70]()` or `app->0xaf0`) that the screen path would call, and it is called by
+ten sites that also never run.
+
+**Is the compared value port-served?** No, and this is measured rather than argued. State 0 compares exactly
+one value, `[app+0x6ee]` (`0x403000ce` -> `0x402ece70` -> `0x40178c60` is `mov 0x6ee(%rdi),%al`), and the
+chain that would write it contains no HLE return: `0x402f61d0`'s only external input is the guest's own
+factory registry (`0x402df5d0`) and the guest's own screen lookup (`app->0x30->vt[0x28]`,
+`app->0x920->vt[0x28]`). The port serves no value on the compared path, so no HLE stub can be the missing
+piece here, and nothing was changed to fake the byte.
+
+**The frame is unchanged.** No pixels moved: the stream is the same four (target, texture) 1920x1080 surface
+copies and the presented frame is 0 non-black.
+
+**Runs.** `cmake --build build` warning-clean under `-Wall -Wextra`; `ctest` **20/20** (the transition rule of
+(cf) still covers the `[gate]` branch this pass extended); guest runs exit 0; the two breakpoint runs above
+exit 0 with 0 hits on both addresses, which is the finding.
+
+**Reference sweep.** `python3 tools/ref_search.py 'screen manager next screen factory lookup by name'` and
+`'screen install message type 9 handler'`: **NOT COVERED** by all twenty checkouts (recorded in
+`docs/BLOCKER-REFERENCES.md`, sweep (cg)). Nothing was copied.
+**Reference comparison.** Not run: no reference behaviour or rendering was in question and the frame is
+unchanged.
+
+**Next measurement.** Find the caller of `0x402f61d0`: it is not called directly anywhere, so it is a vtable
+slot. Dump the screen manager's vtable (`P2_PEEK` at `[manager]`, the pointer the run prints as
+`ctl60=0x...`) and read which slot holds it, then break on that slot's caller and read the object that owns
+it. That caller is the one that never starts the screen system, and it is the last link between the port and
+the first pixel.
+
+**A second correction, found by the same field.** While looking for the starter's vtable slot the line read
+`[controller+0x60]` as an object base and printed `mgr_vt=0x43800000780`: that is not an image address, so
+`ctl60` is an **interior pointer**, not the screen manager's object base, and `[ctl60]` is not a vtable. The
+`+0x8`/`+0x40` words printed by (cf)'s branch therefore describe a pointer's inside, not a screen object, and
+`starter_slot=-1` says the walk found nothing. The line now states that judgement itself
+(`(not an image vtable: ctl60 is an interior pointer)`) once the pointer fails the image range check, so the
+next pass does not read those words as screen fields a third time. `mgr_state(0x50)=0` is unaffected and
+remains the finding: it is a direct read of the manager's own state word, the same word the install-message
+guard tests.

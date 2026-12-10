@@ -2187,12 +2187,41 @@ static void app_state_probe(const char *tag)
                     int mgr_state = -1;
                     if (p2_hle_guest_pointer(ctl60 + 0x50, 4))
                         memcpy(&mgr_state, (const void *)(uintptr_t)(ctl60 + 0x50), sizeof(int));
+                    /* The manager's own start - the function that arms `+0x50` and looks a screen up
+                     * by name (`0x402f61d0`) - is never called directly in the image, so it is a
+                     * vtable slot. Its slot number is what names the caller that never runs, and it
+                     * is found here instead of guessed: the manager's vtable is walked for the
+                     * address and the offset is printed with the vtable itself. */
+                    uint64_t mvt = 0;
+                    int slot = -1;
+                    int mvt_image = 0;
+                    if (p2_hle_guest_pointer(ctl60, 8))
+                        memcpy(&mvt, (const void *)(uintptr_t)ctl60, sizeof(mvt));
+                    /* A vtable pointer must be inside this module's image (0x40000000..0x40d00000).
+                     * `[controller+0x60]` measured `0x43800000780` there, so `ctl60` is not the
+                     * screen manager's object base and `+0x0` is not a vtable: the earlier `+0x8`
+                     * and `+0x40` prints of this branch read an interior pointer, and this guard
+                     * says so instead of printing them as if they were a screen. */
+                    if (mvt >= 0x40000000ull && mvt < 0x40d00000ull)
+                        mvt_image = 1;
+                    if (mvt_image && p2_hle_guest_pointer(mvt, 0xe0)) {
+                        const unsigned char *vb = (const unsigned char *)(uintptr_t)mvt;
+                        for (int k = 0; k < 0xe0 / 8; k++) {
+                            uint64_t v = 0;
+                            memcpy(&v, vb + k * 8, 8);
+                            if ((uint32_t)v == 0x402f61d0u) {
+                                slot = k * 8;
+                                break;
+                            }
+                        }
+                    }
                     fprintf(stderr,
                             "[gate] %s screen mgr 0x%llx has no transition pending (0x80=0); "
-                            "mgr_state(0x50)=%d current(0x90)=0x%llx raw(+0x8)=0x%08x "
-                            "raw(+0x40)=0x%llx\n",
-                            tag, (unsigned long long)ctl60, mgr_state, (unsigned long long)cur, w8,
-                            (unsigned long long)w40);
+                            "mgr_state(0x50)=%d mgr_vt=0x%llx%s starter_slot=%d current(0x90)=0x%llx "
+                            "raw(+0x8)=0x%08x raw(+0x40)=0x%llx\n",
+                            tag, (unsigned long long)ctl60, mgr_state, (unsigned long long)mvt,
+                            mvt_image ? "" : " (not an image vtable: ctl60 is an interior pointer)",
+                            slot, (unsigned long long)cur, w8, (unsigned long long)w40);
                 } else {
                     fprintf(stderr,
                             "[gate] %s screen mgr 0x%llx pending(0x80)=0x%llx pstate(0x8)=%ld "
