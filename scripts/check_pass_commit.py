@@ -23,6 +23,7 @@ Standard library only; it reads the repository and runs git.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 import subprocess
 import sys
@@ -31,6 +32,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BOOTLOG = ROOT / "docs" / "BOOTLOG.md"
 BLOCKERS = ROOT / "docs" / "BLOCKER-REFERENCES.md"
+README = ROOT / "README.md"
+PROGRESS = ROOT / "docs" / "boot-progress.json"
+DASHBOARD = re.compile(r"<!-- dashboard:begin -->(.*?)<!-- dashboard:end -->", re.S)
 ENTRY = re.compile(r"^#{2,3} .*\(([a-z]{2})\)")
 
 
@@ -101,6 +105,30 @@ def main() -> int:
                         "tools/frame_compare.py" % latest)
     else:
         print("compare:  recorded (%d chars)" % len(comparison))
+
+    # scripts/progress_image.py writes the dashboard block in README.md from the same
+    # JSON and stamps it with that file's sha256. A mismatch means the page shows a
+    # table the data has moved past, which is the drift this check exists to stop.
+    if README.exists() and PROGRESS.exists():
+        block = DASHBOARD.search(README.read_text(encoding="utf-8"))
+        if not block:
+            problems.append("README.md has no <!-- dashboard:begin --> block for the JSON table")
+        else:
+            inner = block.group(1)
+            source = re.search(r"source sha256 ([0-9a-f]{64})", inner)
+            stamp = re.search(r"block sha256 ([0-9a-f]{64})", inner)
+            parts = inner.split("\n\n", 1)
+            body = parts[1].rstrip("\n") if len(parts) == 2 else ""
+            want_source = hashlib.sha256(PROGRESS.read_bytes()).hexdigest()
+            want_body = hashlib.sha256(body.encode("utf-8")).hexdigest()
+            if source is None or source.group(1) != want_source:
+                problems.append("README.md: the dashboard block is older than docs/boot-progress.json "
+                                "- run python3 scripts/progress_image.py")
+            elif stamp is None or stamp.group(1) != want_body:
+                problems.append("README.md: the dashboard block was edited by hand - edit "
+                                "docs/boot-progress.json and run python3 scripts/progress_image.py")
+            else:
+                print("readme:   dashboard block matches the JSON")
 
     if problems:
         for problem in problems:

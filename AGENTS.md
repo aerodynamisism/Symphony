@@ -122,12 +122,18 @@ not be reported as done — until all of this is true in the same change:
    `python3 scripts/progress_image.py`. The script recomputes `overall` from the rows and refuses
    to write a picture that contradicts them: when it fails, fix the rows, never the guard.
    Never hand-write or retouch the PNG to make the state look further along.
+   The same script writes the dashboard block in `README.md` (between the `<!-- dashboard:begin -->`
+   and `<!-- dashboard:end -->` markers): the layer table, the overall figure, the gates, the stop
+   and the next measurement, stamped with the sha256 of the JSON. Never edit that block by hand;
+   `ctest` case `pass_commit` fails while the stamp is older than the data.
 3. **Update `docs/MODULES.md`** for every export whose behaviour changed: the observed call, what
    the implementation now does, and the status (`done`, `partial`, `planned`, `unknown`).
 4. **Update `docs/ROADMAP.md`** when a phase, its state or an exit criterion moved, and
    `docs/ARCHITECTURE.md` when a decision changed rather than a number.
-5. **Update `README.md`** when the one-sentence state changed, and keep its embedded dashboard
-   the same picture the JSON renders.
+5. **Update the `status` block in `docs/boot-progress.json`** when the one-sentence state changed:
+   `headline`, `summary` and the `points` list are the README's status paragraph, and
+   `scripts/progress_image.py` writes it, the layer table and the dashboard from that JSON. Never
+   edit those paragraphs in `README.md`; edit the JSON and run the script.
 6. **Name the next step in one line**, identically in the BOOTLOG entry and in the dashboard's
    `next_measurement`, so the next pass starts from a measured instruction instead of a guess.
 7. **Record the sweep and the comparison.** Every pass runs `python3 tools/ref_search.py` across

@@ -22,6 +22,13 @@ lies. The overall figure is recomputed from the layer rows and the script
 refuses to draw when the JSON disagrees with them. The finished PNG is
 re-opened and its IHDR size checked against the canvas.
 
+The same data also fills the dashboard block inside README.md (between the
+`<!-- dashboard:begin -->` and `<!-- dashboard:end -->` markers): the layer table,
+the overall figure, the gates, the stop and the next measurement. The block carries
+a hash of the JSON it was rendered from, so `scripts/check_pass_commit.py` (ctest
+`pass_commit`) refuses a README whose table is older than the data. Edit the JSON,
+never the table.
+
 This is the one script in scripts/ that is not standard library only: it uses
 Pillow and a system TrueType face (Liberation Sans, metric-compatible with
 Arial, with DejaVu as the fallback) because the dashboard has to read as a
@@ -34,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import struct
 import sys
@@ -47,7 +55,10 @@ except ImportError:  # pragma: no cover - the message is the point
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "docs" / "boot-progress.json"
 OUT = ROOT / "docs" / "boot-progress.png"
+README = ROOT / "README.md"
 BRAND = ROOT / "symphonybranding.png"
+README_BEGIN = "<!-- dashboard:begin -->"
+README_END = "<!-- dashboard:end -->"
 
 SS = 2                      # draw at twice the size, then downscale
 OUT_W, OUT_H = 3200, 1800   # saved size, 16:9 horizontal
@@ -147,7 +158,7 @@ def clipped(lines: list[str], limit: int) -> list[str]:
 def load() -> dict:
     data = json.loads(DATA.read_text(encoding="utf-8"))
     for key in ("title", "subtitle", "updated", "overall", "gates", "stop", "layers",
-                "next_measurement", "verified", "phases", "project"):
+                "next_measurement", "verified", "phases", "project", "status"):
         if key not in data:
             raise SystemExit(f"{DATA}: missing {key!r}")
     layers = data["layers"]
@@ -168,6 +179,9 @@ def load() -> dict:
     project = data["project"]
     if not project.get("summary") or not project.get("facts"):
         raise SystemExit(f"{DATA}: project.summary and project.facts are required")
+    status = data["status"]
+    if not status.get("headline") or not status.get("summary") or not status.get("points"):
+        raise SystemExit(f"{DATA}: status.headline, status.summary and status.points are required")
     if len(project["facts"]) > 6:
         raise SystemExit(f"{DATA}: the project card fits 6 facts")
     return data
@@ -193,6 +207,91 @@ def check(data: dict) -> None:
             raise SystemExit(f"project fact too long: {fact[0]}")
     if len(wrap(data["project"]["summary"], font(22), 1010 * SS)) > 6:
         raise SystemExit("the project summary needs more than 6 lines")
+
+
+def readme_block(data: dict) -> str:
+    """The dashboard's data as the Markdown block that lives in README.md.
+
+    Same source as the picture, so the page and the PNG cannot disagree: the
+    status paragraph, the table rows, the overall figure, the gates, the stop
+    and the next measurement all come from the JSON. Two comment stamps
+    record the hash of the JSON and the hash of the block, which is how the
+    pass-commit check spots a table that a data edit or a hand edit left behind.
+    """
+    value = float(data["overall"]["value"])
+    gates = data["gates"]
+    rows = ["| Layer | Coverage | Evidence | Gap |",
+            "| --- | ---: | --- | --- |"]
+    for layer in data["layers"]:
+        cells = [layer["name"], f"{float(layer['value']):.0f}%", layer["detail"], layer["gap"]]
+        rows.append("| " + " | ".join(str(c).replace("|", "\\|") for c in cells) + " |")
+    bullets = ["- " + entry for entry in gates["list"]]
+    status = data["status"]
+    body = "\n".join([
+        f"**{status['headline']}.** {status['summary']}",
+        "",
+        *[point + "\n" for point in status["points"]],
+        "The dashboard below is the measured state. `docs/boot-progress.json` holds the data, and",
+        "`scripts/progress_image.py` renders `docs/boot-progress.png` from it and writes this table",
+        "from the same rows; the renderer refuses an overall figure that disagrees with them.",
+        "",
+        *rows,
+        "",
+        f"**Overall layer coverage: {value:.1f}%.** The mean of the {len(data['layers'])} rows above.",
+        "It is not a playability figure. "
+        f"**Gates met: {gates['met']} of {gates['of']}.**",
+        "",
+        *bullets,
+        "",
+        f"**Where it stops.** {data['stop']}",
+        "",
+        f"**Next measurement.** {data['next_measurement']}",
+    ])
+    # Two stamps: the source hash follows the JSON, the block hash catches a hand edit
+    # to the table itself, so neither kind of drift can reach a pass commit.
+    source = hashlib.sha256(DATA.read_bytes()).hexdigest()
+    stamp = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    return "\n".join([
+        "<!-- generated by scripts/progress_image.py from docs/boot-progress.json.",
+        "     Do not edit this block: edit the JSON, then run the script. -->",
+        f"<!-- source sha256 {source} -->",
+        f"<!-- block sha256 {stamp} -->",
+        "",
+        body,
+    ])
+
+
+def readme_parts(text: str) -> tuple[str, str, str] | None:
+    """The README split around its dashboard block, or None when it has no markers."""
+    if README_BEGIN not in text or README_END not in text:
+        return None
+    head, rest = text.split(README_BEGIN, 1)
+    body, tail = rest.split(README_END, 1)
+    return head, body, tail
+
+
+def readme_stale(data: dict) -> bool:
+    """True when README.md's dashboard block is not what this JSON renders."""
+    parts = readme_parts(README.read_text(encoding="utf-8"))
+    if parts is None:
+        raise SystemExit(f"{README}: no {README_BEGIN} / {README_END} markers")
+    head, body, tail = parts
+    return f"{head}{README_BEGIN}\n{readme_block(data)}\n{README_END}{tail}" != \
+        README.read_text(encoding="utf-8")
+
+
+def write_readme(data: dict) -> str:
+    """Rewrite the dashboard block from the JSON. Returns 'wrote' or 'unchanged'."""
+    text = README.read_text(encoding="utf-8")
+    parts = readme_parts(text)
+    if parts is None:
+        raise SystemExit(f"{README}: no {README_BEGIN} / {README_END} markers")
+    head, _, tail = parts
+    fresh = f"{head}{README_BEGIN}\n{readme_block(data)}\n{README_END}{tail}"
+    if fresh == text:
+        return "unchanged"
+    README.write_text(fresh, encoding="utf-8")
+    return "wrote"
 
 
 def rounded(draw: ImageDraw.ImageDraw, box, fill=CARD, edge=EDGE, radius=16, width=2) -> None:
@@ -380,6 +479,9 @@ def main() -> int:
     data = load()
     check(data)
     if args.check:
+        if README.exists() and readme_stale(data):
+            raise SystemExit(f"{README.relative_to(ROOT)}: the dashboard block is older than "
+                             "docs/boot-progress.json; run python3 scripts/progress_image.py")
         print(f"docs/boot-progress.json: {len(data['layers'])} layers, "
               f"overall {float(data['overall']['value']):.1f}%, consistent")
         return 0
@@ -395,6 +497,7 @@ def main() -> int:
         raise SystemExit(f"PNG is {w}x{h}, canvas is {OUT_W}x{OUT_H}")
     print(f"wrote {OUT.relative_to(ROOT)} ({w}x{h}, {len(blob)} bytes, "
           f"{len(data['layers'])} layers, overall {float(data['overall']['value']):.1f}%)")
+    print(f"README.md dashboard block: {write_readme(data)}")
     return 0
 
 

@@ -18,7 +18,11 @@ The measured picture is [boot-progress.png](boot-progress.png), rendered from
 [boot-progress.json](boot-progress.json) by `scripts/progress_image.py` with Pillow and a
 system TrueType face. The JSON is the data: one value, one line of evidence and one gap per
 layer, plus the project card and the phase states. The renderer refuses an overall figure that
-disagrees with the rows, and the PNG is never edited by hand.
+disagrees with the rows, and the PNG is never edited by hand. The same run writes the dashboard
+block in the root `README.md` (layer table, overall figure, gates, stop and next measurement),
+stamped with the sha256 of the JSON, so the page cannot show an older state than the picture.
+That block holds the root README's status paragraph too, built from the JSON's `status` block
+(`headline`, `summary`, `points`), so the opening sentence is data and never a hand edit.
 
 ## Index
 
@@ -51,7 +55,8 @@ files in one change:
 1. `BOOTLOG.md` gets a new entry at the end: the command, the exit status, the stop, the
    counts and one sentence on what differs.
 2. `boot-progress.json` is updated for the layers the run measured, then
-   `python3 scripts/progress_image.py` re-renders the PNG.
+   `python3 scripts/progress_image.py` re-renders the PNG and rewrites the generated dashboard
+   block in `README.md`.
 3. `MODULES.md` follows every export whose behaviour changed; `ROADMAP.md` follows a phase
    state or exit criterion; `ARCHITECTURE.md` follows a decision.
 4. `README.md` follows the one-sentence state.

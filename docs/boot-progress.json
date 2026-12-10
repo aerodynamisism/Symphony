@@ -47,6 +47,16 @@
    ]
   ]
  },
+ "status": {
+  "headline": "Not playable yet",
+  "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **52.0-56.2 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
+  "points": [
+   "(bs) named the slowest frame path and cut it: one full-target 1920x1080 quad that samples a 4096x4096 surface cost 83-89 ms per flip; the port now records its per-pixel texel index and interpolated tint once per geometry and replays them (12.6-15.2 ms for the same bytes), and a 256-entry table removes four divides per textured pixel.",
+   "Three runs at flip 520 are **byte-identical** (sha256 `365a395e...`, 171,640 distinct colours, 1,375,820 non-black).",
+   "The boot flips 40-440 are still black because the guest's own composite is empty there.",
+   "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
+  ]
+ },
  "stop": "(bs) The 50 flips/s gate is met on every sample at the unchanged 8 MB allowance: 55.5/56.2/52.0/55.5/55.6/54.5. The measured mechanism was one full-target 1920x1080 textured quad sampling a 4096x4096 surface at 83-89 ms per flip; the port now records its per-pixel texel index and interpolated tint once per geometry and replays them (12.6-15.2 ms, same bytes), plus a 256-entry exact texel table. Determinism kept: 3 x sha256 365a395e..., cmp equal; sweep unchanged; ctest 19/19.",
  "layers": [
   {
