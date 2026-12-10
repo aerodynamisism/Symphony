@@ -59,7 +59,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(cb) The draw notification reaches the controller (0x4033e720 forwards to 0x402fb300 with 0 early returns), and the presented frame is empty: flip 5 and flip 300 are byte-identical all-black buffers (0 non-black pixels), so the front end cannot render until the port writes a draw into the guest CB_COLOR0_BASE surface.",
+  "stop": "(cd) The composite draws now resolve CB_COLOR0_BASE through its 256-byte-unit form and name 0x1f8890000, the surface the present copy samples; the frame is still black because the atlases those draws sample (0x1e6138000, 0x1e7138000) hold no bytes and their colour attribute is ff000000.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -116,11 +116,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "With P2_GPU_COMPOSE_STATS=1, list the CB_COLOR0_BASE of the 38 draws that fill 0x1f8890000 and confirm they execute into a host target only, to locate where a guest-surface writeback belongs and in which format and tiling.",
+  "next_measurement": "Find where this title uploads the textures its UI draws sample: name the writer of the pool behind 0x1e6138000/0x1e7138000 and compare it with shadPS4 vk_texture_cache.cpp for CUSA00743.",
   "verified": [
-    "(cb) P2_BREAK_GUEST=4030162b: rdi.vt 0x40c2fd70 (MainController) receives the MainWidget draw submission",
-    "(cb) 0x4033e720 forwards to vt[0x68] 0x402fb300: 1471 forward hits, 0 early returns, 56,410 faults elsewhere on page 0x4033e000",
-    "(cb) flips 5 and 300 dump byte-identical all-black frames (sha256 a2f5c083, 0 non-black pixels); sources decode to 0"
+    "(cd) fill layer 0xf9bf8000 holds 262,144 non-zero bytes; composite 0xf8890000 held 0 of 1 MiB before the fix",
+    "(cd) after the fix: [compose] offscreen target cb 0x1f88900 -> 0x1f8890000 (256-byte-unit form) resolves",
+    "(cd) presented frame still black: frame-0000.png 0 non-black pixel(s); UI atlases decode to 0"
   ],
   "phases": [
     {

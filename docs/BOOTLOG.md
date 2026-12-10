@@ -9541,3 +9541,52 @@ were not re-run; the recorded comparison stands.
 **Next measurement.** With `P2_GPU_COMPOSE_STATS=1`, list the `CB_COLOR0_BASE` of the 38 draws that fill
 `0x1f8890000` and confirm the port executes them into a host target only; that identifies where the writeback
 belongs and what format/tiling the target uses.
+
+## 2026-12-10 (cd) — the offscreen target now resolves to the surface the frame samples
+
+**Why this pass exists.** (cb) closed on "nothing writes the guest surface named by `CB_COLOR0_BASE`". This
+pass measured that claim before building on it, found the real defect one level down, and fixed it.
+
+**What was measured first (default build, `--timeout 16`, exit 0, 59 flips/s).**
+
+- `P2_GPU_MEM_DUMP=1f9bf80`: 262,144 non-zero bytes, first `ff000000` — the fill layer **is** present in guest
+  memory. Written through the restored 256-byte-unit form (`[quad] fill dst: cb 0x1f9bf80 ->
+  0x6001f9bf8000 resolves`).
+- `P2_GPU_MEM_DUMP=1f88900`: 0 of 1 MiB — the composite surface the present copy samples holds nothing, and
+  `[compose] offscreen target: cb 0x1f88900 -> ...` resolved it through the **raw** word.
+- `[xform] vertex stream at 6001fb9f8000: 4 record(s) of 32 byte(s)`, `[xform] vertex 0: (0,0,0,1)`,
+  `vertex 1: (1920,0,0,1)`, `draw #9: 4 vertex(es) fetched, 4 inside the view volume` — the geometry of the
+  composite draws is read correctly and covers the target.
+
+So the defect was not a missing writeback: it was the **address form** the offscreen composite path used. Both
+forms resolve, so the write landed in a mapped-but-wrong region while the draw reported a target.
+
+**The fix** (`src/runtime/modules/libgnmdriver.c`). `p2_compose_target_addr(word, tag, form)` is the one place
+the two forms are built: form 0 is `(word << 8) | tag` (the 256-byte unit with the mapping tag restored,
+`CB_COLOR0_BASE`'s real meaning, and the form the fill path already used), form 1 is the word as given, kept as a
+fallback so a descriptor that really is a full 32-bit address still resolves. The shift is done in 64 bits.
+`compose_try_inner`'s offscreen branch now tries form 0 first (whole surface, then first page) and falls back to
+form 1 only when nothing resolves, and prints the chosen form once per run
+(`[compose] offscreen target: cb 0x1f88900 -> 0x1f8890000 (256-byte-unit form) resolves, 1920x1080 pitch 7680`).
+`tests/test_compose_quad.c` pins the form helper: both surfaces of this frame, a non-zero mapping tag, a
+non-zero base offset, a unit whose shifted value passes 4 GiB (no 32-bit wrap), the fallback form and a zero
+word.
+
+**Measured after the fix.** The target line now names `0x1f8890000` — the exact surface the present copy
+samples. The presented frame is **still black** (`frame-0000.png`, `buffer 1, 0 non-black pixel(s)`) because the
+things the composite draws sample hold no bytes: the colour attribute of these draws is `ff000000` and every
+source atlas decodes to `0 non-black`. That is the next wall, named below, not a regression of this pass.
+
+**Runs.** `cmake --build build` warning-clean under `-Wall -Wextra`; `ctest` **19/19** including the extended
+`compose_quad` case; guest run above exits 0 at 59 flips/s, no fault.
+
+**Reference sweep.** `python3 tools/ref_search.py 'aperture 256-byte unit GPU address'`: **NOT COVERED** by all
+twenty checkouts (recorded in `docs/BLOCKER-REFERENCES.md`, sweep (cd)). The form is read from this title's own
+registers; `p2_unit_byte_address` already existed in this file from an earlier pass, and this fix makes the
+composite path agree with it.
+**Reference comparison.** No frame path was re-compared: the dump is still 0 non-black, so
+`scripts/reference_probe.sh` and `tools/frame_compare.py` were not re-run; the recorded comparison stands.
+
+**Next measurement.** Find where this title uploads its textures: `memdump` of the first 16 KiB the UI draws name
+(`0x1e6138000`, `0x1e7138000`) is zero, so name the writer of that pool — which GNM opcode or copy the guest
+uses to fill it — and compare with shadPS4's `vk_texture_cache.cpp` upload path for CUSA00743.

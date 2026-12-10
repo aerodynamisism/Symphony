@@ -2114,3 +2114,16 @@ oosdk_libraries, opengnm-stack, peggle2recomp, resogun-recomp, uplift, vulkan-ps
 | --- | --- | --- | --- | --- |
 | Front end presents a black frame | the port executes composition into a host target only and never writes the result into the guest's `CB_COLOR0_BASE` surface, so every chained draw samples zeros (`0x1f8890000`, `0x1f9bf8000` decode to 0 non-black) | a render-target writeback in the surface's format and tiling | open, wall measured | flips 5 and 300 dump byte-identical all-black buffers, sha256 `a2f5c083…`, 0 non-black pixels (docs/BOOTLOG.md (cb)) |
 | Is the draw submission dropped? | no: `0x4033e720` forwards it to `vt[0x68] 0x402fb300` whenever controller `+0x18 != 0`, and that gate never closed | none | measured, not the wall | 1471 forward hits, 0 early returns, 56,410 faults elsewhere on page `0x4033e000` |
+
+## Sweep 2026-12-10 (cd) — the colour-target address form
+
+`python3 tools/ref_search.py 'aperture 256-byte unit GPU address'`: **NOT COVERED** by ChonkyStation4, EmuFive,
+GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm,
+opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4. The 256-byte-unit form
+is this title's own register convention, already encoded in `p2_unit_byte_address` in
+`src/runtime/modules/libgnmdriver.c`; the fix makes the composite path use the same form.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Composite surface stays empty | the offscreen composite path resolved `CB_COLOR0_BASE` as the raw word, which also resolves, so writes landed in a wrong mapped region (`0xf9bf8000` had 262,144 non-zero bytes through the restored form; `0xf8890000` had 0) | none | fixed, unit-tested, guest-verified resolution | `[compose] offscreen target: cb 0x1f88900 -> 0x1f8890000 (256-byte-unit form) resolves`; docs/BOOTLOG.md (cd) |
+| Presented frame still black | the composite draws sample atlases that hold no bytes and carry colour `ff000000`; `0x1e6138000` / `0x1e7138000` decode to 0 non-black | where the title uploads its textures | open, next measurement | `frame-0000.png` 0 non-black pixel(s); `[xform] draw #9: ... colour attribute ff000000` |

@@ -7178,6 +7178,28 @@ void p2_flip_write_note(unsigned long draw_no, int kind, const uint8_t *dst, uns
                 draw_no, kind, non_black);
 }
 
+/* The two forms a colour-target word is resolved in.
+ *
+ * `CB_COLOR0_BASE` on this hardware is a 256-byte unit: the guest's word 0x1f9bf80 names
+ * 0x1f9bf8000. This runtime stores the memory mapping tag (the high bits of a GPU address) apart
+ * from the descriptor word, so the correct address is the word shifted left by 8 with the tag
+ * restored. The raw word also resolves, but to a different, still-mapped address, which is why a
+ * surface written through the wrong form stays zero while the draw reports a target: measured
+ * 2026-12-10 (cc), the fill layer at 0xf9bf8000 held 262,144 non-zero bytes through the restored
+ * form while the composite at 0xf8890000 held 0 of 1 MiB through the raw form.
+ *
+ * `form` 0 is the 256-byte unit with the tag restored (tried first), `form` 1 is the word as given
+ * (kept as a fallback, because a descriptor that really is a full 32-bit address would otherwise
+ * stop resolving). The shift is done in 64 bits, so a word whose shifted value passes 4 GiB keeps
+ * its high bits instead of wrapping. */
+uint64_t p2_compose_target_addr(uint32_t cb, uint32_t map_tag, int form);
+uint64_t p2_compose_target_addr(uint32_t cb, uint32_t map_tag, int form)
+{
+    if (form == 1)
+        return (uint64_t)cb;
+    return ((uint64_t)cb << 8) | (uint64_t)map_tag;
+}
+
 /* Executes one draw of the guest's own copy chain. Returns 1 when it copied or blitted. The time
  * is credited to the submission in flight on this thread, so a frame's cost is attributed to the
  * part of it that spends it (#bk next measurement). */
@@ -7876,9 +7898,34 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
          * its rows 16 KB apart and the picture arrived as diagonal bands (measured (nf)). */
         (void)sw;
         pitch = w * 4u;
-        dst = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cb, (uint64_t)pitch * h);
+        /* The target word is the same 256-byte unit the fill path restores a mapping tag to, and
+         * that path's comment records why: the raw word resolves as well, but to a different
+         * address, so the surface the draw names stays zero (measured (mt)). This branch kept the
+         * raw word, so the 38 composite draws reported a target while the surface the present copy
+         * samples stayed empty: measured 2026-12-10 (cc), `memdump 0xf9bf8000` 262,144 non-zero
+         * bytes (the fill layer, written through the restored form) and `memdump 0xf8890000` 0 of
+         * 1 MiB (the composite, written through the raw form). */
+        int shifted = 1;
+        uint64_t cba = p2_compose_target_addr((uint32_t)cb, xf_map_tag(), 0);
+        dst = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cba, (uint64_t)pitch * h);
         if (!dst)
-            dst = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cb, 0x1000u);
+            dst = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cba, 0x1000u);
+        if (!dst) {
+            /* The other form is still tried, so a word that really is a full 32-bit address keeps
+             * resolving instead of being refused. */
+            shifted = 0;
+            cba = p2_compose_target_addr((uint32_t)cb, xf_map_tag(), 1);
+            dst = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cba, (uint64_t)pitch * h);
+            if (!dst)
+                dst = (uint8_t *)(uintptr_t)xf_resolve_gcn((uint32_t)cba, 0x1000u);
+        }
+        static unsigned told_target;
+        if (told_target++ < 6u)
+            fprintf(stderr,
+                    "[compose] offscreen target: cb 0x%llx -> 0x%llx (%s form) %s, %ux%u pitch %u\n",
+                    (unsigned long long)cb, (unsigned long long)cba,
+                    shifted ? "256-byte-unit" : "as given", dst ? "resolves" : "no record", w, h,
+                    pitch);
         if (!dst)
             return 0;
     }

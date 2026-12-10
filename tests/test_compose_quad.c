@@ -18,6 +18,7 @@ int p2_compose_copy_kind(int quad_covers_target, int have_uv, float u0, float v0
                          float v1);
 int p2_vport_sane(float xs, float xo, float ys, float yo, unsigned tw, unsigned th);
 int p2_target_was_written(const void *p);
+uint64_t p2_compose_target_addr(uint32_t cb, uint32_t map_tag, int form);
 int p2_compose_route(uint32_t tex_base, uint32_t color_base, int covers, int have_uv, float u0,
                      float v0, float u1, float v1);
 int p2_unit_has_aperture(uint32_t unit);
@@ -229,6 +230,21 @@ int main(void)
         CHECK(p2_compose_route(0x1f88900u, 0x1f9bf80u, 1, 1, 0.0f, 0.0f, 1.0f, 1.0f) == 2);
         CHECK(p2_compose_route(0x1e61380u, 0x1f9bf80u, 1, 1, 0.0f, 0.0f, 1.0f, 1.0f) == 2);
         CHECK(p2_compose_route(0x0u, 0x1f9bf80u, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f) == 0);
+    }
+
+    {
+        /* The colour-target address form (pass cc). `CB_COLOR0_BASE` is a 256-byte unit, and the
+         * mapping tag is stored apart from the descriptor word, so the address a draw names is
+         * `(word << 8) | tag`, tried first; the word as given is the fallback. The shift must not
+         * wrap in 32 bits, because a unit near the top of the aperture would then name the bottom
+         * of the pool and the surface would stay empty while the draw reported a target. */
+        CHECK(p2_compose_target_addr(0x01f88900u, 0u, 0) == 0x1f8890000ull);
+        CHECK(p2_compose_target_addr(0x01f9bf80u, 0u, 0) == 0x1f9bf8000ull);
+        CHECK(p2_compose_target_addr(0x01f88900u, 0x1u, 0) == 0x1f8890001ull);
+        CHECK(p2_compose_target_addr(0x12345678u, 0u, 0) == 0x1234567800ull);
+        CHECK(p2_compose_target_addr(0xffffffffu, 0u, 0) == 0xffffffff00ull);
+        CHECK(p2_compose_target_addr(0x01f88900u, 0x2u, 1) == 0x01f88900ull);
+        CHECK(p2_compose_target_addr(0u, 0u, 0) == 0ull);
     }
 
     if (test_prim_quad_split() != 0)
