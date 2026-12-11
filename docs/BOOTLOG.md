@@ -15700,3 +15700,61 @@ colours, 100.0 % lit; ratio 0.001.
 `SAMPLER`/`VERTEX_BUFFER` packet writes at `SH 0x54`, which `[xform] draw #N: constant buffer (4 rows
 x float4)` already prints) so a `kind 0`, `covers 0` fill lands on its own rect instead of nothing,
 then the surface `0x01f88900` has bytes and the composite blits carry them.
+
+
+## 2026-12-11 (gi) — the frame surface does get the atlas page, and the guard that stops it cannot tell opaque black from empty
+
+**What the new probe shows.** The refusal line now also reads the bytes at the two surfaces the
+decision is made on (`src/runtime/modules/libgnmdriver.c:10595`, capped at eight lines):
+`[refuse] #51 source 0x6001f8890000 ff000000 ff000000 ff000000, target 0x6001f9bf8000 ff000000 ff000000 ff000000`.
+The guard's own scan is `nz = p[0] | p[1] | p[2] | p[3]` over `src` with stride `sw` (`:10633`), so it
+does read alpha, yet it reports "holds no pixels" while the same surface resolves to `ff000000` at three
+points through `xf_resolve_gcn`. So either the pointer or the stride the guard samples with is not the
+surface the draw names, or it samples outside the region that holds the clear. **The bytes it decides on
+are opaque black (`ff000000`, alpha 255), which is painted content, not an empty surface.**
+
+**The surface is painted, and the chain carries it, late in the run.** With `P2_FLIP_TAIL=24`:
+
+```
+#17067 -> cb 0x01f88900 T# 0x01e71380 2048x2048 dfmt 37, kind 2 covers 1 uv yes, route quad, after 00ffffff fbffffff ffffffff
+#18766 -> cb 0x01f9bf80 T# 0x01e71380 2048x2048 dfmt 37, kind 2 covers 1 uv yes, route quad, after 00ffffff
+#18787 -> cb 0x01fc7680 (flip 0) T# 0x01f9bf80 1920x1080, kind 2 covers 1 uv yes, route blit, after 00ffffff
+```
+
+Three facts follow, each from a guest run in this pass (`out/logs/gh2.log`, `out/logs/gh6.log`):
+
+1. `0x01f88900` **does** hold painted pixels: 18 draws sample the atlas page `0x01e71380` and their
+   target reads `00ffffff fbffffff ffffffff` after they run. The surface was never "unwritable": it
+   is painted once the page is bound.
+2. the composite `0x01f9bf80` **does** receive them (`after 00ffffff` at `#18766`), and
+3. the present copy **does** carry them into the flip buffer (`route blit, after 00ffffff` at `#18787`).
+
+**And the captured frame is still one colour.** A flip dumped at guest draw 18900, after that chain ran,
+is one colour and 0.0 % lit (`out/gi_18900`). The window is one flip wide: the guest clears both
+surfaces to opaque black again, and the guard above then reports the surface as empty, so the next
+composite blit is refused and the frame returns to black. Runs at draw 19500 and 21000 never reach
+those draws inside 26 s (`out/gi_19500`, `out/gi_21000`: no frame written), so the late white chain is a
+short window at the end of the run, not a steady state.
+
+**Shipped.** The byte probe at the refusal (`:10595`) and nothing else. No frame-path behaviour changed
+in this pass, so the frame at every captured point is unchanged and I do not claim the art.
+
+**Verification.** The probe printed in a guest run (`out/logs/gh3.log`, eight lines) and the tail
+records the painted chain up to the flip buffer (`out/logs/gh6.log`). Build warning-clean; `ctest` 23/23.
+Host load 3.6-5.5 during these runs.
+
+frame diff: port 1 flip at draw 18900 at 1 colour and 0.0 % lit, reference 180 frames at a median of 1,361 colours and 100.0 % lit, ratio 0.001 - unchanged by this pass.
+
+**Reference sweep.** `python3 tools/ref_search.py 'opaque black written pixel surface holds no pixels'`:
+NOT COVERED by all 18 checkouts consulted; a second wording `guard source holds no pixels alpha`
+found no hits either. shadPS4 decides nothing here because it never inspects a surface before drawing
+(`third_party/refs/shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:188` issues every draw), so
+the visual guard is this port's own device and this port's own bug. Recorded in
+`docs/BLOCKER-REFERENCES.md` (gi).
+
+**Reference comparison.** `python3 tools/frame_compare.py out/gi_18900 --against out/ref-reference/frames`:
+port 1 colour, 0.0 % lit; reference 1,361 colours, 100.0 % lit; ratio 0.001.
+
+**Next measurement.** Print the guard's own `src` pointer and `sw` beside the probe's `xf_resolve_gcn`
+pointer for the same draw, so the divergence is named (pointer, stride or region), then re-capture at
+draws 17067, 18766, 18787 and 18900 and see whether the white chain survives the clear.

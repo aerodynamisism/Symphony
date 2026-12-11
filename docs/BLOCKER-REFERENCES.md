@@ -3613,3 +3613,20 @@ vertex-window model.
 | Composite blits read an empty source | they sample `0x01f88900`, which is empty, so they copy zero | the row above | open (gg) | `[refuse] #51 ... row copy declined: source holds no pixels` |
 | Repeat-collapse hides the second blit | an identical earlier blit in the same flip already ran | none | by design, `:10505` | `quad declined (not called)` for `kind 2` shapes |
 | Frame stays one colour | all of the above | the rect decode | open, next | 17 flips, median 1 colour, 0.0 % lit (`out/ge2`) |
+
+### 2026-12-11 (gi) - the visual guard and the opaque clear
+
+| Pattern | Hits | NOT COVERED |
+| --- | --- | --- |
+| `opaque black written pixel surface holds no pixels` | none | all 18 checkouts |
+| `guard source holds no pixels alpha` | none | all 18 checkouts |
+
+**What the references say.** Nothing. shadPS4 issues every draw
+(`third_party/refs/shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:188`) and never inspects a
+surface's bytes to decide whether to draw, so the guard is this port's own device.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| guard reports empty on painted bytes | its scan (`:10633`) reads alpha and still finds zero, while `xf_resolve_gcn` reads `ff000000` at three points: pointer or stride of the guard's `src` diverges | none | open (gi) | `[refuse] #51 source ... ff000000 ff000000 ff000000` beside `row copy declined: source holds no pixels` |
+| the painted chain is one flip wide | the guest clears again and the guard refuses the next composite blit | the row above | open (gi) | `#18787 ... after 00ffffff`, then the dump at draw 18900 is one colour |
+| atlas page over the screen | the page draw is a full-target quad with UV 0..1, so it paints the sheet, not the scene | the per-draw rect | open (ez, gi) | `#17067 ... T# 0x01e71380 2048x2048 ... uv yes (0,0)-(1,1)` |

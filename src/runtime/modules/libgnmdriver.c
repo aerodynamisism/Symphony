@@ -10594,6 +10594,29 @@ ui_trace_done:;
                         (int)(g_xf.ctx[0x1E0] & 1u), presented, g_quad_why,
                         kind == 0u ? "declined" : "not applicable", "declined",
                         presented < 0 ? "declined: source holds no pixels" : "declined");
+            if (idx < 8u && told[idx] <= 3u) {
+                /* The bytes at the same two surfaces the decision is made on: the source the draw
+                 * samples and the target it writes, read here rather than assumed (2026-12-11 (gh)). */
+                const uint8_t *sb = xf_resolve_gcn((uint32_t)im.base_field, 16u);
+                uint32_t s3[3] = {0u, 0u, 0u};
+                if (sb) {
+                    const size_t stride = (size_t)im.width * 4u;
+                    for (unsigned k = 0; k < 3u; k++) {
+                        const size_t y = (size_t)(im.height / 4u) * (k + 1u) % (im.height ? im.height : 1u);
+                        memcpy(&s3[k], sb + y * stride + (size_t)(im.width / 2u) * 4u, 4u);
+                    }
+                }
+                uint32_t t3[3] = {0u, 0u, 0u};
+                if (dst) {
+                    for (unsigned k = 0; k < 3u; k++) {
+                        const size_t y = (size_t)(h / 4u) * (k + 1u) % (h ? h : 1u);
+                        memcpy(&t3[k], dst + y * pitch + (size_t)(w / 2u) * 4u, 4u);
+                    }
+                }
+                fprintf(stderr,
+                        "[refuse] #%lu source %p %08x %08x %08x, target %p %08x %08x %08x\n", draw_no,
+                        (const void *)sb, s3[0], s3[1], s3[2], (void *)dst, t3[0], t3[1], t3[2]);
+            }
         }
         return 0;
     }
