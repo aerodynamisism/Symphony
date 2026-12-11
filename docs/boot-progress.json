@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(eg) All five gate terms are now evaluated from guest memory for the rdi-captured module: p1=p2=p3=p4=p5=0, p3 chain ifc=0 slot=0. The module is InitStateController (vtable 0x40c2ef80, read live); p2, p3 and p5 have one writer each, all in the begin 0x402ecff0, entered only by message slot 0x68 with [msg+8]==1. The begin never runs because the app never loads (loaded(0x6ee)=0) and two deferred tasks never execute. Calling 0x40178dc0 from the flip hook deadlocks (measured), so it is removed.",
+  "stop": "(eh) The app now loads: the port calls the guest's own start entry 0x40178c70, the guest spawns FinishLoadThreadProc, and 0x6ee/0x6ef go to 1 (0xb8d to 0). The gate's message path also works: p2=1, p3=1 (slot 0x40625960, a real guest address), p5=1, but p1 is 0 then; after the load p1=1 and the controller is already stopped (0x30=0), so p1 and p3 never overlap. p4 is false by guest construction. Frame unchanged at 2,145 / 65.4 % / 0.634.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Name the guest routine that drains the deferred queue holding 0x40837610/0x405fe4e0 and make that walk reachable on the load thread.",
+  "next_measurement": "Find who stops the load-screen controller (slot 0x60) and what should begin the next InitStateController after 0x6ee=1, so p1 and p3 hold together.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",

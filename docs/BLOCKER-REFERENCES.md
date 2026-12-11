@@ -2845,3 +2845,19 @@ no vtable, slot or field is synthesized.
 | App never loads | `app+0x6ee` stays 0, so `0x40178dc0` (`movw $0x101,0x6ee`) never runs | the load-complete callback | open, located | `[app] loaded(0x6ee)=0 mode(0x668)=0 step=3 frames=1` |
 | Two deferred tasks never execute | queue `n=2` with `0x40837610`, `0x405fe4e0` and nothing draining it | the guest deque walk | open, located | `[app] present deferred q ... n=2` |
 | Calling `0x40178dc0(app)` from the flip hook | it takes the engine lock (`call 0x40914f00`) on another thread | the load thread | measured and removed | 14 s run: 0 flips, 0 gate lines, threads in `sceKernelUsleep`/`sem_wait` |
+
+## Sweep 2026-12-11 (eh) — the guest load start and the load-screen controller
+
+`python3 tools/ref_search.py 'FinishLoadThreadProc deferred task queue drain'`: **NOT COVERED** by every
+checkout (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). The load entry `0x40178c70`, the spawn `0x404b9970`, the thread body
+`0x40178db0/0x40178dc0` and the field writes are read from the guest image; nothing is synthesized.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| App never loaded | `0x40178cd0` never entered (`P2_CODE_COUNT` 0 hits); the start entry `0x40178c70` was never called | the guest's own load thread | **fixed (eh)**: the port calls `0x40178c70(app)` once | `[hle] scePthreadCreate ... (FinishLoadThreadProc)`; `loaded(0x6ee)=1 ... run_loaded=1` |
+| `driver+0x138` called a load queue | it holds `N4Sexy9Delegate1IP23SceSaveDataDialogResultEE` save-data delegates | none | corrected (eh) | live vtable read `P2_DUMP_VT=40c373e0`, typeinfo `0x40c373f0` |
+| `p3` slot reported null | it was read before the module begin ran, when `[module+0x30]` is 0 | the begin `0x402ecff0` | corrected (eh) | `slot=0x40625960`, call returns 1 |
+| `p1` and `p3` never hold together | the load-screen controller is stopped in the same event that sets `app+0x6ee`; nothing begins the next controller | who calls slot `0x60` and what creates the next controller | open, located | three-state watch vector quoted in `docs/BOOTLOG.md` (eh) |
+| Per-frame `p3`/`p5` calls | they faulted in `p2_import_call` when the load thread ran | none | fixed (eh) | before: exit 139, addr `0x7f3c19a12208`; after: exit 0, 0 faults |

@@ -12236,3 +12236,87 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 **Next measurement.** Find why the two deferred tasks (`0x40837610`, `0x405fe4e0`) are never run: name the
 guest routine that walks that queue and the field it is linked to, then make that walk reachable so the
 guest's own load-finished routine runs on the load thread.
+
+## (eh) The guest's own load thread now runs and the app loads; the gate's only gap is that `p1` and `p3` never overlap, 2026-12-11
+
+**Command.** Delivered run: capture `P2_FLIP_EVERY=10 ... --timeout 40`, exit **0**, 40.2 flips/s while
+dumping, 0 fault lines, 0 truncated frames. Trace runs: `P2_LOAD_START=1 P2_GATE_TERMS=1 ... --timeout 40`,
+exit **0**, 0 fault lines, 59.3 flips/s. Build 0 warnings, `ctest` 22/22.
+
+**Correction to (eg), measured this pass: `driver+0x138` is not a load queue.** The two entries there are
+`N4Sexy9Delegate1IP23SceSaveDataDialogResultEE` objects (live vtable read `P2_DUMP_VT=40c373e0`:
+`00=0x4081cad0 18=0x40968bd0 68=0x40353320 ...`), i.e. save-data dialog result delegates. They are not the
+resource load, and nothing needs to "drain" them for the load to finish.
+
+**What actually starts the load.** `App` has an explicit start entry, disassembled from `out/disasm/load0.txt`:
+```
+0x40178c70  App::startLoad(app)
+  0x40178c79  cmpb $0x0,0xb8e(%rbx)        ; if the load gate byte is 0, start unconditionally
+  0x40178c89  lea 0x40c1f0e0,%rsi
+  0x40178c90  call 0x4047d4d0              ; named float from the map at app+0x848
+  0x40178c95  vucomiss 0x409508d8,%xmm0    ; 1.0f
+  0x40178c9d  jb  0x40178cbb               ; below 1.0 -> skip the start
+  0x40178cb1  call 0x40178cd0              ; App::startLoadThread
+0x40178cd0  App::startLoadThread(app)
+  0x40178cee  cmpb $0x0,0x6ee(%rbx) / 0x40178cf7 cmpb $0x0,0xad0(%rbx)  ; already loaded / already started
+  0x40178d18  lea 0x40950a2c,%rsi          ; "FinishLoadThreadProc"
+  0x40178d2c  lea 0x40178db0,%rdi          ; thread body
+  0x40178d3b  call 0x404b9970              ; std::thread-like spawn (pthread_create inside)
+  0x40178d64  movb $0x1,0xad0(%rbx)        ; load-started latch
+0x40178db0  jmp 0x40178dc0                 ; FinishLoadThreadProc body
+0x40178dc0  ...  0x40179012 movw $0x101,0x6ee(%rax)   ; load-complete flags
+```
+Measured before the change: `P2_CODE_COUNT=40178cd0` -> `0 hit(s) ... last rdi 0x0`, with the same page
+reporting 3291 other faults, so the trap was in force and the count is real: **the app never started its
+load**. The port now calls the guest's own `0x40178c70(app)` once from the flip hook (a single push onto the
+guest's own start entry; the guest decides, spawns its own thread and returns). `P2_LOAD_START=0` disables it.
+
+Measured after the change, same run:
+```
+[hle] scePthreadCreate -> thread ... for entry 0x404b9a60 (FinishLoadThreadProc), arg 0x...
+[thread] FinishLoadThreadProc   ALIVE tid 45612    entry 0x404b9a60 fn 0x40178db0 ctx 0x...
+[app] present app 0x... mode(0x668)=0 step(0x634)=3 frames(0x638)=1 loaded(0x6ee)=1 loadedB(0x6ef)=1
+      b8c=0 b8d=0 b8e=1 ... run_loaded=1
+```
+So the guest's own load thread runs to completion and the app's load fields advance: `0x6ee: 0 -> 1`,
+`0x6ef: 0 -> 1`, `0xb8d: 1 -> 0`, `run_loaded: 0 -> 1`.
+
+**Gate-term vector, before and after, for the module the predicate finds (the same object `rdi` gave in (ee)).**
+```
+[frontmgr] watch: module 0x...920 p1=0 p2=0 p3=0 p4=0 p5=0 slot=0x0 ifc=0x0 gate=0 loaded=0 0x3c=0 0x30=0x0 0x28=0x0
+[frontmgr] watch: module 0x...920 p1=0 p2=1 p3=1 p4=0 p5=1 slot=0x40625960 ifc=0x...aa0 gate=0 loaded=0 0x3c=1 0x30=0x...7e0 0x28=0x...dd0
+[frontmgr] watch: module 0x...920 p1=1 p2=1 p3=0 p4=0 p5=1 slot=0x0 ifc=0x0 gate=0 loaded=1 0x3c=1 0x30=0x0 0x28=0x...dd0
+```
+Three measured facts follow:
+1. The message path works: after the load starts, the guest's own `0x402ecfe0` runs, `0x402ecff0` begins the
+   controller (`+0x3c = 1`), `+0x30` and `+0x28` are set, and `p5 = 1`.
+2. `p3`'s slot is **not** null on a live instance: `slot=0x40625960`, a guest code address inside the image,
+   and calling it returns **1**. (eg's `f40=0x0` was the pre-begin state, when `[module+0x30]` was 0.)
+3. The gap is ordering: `p1` (`app+0x6ee`) becomes 1 only when the load completes, and in the same event the
+   controller is stopped (`0x402ecf9c: movq $0x0,0x30(%rbx)`), so `p1` and `p3` never hold at the same time.
+   With `p4` false by guest construction, the gate's `(p3 || p4)` term is false whenever `p1` is true.
+
+**Fault found and fixed this pass.** Evaluating `p3`/`p5` on every flip once the load thread was running
+produced `SIGSEGV: address 0x7f3c19a12208 (outside the image, permission denied)`,
+`rip 0x...be6e4 (outside the image)`, `where: p2_import_call`. Those two terms read fields only the module
+begin writes, so they are now evaluated only when `p2 == 1`; the run is clean again (exit 0, 0 faults).
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634 — the same attract image even though the
+app now loads.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'FinishLoadThreadProc deferred task queue drain'`
+reports NOT COVERED by all twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework,
+Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). Every address, slot and field used here comes
+from the guest image and the guest's own live vtables; nothing is synthesized.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Find who stops the load-screen controller (`0x402ecf80`, slot `0x60`, called from the
+guest) and what should create and begin the next `InitStateController` after `app+0x6ee` becomes 1, so that
+`p1` and `p3` hold together and the gate returns 1.

@@ -12421,8 +12421,107 @@ static uint64_t front_manager_realm(void)
 /* Builds the manager instance and enters the guest's own start on it. Called once, from the guest's
  * own submission thread (the flip import runs on the guest thread with its own stack), never from
  * inside the retired submission, so the call has the guest thread's context. */
+
+/* One-line gate-term watch, independent of the manager start's `done` cache: the load completes long
+ * after that start has resolved, and `p1` only becomes true then (`record == app`, measured), so the
+ * terms have to be re-read afterwards. Throttled to once a second; every value is a plain guest read,
+ * and the two calls (`p3`'s slot, `p5`'s lookup + `0x402ac130`) only run when `p2` says the module begin
+ * has run (2026-12-11 (eh)). */
+static void front_gate_terms_watch(void)
+{
+    static int on = -1;
+    static double next_ms;
+    static int last = -1;
+    if (on < 0) {
+        const char *e = getenv("P2_GATE_TERMS");
+        on = e && *e && *e != '0';
+    }
+    if (!on)
+        return;
+    const double now = (double)clock() * 1000.0 / (double)CLOCKS_PER_SEC;
+    if (now < next_ms)
+        return;
+    next_ms = now + 100.0;
+    const uint64_t app = *(volatile uint64_t *)(uintptr_t)P2_APP_GLOBAL;
+    if (!app || !front_mapped(app + 0xb8e, 1))
+        return;
+    uint64_t module = 0;
+    FILE *maps = fopen("/proc/self/maps", "r");
+    char line[512];
+    while (maps && fgets(line, sizeof(line), maps) && !module) {
+        unsigned long long lo = 0, hi = 0;
+        char perms[8] = {0};
+        if (sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) != 3)
+            continue;
+        if (perms[0] != 'r' || perms[1] != 'w')
+            continue;
+        for (unsigned long long a = lo; a + 0x228 <= hi; a += 8) {
+            if (*(volatile uint64_t *)(uintptr_t)a != 0x40c2fd70ull)
+                continue;
+            if (*(volatile unsigned int *)(uintptr_t)(a + 0x220) > 7u)
+                continue;
+            const uint64_t m = *(volatile uint64_t *)(uintptr_t)(a + 0x80);
+            if (!m || !front_mapped(m, 0x40))
+                continue;
+            if (*(volatile uint64_t *)(uintptr_t)m != 0x40c2ef80ull)
+                continue;
+            module = m;
+            break;
+        }
+    }
+    if (maps)
+        fclose(maps);
+    if (!module)
+        return;
+    const int p1 = front_mapped(app + 0x6ee, 1)
+                       ? (*(volatile unsigned char *)(uintptr_t)(app + 0x6ee) ? 1 : 0)
+                       : -1;
+    const int p2 = front_mapped(module + 0x3c, 1)
+                       ? (*(volatile unsigned char *)(uintptr_t)(module + 0x3c) ? 1 : 0)
+                       : -1;
+    const int p4 = *(volatile unsigned char *)(uintptr_t)(app + 0xb8e) == 0 ? 1 : 0;
+    int p3 = 0, p5 = 0;
+    uint64_t slot = 0, ifc = 0;
+    if (p2 == 1) {
+        const uint64_t o30 = *(volatile uint64_t *)(uintptr_t)(module + 0x30);
+        if (o30 && front_mapped(o30 + 8, 8)) {
+            ifc = *(volatile uint64_t *)(uintptr_t)(o30 + 8);
+            if (ifc && front_mapped(ifc, 8)) {
+                const uint64_t vt = *(volatile uint64_t *)(uintptr_t)ifc;
+                if (vt && front_mapped(vt + 0x40, 8))
+                    slot = *(volatile uint64_t *)(uintptr_t)(vt + 0x40);
+                if (slot >= 0x40000000ull && slot < 0x41000000ull)
+                    p3 = p2_hle_call_guest(slot, ifc, 0) ? 1 : 0;
+            }
+        }
+        const uint64_t o28 = *(volatile uint64_t *)(uintptr_t)(module + 0x28);
+        if (o28) {
+            const uint64_t rec5 = p2_hle_call_guest(0x402df5d0ull, o28, 0x40c19318ull);
+            if (rec5)
+                p5 = p2_hle_call_guest(0x402ac130ull, rec5, 0) ? 1 : 0;
+        }
+    }
+    const int v = p1 | (p2 << 5) | (p3 << 10) | (p4 << 15) | (p5 << 20);
+    if (v == last)
+        return;
+    last = v;
+    fprintf(stderr,
+            "[frontmgr] watch: module 0x%llx p1=%d p2=%d p3=%d p4=%d p5=%d slot=0x%llx ifc=0x%llx "
+            "gate=%d loaded=%d 0x3c=%d 0x30=0x%llx 0x28=0x%llx\n",
+            (unsigned long long)module, p1, p2, p3, p4, p5, (unsigned long long)slot,
+            (unsigned long long)ifc, (p1 && p2 && (p3 || p4) && p5) ? 1 : 0, p1,
+            front_mapped(module + 0x3c, 1) ? (int)*(volatile unsigned char *)(uintptr_t)(module + 0x3c) : -1,
+            (unsigned long long)(front_mapped(module + 0x30, 8)
+                                     ? *(volatile uint64_t *)(uintptr_t)(module + 0x30)
+                                     : 0),
+            (unsigned long long)(front_mapped(module + 0x28, 8)
+                                     ? *(volatile uint64_t *)(uintptr_t)(module + 0x28)
+                                     : 0));
+}
+
 static void front_manager_start(void)
 {
+    front_gate_terms_watch();
     static int done;
     static unsigned tries;
     static uint64_t cached_app, cached_realm, cached_obj;
@@ -12633,6 +12732,29 @@ static void front_manager_start(void)
         }
         if (maps)
             fclose(maps);
+        /* `App::startLoad` is `0x40178c70(app)`: it checks `app+0xb8e`, reads a named float through
+         * `0x4047d4d0(app+0x848, key 0x40c1f0e0)` against 1.0f, and, when the check passes, spawns the
+         * guest's own `FinishLoadThreadProc` thread (`0x40178cd0` -> `0x404b9970(0x40178db0, app)`),
+         * latching `app+0xad0 = 1`. This port never reaches it (`P2_CODE_COUNT=40178cd0`: 0 hits with
+         * the trap in force), so the load never starts. `P2_LOAD_START=1` runs that guest entry once,
+         * on the host thread, because it only spawns the guest thread and returns (2026-12-11 (eh)). */
+        if (module && app) {
+            /* On by default: the guest's own start is the only path that ends in its own load thread,
+             * and without it `app+0x6ee` never leaves 0. `P2_LOAD_START=0` turns it off again. */
+            const char *ls = getenv("P2_LOAD_START");
+            const int want = !(ls && *ls == '0');
+            static int load_start_done;
+            if (want && !load_start_done && front_mapped(app + 0xad0, 1)) {
+                load_start_done = 1;
+                const uint64_t sr = p2_hle_call_guest(0x40178c70ull, app, 0);
+                fprintf(stderr,
+                        "[frontmgr] load start 0x40178c70(app 0x%llx) ret 0x%llx -> 0xad0=%u "
+                        "0x6ee=%u\n",
+                        (unsigned long long)app, (unsigned long long)sr,
+                        *(volatile unsigned char *)(uintptr_t)(app + 0xad0),
+                        *(volatile unsigned char *)(uintptr_t)(app + 0x6ee));
+            }
+        }
         if (module) {
             const uint64_t o10 = *(volatile uint64_t *)(uintptr_t)(module + 0x10);
             const uint64_t rec = p2_hle_call_guest(0x402df5d0ull, o10, 0x40c1f090ull);
@@ -12644,9 +12766,14 @@ static void front_manager_start(void)
                                : -1;
             /* `p3` is evaluated the way the gate evaluates it: read the slot first and call it only when it
              * is a non-null guest address, so a null slot reports 0 instead of faulting (2026-12-11 (eg)). */
+            /* `p3` and `p5` read fields that only the module begin writes (`+0x30`, `+0x28`), so when
+             * the begin has not run (`p2 == 0`) both are structurally 0 and no guest call is needed.
+             * Calling them every frame from the flip path once the load thread is running faulted in
+             * `p2_import_call` (measured 2026-12-11 (eh): exit 139, host address 0x7f3c19a12208), so the
+             * calls happen only when `p2` says the begin ran (2026-12-11 (eh)). */
             int p3 = 0;
             uint64_t p3_slot = 0, p3_ifc = 0, p3_vt = 0;
-            {
+            if (p2 == 1) {
                 const uint64_t o30 = front_mapped(module + 0x30, 8)
                                          ? *(volatile uint64_t *)(uintptr_t)(module + 0x30)
                                          : 0;
@@ -12665,7 +12792,7 @@ static void front_manager_start(void)
                                ? (*(volatile unsigned char *)(uintptr_t)(app + 0xb8e) == 0 ? 1 : 0)
                                : -1;
             int p5 = 0;
-            {
+            if (p2 == 1) {
                 const uint64_t o28 = front_mapped(module + 0x28, 8)
                                          ? *(volatile uint64_t *)(uintptr_t)(module + 0x28)
                                          : 0;
@@ -12675,12 +12802,28 @@ static void front_manager_start(void)
                         p5 = p2_hle_call_guest(0x402ac130ull, rec5, 0) ? 1 : 0;
                 }
             }
+            /* Printed again whenever the vector changes, so the same run carries the before/after
+             * measurement: one line while the load is unfinished and another after it completes
+             * (2026-12-11 (eh)). */
+            static int last_terms = -1;
+            const int terms = p1 | (p2 << 5) | (p3 << 10) | (p4 << 15) | (p5 << 20);
+            static unsigned seen;
+            seen++;
+            if (terms == last_terms && (seen % 300u) != 0)
+                goto terms_done;
+            last_terms = terms;
             fprintf(stderr,
                     "[frontmgr] gate terms: module 0x%llx p1=%d p2=%d p3=%d p4=%d p5=%d"
-                    " p3(slot=0x%llx ifc=0x%llx vt=0x%llx)\n",
+                    " p3(slot=0x%llx ifc=0x%llx vt=0x%llx) rec=0x%llx app=0x%llx loaded=%d seen=%lu\n",
                     (unsigned long long)module, p1, p2, p3, p4, p5,
                     (unsigned long long)p3_slot, (unsigned long long)p3_ifc,
-                    (unsigned long long)p3_vt);
+                    (unsigned long long)p3_vt, (unsigned long long)rec,
+                    (unsigned long long)app,
+                    front_mapped(app + 0x6ee, 1)
+                        ? (int)*(volatile unsigned char *)(uintptr_t)(app + 0x6ee)
+                        : -1,
+                    (unsigned long)seen);
+        terms_done:;
             /* `+0x6ee` is written by the guest's own routine `0x4039f810`: it calls `record->vt[0x98]()`
              * and then stores 1 at `record+0x6ee` (disassembled). Its argument is the owner whose `+0x8`
              * is that record, so find the owner by predicate and run the guest routine instead of
