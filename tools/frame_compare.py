@@ -119,18 +119,18 @@ def load(pattern_or_dir: str) -> list[dict]:
 def compare(a: str, b: str) -> int:
     rows_a, rows_b = load(a), load(b)
     sa, sb = summarise(rows_a), summarise(rows_b)
+    # The headline carries the lit-only median beside the all-flip one: a boot's capture is mostly
+    # pre-load black, so the all-flip median is 0.0 % for any post-load picture and cannot move.
     print(f"A {a}: frames={sa['frames']} coloured={sa['coloured_frames']} "
           f"best_colours={sa['best_colours']} median_colours={sa['median_colours']} "
-          f"median_lit={sa['median_lit']:.1f}%")
+          f"median_lit={sa['median_lit']:.1f}% median_lit_over_lit={sa['median_lit_lit']:.1f}%")
     print(f"  A picture: last_colours={sa['last_colours']} last_lit={sa['last_lit']:.1f}% "
-          f"best_lit={sa['best_lit']:.1f}% lit_frames={sa['lit_frames']} "
-          f"median_lit_over_lit={sa['median_lit_lit']:.1f}%")
+          f"best_lit={sa['best_lit']:.1f}% lit_frames={sa['lit_frames']}")
     print(f"B {b}: frames={sb['frames']} coloured={sb['coloured_frames']} "
           f"best_colours={sb['best_colours']} median_colours={sb['median_colours']} "
-          f"median_lit={sb['median_lit']:.1f}%")
+          f"median_lit={sb['median_lit']:.1f}% median_lit_over_lit={sb['median_lit_lit']:.1f}%")
     print(f"  B picture: last_colours={sb['last_colours']} last_lit={sb['last_lit']:.1f}% "
-          f"best_lit={sb['best_lit']:.1f}% lit_frames={sb['lit_frames']} "
-          f"median_lit_over_lit={sb['median_lit_lit']:.1f}%")
+          f"best_lit={sb['best_lit']:.1f}% lit_frames={sb['lit_frames']}")
 
     if not rows_a or not rows_b:
         missing = "A" if not rows_a else "B"

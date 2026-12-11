@@ -79,7 +79,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(fh) The presented surface's last writer is an opaque full-screen page draw that samples a static 2048x2048 page (uv 0..1, quad 0..1920 by 0..1080, blend 0) after the sprite batch, and no draw in the frame writes that page, so the frame shows the sheet. The frame_compare medians were measuring the pre-load black flips: the last frame is 2,145 colours at 65.4 % lit. Gate=1, router current 1.",
+  "stop": "(fi) The last writer is the guest's own opaque full-screen page blit: its quad, UV rect, viewport (guest words 960/960/-540/540) and 0xf write mask are all decoded from the stream, no substitution fires, and nothing in the whole run renders into the 2048x2048 page it samples. The sprite and the page draw carry identical vertex attributes and descriptors, so the placement difference sits in the vertex-stage constants. Frame diff: 63 of 121 coloured, median 2,145 at 65.4 % lit, ratio 0.634. Gate=1, router current 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -126,8 +126,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(fh) every draw that writes the presented surface is recorded in stream order with its quad, UV rect, blend bit, scissor, viewport and target, so the last writer is read from the guest's stream",
-      "gap": "the screen still shows the texture sheet: the frame's last draw is an opaque full-screen blit of a page that nothing in the frame rendered, and `CB_COLOR0_VIEW` (which slice it writes) is not read by the port"
+      "detail": "(fi) every recorded draw carries its route, the viewport window it was read from and whether that viewport is the guest's own or a substitution, plus the colour write mask and every attribute slot's UVs",
+      "gap": "the frame still shows the texture sheet because the guest's own last draw blits a static page over the sprite batch; the sprite and the page carry identical attributes, so the placement difference is in vertex-stage constants the port has not yet read"
     },
     {
       "name": "Audio, input, save, profile",
@@ -136,11 +136,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "For the page draw of one frame, print `CB_COLOR0_VIEW` (0x31b, `SLICE_START`) and the colour-buffer info of its target, and say whether it writes the presented slice at all.",
+  "next_measurement": "For one frame, dump the vertex-stage user data (SH 0x4c..0x5b) and the matrix descriptor a sprite rect is decoded from, for the sprite and the page draw, and say whether the page's identity matrix is the guest's write or stale staging bytes.",
   "verified": [
-    "(fh) the last writer is an opaque full-screen page draw after the sprite's 17x35 quad at (964,929)",
-    "(fh) no draw in the frame writes the page texture it samples (targets: 0x1f88900 x2012, 0x1fb1600 x50, 0x1f9bf80 x1985, 0x1fc7680 x49)",
-    "(fh) frame diff: port last frame 2,145 colours at 65.4 % lit, median over lit frames 65.4 % vs reference 100.0 %, colour ratio 0.001"
+    "(fi) the page draw's quad, UV, viewport and mask are the guest's own values: route 2, viewport as the guest wrote, mask 0xf",
+    "(fi) nothing renders into the page texture over the whole run: `0x01e71380 as a colour target: 0 draw(s)`",
+    "(fi) frame diff: port 63 of 121 frames coloured, median 2,145 at 65.4 % lit vs reference 1,361 at 100.0 %, colour ratio 0.634"
   ],
   "phases": [
     {

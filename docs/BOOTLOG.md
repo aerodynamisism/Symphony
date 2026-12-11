@@ -14141,3 +14141,102 @@ it. `'ATLAS_PAGE'` is NOT COVERED by all twenty. Recorded in `docs/BLOCKER-REFER
 colour-buffer info for its target, and say whether that draw writes the presented slice at all: the frame writes
 `0x1f88900` 2,012 times and `0x01e71380` zero times, so the slice is the last candidate before the draw itself is
 declared the guest's own opaque page blit.
+
+## (fi) The page draw's cover is the guest's own state, and the page texture is never rendered, 2026-12-11
+
+**Command.** `P2_SURF_TRACE=18000 ./build/src/p2boot Game/CUSA00743 --timeout 30` (`out/logs/fi-surf.log` to
+`fi-surf4.log`, exit **0**), `P2_TEX_PROV=1e71380` in the same runs, capture `P2_FLIP_EVERY=10
+P2_FRAME_DIR=out/frames ... --timeout 40` (`out/logs/fi-frame.log`, exit **0**). Build 0 warnings, `ctest`
+**22/22**.
+
+**What differs from (fh).** `P2_SURF_TRACE` now carries provenance beside every number: the route the draw took, the
+viewport window it was read from and whether that viewport is the guest's own or a substitution this runtime made,
+the raw viewport words, the pixel stage's colour write mask, every attribute slot's own UV values, and the quad's
+origin (decoded or not). One new probe, `P2_TEX_PROV=<word>`, counts every draw of the whole run whose
+`CB_COLOR0_BASE` names that word and reports the total at the timeout report.
+
+**Settled: the cover is not the port's fabrication.**
+```
+[surf] page draw #18002: cb 0x01f88900 <- texture 0x01e71380 uv (0.0000,0.0000)-(1.0000,1.0000) quad (0,0)-(1920,1080) blend 0 nverts 6 (writes the presented surface)
+[surf] page draw #18002 scissor 00000000 00000000 viewport 960 960 -540 540 CB_INFO 00028828 texture 2048x2048 dfmt 37 base 0x01e71380
+[surf] page draw #18002 route 2 viewport as the guest wrote from 0x10f raw 44700000 44700000 c4070000 44070000, quad decoded from the guest's attributes
+[surf] page draw #18002 CB_TARGET_MASK 0x0000000f (MRT0 0xf), CB_COLOR_CONTROL 0x00000000
+[surf] page draw #18002 attr0: (0.0,0.0,0.000) (1920.0,0.0,0.000) (0.0,1080.0,0.000) (1920.0,1080.0,0.000) (0.0,0.0,0.500) (1920.0,0.0,0.500)
+[surf] page draw #18002 attr1 uv: (0.0000,0.0000) (1.0000,0.0000) (0.0000,1.0000) (1.0000,1.0000) (0.0000,0.0000) (0.0000,0.0000)
+```
+Read one field at a time: `44700000 44700000 c4070000 44070000` are 960.0, 960.0, -540.0 and 540.0 in IEEE single
+precision, taken from the guest's own `0x10f..0x112` window, and no line of the frame says `SUBSTITUTED`, so the
+viewport is the guest's and not the full-target fallback in `quad_prepare_from()`. The quad comes from the guest's
+attribute 0, the UV rect from its attribute 1, the target from `CB_COLOR0_BASE`, and the source from the descriptor
+the pixel program samples (`s4..s7` = `01e71380 02500000 01ffc7ff 94d00fac`). The write mask is `0xf`, so the guest
+lets that draw write all four channels. Nothing in this draw was manufactured by the port.
+
+**Settled: nothing renders into the page.** `P2_TEX_PROV=1e71380` over the whole run:
+```
+[texprov] 0x01e71380 as a colour target over the whole run: 0 draw(s), first #0 at flip 0 (nothing ever renders into it)
+```
+So the last draw of every frame blits a static 2048x2048 page that this title never renders into. That is the guest's
+own command, not a port path.
+
+**`CB_COLOR0_VIEW` is not load-bearing for this draw.** The draw's target word is exactly the word the present copy
+reads (`0x01f88900`, or `0x01f9bf80` on the alternate frame), so there is no slice mismatch to explain, and no
+measurement in this pass points at `0x31b`. Left at the note in `docs/BLOCKER-REFERENCES.md`, not pursued further.
+
+**The one thing that does differ between the sprite and the page.** Their vertex attributes are identical, their
+pixel-stage descriptors are identical, their viewport, scissor, blend bit, colour mask and sampled texture are
+identical:
+```
+[surf] sprite draw #17967 route 2 viewport as the guest wrote from 0x10f raw 44700000 44700000 c4070000 44070000, quad decoded from the guest's attributes
+[surf] sprite draw #17967 attr1 uv: (0.0000,0.0000) (1.0000,0.0000) (0.0000,1.0000) (1.0000,1.0000) (0.0000,0.0000) (0.0000,0.0000)
+```
+The sprite lands at `(964,929)-(981,964)` and the page covers `(0,0)-(1920,1080)` while both carry the same six
+positions. The placement therefore comes from state this record does not carry: the vertex-stage constants the
+sprite rectangle is decoded from. That is the next measurement, and it is where a stale staging buffer would show.
+
+**The score, and which frames belong together.** The headline now moves with the picture: the all-flip median is
+still 0.0 % unless a run is mostly post-load, and the lit-only median is printed beside it, so a capture that got
+further scores higher. Measured on this capture:
+```
+A out/frames: frames=121 coloured=63 best_colours=2145 median_colours=2145 median_lit=65.4% median_lit_over_lit=65.4%
+  A picture: last_colours=2145 last_lit=65.4% best_lit=65.4% lit_frames=63
+B out/ref-reference/frames: frames=180 coloured=173 best_colours=1449 median_colours=1361 median_lit=100.0% median_lit_over_lit=100.0%
+  B picture: last_colours=2 last_lit=0.0% best_lit=100.0% lit_frames=173
+DIFF median_colours -784 (B-A)  colour_ratio 0.634  median_lit +34.6 pp
+DIFF picture: last_lit -65.4 pp  last_colours -2143 (B-A)
+both sides presented a rendered image (colours > 1)
+```
+Compared with (fh)'s 25 of 118 coloured, median 1, ratio 0.001 on the same build and the same probes, the difference is
+the run: this one reached the post-load frames for 63 flips instead of 25, and the measure now reports that.
+
+**Which frames to compare.** Pairing the newest flip with the newest flip is wrong: the reference's own last flip is
+`2 colours, 0.0 % lit`, and the port's newest is `flip-1210.png`, `2,145` five-bit colours (`4,849` exact 8-bit) at
+`65.7 %` lit. The reference frame that stands for the title screen is `out/ref-reference/frames/frame-0039.png`,
+`2,663` colours at `100.0 %` lit, the first frame at the reference's lit median of `2,661`. So the numbers to compare
+are port `flip-1210.png` against reference `frame-0039.png`.
+
+frame diff: port 63 of 121 frames coloured, best 2,145 (5-bit), median 2,145 at 65.4 % lit vs reference 173 of 180
+coloured, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634, median lit +34.6 pp
+(`python3 tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Withdrawal stands.** (ff)'s "moved from 37,374 colours at 48.0 % lit to 41,437 at 65.7 %" stays withdrawn in (fh):
+those were last-frame 8-bit figures placed beside an all-flip median of 0.0 %, and this pass keeps the corrected form
+of it (same last frame in 5-bit: 2,145 at 65.4 %; the lit-only median is the number that tracks the picture).
+
+**The captured frame, inspected.** `/tmp/fi-last.png` (from `out/frames/flip-1210.png`): the texture atlas sheet again
+- Peggle 2 logo, the numbered "2", the rainbow ball, cloud puffs and pink crescents on a black page. **Gate 3 is not
+met.**
+
+**Gate vector, from `0x403000da` (unchanged):** `gate=1`, `p1=1`, `p2=1`, `p3slot=0x40625960`, router current
+index **1**.
+
+**Reference sweep.** `python3 tools/ref_search.py 'CB_TARGET_MASK'` and `'TARGET_MASK'`: `0x08e` is the mask register
+(ChonkyStation4 `GCN/RegisterOffsets.hpp:572`), one word per MRT (`Backends/Renderer.hpp:212`), MRT0 in bits[3:0]
+(GPCS4 `gc_9_2_1_sh_mask.h:15858`), decoded by Kyty (`GraphicsRun.cpp:2053`) and Ryty (`State.cpp:467`). `'page blit
+ordering'` is NOT COVERED by all twenty. Recorded in `docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `scripts/reference_probe.sh` still cannot run here (`docs/TOOLING.md`); the comparison is
+`tools/frame_compare.py`, quoted above.
+
+**Next measurement.** For one frame, dump the vertex-stage user data (`SH 0x4c..0x5b`) and the contents of the matrix
+descriptor the sprite's rect is decoded from, for the sprite draw and the page draw of the same frame, and say whether
+the page's identity matrix is the guest's own write or the staging buffer's previous contents.

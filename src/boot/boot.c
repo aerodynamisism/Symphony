@@ -4186,6 +4186,8 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                      (vo_flips && last > first_flip) ? (double)vo_flips / ((last - first_flip) / 1000.0)
                                                      : 0.0);
             write_str(eq_line);
+            /* `P2_TEX_PROV` armed: whether any draw of the run rendered into the word it names. */
+            p2_gnm_texprov_report();
             {
                 /* The longest gap between two presented flips: the frame path's own stall, measured
                  * at the present, so a decode or a copy inside one frame cannot hide from it. */

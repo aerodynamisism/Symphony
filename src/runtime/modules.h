@@ -285,6 +285,12 @@ unsigned long p2_vo_flips(void);
 /* The longest interval between two presented flips, and the flip that ended it: the frame path's
  * own stall, measured at the present rather than from the composition's accounting. */
 double p2_vo_longest_flip_gap_ms(unsigned long *at_flip);
+
+/* `P2_TEX_PROV=<hex>`: every draw of the whole run whose colour target names that word. The count is
+ * what says whether anything renders into a texture a frame samples, so "nothing writes it" is a
+ * measurement instead of a window (2026-12-11 (fi)). */
+void p2_gnm_texprov_note(uint32_t cb, unsigned long draw_no);
+void p2_gnm_texprov_report(void);
 /* The three longest gaps between two presented flips, largest first, with the flip each one ended. */
 unsigned p2_vo_top_flip_gaps(double *ms, unsigned long *flip, unsigned max);
 

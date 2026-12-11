@@ -6034,11 +6034,20 @@ int p2_vport_sane(float xs, float xo, float ys, float yo, unsigned tw, unsigned 
 
 /* Prepares `n` vertices starting at `first`: a batched draw is drawn one quad of its strip at a
  * time, and each quad needs its own four corners (measured (ni)). */
+/* `P2_SURF_TRACE` provenance: what the last quad_prepare_from() call did to the guest's viewport.
+ * A substituted viewport makes a unit quad fill the whole target, which is indistinguishable from a
+ * guest-authored full-screen quad in every number downstream, so the fact is carried out of the
+ * decode instead of being inferred from the result (2026-12-11 (fi)). */
+static int g_prep_vport_subst;
+static unsigned g_prep_vwin;
+
 static int quad_prepare_from(unsigned first, unsigned nverts, struct p2_quad *q, float mat[16],
                              unsigned tw, unsigned th)
 {
     const uint8_t *tab = g_xf_attr_tab;
     memset(q, 0, sizeof(*q));
+    g_prep_vport_subst = 0;
+    g_prep_vwin = 0u;
     /* `P2_GPU_XFORM_DUMP=1`: which call filled which quad. Two quads can be prepared for one draw
      * (the executor's and another site's), and the numbers only read as a contradiction when the
      * two are told apart by their own identity. */
@@ -6088,7 +6097,9 @@ static int quad_prepare_from(unsigned first, unsigned nverts, struct p2_quad *q,
         xo = xs;
         ys = -(float)th * 0.5f;
         yo = -ys;
+        g_prep_vport_subst = 1;
     }
+    g_prep_vwin = vwin;
     if (getenv("P2_GPU_UI_TRACE")) {
         static unsigned told;
         if (told++ < 12u)
@@ -6097,14 +6108,22 @@ static int quad_prepare_from(unsigned first, unsigned nverts, struct p2_quad *q,
                     (uint32_t)g_xf.ctx[0x318], (double)xs, (double)xo, (double)ys, (double)yo, tw,
                     th);
     }
-    if (xs == 0.0f)
+    if (xs == 0.0f) {
         xs = (float)tw * 0.5f;
-    if (ys == 0.0f)
+        g_prep_vport_subst = 1;
+    }
+    if (ys == 0.0f) {
         ys = -(float)th * 0.5f;
-    if (xo == 0.0f)
+        g_prep_vport_subst = 1;
+    }
+    if (xo == 0.0f) {
         xo = xs;
-    if (yo == 0.0f)
+        g_prep_vport_subst = 1;
+    }
+    if (yo == 0.0f) {
         yo = -ys;
+        g_prep_vport_subst = 1;
+    }
     q->x0 = q->y0 = 1.0e30f;
     q->x1 = q->y1 = -1.0e30f;
     for (unsigned i = 0; i < q->n; i++) {
@@ -8226,6 +8245,10 @@ struct surf_rec {
     unsigned long submit; /* which submission the draw was decoded in, so a frame's order is visible */
     float pos[6][4];     /* the first six vertex positions, as the guest's attribute table holds them */
     int npos;
+    int vport_subst;     /* 1 when quad_prepare_from() replaced the guest's viewport with the target's */
+    unsigned vwin;       /* which register window the viewport came from (0x10f or 0x210f) */
+    int route;           /* p2_compose_route(): 1 identity copy, 2 sampler, 0 fill */
+    uint32_t vpraw[4];   /* the four viewport words the decode read, before any substitution */
     uint32_t sc[2];  /* the guest's scissor words, as xform_scanout_of()/compose_state_clips() read them */
     float vp[4];     /* the guest's viewport, the same four registers */
 };
@@ -8234,6 +8257,48 @@ static struct surf_rec g_surf_ring[SURF_RING];
 static unsigned g_surf_used;
 static unsigned g_surf_next;
 static int g_surf_printed;
+
+/* `P2_TEX_PROV=<hex word>`: every draw of the whole run whose `CB_COLOR0_BASE` names that word.
+ * The question a frame-local window cannot answer is whether a sampled texture is ever rendered at
+ * all, so the count runs from the first decode to the timeout report (2026-12-11 (fi)). */
+static uint32_t g_texprov_word;
+static int g_texprov_armed;
+static unsigned long g_texprov_hits, g_texprov_first_draw, g_texprov_last_draw, g_texprov_first_flip;
+
+void p2_gnm_texprov_note(uint32_t cb, unsigned long draw_no);
+void p2_gnm_texprov_note(uint32_t cb, unsigned long draw_no)
+{
+    if (!g_texprov_armed) {
+        const char *e = getenv("P2_TEX_PROV");
+        g_texprov_armed = 1;
+        g_texprov_word = (e && e[0]) ? (uint32_t)strtoul(e, NULL, 16) : 0u;
+    }
+    if (!g_texprov_word || cb != g_texprov_word)
+        return;
+    if (!g_texprov_hits) {
+        g_texprov_first_draw = draw_no;
+        g_texprov_first_flip = p2_vo_flips();
+    }
+    if (g_texprov_hits < 5ul)
+        fprintf(stderr, "[texprov] draw #%lu flip %lu names 0x%08x as its target\n", draw_no,
+                p2_vo_flips(), cb);
+    g_texprov_hits++;
+    g_texprov_last_draw = draw_no;
+}
+
+void p2_gnm_texprov_report(void);
+void p2_gnm_texprov_report(void)
+{
+    if (!g_texprov_word)
+        return;
+    fprintf(stderr,
+            "[texprov] 0x%08x as a colour target over the whole run: %lu draw(s), first #%lu at flip"
+            " %lu%s\n",
+            g_texprov_word, g_texprov_hits, g_texprov_first_draw, g_texprov_first_flip,
+            g_texprov_hits ? "" : " (nothing ever renders into it)");
+    if (g_texprov_hits)
+        fprintf(stderr, "[texprov] last such draw #%lu\n", g_texprov_last_draw);
+}
 
 static void surf_trace_record(unsigned long draw_no, unsigned nverts, int wrote)
 {
@@ -8265,9 +8330,19 @@ static void surf_trace_record(unsigned long draw_no, unsigned nverts, int wrote)
     struct p2_quad q;
     float m[16];
     memset(&q, 0, sizeof(q));
-    if (p2_vo_surface(&sw, &sh, &sp) == 0 && sw && sh && quad_prepare_from(wf, nverts, &q, m, sw, sh)) {
+    r.vpraw[0] = g_xf.ctx[0x10Fu];
+    r.vpraw[1] = g_xf.ctx[0x110u];
+    r.vpraw[2] = g_xf.ctx[0x111u];
+    r.vpraw[3] = g_xf.ctx[0x112u];
+    if (p2_vo_surface(&sw, &sh, &sp) == 0 && sw && sh &&
+        quad_prepare_from(wf, nverts, &q, m, sw, sh)) {
         r.have_quad = 1;
         r.x0 = q.x0; r.y0 = q.y0; r.x1 = q.x1; r.y1 = q.y1;
+        r.vport_subst = g_prep_vport_subst;
+        r.vwin = g_prep_vwin;
+        r.route = p2_compose_route((uint32_t)g_xf.sh[0x10], (uint32_t)g_xf.ctx[0x318],
+                                   p2_compose_quad_covers(q.x, q.y, q.n, sw, sh), r.have_uv, r.u0,
+                                   r.v0, r.u1, r.v1);
     }
     g_surf_ring[g_surf_next] = r;
     g_surf_next = (g_surf_next + 1u) % SURF_RING;
@@ -8358,7 +8433,12 @@ static void surf_trace_present(unsigned long present_no, uint32_t src_word, unsi
                 r->have_quad ? (double)r->y0 : 0.0, r->have_quad ? (double)r->x1 : 0.0,
                 r->have_quad ? (double)r->y1 : 0.0, r->blend, r->nverts, g_xf_it,
                 r->wrote ? "composed" : "SKIPPED");
-        fprintf(stderr, "[surf] #%lu submission %lu\n", r->draw_no, r->submit);
+        fprintf(stderr,
+                "[surf] #%lu submission %lu route %d viewport %s from 0x%03x (raw %08x %08x %08x"
+                " %08x)%s\n",
+                r->draw_no, r->submit, r->route, r->vport_subst ? "SUBSTITUTED" : "as the guest wrote",
+                r->vwin, r->vpraw[0], r->vpraw[1], r->vpraw[2], r->vpraw[3],
+                r->wrote ? "" : " (not composed)");
         fprintf(stderr, "[surf] #%lu scissor %08x %08x viewport %g %g %g %g\n", r->draw_no, r->sc[0],
                 r->sc[1], (double)r->vp[0], (double)r->vp[1], (double)r->vp[2], (double)r->vp[3]);
     }
@@ -8404,6 +8484,39 @@ static void surf_trace_present(unsigned long present_no, uint32_t src_word, unsi
                 which == 0 ? "sprite" : "page", pick->draw_no, pick->sc[0], pick->sc[1],
                 (double)pick->vp[0], (double)pick->vp[1], (double)pick->vp[2], (double)pick->vp[3],
                 g_xf.ctx[0x31C], tx.width, tx.height, tx.dfmt, (unsigned)tx.base_field);
+        /* Provenance: route 1/2/0, and whether the quad's viewport is the guest's own numbers or a
+         * substitution this runtime made. A substituted viewport turns a unit quad into a
+         * full-target quad, so the difference decides whether the cover is the guest's or ours. */
+        fprintf(stderr,
+                "[surf] %s draw #%lu route %d viewport %s from 0x%03x raw %08x %08x %08x %08x, quad"
+                " %s\n",
+                which == 0 ? "sprite" : "page", pick->draw_no, pick->route,
+                pick->vport_subst ? "SUBSTITUTED" : "as the guest wrote", pick->vwin, pick->vpraw[0],
+                pick->vpraw[1], pick->vpraw[2], pick->vpraw[3],
+                pick->have_quad ? "decoded from the guest's attributes" : "NOT DECODED");
+        /* What can make a draw write nothing on the guest's own hardware: the colour write mask
+         * (`CB_TARGET_MASK`, 0x08e, MRT0 in bits[3:0]) and the colour-control mode (0x08c). Both
+         * are state registers, not guesses, and this runtime reads neither for a textured draw. */
+        fprintf(stderr, "[surf] %s draw #%lu CB_TARGET_MASK 0x%08x (MRT0 0x%x), CB_COLOR_CONTROL"
+                        " 0x%08x\n",
+                which == 0 ? "sprite" : "page", pick->draw_no, g_xf.ctx[0x08e],
+                g_xf.ctx[0x08e] & 0xFu, g_xf.ctx[0x08c]);
+        /* Every attribute slot's own UV numbers for the same six vertices: if a slot other than the
+         * one the rect was read from holds a sub-rect, the slot choice is the fault, and if all of
+         * them hold 0..1 the guest's own data says the whole page. */
+        for (unsigned slot = 1u; slot < 4u; slot++) {
+            fprintf(stderr, "[surf] %s draw #%lu attr%u uv:", which == 0 ? "sprite" : "page",
+                    pick->draw_no, slot);
+            for (int v = 0; v < pick->npos && v < 6; v++) {
+                float f[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                if (!xf_fetch(g_xf_attr_tab, slot, (unsigned)v, f)) {
+                    fprintf(stderr, " -");
+                    continue;
+                }
+                fprintf(stderr, " (%.4f,%.4f)", (double)f[0], (double)f[1]);
+            }
+            fprintf(stderr, "\n");
+        }
         /* The positions the guest's own attribute table holds, before any transform this runtime
          * applies: a full-screen quad and a 17-pixel sprite are told apart here or not at all. */
         fprintf(stderr, "[surf] %s draw #%lu attr0:", which == 0 ? "sprite" : "page",
@@ -8422,6 +8535,7 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
 {
     const double t0 = xform_now_ms();
     const int scanout = xform_scanout_of((uint64_t)g_xf.ctx[0x318]);
+    p2_gnm_texprov_note((uint32_t)g_xf.ctx[0x318], draw_no);
     const int rc = compose_try_inner(draw_no, nverts);
     const double composed_ms = xform_now_ms() - t0;
     t_retire_compose_ms += composed_ms;

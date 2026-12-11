@@ -3259,3 +3259,24 @@ that as a measurement, not a rule.
 | --- | --- | --- | --- | --- |
 | The atlas page covers the sprite batch | the page draw comes last in stream order, samples `u 0..1` of a 2048x2048 texture, has blend 0 and a full-screen quad, so it replaces every earlier pixel | whether that draw writes the presented slice | open, measured (fh) | `[surf] targets in this frame: 0x01f88900 x2012 0x01fb1600 x50 0x01f9bf80 x1985 0x01fc7680 x49` — the sampled `0x01e71380` is written by nothing in the frame |
 | `frame_compare` medians did not move with the picture | `median_lit` is the median over all captured flips, most of which are pre-load black, so it cannot move when the post-load frame improves | none | fixed (fh) | `[surf]`-side capture: `A picture: last_colours=2145 last_lit=65.4% best_lit=65.4% lit_frames=25 median_lit_over_lit=65.4%` |
+
+## Sweep 2026-12-11 (fi) — the colour write mask, and whether the page draw's state is the guest's
+
+`python3 tools/ref_search.py 'CB_TARGET_MASK'` and `'TARGET_MASK'`.
+
+| Reference | File:line | What it says |
+| --- | --- | --- |
+| ChonkyStation4 | `GCN/RegisterOffsets.hpp:572` | `mmCB_TARGET_MASK = 0xA08E`, so `0x08e` is the mask register |
+| ChonkyStation4 | `GCN/Backends/Renderer.hpp:212` | `shader_col_mask = regs[Reg::mmCB_TARGET_MASK]` — one mask word per MRT |
+| GPCS4 | `Tools/gc_9_2_1_sh_mask.h:15858` | `CB_TARGET_MASK__TARGET0_ENABLE__SHIFT 0x0` — MRT0's four channel bits |
+| Kyty | `Graphics/GraphicsRun.cpp:2053` | `EXIT_NOT_IMPLEMENTED(cmd_offset != Pm4::CB_TARGET_MASK)`, i.e. the register is decoded there |
+| Ryty | `libSceAgcDriver/Graphics/src/State.cpp:467` | logs `CB_TARGET_MASK` beside `CB_SHADER_MASK` |
+
+**NOT COVERED** by all twenty for `'page blit ordering'`: no checkout documents a rule for a full-screen opaque
+draw that samples a texture nothing in the frame renders. The (fi) entry records the state values instead.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Is the page draw's full-frame cover the port's own substitution? | no: the quad, UV, viewport and mask are the guest's own values | none | settled (fi) | `[surf] page draw #18002 route 2 viewport as the guest wrote from 0x10f raw 44700000 44700000 c4070000 44070000, quad decoded from the guest's attributes` and `CB_TARGET_MASK 0x0000000f (MRT0 0xf)` |
+| Is the sampled page ever rendered? | no draw of the whole run names it as a colour target | none | settled (fi) | `[texprov] 0x01e71380 as a colour target over the whole run: 0 draw(s) ... (nothing ever renders into it)` |
+| The sprite and the page draw carry identical vertex attributes and identical pixel descriptors | the difference is in vertex-stage constants this record does not carry | dump SH 0x4c..0x5b and the matrix descriptor for both | open, measured (fi) | both list `attr1 uv: (0.0000,0.0000) (1.0000,0.0000) (0.0000,1.0000) (1.0000,1.0000)`, and the sprite lands at `(964,929)-(981,964)` while the page covers `(0,0)-(1920,1080)` |

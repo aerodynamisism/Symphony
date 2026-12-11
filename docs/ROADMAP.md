@@ -12,6 +12,14 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fi): **the page blit that covers the frame is the guest's own draw, and its page is never rendered.**
+  Provenance beside every recorded draw settles it: `route 2`, viewport `as the guest wrote` from `0x10f` with raw
+  words `44700000 44700000 c4070000 44070000` (960/960/-540/540), quad from the guest's attribute 0, UV from
+  attribute 1, `CB_TARGET_MASK 0xf`, and no `SUBSTITUTED` anywhere in the frame. `P2_TEX_PROV=1e71380` reports
+  **0 draws** naming the page as a colour target over the whole run, so the page is static. The sprite and the page
+  draw carry *identical* vertex attributes, descriptors, viewport, scissor and mask, so their different placements sit
+  in the vertex-stage constants. Frame diff: 63 of 121 coloured, median 2,145 at 65.4 % lit vs 1,361 at 100.0 %,
+  ratio 0.634.
 - Current stop (fh): **the presented surface's last writer is an opaque full-screen page blit.**
   `P2_SURF_TRACE=18000` records, in stream order, every draw that names the surface the present copies. The sprite
   draw is `#17989`: quad (964,929)-(981,964), uv (0.8174,0.4624)-(0.8257,0.4795) of the 2048x2048 page, blend 0.
@@ -375,9 +383,9 @@ phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
 
-State (fh): the draws that write the presented surface are now listed in stream order, and the last one is an
-opaque full-screen blit of a 2048x2048 page that no draw in the frame writes. The post-load picture is measurable
-(2,145 colours, 65.4 % lit) but it is the page, not the title screen.
+State (fi): the draw that covers the frame is proven to be the guest's own command, not a port path, and the page it
+samples is never rendered by this title. The score now tracks the picture (63 of 121 flips coloured, colour ratio
+0.634), but the picture is still the page, not the title screen.
 
 State (fe): a draw whose constants window holds the stream's own words no longer collapses - the transform is
 followed through the descriptor the window carries - but the picture that reaches the screen is unchanged: the
