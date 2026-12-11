@@ -12445,6 +12445,9 @@ static void front_gate_terms_watch(void)
     const uint64_t app = *(volatile uint64_t *)(uintptr_t)P2_APP_GLOBAL;
     if (!app || !front_mapped(app + 0xb8e, 1))
         return;
+    /* The first instance found is the one the gate is called on (measured in (ee) from `rdi`), and it is
+     * the only one this probe touches: scanning several and calling their slots crashed the load thread
+     * (2026-12-11 (ei): exit 139, address 0x7f135c1d0000, `where: p2_import_call`). */
     uint64_t module = 0;
     FILE *maps = fopen("/proc/self/maps", "r");
     char line[512];
@@ -12455,12 +12458,12 @@ static void front_gate_terms_watch(void)
             continue;
         if (perms[0] != 'r' || perms[1] != 'w')
             continue;
-        for (unsigned long long a = lo; a + 0x228 <= hi; a += 8) {
-            if (*(volatile uint64_t *)(uintptr_t)a != 0x40c2fd70ull)
+        for (unsigned long long a2 = lo; a2 + 0x228 <= hi; a2 += 8) {
+            if (*(volatile uint64_t *)(uintptr_t)a2 != 0x40c2fd70ull)
                 continue;
-            if (*(volatile unsigned int *)(uintptr_t)(a + 0x220) > 7u)
+            if (*(volatile unsigned int *)(uintptr_t)(a2 + 0x220) > 7u)
                 continue;
-            const uint64_t m = *(volatile uint64_t *)(uintptr_t)(a + 0x80);
+            const uint64_t m = *(volatile uint64_t *)(uintptr_t)(a2 + 0x80);
             if (!m || !front_mapped(m, 0x40))
                 continue;
             if (*(volatile uint64_t *)(uintptr_t)m != 0x40c2ef80ull)
@@ -12476,14 +12479,18 @@ static void front_gate_terms_watch(void)
     const int p1 = front_mapped(app + 0x6ee, 1)
                        ? (*(volatile unsigned char *)(uintptr_t)(app + 0x6ee) ? 1 : 0)
                        : -1;
+    const int p4 = *(volatile unsigned char *)(uintptr_t)(app + 0xb8e) == 0 ? 1 : 0;
     const int p2 = front_mapped(module + 0x3c, 1)
                        ? (*(volatile unsigned char *)(uintptr_t)(module + 0x3c) ? 1 : 0)
                        : -1;
-    const int p4 = *(volatile unsigned char *)(uintptr_t)(app + 0xb8e) == 0 ? 1 : 0;
     int p3 = 0, p5 = 0;
     uint64_t slot = 0, ifc = 0;
     if (p2 == 1) {
-        const uint64_t o30 = *(volatile uint64_t *)(uintptr_t)(module + 0x30);
+        /* Both fields belong to the instance, so a mapping guard is required: a stale instance's value
+         * must not become a call target (2026-12-11 (ei)). */
+        const uint64_t o30 = front_mapped(module + 0x30, 8)
+                                 ? *(volatile uint64_t *)(uintptr_t)(module + 0x30)
+                                 : 0;
         if (o30 && front_mapped(o30 + 8, 8)) {
             ifc = *(volatile uint64_t *)(uintptr_t)(o30 + 8);
             if (ifc && front_mapped(ifc, 8)) {
@@ -12494,8 +12501,10 @@ static void front_gate_terms_watch(void)
                     p3 = p2_hle_call_guest(slot, ifc, 0) ? 1 : 0;
             }
         }
-        const uint64_t o28 = *(volatile uint64_t *)(uintptr_t)(module + 0x28);
-        if (o28) {
+        const uint64_t o28 = front_mapped(module + 0x28, 8)
+                                 ? *(volatile uint64_t *)(uintptr_t)(module + 0x28)
+                                 : 0;
+        if (o28 && front_mapped(o28, 8)) {
             const uint64_t rec5 = p2_hle_call_guest(0x402df5d0ull, o28, 0x40c19318ull);
             if (rec5)
                 p5 = p2_hle_call_guest(0x402ac130ull, rec5, 0) ? 1 : 0;

@@ -12320,3 +12320,82 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 **Next measurement.** Find who stops the load-screen controller (`0x402ecf80`, slot `0x60`, called from the
 guest) and what should create and begin the next `InitStateController` after `app+0x6ee` becomes 1, so that
 `p1` and `p3` hold together and the gate returns 1.
+
+## (ei) The screen router's stop/show chain is disassembled; the controller is hidden when the router moves on, 2026-12-11
+
+**Command.** Delivered run: capture `P2_FLIP_EVERY=10 ... --timeout 40`, exit **0**, 40.2 flips/s while
+dumping, 0 fault lines, 0 truncated frames. Trace run: `P2_GATE_TERMS=1 ... --timeout 40`, exit **0**,
+0 fault lines, 59.4 flips/s. Loop-count runs: `P2_CODE_COUNT=4039ea30` and `P2_CODE_COUNT=4039d8b0`,
+each 12 s, exit **0**. Build 0 warnings, `ctest` 22/22.
+
+**Who stops the load-screen controller.** The stop is done by the screen router, not by a direct call to
+`0x402ecf80`. The router, disassembled from `out/disasm/load0.txt`:
+```
+0x408072e0  lea (%rax,%rcx,1),%rdi
+0x408072e4  call *0x28(%rax,%rcx,1)      ; entry+0x28: the show/update callback, called with entry base
+0x408072eb  call 0x40806f90              ; the index the app wants next -> eax
+0x408072f2  mov 0x78(%r14),%ecx          ; current index
+0x408072f6  cmp %ecx,%ebx / je 0x40807345 ; nothing to do while the wanted index equals the current one
+0x40807300  lea (%rcx,%rcx,8),%rcx / shl $0x4,%rcx    ; entry stride 0x90
+0x40807308  cmpq $0x0,0x48(%rax,%rcx,1) / cmpq $0x0,0x38(...)   ; hidden-flag test
+0x40807318  lea 0x30(%rax,%rcx,1),%rdi
+0x4080731d  call *0x58(%rax,%rcx,1)      ; entry+0x58: the hide callback, called with entry+0x30
+0x40807325  mov %ebx,0x78(%r14)          ; current index = wanted
+0x40807333  cmpq $0x0,0x18(%rax,%rcx,1) / cmpq $0x0,0x8(...)    ; activation flags
+0x40807339  jne 0x408072e0 / jmp 0x408072e0                     ; show the new entry
+```
+So the lifecycle is: the router hides the current entry through `entry+0x58(entry+0x30)` and shows the new
+one through `entry+0x28(entry)`; the wanted index comes from `0x40806f90`; the current index is `router+0x78`.
+The store that clears `module+0x30` (`0x402ecf9c: movq $0x0,0x30(%rbx)`) is inside `InitStateController`'s
+slot `0x60` (`0x402ecf80`), and LOAD 0 holds no direct call to that address: it is reached through a vtable
+slot, and the specific indirect site is not yet named. That is the honest state of this question.
+
+**The app's update loop is alive (measured, correcting the reading of `step`/`frames`).**
+```
+[gate] code count summary: 360 hit(s) at guest 0x39ea30 ... last rdi 0x55d402a2dc10
+[gate] code count page 0x4039e000: 55447 fault(s) elsewhere, so the trap was in force
+[gate] code count summary: 1 hit(s) at guest 0x39d8b0 ... last rdi 0x55c79a1c8c10
+```
+`DoUpdateFrames` (`0x4039ea30`) runs 360 times in 12 s and `Run` (`0x4039d8b0`) enters once, as a loop entry
+should. Its `rdi` is `0x...dc10`, a different object from the app (`0x...17d0`), so the `step(0x634)=3` /
+`frames(0x638)=1` fields printed from the app object do not describe the loop that runs.
+
+**Fix shipped: mapping guards on the instance fields the watch turns into call targets.**
+`front_gate_terms_watch` now reads `module+0x30` and `module+0x28` only through `front_mapped` and requires a
+mapped `+0x8` object and a slot inside the image before calling anything
+(`src/runtime/modules/libgnmdriver.c`). Measured reason: an unguarded multi-instance scan, added and then
+reverted in this pass, ended with `SIGSEGV: address 0x7f135c1d0000 (outside the image, unmapped)`,
+`where: p2_import_call`, guest `rsp 0x207ef150` — a stale instance's value became a call target. The scan is
+back to one instance (the one the gate is called on) and the run is clean.
+
+**Gate-term vector, unchanged and reproduced (module the gate is called on).**
+```
+[frontmgr] watch: module 0x...920 p1=0 p2=0 p3=0 p4=0 p5=0 slot=0x0 ifc=0x0 gate=0 loaded=0 0x3c=0 0x30=0x0 0x28=0x0
+[frontmgr] watch: module 0x...920 p1=0 p2=1 p3=1 p4=0 p5=1 slot=0x40625960 ifc=0x...aa0 gate=0 loaded=0 0x3c=1 0x30=0x...7e0 0x28=0x...dd0
+[frontmgr] watch: module 0x...920 p1=1 p2=1 p3=0 p4=0 p5=1 slot=0x0 ifc=0x0 gate=0 loaded=1 0x3c=1 0x30=0x0 0x28=0x...dd0
+```
+What stands in front of the draw, stated as the evidence says: the gate is false because `p1` (`app+0x6ee`)
+and `p3` (`[[module+0x30]+8]->vt[0x40]()`) are never true in the same sample. `p1` turns 1 exactly when the
+load completes, and at that moment the router has already hidden the entry whose controller carried `+0x30`
+(the hide path above), so the controller that holds a ready screen and the loaded flag do not coexist. No
+screen after the load has begun a controller yet.
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634 — the same attract image.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'screen router entry hide show function pointer'`
+reports NOT COVERED by all twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework,
+Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The router `0x40806f90`/`0x408072e0`,
+`router+0x78`, the entry stride `0x90` and the `entry+0x28`/`entry+0x58` callbacks all come from the guest
+image; nothing is synthesized.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Disassemble `0x40806f90` (the wanted-index source) and the entry table at `router+0x10`,
+then name the entry that must follow the load screen and the guest message that begins its
+`InitStateController`, so `p1` and `p3` are true in the same sample.

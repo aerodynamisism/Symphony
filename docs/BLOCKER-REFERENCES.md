@@ -2861,3 +2861,18 @@ shadPS4, uplift, vulkan-ps4). The load entry `0x40178c70`, the spawn `0x404b9970
 | `p3` slot reported null | it was read before the module begin ran, when `[module+0x30]` is 0 | the begin `0x402ecff0` | corrected (eh) | `slot=0x40625960`, call returns 1 |
 | `p1` and `p3` never hold together | the load-screen controller is stopped in the same event that sets `app+0x6ee`; nothing begins the next controller | who calls slot `0x60` and what creates the next controller | open, located | three-state watch vector quoted in `docs/BOOTLOG.md` (eh) |
 | Per-frame `p3`/`p5` calls | they faulted in `p2_import_call` when the load thread ran | none | fixed (eh) | before: exit 139, addr `0x7f3c19a12208`; after: exit 0, 0 faults |
+
+## Sweep 2026-12-11 (ei) — the screen router and the controller's hide path
+
+`python3 tools/ref_search.py 'screen router entry hide show function pointer'`: **NOT COVERED** by every
+checkout (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). Router `0x40806f90`/`0x408072e0`, `router+0x78`, stride `0x90`,
+`entry+0x28` and `entry+0x58` are read from the guest image; nothing is synthesized.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Controller hidden at load completion | the router hides the current entry when the wanted index changes (`0x4080731d call *0x58(%rax,%rcx,1)`), clearing `module+0x30` | `0x40806f90` wanted-index source | located (ei) | disassembly quoted in `docs/BOOTLOG.md` (ei); `0x30=0x0` in the post-load sample |
+| Direct caller of slot `0x60` | LOAD 0 has no direct call to `0x402ecf80`; it is reached through a vtable slot | naming the indirect site | open | only `0x402ecf80`'s own bytes reference the address; 145 indirect `*0x68`-family sites exist |
+| `step`/`frames` read from the wrong object | `DoUpdateFrames`'s `rdi` is `0x...dc10`, not the app `0x...17d0` | none | corrected (ei) | `P2_CODE_COUNT=4039ea30` 360 hits, `last rdi 0x...dc10` |
+| Unguarded instance-field reads | a stale instance's `+0x30`/`+0x28` became call targets | none | fixed (ei) | before: exit 139, addr `0x7f135c1d0000`; after: exit 0, 0 faults |
