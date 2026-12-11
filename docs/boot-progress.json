@@ -79,7 +79,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(fm) The page has no writer and no neighbour: P2_TEX_PROV=1e71380 reports no colour target anywhere in 0x1e00000..0x1efffff, so the atlas is the correct content of an upload-only texture. What is left is whether the draw names that texture at all: its bound program word has no IMAGE_SAMPLE, but that word is a trampoline, and gating on it blacked the capture (frames=39 coloured=0). Ghidra now reads the guest image. Gate=1, router 1.",
+  "stop": "(fo) The composite is empty, not mis-presented: every one of a frame's 2,893 draws into 0x01f88900/0x01f9bf80 is refused as `quad (0,0)-(0,0) uv MISSING ... SKIPPED`, so the page draw is the only content that reaches a flip buffer, and at 120 s the frame is still the atlas sheet. Gate=1, router current 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -136,11 +136,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Find where the guest writes the pixel program's user data for a draw whose bound word has no IMAGE_SAMPLE, then read that body's own IMAGE_SAMPLE in Ghidra: the trampoline's flag is not evidence.",
+  "next_measurement": "Read the vertex fetch of one refused composite draw (submission 8 route 0): the V# descriptor, attribute offsets and VGT_INDX_OFFSET the guest writes, and why six positions fetch as zero.",
   "verified": [
-    "Ghidra is in the toolchain: scripts/ghidra.sh import reports Analysis succeeded and Import succeeded",
-    "scripts/ghidra.sh decompile 0x3a1ccd resolves to FUN_003a1c80 (164 bytes) with 8 callers",
-    "the page texture 0x01e71380 has no colour target in its whole 1 MiB region (P2_TEX_PROV: none)"
+    "the 120 s capture is unchanged: flip-3050 and flip-6000 are both 41,437 colours at 65.7 % lit",
+    "composite targets 0x01f88900 and 0x01f9bf80 read 0 non-black of 2073600 at the present",
+    "the frame's 2,893 composite draws are refused with `quad (0,0)-(0,0) uv MISSING`"
   ],
   "phases": [
     {

@@ -14635,3 +14635,68 @@ whether the guest asks for that page draw at this point of the run at all: run p
 (`--timeout 120`) and record whether the page draw's own quad, UV and T# change once the front end
 starts its title UI. If they do not, the port is presenting a buffer the guest fills before the title
 UI exists.
+
+## 2026-12-11 (fo) — the composite draws are refused with a zero quad, and that is why the frame is the atlas page
+
+**What was changed.** Two non-acting read-only dumps, no gate and no draw suppression:
+`P2_TARGET_PPM=<hex>[,<hex>...]` writes named colour targets as PPM, resolving them with the same
+256-byte-unit form and mapping tag the compose path writes with, and `P2_FLIP_PPM=1` writes the
+presenting buffer's own bytes (no present alias). The `P2_SURF_TRACE` arming is unchanged.
+
+**Measured: the run never leaves the atlas page.** One 120 s run, 120 captured frames
+(`P2_FLIP_EVERY=50`, `out/frames-long/flip-0000..6000.png`):
+
+```
+flip-0050.png  colours 1      lit % 0.0
+flip-3050.png  colours 41437  lit % 65.7
+flip-6000.png  colours 41437  lit % 65.7
+```
+
+The picture at flip 6,000 (120 s) is the same atlas sheet as at flip 3,050 (61 s), so the page draw's
+quad, UV and T# never change: the answer to the question this pass was set is **the draw does not
+change**. `[surf] targets in this frame: 0x01f9bf80 x1429 0x01f88900 x1464 0x01fc7680 x97
+0x01fb1600 x39` — the frame's own composite targets get 2,893 draws between them.
+
+**Measured: those draws are refused, with the reason on the record.** Every one of them reads as
+
+```
+[surf] #205 cb 0x01f88900 <- surface 0x01f9bf80 uv MISSING (0.0000,0.0000)-(0.0000,0.0000) quad (0,0)-(0,0) blend 0 nverts 6 it 0x2d SKIPPED
+[surf] #205 submission 8 route 0 viewport as the guest wrote from 0x10f (raw 44700000 44700000 c4070000 44070000) (not composed)
+```
+
+`quad (0,0)-(0,0)` and `uv MISSING` mean the port fetched **no positions at all** for a draw that
+declares `nverts 6` and opcode `0x2d` (`IT_DRAW_INDEX_AUTO`, the same opcode (fk) recorded for the
+page and sprite draws). So the composite targets `0x01f88900` and `0x01f9bf80` are never written:
+`P2_TARGET_PPM=0x01f88900,0x01f9bf80` reports `0 non-black of 2073600` for both, at
+`0x1f8890000`/`0x1f9bf8000`. The only content that reaches a flip buffer is the page draw, which is
+composed because its geometry arrives at the head scaffold (1,481 draws per frame read it, (fk)/(fl)),
+and the atlas is what it samples.
+
+**Why the earlier picture was misread as "present path".** `P2_FLIP_PPM` shows the presentation is not
+the fault: the present source is `0x01f88900` and the flip copies it, exactly as the trace records
+(`the draw before the present is #3033 cb 0x01fb1600 <- 0x01f88900 composed`). The port presents what
+it composed; the composite is empty, so the page fills the frame. Gate 3 is **not** met.
+
+**Reference sweep.** `python3 tools/ref_search.py 'attribute fetch'`: only shadPS4's vendored mesa
+mentions the phrase (`externals/mesa-kosmickrisp/.../pvr_arch_cmd_buffer.c:5621`,
+`.../kk_shader.c:933`), and **NOT COVERED** by 18 of 21. `'VGT_INDX_OFFSET'`: orbital-qemu
+(`hw/ps4/liverpool/gca/gfx_7_2_d.h:2338` `mmVGT_INDX_OFFSET 0xa102`,
+`gfx_7_2_sh_mask.h:15477` `VGT_INDX_OFFSET__INDX_OFFSET_MASK`) and shadPS4
+(`src/core/devtools/gcn/gcn_context_regs.cpp:24`), NOT COVERED by 12. That register's mask is the
+full `0xffffffff` — an index offset, not a window — which is why (fj)'s blanket window retry stays
+reverted. No checkout documents a draw whose positions all read zero while its count and opcode are
+valid, which is the state (fo) measured.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`),
+so the comparison is `tools/frame_compare.py` against `out/ref-reference/frames`:
+
+frame diff: port 121 frames, median 2,145 colours at 65.4 % lit, newest 2,145 at 65.7 %; reference 180
+frames, median 1,361 colours at 100.0 % lit; colour ratio 0.634 (reference over port); median lit
+34.6 pp below the reference. Pairing: the port's newest flip against the reference's title-screen
+frame `frame-0039.png` (2,663 colours, 100 % lit); not last-to-last, because the reference's own last
+flip is 2 colours at 0.0 % lit.
+
+**Next measurement.** Read the vertex fetch state of one refused composite draw: which V# descriptor,
+which attribute offsets and which `VGT_INDX_OFFSET` the guest writes for `submission 8 route 0`, and
+why the port's fetch returns six zero positions for a draw whose count is valid. That is the single
+number standing between this port and the title screen.

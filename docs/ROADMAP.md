@@ -12,6 +12,10 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fo): **the composite draws fetch a zero quad.** A frame's 2,893 draws into
+  `0x01f88900`/`0x01f9bf80` all record `quad (0,0)-(0,0) uv MISSING ... SKIPPED`, so those targets stay
+  empty (`P2_TARGET_PPM`: `0 non-black of 2073600`), the page draw is the only content that reaches a
+  flip buffer, and the picture is the atlas sheet at 61 s and at 120 s alike.
 - Current stop (fm): **the page texture has no writer and no neighbour writer.** `P2_TEX_PROV=1e71380`
   reports `other colour targets in the same 1 MiB region (0x1e..): none`, so the write side is not naming
   the page by a different base: the atlas is upload-only data and the page draw is sampling the correct

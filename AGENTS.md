@@ -25,6 +25,15 @@ Symphony (Peggle 2 Ps4 Recomp) — Peggle 2 for PS4, `CUSA00743`. Read [README.m
   video core (as bbport did). Keep upstream licence headers and record local changes in
   `gpu/VENDOR.txt`.
 
+## Gate 3 status (owner's gate) — NOT MET
+
+Recorded 2026-12-11 (pass (fo)). Gate 3 asks for a captured frame whose image is the game's title
+screen rather than the texture atlas sheet. The newest capture shows the atlas sheet at 61 s and at
+120 s (`flip-3050.png` and `flip-6000.png` are both 41,437 colours at 65.7 % lit), and the last
+inspection with `cloud_read_image` confirms it. The measured cause is in `docs/BOOTLOG.md` (fo): every
+composite draw of a frame is refused with a zero quad, so the page draw is the only draw that reaches
+a flip buffer. Do not write this as met until a captured frame's own image shows the title screen.
+
 ## Performance and platform floor
 
 - **60 fps, stable.** Every frame path (`gpu/`, composition, present) targets a locked 60 fps at

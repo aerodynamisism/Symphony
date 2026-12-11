@@ -8512,6 +8512,63 @@ static int surf_rec_is_surface(const struct surf_rec *r)
     return 0;
 }
 
+/* P2_TARGET_PPM=<hex base>[,<hex base>...] writes each named colour target, as it stands at the
+ * present, to out/target-<base>.ppm. Read-only: it resolves the target in guest memory and copies
+ * bytes out, and changes nothing in the run. It exists because "which buffer holds the picture"
+ * cannot be answered from draw counts alone, and a PPM needs no encoder to be exact. */
+static void target_ppm_dump(const char *list, unsigned w, unsigned h)
+{
+    const size_t bytes = (size_t)w * (size_t)h * 4u;
+    const char *p = list;
+    while (p && *p) {
+        uint32_t base = (uint32_t)strtoul(p, (char **)&p, 16);
+        if (*p == ',')
+            p++;
+        if (base == 0u)
+            continue;
+        /* The same address rule the compose path writes with: a colour-target word is in 256-byte
+         * units and takes the mapping tag, and reading the raw word instead resolves somewhere else
+         * and reports an all-zero surface (measured 2026-12-10 (cc)). */
+        const uint64_t tagged = p2_compose_target_addr(base, xf_map_tag(), 0);
+        const uint8_t *px = (const uint8_t *)(uintptr_t)xf_resolve(tagged, bytes);
+        const char *how = "256-byte-unit form with the mapping tag";
+        if (!px) {
+            px = xf_resolve_gcn((uint32_t)tagged, bytes);
+            how = "256-byte-unit form, untagged";
+        }
+        if (!px) {
+            px = xf_resolve_gcn(base, bytes);
+            how = "as given";
+        }
+        if (!px) {
+            fprintf(stderr, "[target] 0x%08x: does not resolve to guest memory\n", base);
+            continue;
+        }
+        char path[160];
+        snprintf(path, sizeof(path), "out/target-%08x.ppm", base);
+        FILE *f = fopen(path, "wb");
+        if (!f) {
+            fprintf(stderr, "[target] 0x%08x: cannot write %s\n", base, path);
+            continue;
+        }
+        fprintf(f, "P6\n%u %u\n255\n", w, h);
+        unsigned long lit = 0, distinct_probe = 0;
+        for (size_t i = 0; i < (size_t)w * h; i++) {
+            const uint8_t *q = px + i * 4u;
+            fputc(q[0], f);
+            fputc(q[1], f);
+            fputc(q[2], f);
+            if (q[0] || q[1] || q[2])
+                lit++;
+        }
+        fclose(f);
+        fprintf(stderr, "[target] 0x%08x: wrote %s (%ux%u, %lu non-black of %zu, at 0x%llx, %s)\n",
+                base, path, w, h, lit, (size_t)w * h, (unsigned long long)tagged, how);
+        distinct_probe++;
+        (void)distinct_probe;
+    }
+}
+
 static void surf_trace_present(unsigned long present_no, uint32_t src_word, unsigned src_w,
                                unsigned src_h)
 {
@@ -8525,6 +8582,40 @@ static void surf_trace_present(unsigned long present_no, uint32_t src_word, unsi
     if ((double)present_no < arm || !g_surf_used)
         return;
     g_surf_printed = 1;
+    const char *ppm = getenv("P2_TARGET_PPM");
+    if (ppm && ppm[0])
+        target_ppm_dump(ppm, src_w, src_h);
+    /* P2_FLIP_PPM=1: the presenting buffer's own bytes, through the same registration the flip
+     * reads, with no present alias applied. This is the guest's own output for that buffer, so a
+     * difference between this file and the presented PNG is the alias, not the guest. */
+    if (getenv("P2_FLIP_PPM")) {
+        const int buf = xform_scanout_of(src_word);
+        uint64_t reg = 0;
+        if (buf < 0 || p2_vo_buffer_address(buf, &reg) != 0 || !reg) {
+            fprintf(stderr, "[target] present source 0x%08x is not a registered flip buffer\n",
+                    src_word);
+        } else {
+            const uint8_t *px = (const uint8_t *)(uintptr_t)reg;
+            FILE *f = fopen("out/flip-own.ppm", "wb");
+            unsigned long lit = 0;
+            if (f) {
+                fprintf(f, "P6\n%u %u\n255\n", src_w, src_h);
+                for (size_t i = 0; i < (size_t)src_w * src_h; i++) {
+                    const uint8_t *q = px + i * 4u;
+                    fputc(q[0], f);
+                    fputc(q[1], f);
+                    fputc(q[2], f);
+                    if (q[0] || q[1] || q[2])
+                        lit++;
+                }
+                fclose(f);
+                fprintf(stderr, "[target] flip buffer %d own bytes: out/flip-own.ppm, %lu non-black"
+                                " of %zu (present alias %s)\n",
+                        buf, lit, (size_t)src_w * src_h,
+                        g_present_alias[buf] ? "set" : "clear");
+            }
+        }
+    }
     unsigned writers = 0;
     for (unsigned i = 0; i < g_surf_used; i++)
         if (g_surf_ring[i].cb == src_word)

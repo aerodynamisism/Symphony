@@ -3367,3 +3367,26 @@ is the only one on record here.
 | Is the sampled T# stale for the page draw? | open: the bound program word decodes with no `IMAGE_SAMPLE`, but it is a trampoline | needs the PS body address | open (fm) | `[surf] page draw #18014 bound program word: sample no srsrc 0 ssamp 0` |
 | Can the composite be gated on "the program samples an image"? | the flag describes the trampoline, not the body | none | rejected (fm) | gating it gave `frames=39 coloured=0`, 0.0 % lit |
 | Reading the guest image without a decompiler | no tool | none | fixed (fm) | `scripts/ghidra.sh decompile 0x3a1ccd` → `FUN_003a1c80 at 003a1c80 (164 bytes)` |
+
+## Sweep 2026-12-11 (fo) — a draw with a valid count whose positions read zero
+
+`python3 tools/ref_search.py 'attribute fetch'` and `'VGT_INDX_OFFSET'`.
+
+| Reference | File:line | What it says |
+| --- | --- | --- |
+| shadPS4 (vendored mesa) | `externals/mesa-kosmickrisp/externals/mesa/src/imagination/vulkan/pvr_arch_cmd_buffer.c:5621` | phrase "vertex attribute fetch", about buffer tails |
+| shadPS4 (vendored mesa) | `.../src/kosmickrisp/vulkan/kk_shader.c:933` | vertex attribute fetch through argument buffers |
+| orbital-qemu | `hw/ps4/liverpool/gca/gfx_7_2_d.h:2338` | `mmVGT_INDX_OFFSET 0xa102` |
+| orbital-qemu | `hw/ps4/liverpool/gca/gfx_7_2_sh_mask.h:15477` | `VGT_INDX_OFFSET__INDX_OFFSET_MASK 0xffffffff` |
+| shadPS4 | `src/core/devtools/gcn/gcn_context_regs.cpp:24` | names the register |
+
+`'attribute fetch'` is **NOT COVERED** by 18 of 21 checkouts; `'VGT_INDX_OFFSET'` by 12. The mask is
+the full word, so the register is an index offset, not a window — (fj)'s blanket window retry stays
+reverted. No checkout documents the state (fo) measured: a draw with `nverts 6` and opcode `0x2d`
+whose fetched positions are all zero.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The frame stays the atlas page for the whole run | the 2,893 composite draws of a frame are refused with a zero quad, so only the page draw reaches a flip buffer | vertex fetch for `submission 8 route 0` | open (fo) | `[surf] targets in this frame: 0x01f9bf80 x1429 0x01f88900 x1464` and `quad (0,0)-(0,0) uv MISSING ... SKIPPED` |
+| Is the present path presenting the wrong buffer? | no: the flip copies the composed offscreen, which is empty | none | settled (fo) | `[target] present source 0x01f88900 is not a registered flip buffer`; `[surf] the draw before the present is #3033 cb 0x01fb1600 <- 0x01f88900 composed` |
+| Can a colour target be read back at the present? | the compose path writes the 256-byte-unit form with the mapping tag, not the raw word | none | fixed (fo) | `P2_TARGET_PPM` resolves at `0x1f8890000` / `0x1f9bf8000` |
