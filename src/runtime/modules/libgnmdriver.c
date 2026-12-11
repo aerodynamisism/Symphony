@@ -12331,7 +12331,12 @@ static uint64_t h_gnm_submit_command_buffers(uint64_t count, uint64_t dcbs, uint
                                              uint64_t ccbs, uint64_t ccb_sizes, uint64_t f)
 {
     (void)f;
-    if (gnm_retire(count, dcbs, dcb_sizes, ccbs, ccb_sizes) < 0)
+    /* The submission path runs guest draws only; a guest function called from inside it has no
+     * guest thread context, so `p2_hle_call_guest` refuses while this is set (2026-12-11 (dt)). */
+    p2_guest_call_lock(1);
+    const int retired = gnm_retire(count, dcbs, dcb_sizes, ccbs, ccb_sizes);
+    p2_guest_call_lock(0);
+    if (retired < 0)
         return 0x80D11000ull;
     return 0;
 }
@@ -12349,7 +12354,10 @@ static uint64_t h_gnm_submit_command_buffers(uint64_t count, uint64_t dcbs, uint
 static uint64_t h_gnm_submit_and_flip(uint64_t count, uint64_t dcbs, uint64_t dcb_sizes,
                                       uint64_t ccbs, uint64_t ccb_sizes, uint64_t vo_handle)
 {
-    if (gnm_retire(count, dcbs, dcb_sizes, ccbs, ccb_sizes) < 0)
+    p2_guest_call_lock(1);
+    const int retired_flip = gnm_retire(count, dcbs, dcb_sizes, ccbs, ccb_sizes);
+    p2_guest_call_lock(0);
+    if (retired_flip < 0)
         return 0x80D11000ull;
     /* The guest stores the first two stack arguments with a 32-bit move
      * (`mov %r12d,(%rsp)` / `mov %r13d,8(%rsp)` at guest 0x671e99 and 0x671e94), so

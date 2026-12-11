@@ -2031,6 +2031,8 @@ harness code for this port, so nothing was vendored.
 | Blocker | Root cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- |
 | Cadence of any guest function is unmeasurable | `P2_CODE_COUNT` never re-protects the page after the first fault, so it counts one hit per armed page | none | implemented (cap opt-in, detail suppressed), not fixed | `P2_CODE_COUNT=39e6d3` → 1 hit at 56.2 flips/s (docs/BOOTLOG.md (bv)) |
+| Teardown SIGSEGV inside `p2_import_call` (`rsp 0x207eed60`) | not a tree defect: the faulting run used a binary that still contained the reverted present-path `p2_hle_call_guest` experiment, and every dump carried `rax 0x40c2f000` | none | **closed (dt)**, plus a permanent guard | 14 runs of the current tree, 12-30 s, exit 0, no fault line; 30 s run 59.1 flips/s, capture run exit 0 at 40.0 flips/s (docs/BOOTLOG.md (dt)) |
+| A guest function called from inside a GNM submission crashes the port | it runs without the guest thread's own stack and FS base | none | fixed: `p2_guest_call_lock()` refuses the call and logs one line | `src/boot/boot.c:1074`, set around `gnm_retire()` at `src/runtime/modules/libgnmdriver.c:12336`/`:12358` |
 | App state stays 2 | `A+0x48` stays 0; the `0x4033e6c0` start latch never runs with `rdi = 0x40c2f8f0` | unknown until the counter can measure the gate cadence | open | start latch 1 hit per run, no `40c2f8f0` peek |
 
 ## Sweep 2026-12-10 (bw) — the counting probe repaired
@@ -2660,3 +2662,15 @@ checkouts.
 | --- | --- | --- | --- | --- |
 | The manager object is never constructed | false: the repeating scan finds it twice in two runs | none | **closed (dn)** | `[heapscan] 0x55f2b5726928 holds 0x40c2f000 ... +8=0x55f2b5d92dd0 state(0x50)=129` |
 | The manager start `0x402f61d0` never runs | unknown field: the start arms something other than `+0x50` | the start's own disassembly | open | instance found, start not called |
+
+## Sweep 2026-12-11 (dt) — guest calls from inside a submission
+
+`python3 tools/ref_search.py 'guest callback re-entrancy guard from HLE'`: **NOT COVERED** by every checkout
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). The guard is this harness's own invariant, so nothing was vendored.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Teardown SIGSEGV inside `p2_import_call` (`rsp 0x207eed60`) | the faulting run used a binary that still held the reverted present-path `p2_hle_call_guest` experiment; every dump carried `rax 0x40c2f000` | none | **closed (dt)** | 14 runs of the current tree, 12-30 s, exit 0, no fault line; 30 s run 59.1 flips/s (docs/BOOTLOG.md (dt)) |
+| A guest function entered from inside a GNM submission crashes the port | it runs without the guest thread's own stack and FS base | none | implemented + guest-verified: `p2_guest_call_lock()` refuses and logs | `src/boot/boot.c:1074`; lock set at `src/runtime/modules/libgnmdriver.c:12336`/`:12358` |

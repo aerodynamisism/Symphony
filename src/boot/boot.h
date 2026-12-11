@@ -24,6 +24,12 @@
 /* The guest's FS base (its TCB). A thread this runtime starts for the game has to
  * enter guest code with the same FS the main thread runs with. */
 uint64_t p2_guest_fs_get(void);
+/* Refuses a guest call made while the GNM submission path is running. The guest calls imports
+ * from its own thread with its own stack and FS base; a guest function called back from inside
+ * the submission does not have that context, and calling one there crashed the port with a
+ * SIGSEGV inside p2_import_call at a host stack guard page (measured 2026-12-11). The lock turns
+ * that crash into a refused call with one diagnostic line. */
+void p2_guest_call_lock(int on);
 uint64_t p2_guest_last_rbp(void);
 /* The guest return address of the import currently being served, 0 outside a call. */
 uint64_t p2_guest_active_caller(void);

@@ -11557,3 +11557,46 @@ its own renderer, `docs/TOOLING.md`); the comparison is `tools/frame_compare.py`
 **Next measurement.** Read the instance's `+0x50` against the manager start's own code: disassemble
 `0x402f61d0` to see which field it writes first, then call it with that instance if the field it arms is
 `+0x50` or `+0x80`; the instance address is reproducible by `P2_SCAN_HEAP=40c2f000` every run.
+
+## (dt) The teardown SIGSEGV was the reverted experiment; a lock now makes it impossible — 2026-12-11
+
+**Command.** `./build/src/p2boot Game/CUSA00743 --timeout 30`, exit **0**, 59.1 flips/s; then
+`P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`, exit **0**, 40.0 flips/s while dumping, no
+fault in either run.
+
+**What the fault was.** The `SIGSEGV ... rsp 0x207eed60 ... where: p2_import_call` dump always carried
+`rax 0x40c2f000`, the vtable address of the instance my own (dp) experiment had passed to
+`p2_hle_call_guest` from the present path. It was that experiment, executed from a binary that was not
+rebuilt after the block was removed, not a defect in the committed tree. Fourteen runs of the current
+tree (timeouts 12, 14, 16, 20, 25, 30 s, plain and with `P2_APP_STATE=1`) all exit 0 and no run contains
+a fault line.
+
+**The fix, and it is not a diagnostic.** `p2_guest_call_lock()` (`src/boot/boot.c:1064`, declared at
+`src/boot/boot.h:26`) is set by both submit entries around `gnm_retire()` (`h_gnm_submit_command_buffers`
+and `h_gnm_submit_and_flip`, `src/runtime/modules/libgnmdriver.c:12336` and `:12358`), and
+`p2_hle_call_guest4()` (`src/boot/boot.c:1074`) returns 0 with one line
+(`[guest-call] refused 0x... called from the GNM submission path`) instead of entering guest code that
+has no guest thread context. That is the exact shape that crashed: a guest function entered from inside
+a submission, running on a stack that is not the guest's own. A legitimate callback (Np manager state,
+video-out start) is made from an HLE export, not from a submission, so it is unaffected — the 30 s run
+shows the same 59.1 flips/s and the same frame as before.
+
+**Frame: no claim.** The frame is unchanged by design of this pass: 79 of 120 captured frames coloured,
+median 2,145 colours at 65.4 % lit, ratio 0.634 — identical to (dn), so nothing about the picture is
+claimed here.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'guest callback re-entrancy guard from HLE'` reports
+**NOT COVERED** by all twenty checkouts; the guard is this harness's own invariant, so nothing is
+vendored for it.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator binary with
+its own renderer, `docs/TOOLING.md`); the comparison is `tools/frame_compare.py` against
+`out/ref-reference/frames`, quoted on the `frame diff:` line above.
+
+**Next measurement.** Return to the screen path: the class-`0x40c2f000` manager is never constructed, so
+the next step is a thread-aware trace of the app boot (which thread calls `0x403000a0`, whether the
+front-end start slot is entered from any thread).

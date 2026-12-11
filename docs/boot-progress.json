@@ -1,5 +1,5 @@
 {
-  "title": "Symphony — Peggle 2 for PC",
+  "title": "Symphony \u2014 Peggle 2 for PC",
   "subtitle": "CUSA00743 . measured on this dump, not estimated",
   "updated": "2026-12-11",
   "overall": {
@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(dn) The class at vtable `0x40c2f000` does have a live instance (reproduced twice: `+8` a heap pointer, `+0x50` = 129, `+0x80`/`+0x90` null). What never runs is its start `0x402f61d0`, and the field that start arms is not `+0x50` as the old probe assumed. The frame is unchanged.",
+  "stop": "(dt) The teardown SIGSEGV was my own reverted experiment, not a tree defect: every dump carried `rax 0x40c2f000`, the address passed to `p2_hle_call_guest` from the present path, and it came from a binary that was not rebuilt after that block was removed. Fourteen runs of the current tree exit 0 with no fault. A new lock refuses any guest call made from inside a GNM submission. The frame is unchanged: 2,145 colours, 65.4 % lit, ratio 0.634.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Disassemble `0x402f61d0` to see which field it arms first, then call it with the `P2_SCAN_HEAP` instance if that field is `+0x50` or `+0x80`.",
+  "next_measurement": "Thread-aware trace: which thread calls the screen entry 0x403000a0, and whether any thread enters the front-end start slot. The vtable 0x40c2f000 is in no byte of the image.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",

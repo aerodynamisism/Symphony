@@ -1056,10 +1056,31 @@ int p2_guest_stack_word(unsigned n, uint64_t *out)
     return 1;
 }
 
+/* Set while the GNM submission path runs. A guest function called from there runs without the
+ * guest thread's own context and faults inside the import dispatcher (measured 2026-12-11: a
+ * call from the present path died with SIGSEGV at a host stack guard page, `rsp 0x207eed60`,
+ * with the target's vtable address still in `rax`). Refusing it keeps the port alive and names
+ * the call instead of crashing on it. */
+static volatile int t_guest_call_locked;
+
+void p2_guest_call_lock(int on)
+{
+    t_guest_call_locked = on ? 1 : 0;
+}
+
 uint64_t p2_hle_call_guest4(uint64_t fn, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4)
 {
     if (!fn)
         return 0;
+    if (t_guest_call_locked) {
+        static int told;
+        if (told++ < 8)
+            fprintf(stderr,
+                    "[guest-call] refused 0x%llx(0x%llx, 0x%llx): called from the GNM submission "
+                    "path, where the guest thread context is not the guest's own\n",
+                    (unsigned long long)fn, (unsigned long long)a1, (unsigned long long)a2);
+        return 0;
+    }
     uint64_t host = fs_get();
     fs_set(t_guest_thread_fs ? t_guest_thread_fs : host);
     uint64_t (*callee)(uint64_t, uint64_t, uint64_t, uint64_t) =
