@@ -2891,3 +2891,17 @@ and the `0x90` entry stride are read from the guest image.
 | Wanted index source | `0x40806f90` returns `trigger+0x10` of the first trigger whose `+0x28` callback returns non-zero | the trigger vector at `router+0x30` | disassembled (ej) | instructions quoted in `docs/BOOTLOG.md` (ej) |
 | No pending screen transition | `[ctl+0x60]` reports `pending(0x80)=0`, `state(0x50)=0`, `starter_slot=-1`, `mgr_vt=0x43800000780` (interior pointer) | naming the manager's object base | open, measured | `[gate] present screen mgr` line in `docs/BOOTLOG.md` (ej) |
 | Direct caller of slot `0x60` | no direct call to `0x402ecf80` exists in LOAD 0; it is reached through a vtable slot | naming the indirect site | open | only the function's own bytes reference the address |
+
+## Sweep 2026-12-11 (ek) — the p1 address, the [ctl+0x60] value and the post-load fault
+
+`python3 tools/ref_search.py 'p1 term lookup record 0x6ee'`: **NOT COVERED** by every checkout (ChonkyStation4,
+EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries,
+opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4).
+`0x402ece7d`/`0x402ece88`/`0x40178c60`, `0x40c1f090` and `0x6ee` come from the guest image.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| p1 base | the gate's p1 reads `lookup(module+0x10, 0x40c1f090)+0x6ee`, not the app directly | none | confirmed equal in this run (ek) | `p1_addr` constant and equal to `app+0x6ee` |
+| p1/p3 exclusion | the load thread sets `0x6ee` and the router clears `0x30` within one sample | the slot `0x60` caller | measured wall (ek) | three samples with `n=1/2/392`, quoted in `docs/BOOTLOG.md` (ek) |
+| `[ctl+0x60]` labelled a manager vtable | `[ctl60]` is `0x43800000780`, data, not a vtable; `ctl60` is a heap pointer | the write site of `ctl+0x60` | corrected (ek) | `[gate] present screen mgr` line in `docs/BOOTLOG.md` (ek) |
+| Post-load guest fault | `[0x40c53270]+0x28` passes a null test but cannot be dereferenced | the owner of `0x40c53270` | open, intermittent | `exit 139`, `rip 0x40018317`, `address 0x0`; next run exit 0 |

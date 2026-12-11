@@ -12482,3 +12482,74 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 `0x40806f90` and print each trigger's `+0x8/+0x18` flags, `+0x28` callback and `+0x10` target index), and the
 manager behind `[ctl+0x60]` by its real object base, so a pending transition can be posted through the guest's
 own path.
+
+## (ek) The gate's `p1` address is confirmed; the mutual exclusion is real, and the post-load guest fault at `0x40018317` is captured, 2026-12-11
+
+**Command.** Delivered run: capture `P2_FLIP_EVERY=10 ... --timeout 40`, exit **0**, 40.0 flips/s while
+dumping, 0 fault lines, 0 truncated frames. Sampling run: `P2_GATE_TERMS=1 ... --timeout 40`, exit **0**,
+0 fault lines, 59.4 flips/s. Build 0 warnings, `ctest` 22/22.
+
+**Fix shipped: the watch reads `p1` at the address the gate itself reads.** The gate's term is
+```
+0x402ece7d  mov 0x10(%r14),%rdi
+0x402ece81  lea 0x40c1f090,%rsi
+0x402ece88  call 0x402df5d0
+0x402ece8d  mov %rax,%rdi
+0x402ece90  call 0x40178c60
+0x40178c60  mov 0x6ee(%rdi),%al ; ret
+```
+so the base is the *lookup result*. `front_gate_terms_watch` now performs that lookup and prints `p1_addr`
+(`src/runtime/modules/libgnmdriver.c`). Measured: `p1_addr` is constant across the run and equals
+`app + 0x6ee` in every sample, so `p1` is not reading a stale copy, and the mutual exclusion reported in (ej)
+is a property of the guest, not of the probe.
+
+**Wall, as measured numbers.**
+```
+n=1    p1=0 p2=0 p3=0 p4=0 p5=0 slot=0x0        gate=0 p1_addr=0x...ebe app_6ee=0 0x3c=0 0x30=0x0
+n=2    p1=0 p2=1 p3=1 p4=0 p5=1 slot=0x40625960 gate=0 p1_addr=0x...ebe app_6ee=0 0x3c=1 0x30=0x...7e0
+n=392  p1=1 p2=1 p3=0 p4=0 p5=1 slot=0x0        gate=0 p1_addr=0x...ebe app_6ee=1 0x3c=1 0x30=0x0
+```
+The loading screen is live for ~390 samples with `p3=1` and `app+0x6ee=0`; at the single sample where
+`app+0x6ee` becomes 1, `[module+0x30]` is already 0. The two writers are `0x40179012`
+(`movw $0x101,0x6ee(%rax)`, `FinishLoadThreadProc`) and `0x402ecf9c` (`movq $0x0,0x30(%rbx)`, slot `0x60`);
+their stores are separated by less than one sample at this rate.
+
+**`[ctl+0x60]` treated as suspect, measured.** The manager pointer is a real heap address
+(`ctl60=0x...1d50`); the word at `ctl60+0x0` is `0x43800000780`, which is neither an image vtable nor a host
+pointer. So the earlier "`mgr_vt`" label was a misnomer: `[ctl60]` is data, not a vtable, and no indirect
+dispatch from `ctl60` can land on `0x402ecf80`. `raw(+0x8)=0xdab3faa0` and `raw(+0x40)=0x8948d2` are also
+not vtable-shaped. The write site of `ctl+0x60` is not yet named.
+
+**New, intermittent guest fault after the load.** One capture run ended
+`exit 139`, `SIGSEGV: address 0x0 (outside the image, fault)`, `rip 0x40018317 (guest, LOAD 0 rx)`. The faulting
+site is
+```
+0x400182fd  lea 0x40c53270,%rax / mov (%rax),%rax
+0x40018309  test %rax,%rax / je 0x40018365
+0x4001830e  mov 0x28(%rax),%rdi
+0x40018312  test %rdi,%rdi / je 0x40018365
+0x40018317  mov (%rdi),%rax          <- fault, address 0x0
+0x4001833d  call *0x1c0(%rax)
+```
+`[0x40c53270]+0x28` holds a value that passes a null test but is not dereferenceable. The next identical
+capture run exited **0** with 0 fault lines, so the fault is order-dependent: the same code path is reached
+only in some runs. It is recorded here with rip and address and is now the first post-load blocker.
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634 — the same attract image.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'p1 term lookup record 0x6ee'` reports NOT COVERED by all
+twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). The term's instructions, `0x40c1f090`, `0x6ee` and the lookup
+`0x402df5d0` are read from the guest image.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Name the writer of `0x40c53270+0x28` and of `[ctl+0x60]`, and decide whether the
+`0x40018317` fault is the same missing engine object that keeps the screen manager without a pending
+transition.

@@ -12432,12 +12432,14 @@ static void front_gate_terms_watch(void)
     static int on = -1;
     static double next_ms;
     static int last = -1;
+    static unsigned calls;
     if (on < 0) {
         const char *e = getenv("P2_GATE_TERMS");
         on = e && *e && *e != '0';
     }
     if (!on)
         return;
+    calls++;
     const double now = (double)clock() * 1000.0 / (double)CLOCKS_PER_SEC;
     /* The fields are read on every call (cheap plain loads); the object-graph search behind them is what
      * costs, so the module pointer is cached and rescanned at most twice a second. The first version of this
@@ -12487,8 +12489,18 @@ static void front_gate_terms_watch(void)
     if (!module)
         return;
     (void)next_ms;
-    const int p1 = front_mapped(app + 0x6ee, 1)
-                       ? (*(volatile unsigned char *)(uintptr_t)(app + 0x6ee) ? 1 : 0)
+    /* The gate's own p1, read from the address it reads: `0x402ece7d mov 0x10(%r14),%rdi;
+     * 0x402ece88 call 0x402df5d0(.., 0x40c1f090); 0x402ece90 call 0x40178c60` and
+     * `0x40178c60: mov 0x6ee(%rdi),%al; ret`. The base is the *lookup result*, not the app object, and the
+     * two are not the same during the loading screen (2026-12-11 (ek)). */
+    uint64_t rec1 = 0;
+    if (front_mapped(module + 0x10, 8)) {
+        const uint64_t o10 = *(volatile uint64_t *)(uintptr_t)(module + 0x10);
+        if (o10 && front_mapped(o10, 8))
+            rec1 = p2_hle_call_guest(0x402df5d0ull, o10, 0x40c1f090ull);
+    }
+    const int p1 = (rec1 && front_mapped(rec1 + 0x6ee, 1))
+                       ? (*(volatile unsigned char *)(uintptr_t)(rec1 + 0x6ee) ? 1 : 0)
                        : -1;
     const int p4 = *(volatile unsigned char *)(uintptr_t)(app + 0xb8e) == 0 ? 1 : 0;
     const int p2 = front_mapped(module + 0x3c, 1)
@@ -12527,16 +12539,21 @@ static void front_gate_terms_watch(void)
     last = v;
     fprintf(stderr,
             "[frontmgr] watch: module 0x%llx p1=%d p2=%d p3=%d p4=%d p5=%d slot=0x%llx ifc=0x%llx "
-            "gate=%d loaded=%d 0x3c=%d 0x30=0x%llx 0x28=0x%llx\n",
+            "gate=%d p1_addr=0x%llx app_6ee=%d 0x3c=%d 0x30=0x%llx 0x28=0x%llx n=%u\n",
             (unsigned long long)module, p1, p2, p3, p4, p5, (unsigned long long)slot,
-            (unsigned long long)ifc, (p1 && p2 && (p3 || p4) && p5) ? 1 : 0, p1,
+            (unsigned long long)ifc, (p1 && p2 && (p3 || p4) && p5) ? 1 : 0,
+            (unsigned long long)(rec1 ? rec1 + 0x6ee : 0),
+            front_mapped(app + 0x6ee, 1)
+                ? (int)*(volatile unsigned char *)(uintptr_t)(app + 0x6ee)
+                : -1,
             front_mapped(module + 0x3c, 1) ? (int)*(volatile unsigned char *)(uintptr_t)(module + 0x3c) : -1,
             (unsigned long long)(front_mapped(module + 0x30, 8)
                                      ? *(volatile uint64_t *)(uintptr_t)(module + 0x30)
                                      : 0),
             (unsigned long long)(front_mapped(module + 0x28, 8)
                                      ? *(volatile uint64_t *)(uintptr_t)(module + 0x28)
-                                     : 0));
+                                     : 0),
+            calls);
 }
 
 static void front_manager_start(void)
