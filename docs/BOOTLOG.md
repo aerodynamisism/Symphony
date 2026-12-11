@@ -15316,3 +15316,81 @@ the port's flips 1000-1002 against the reference capture, not last-to-last.
 `0x40303c59` to fill a message before the send) and read the type it writes, then scan its callers for a
 `0xc` argument: that is the only remaining shape that could build the missing message.
 
+
+## 2026-12-11 (fz) — the last lead is read and it is not a builder: Gate 3 is NOT MET, the producer chain is closed with no unmeasured lead
+
+**What was changed.** No source change. This pass reads the builder `0x40765400` that (fy) named as the last
+lead, measures it and its caller, scans the image for send wrappers whose type comes from a register (the
+shape the literal scan of (fy) could not see), re-measures every probe of the chain in this build, and
+captures a frame at flip 1000. Every number below comes from a run or an image scan of this pass.
+
+**Measured: `0x40765400` writes no message type.** Read from the image: it loads `0x18(%r12)` (a length),
+compares it against `0x20(%r12)` (a capacity), writes `movw $0x0,(%rax,%rbx,2)` (a 2-byte terminator) and
+calls `0x40914ba0` on a buffer at `+0x8`. It is a **wide-string assign** into a message's `+0x18` field, not
+a type writer. It has **463** direct callers, which is a shared string routine, not a message producer.
+
+Run, `P2_CODE_COUNT=0x40765400`, 30 s, exit 0: **15 hits**, page `0x40765000` faulted **6,563,538** times
+elsewhere, so the trap was in force. The caller: `0x40303ae0` (the type-`5` wrapper) **2 hits**, 272 faults
+elsewhere; its send site `0x40303c59` **1 hit**, 273 faults elsewhere. That wrapper writes the literal `5`
+at `0x40303b85` (`movl $0x5,0x8(%rbx)`) and a second copy at `0x40303c02`, then calls the listener's slot
+`0x28`. It cannot produce `0xc`.
+
+**Measured: the register-type wrappers cannot be shown to supply `0xc`, and the funnel says they do not.**
+An image scan for wrappers whose type store comes from a register (`89 45 dd` within 90 bytes of
+`call *0x28`) finds **110 functions** with **100** direct call sites; most are reached through vtables, so
+their type argument is not visible statically. The runtime funnel settles it: the app's message entry
+`0x402fb300` is reached only through slot `0x28`, and with `P2_CODE_COUNT_MAX=5000 P2_CODE_COUNT_ALL=1`,
+40 s, exit 0 it took **5,000 hits** (limit) with 250,014 faults elsewhere on its page. The deliveries:
+
+| type | deliveries |
+| --- | --- |
+| `0x2` | 1,257 |
+| `0x1` | 1,257 |
+| `0x23` | 1,240 |
+| `0x3` | 1,239 |
+| `0x5` | 2 |
+| `0x4` | 2 |
+| `0x9` | 1 |
+| `0x8` | 1 |
+| `0x6` | 1 |
+
+Type `0xc` appears **0** times. No wrapper, literal or register-fed, can deliver `0xc` to the app without
+showing up in this count.
+
+**Measured: the rest of the chain, this build.** `0x402ff510` (handler entry) **40 hits** (limit), 4,300
+faults elsewhere, types `0x3`/`0x5`/`0x23`; `0x402ff586` (after `cmp $0xc`) **0 hits**, 535,074 faults
+elsewhere; `0x402ff59a` (after the `0x71` test) **0 hits**, 533,306; `0x40806df0` (the switch) **0 hits**,
+236,805; `0x40351370` (controller) 40 hits (limit), 2,357 faults elsewhere; `0x403630d0` (flag setter) 0
+hits, 397,343 faults elsewhere; `0x4033593a` 0 hits, 1,119; `0x40335a26` 0 hits, 1,017.
+
+**Measured: the switch reaches the mode the branch needs.** `P2_APP_STATE=1 P2_APP_STATE_MS=1000`, 25 s:
+28 switch samples, `mode(0x220)=1` in **7**, `=0` in 7, `phase(0x1c)=0` in **14 of 14**; router `n=8`,
+`id(0x78)=0`.
+
+**Measured: the frame at flip 1000 is the sprite sheet.** `P2_GPU_PRESENT_ALIAS=0 P2_FRAME_DUMP=3
+P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=1000 P2_FRAME_DIR=out/fz --timeout 30`, exit 0: frames at flips **1000,
+1001, 1002**, each 1,361,568 non-black, **4,849 colours at 65.7 % lit**, top colours white (734,906 px)
+and black (712,032 px). The frame was opened as an image: the Peggle logo, the "2", the rainbow, the
+clouds and a progress-bar strip in a grid on black. Not the title.
+
+**Gate 3 is NOT MET.** No frame captured in this pass shows the title screen. The producer chain is closed
+with no remaining unmeasured lead: the last named builder `0x40765400` is a wide-string assign with 463
+callers and writes no type; the only wrapper that calls it sends the literal type `5`; and the app's single
+message funnel received 5,000 deliveries with nine types and never `0xc`. So no type-`0xc`/`0x71` message is
+built or delivered, `0x40806df0` never runs, no screen is installed, and `phase(0x1c)` stays 0 in 14 of 14
+samples. No port-side lever exists: the port delivers every message the guest sends.
+
+**Reference sweep.** `python3 tools/ref_search.py 'message builder string assign type field'`: **NOT
+COVERED** by all 20 checkouts. Recorded in `docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`);
+`tools/frame_compare.py out/fz --against out/ref-reference/frames` was run on this pass's frames.
+
+frame diff: port 3 frames, median 2,145 colours at 65.4 % lit; reference 180 frames, median 1,361 colours
+at 100.0 % lit; colour ratio 0.634 (reference over port); median lit 34.6 pp below the reference. Pairing:
+the port's flips 1000-1002 against the reference capture, not last-to-last.
+
+**Next measurement.** None for the producer chain: it is closed. The next work on Gate 3 must start above it
+- why the guest never asks for a screen at all - and that needs a new instrument, because every message,
+setter and switch on this path is now counted.
+

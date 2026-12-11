@@ -12,7 +12,14 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (fy): **the producer door is closed by measurement.** The app's message entry `0x402fb300`
+- Current stop (fz): **Gate 3 is NOT MET and the producer chain is closed with no unmeasured lead.**
+  The last named builder `0x40765400` is a wide-string assign into message `+0x18` (**15 hits**, 6,563,538
+  faults elsewhere) with 463 callers, not a type writer. Its only caller among the senders, `0x40303ae0`,
+  writes the literal `5` (**2 hits**; send site `0x40303c59` **1 hit**). The app's message funnel
+  `0x402fb300` took **5,000** deliveries with nine types and never `0xc`. The switch `0x40806df0` reads 0
+  hits (236,805 faults elsewhere) and `phase(0x1c)=0` in 14 of 14 samples. The frame at flips 1000-1002 is
+  the sprite sheet (4,849 colours, 65.7 % lit).
+- Previous stop (fy): **the producer door is closed by measurement.** The app's message entry `0x402fb300`
   received **5,000** messages in 40 s with nine types (`0x1` 1,258, `0x2` 1,257, `0x3` 1,239, `0x23`
   1,239, `0x5` 2, `0x4` 2, `0x9` 1, `0x8` 1, `0x6` 1) and never type `0xc`. The image's **264** send
   wrappers (immediate type store plus `call *0x28`) contain no type `0xc`. The switch `0x40806df0` reads 0

@@ -328,6 +328,16 @@ i.e. every draw that puts content into the frame was dropped by the budget; afte
 `quad_exec_one()` because the guest's own viewport registers for them are all zero
 (`[quad] draw #50: no quad from own window [0,4) (verts 6, target 1920x1080)`).
 
+**Measured, as of (fz).** The producer chain is closed. `0x40765400` is a wide-string assign into a
+message's `+0x18` field (length at `+0x18`, capacity at `+0x20`, 2-byte terminator, 463 direct callers);
+it writes no type. `P2_CODE_COUNT=0x40765400` reads **15 hits** with 6,563,538 faults elsewhere; its
+caller `0x40303ae0` reads **2 hits** (272 faults elsewhere) and sends the literal `5`; the send site
+`0x40303c59` reads **1 hit** (273 faults elsewhere). An image scan finds **110** send wrappers whose type
+comes from a register (100 direct call sites), but the app's funnel `0x402fb300` took **5,000** deliveries
+with nine types and never `0xc`, so none of them delivers `0xc` to the app. `0x40806df0` reads 0 hits
+(236,805 faults elsewhere) and `phase(0x1c)=0` in 14 of 14 samples. Status: `done` for the measurement,
+`open` for the gate: no screen is installed, so no title scene exists.
+
 **Measured, as of (fy).** The producer door is closed. `P2_CODE_COUNT=0x402fb300` (the app's message
 entry) with `P2_CODE_COUNT_MAX=5000 P2_CODE_COUNT_ALL=1` reads **5,000 hits** (limit) and 250,014 faults
 elsewhere on its page; the deliveries carry types `0x1` (1,258), `0x2` (1,257), `0x3` (1,239), `0x23`

@@ -3521,3 +3521,18 @@ measured on this guest.
 | Who calls the entry? | eight wrappers: `0x403013fb`, `0x403014dc`, `0x4030162e`, `0x40300fb7` (49 each), `0x40303c79`, `0x403039cc`, `0x4030380c`, `0x4030102c` (1 each) | none | measured (fy) | `ret=` field of the 200-hit run |
 | Does the image build type 0xc? | no: 264 immediate-type wrappers, types `0`-`0x23` without `0xc` | the missing sender | measured (fy) | image scan of `out/disasm/load0.bin` |
 | Is `0x40806620` a registration call? | no: it is a vector push; `0x4034ffc4` pushes `0xa`-`0xe` into `app+0x78` | none | corrected (fy) | disassembly of `0x40806620` |
+## Sweep 2026-12-11 (fz) — the message builder and its type source
+
+`python3 tools/ref_search.py 'message builder string assign type field'`: **NOT COVERED** by all 20
+checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). No reference models this engine's message builders, so the last lead was read
+on this guest.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Is `0x40765400` a message builder? | no: it is a wide-string assign into message `+0x18`, with 463 direct callers | none | closed (fz) | image read of `0x40765400`; `P2_CODE_COUNT=0x40765400` 15 hits, 6,563,538 faults elsewhere |
+| Does its caller send type 0xc? | no: `0x40303ae0` writes the literal `5` at `0x40303b85` and `0x40303c02` | none | closed (fz) | wrapper 2 hits, 272 faults elsewhere; send site `0x40303c59` 1 hit, 273 faults elsewhere |
+| Do register-fed wrappers supply 0xc? | not to the app: the entry funnel saw 5,000 deliveries with nine types and never `0xc` | none | closed (fz) | 110 register-type wrappers, 100 direct sites; `0x402fb300` 5,000 hits, 250,014 faults elsewhere |
+| Does the type-0xc branch run? | no: 0 hits with the trap in force | the missing message | closed (fz) | `0x402ff586`: 0 hits, 535,074 faults elsewhere; `0x402ff59a`: 0 hits, 533,306 |
+| Does the screen switch run? | no: 0 hits with the trap in force | the branch above | closed (fz) | `0x40806df0`: 0 hits, 236,805 faults elsewhere |
