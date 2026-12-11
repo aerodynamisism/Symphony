@@ -3418,3 +3418,22 @@ PopCapFramework, fpPS4, obliteration, oosdk_libraries, orbital-qemu, peggle2reco
 | Does the compose sample the draw's own T# and UV rect? | yes: both are the guest's own | none | settled (fr) | `[cend] #71238 -> cb 0x01f9bf80 (offscreen), T# 0x01f88900 1920x1080 dfmt 10, own uv yes (0.0000,0.0000)-(0.9919,0.6101)` |
 | Why is the atlas on screen? | the guest draws it full-target at UV 0..1 into `0x01f88900` (#60988) and then only copies buffers | none | measured (fr) | `[cend] the last atlas draw of the run: #60988 ... T# 0x01e61380 4096x4096 dfmt 37, own uv yes (0.0000,0.0000)-(1.0000,1.0000), covers 1` |
 | Does any UI draw happen late in the run? | no: the last sixteen textured draws are all full-target copies | none | measured (fr) | the `[cend]` ring, all `kind 2`, targets `0x01f9bf80`/`0x01f88900`/flip buffers |
+
+## Sweep 2026-12-11 (fs) — a file stream that stops with its handle open
+
+`python3 tools/ref_search.py 'sceFiosFHRead'`.
+
+| Reference | File:line | What it says |
+| --- | --- | --- |
+| fpPS4 | `tools/ps4libdoc/known_names.txt:30350` | `sceFiosFHRead` and `sceFiosFHReadSync` exist as exports |
+| resogun-recomp | `src/import_names.inc:112` | `{"Bn2ZF4ZjeuQ#libSceFios2","sceFiosFHReadSync"}` |
+
+The sweep found the export **named**, not an implementation: **NOT COVERED** by 16 of 21, including
+shadPS4 and Kyty, for a stream that stops mid-file with the handle open and the reader threads waiting.
+No checkout documents that state, so the port has to measure it here.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Are command-buffer submissions dropped? | no: the frame count is `P2_FLIP_EVERY` sampling | none | settled (fs) | 6,000 flips at 120 s, `1780 command buffer(s) decoded` |
+| Why does the front end never draw the title UI? | the asset stream stops at `0x13337000` bytes with the handle open | the stopping `sceFiosFHRead` | open (fs) | `30 s: 484 read(s), 0x13317000` vs `60 s: 492 read(s), 0x13337000` |
+| Is the app-state machine the blocker? | no: forcing transitions makes the picture worse | none | settled (fs) | `P2_GPU_STATE_TOGGLE=1500`: 21 transitions, 14 of 16 frames black |

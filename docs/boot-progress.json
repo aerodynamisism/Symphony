@@ -79,7 +79,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(fr) The compose honours the guest exactly: every draw samples its own T# and its own UV rect. The guest draws the 4096x4096 atlas page full-target at UV 0..1 into 0x01f88900 (#60988) and then draws nothing but buffer copies, so the sheet is what the guest asks for at this point of the run. Gate=1, router 1.",
+  "stop": "(fs) The port executes every submission; the capture count is P2_FLIP_EVERY sampling. The guest's asset stream stops at 0x13337000 bytes (484 reads at 30 s, 492 at 60 s) with the handle open, FinishLoadThreadProc exits, and the app then only polls sceSystemServiceGetStatus. Gate=1, router 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -136,11 +136,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Find why the guest submits no UI draws after the atlas blit: read what the front end waits on at flip 6000 (submission, title-scene load, state-machine byte).",
+  "next_measurement": "Read the sceFiosFHRead that stops the stream: its handle, offset, size and return, and whether the completion it must post is ever signalled.",
   "verified": [
-    "the compose samples each draw's own T# and UV rect: #71238 T# 0x01f88900, uv 0..1 and 0.9919x0.6101",
-    "the last atlas draw is one full-target blit: #60988 T# 0x01e61380 4096x4096 dfmt 37, uv 0..1, covers 1",
-    "the run's last 16 textured draws are all buffer-to-buffer copies, with no UI geometry after the atlas"
+    "every submission is executed: 6,000 flips and 1780 command buffers decoded, no drop",
+    "the asset stream stops: 484 reads / 0x13317000 bytes at 30 s, 492 / 0x13337000 at 60 s",
+    "forcing app-state transitions makes the picture worse: 14 of 16 frames black"
   ],
   "phases": [
     {

@@ -27,19 +27,19 @@ Symphony (Peggle 2 Ps4 Recomp) — Peggle 2 for PS4, `CUSA00743`. Read [README.m
 
 ## Gate 3 status (owner's gate) — NOT MET
 
-Recorded 2026-12-11 (pass (fr)). Gate 3 asks for a captured frame whose image is the game's title
-screen rather than the texture atlas sheet. The newest capture is still the atlas sheet at 61 s and
-at 120 s (`flip-3050.png` and `flip-6000.png` are both 41,437 colours at 65.7 % lit), confirmed by
-`cloud_read_image`; `tools/frame_compare.py` against `out/ref-reference/frames` reads the port at
-median 2,145 colours and 65.4 % lit against the reference's median 1,361 colours at 100.0 % lit
-(colour ratio 0.634), pairing the port's newest flip with the reference's title-screen
-`frame-0039.png` (2,663 colours, 100 % lit).
+Recorded 2026-12-11 (pass (fs)). Gate 3 asks for a captured frame whose image is the game's title
+screen rather than the texture atlas sheet. The newest capture is the atlas sheet at 61 s and at
+120 s (41,437 colours, 65.7 % lit), confirmed by `cloud_read_image`; `tools/frame_compare.py` against
+`out/ref-reference/frames` reads the port at median 2,145 colours and 65.4 % lit against the
+reference's median 1,361 colours at 100.0 % lit (colour ratio 0.634), pairing the port's newest flip
+with the reference's title-screen `frame-0039.png` (2,663 colours, 100 % lit).
 
-The measured cause is in `docs/BOOTLOG.md` (fr): the compose is faithful — every draw samples the T#
-and UV rect its own attributes carry — and the guest's own stream draws the 4096x4096 atlas page
-full-target at UV 0..1 into `0x01f88900` (#60988) and then draws nothing but buffer-to-buffer copies.
-The GPU path is not losing the title screen; the guest is not drawing it yet. Do not write this as met
-until a captured frame's own image shows the title screen.
+The measured cause is in `docs/BOOTLOG.md` (fs): command-buffer submissions are **not** dropped (6,000
+flips and 1,780 command buffers decoded at 120 s; the low frame count is `P2_FLIP_EVERY` sampling), and
+the compose samples each draw's own binding. What stops is the guest's **asset stream**: `[fios]` moves
+322 MB in the first 30 s and 128 KB in the next 30 s, `FinishLoadThreadProc` exits, and the app then
+only polls `sceSystemServiceGetStatus`. Forcing app-state transitions makes it worse (14 of 16 frames
+black). Do not write this as met until a captured frame's own image shows the title screen.
 
 ## Performance and platform floor
 

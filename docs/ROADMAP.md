@@ -12,6 +12,9 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fs): **the asset stream stops mid-file.** `[fios]` moves 322 MB in the first 30 s and
+  128 KB in the next 30 s, `FinishLoadThreadProc` exits, and the app then only polls
+  `sceSystemServiceGetStatus`. Submissions are not dropped: 6,000 flips and 1,780 command buffers.
 - Current stop (fr): **the guest asks for the sheet.** Every textured draw's own T# and UV rect are
   what the compose samples (`[cend]`), and the last atlas draw is one full-target blit of the
   4096x4096 page at UV 0..1 into `0x01f88900` (#60988). The run's last sixteen textured draws are all

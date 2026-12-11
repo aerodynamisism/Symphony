@@ -14825,3 +14825,57 @@ frame `frame-0039.png` (2,663 colours, 100 % lit), not last-to-last.
 **Next measurement.** Why the guest never submits UI draws after the atlas blit: read what the front
 end is waiting on at flip 6,000 (the submission, the load of the title scene, the state machine byte),
 since the GPU path now provably carries the guest's own bindings and geometry.
+
+## 2026-12-11 (fs) — submissions are executed, and the asset stream stops at 0x13337000 bytes
+
+**What was changed.** Nothing in the run path; this pass measures. No new flag, no gate.
+
+**(1) Ruled out: the port consumes what the guest submits.** The captured frame count is a sampling
+artefact, not a dropped submission. `P2_FLIP_EVERY=<n>` writes every nth flip, so `P2_FLIP_EVERY=10`
+over ~40 s gives 121 frames and `P2_FLIP_EVERY=50` over 120 s gives 120 — while the guest's own flip
+counter reaches 6,000 at 120 s (`[hle] flip #6000 at draw 712041`) and the probe reports `1780 command
+buffer(s) decoded ... 72036 draw(s)` with no refusals. Every submission is decoded and executed.
+
+**(2) Measured: the asset stream stalls, and the guest waits on it.** `P2_FIOS_TOTAL=1`, two runs:
+
+```
+30 s:  [fios] 484 read(s), 0x13317000 byte(s) so far, last 0x4000, host tid 128500
+60 s:  [fios] 492 read(s), 0x13337000 byte(s) so far, last 0x4000, host tid 128682
+```
+
+The first 30 s move `0x13317000` bytes (322 MB, ~10.7 MB/s from a 2.2 GB `main.rsb`); the second 30 s
+adds **8 reads and 128 KB**. The stream stops. Around the same point the guest creates the threads that
+end a load and then spins:
+
+```
+[hle] scePthreadCreate -> thread ... for entry 0x404b9a60 (DecompressionThreadProc), arg ...
+[hle] scePthreadCreate -> thread ... for entry 0x404b9a60 (FinishLoadThreadProc), arg ...
+[thread] FinishLoadThreadProc   GONE  tid 129836   entry 0x404b9a60
+[hle] sceSystemServiceGetStatus: 46664 read(s) so far, 2 transition(s), 50016 ms in; poster byte +0x19 = 0
+```
+
+`FinishLoadThreadProc` ran and exited; `DecompressionThreadProc` stays alive; the app then polls
+`sceSystemServiceGetStatus` 46,664 times in 50 s (the documented frame loop) with no further reads and
+no new draws.
+
+**The state machine is not the cause.** `P2_GPU_STATE_TOGGLE=1500` (the documented probe) forces repeated
+`is_in_background_execution` transitions: 21 transitions in 33 s, and the picture gets **worse** — 16
+captured frames, 14 of them 1 colour (black) and 2 of them 2 colours at 100 % lit. The default 1,200 ms
+window is the better one, and the transition pair is not what is missing.
+
+**Reference sweep.** `python3 tools/ref_search.py 'sceFiosFHRead'`: fpPS4 names the export
+(`tools/ps4libdoc/known_names.txt:30350`, `sceFiosFHRead` and `sceFiosFHReadSync`) and resogun-recomp
+lists it (`src/import_names.inc:112`); **NOT COVERED** by 16 of 21, shadPS4 and Kyty included, for a
+stream that stops mid-file with the handle still open.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`).
+
+frame diff: port 121 frames, median 2,145 colours at 65.4 % lit, newest 2,145 at 65.7 %; reference 180
+frames, median 1,361 colours at 100.0 % lit; colour ratio 0.634 (reference over port); median lit
+34.6 pp below the reference. Pairing: the port's newest flip against the reference's title-screen
+frame `frame-0039.png` (2,663 colours, 100 % lit), not last-to-last.
+
+**Next measurement.** Read the `sceFiosFHRead` that stops the stream: which file handle, which offset and
+which size the guest asks for at `0x13337000`, what the call returns, and whether the caller's completion
+(a semaphore or event the read is supposed to post) is ever signalled. The stream stopping with the
+handle open is the single fact standing between this port and the title screen.
