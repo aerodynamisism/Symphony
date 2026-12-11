@@ -51,6 +51,7 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.4 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
+      "(fb) The vertex program's constant window is settled by the reference: SMRD's SBASE field counts two SGPRs, so the four `S_BUFFER_LOAD_DWORDX4` at `sbase = 4` read SGPR 8, which is SH 0x54, the window the guest writes and the port draws with. `xf_vs_constants()` now names that window. The page draws carry the same projection and sample the 4096 atlas, so the page is the guest's own command.",
       "(fa) The draw's constant data carries no sprite rect, measured with the new `P2_GPU_CONST_DUMP` probe: the composite draws' window holds the pixel-to-NDC 4x4, a UI draw's window holds a descriptor table whose dword 2 names the same 4x4, and no window the port reads carries a coordinate pair. Following that table was measured twice and reverted; it did not improve the frame.",
       "(dn) The heap scan now repeats and finds what a one-shot scan missed: the class behind vtable `0x40c2f000` (whose slot 273 holds the manager start `0x402f61d0`) has a live heap instance, `+8` a pointer and `+0x50` = 129. So the object exists and only its start never runs; the field that start arms is not `+0x50`.",
       "(dm) The scan that can see heap objects now exists: `P2_SCAN_HEAP=<hex>` walks the guest's own read/write mappings from `/proc/self/maps` and prints each word equal to the value with its `+8`, `+0x50` state, `+0x80` pending and `+0x90` current, so a vtable pointer stored in an object can finally be found. It shows the two hits for `0x40c2f000` and the one for `0x40c36000` are adjacent `{vtable, flag}` class-table entries, not the manager, so the guest's start still has no `this` and the frame is unchanged.",
@@ -74,7 +75,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(fa) The draw's constant data carries no sprite rect: the composite draws' window holds the pixel-to-NDC 4x4, a UI draw's window at `0x7e01464` holds a descriptor table whose dword 2 names the same 4x4, and every coordinate the probe read is a matrix element. Following that table was measured twice and reverted, because it did not improve the frame (best 2,332, median 1 in one run and 2,145 in another). The delivered frame is the (ez) one; this pass's own captures were black under host load (2.98-3.0 on 2 cores). Gate=1, router current 1.",
+  "stop": "(fb) SMRD's SBASE counts two SGPRs, so `sbase = 4` names SH 0x54, the window the guest writes and the port draws with; `xf_vs_constants()` now names it. The page draws carry the projection and the 4096 atlas, so the page is the guest's own command. Frame unchanged: best 2,332, median 1 at host load 5.76. Gate=1, router current 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -121,8 +122,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(fa) the constant-data probe reads the draw's own windows: the composite draw's window is the pixel-to-NDC 4x4, a UI draw's window is a descriptor table that names the same 4x4 one level down",
-      "gap": "no window carries a sprite rect, and the UI draws are transformed by a table read as a matrix, so they cover no pixel: 28 of 121 frames coloured under host load, best 2,332 vs the reference's 1,361"
+      "detail": "(fb) the program's own S_BUFFER_LOAD names SH 0x54 by the reference's two-SGPR SBASE rule, and the port reads that window; the page draws carry the projection and sample the 4096 atlas",
+      "gap": "the presented frame is still the atlas page the guest blits, and the host's load decides how many captured flips carry a composite: best 2,332 colours against the reference's 1,361, median 1"
     },
     {
       "name": "Audio, input, save, profile",
@@ -131,11 +132,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Read the SGPR window the vertex body at `0x6000007ffff88` loads its constants from (the port reports `s4`, the window is written at `s8`), fix the UI draw's transform from it, and grade the frame at a pinned flip.",
+  "next_measurement": "Read the guest submit address (`P2_FLIP_CALLER=1`) and the app state (`P2_APP_STATE=1`) of the flip that presents the page draw, to say whether the page is the loading screen or the front end's own frame.",
   "verified": [
-    "(fa) the composite window holds the pixel-to-NDC 4x4 (`0.00104167 ... -1 1 0 1`)",
-    "(fa) a UI draw's window is a descriptor table naming that same 4x4; no window carries a sprite rect",
-    "(fa) frame diff: port 28/121 coloured, best 2,332, median 1 / 0.0 % vs 1,361 / 100.0 %"
+    "(fb) the program's S_BUFFER_LOAD at `sbase = 4` reads SH 0x54, the window the guest writes, by the reference's two-SGPR rule",
+    "(fb) the page draws carry the projection and the 4096 atlas T#, so the page is the guest's own command",
+    "(fb) frame diff: port 40/116 coloured, best 2,332, median 1 / 0.0 % vs 1,361 / 100.0 %"
   ],
   "phases": [
     {

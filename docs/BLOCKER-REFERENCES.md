@@ -3103,3 +3103,29 @@ copied this pass.
 | UI draws' window is not a matrix | for `#1686` the window at `0x7e01464` (stride 16, 4 records) holds a descriptor table, and its dword 2 names a 4-record buffer at `0x07e01388` whose 16 floats are the same pixel-to-NDC 4x4 the composite draws carry | the reason the engine passes a table for those draws | open, located | `[const] nested at dword 2 ... floats 0.00104167 0 ... -0.00185185 ... -1 1 0 1` |
 | Following the nested descriptor | measured candidate: use the 4x4 the table names when the window's own bytes are not a transform | none | rejected (fa): the frame did not improve and one run presented cleared frames | runs gave 44/120 and 60/120 coloured, medians 1 and 2,145, against the (ez) record of 62/122 and 80/122 at 2,332 |
 | Frame grade under host load | the same delivered build presented 28/121, 29/122 and 4/4 cleared frames in this pass's runs at load average 3.0 on 2 cores, where (ez) recorded 62/122 and 80/122 coloured on an idle host | host scheduling of the guest's load and decode threads | open, measured | `out/logs/fa-base1.log`, `fa-base2.log`, `fa-520.log` |
+
+## Sweep 2026-12-11 (fb) — the SMRD SBASE field and the constant window
+
+`python3 tools/ref_search.py 'sbase'` and `'S_BUFFER_LOAD_DWORDX4'`: three references implement the field, and all
+three read it in units of **two SGPRs**:
+
+| Reference | File:line | What it says |
+| --- | --- | --- |
+| shadPS4 (GPL-2.0) | `src/shader_recompiler/frontend/translate/scalar_memory.cpp:60`, `:83` | `const IR::ScalarReg sbase{inst.src[0].code * 2};` for `S_LOAD_DWORD*` and `S_BUFFER_LOAD_DWORD*` |
+| orbital-qemu | `hw/ps4/liverpool/gca/gcn_parser.c:965` | `handle_operand_ssrc(ctxt, &insn->src0, insn->smrd.sbase << 1)` |
+| Ryty | `core/shader/recompiler/RdnaDecoder/src/RdnaMemoryOpDecoder.cpp:398`, `:416` | `const auto sbase = word0 & 0x3Fu;` then `sbase * 2u` |
+| ChonkyStation4 | `GCN/Shader/Decoder.cpp:570` | extracts the field (`bit::extract(hexInstruction, 14, 9)`) |
+| GPCS4 | `Tools/GCNInstructions.cpp:356` | encodes `S_BUFFER_LOAD_DWORD` with the `GCN_SBASE4` flag |
+
+**NOT COVERED** for the field's *meaning* by EmuFive, Kyty, OrbisGL, PopCapFramework, liborbis, obliteration,
+oosdk_libraries, opengnm-stack, peggle2recomp and uplift, and by the first wording this pass tried
+(`'SMRD sbase buffer descriptor'`, which is NOT COVERED by all twenty: the tool matches text, and no upstream
+file spells the meaning out in that phrase). No upstream code was copied; the rule was implemented from the three
+lines above and measured.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Constant window reported at the wrong SH register | `xf_vs_constants()` used `0x4c + sbase`, so `sbase = 4` named SH 0x50 (zero) and an address of `0x10` | the SBASE unit | fixed (fb) | `[const] program constants: ... SH 0x54 (s8), dword 0 -> 0x7e0183c` |
+| UI draw's window holds a descriptor table | the guest's own bytes: the window at `0x7e01464` is unchanged at the six draws after `#1686`, so the port reads what the guest submitted | none | measured (fb) | `[const] watch 0x7e01464 at draw #1687..#1692` all read `-2.0697 1.17709e-43 ...` |
+| Page draws are the guest's command | `#18380` carries the projection `0.00104167 ... -1 1 0 1` and samples the 4096 atlas T# `01e61380`, so the page blit over the whole target is what the guest asked for | none | measured (fb) | `[const] draw #18380 page (full target, larger source)` |
+| Frame grade under host load | the same build presented 40 of 116 coloured frames at load average 5.76 on 2 cores, against 62/122 and 80/122 in (ez) | host scheduling of the guest's loading threads | open, measured | `out/logs/fb-frame.log`; `frame_compare` best 2,332, median 1 |

@@ -13609,3 +13609,78 @@ opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, up
 **Next measurement.** Read the SGPR window the vertex body at `0x6000007ffff88` loads its constants from (the
 port reports `s4`, the window is written at `s8`), fix the UI draw's transform from it, and grade the frame at a
 pinned flip.
+
+## (fb) The program's constant window is SH 0x54 by the reference rule, and the UI draw's table is the guest's own, 2026-12-11
+
+**Command.** Instrument runs: `P2_GPU_CONST_DUMP=1 ./build/src/p2boot Game/CUSA00743 --timeout 40` (three times,
+`out/logs/fb-const.log`, `fb-const2.log`, `fb-const3.log`), exit **0**, no fault line, 0 unresolvable draws.
+Capture: `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`, exit **0**. Plain probe:
+`scripts/headless_probe.sh --seconds 20`, exit **0**, **57.6 flips/s**, 352 exports, 24,735 draws, 0 unresolvable.
+Build 0 warnings, `ctest` **22/22**.
+
+**What differs from (fa).** The runtime's constant reader follows the reference's SBASE rule, so the window it
+names is the window the quad path draws with; the probe now also dumps the page draws, re-reads the previous
+draw's window and watches the last one for six draws. No frame-path behaviour changed.
+
+**The bug the (fa) next step named, found and fixed.** The vertex body at `0x6000007ffff88` is twelve
+instructions: three `SLOAD` descriptor fetches, three `MUBUF` attribute fetches, `S_WAITCNT`, `S_SETPC_B64`. The
+*bound* program (`out/xform/vs.bin`, 33 dwords) is the real one: `S_SWAPPC_B64 s[0:1]` into the fetch shader,
+then four `S_BUFFER_LOAD_DWORDX4` at offsets 0, 4, 8, 12 from the buffer descriptor in `sbase = 4`, then the
+position export and `S_ENDPGM`. The reference reads SMRD's SBASE in units of two SGPRs
+(`shadPS4/src/shader_recompiler/frontend/translate/scalar_memory.cpp:60`, `:83`;
+`orbital-qemu/hw/ps4/liverpool/gca/gcn_parser.c:965`; `Ryty .../RdnaMemoryOpDecoder.cpp:416`), so `sbase = 4` is
+SGPR 8, i.e. SH 0x54 — the window the guest writes and the window `quad_matrix()` already draws with.
+`xf_vs_constants()` used `0x4c + sbase`, named SH 0x50 (zero) and reported an address of `0x10`. Fixed to
+`0x4c + sbase * 2`; the same runs now print:
+```
+[const]   program constants: S_BUFFER_LOAD_DWORDX4 through the buffer descriptor at SH 0x54 (s8), dword 0 -> 0x7e0183c (body 0x600007ffff88)
+```
+for every dumped draw, and the address equals the descriptor base `quad_matrix()` reads.
+
+**The page draws are the guest's own command, with the right matrix.** `[const] draw #18380 page (full target,
+larger source)` reads the projection `0.00104167 0 0 0 | 0 -0.00185185 0 0 | 0 0 1 0 | -1 1 0 1`, the pixel-to-NDC
+map of a 1920x1080 target, and the pixel user data names the 4096x4096 atlas `T# 0x01e61380`
+(`94d00fac`). `#18497` is the same shape against `0x7e005cc`. So the atlas page over the whole target is what the
+guest asks the GPU to draw, not a port substitution - the (bu) reading stands and the page is not a transform
+defect.
+
+**The UI draw's window is the guest's own bytes, not a race.** At `#1686` the window base `0x7e01464` holds a
+descriptor table whose dword 2 names a 4-record buffer at `0x07e01388` where the projection sits. The watch shows
+the same bytes at the next six draws:
+```
+[const]   watch 0x7e01464 at draw #1687: -2.0697 1.17709e-43 3.37153e-34 1.46937e-39
+[const]   watch 0x7e01464 at draw #1688..#1692: the same four values
+```
+and the previous window (`0x7a005c4`, a matrix) still holds `0.00104167 0 0 0 0 -0.00185185 0 0` when the next
+draw is dumped. A pool the guest rewrites between draws would move in that window; this one does not. So the
+port reads the bytes the guest submitted for that draw, and the (fa) candidate that followed the table one level
+down was painting a rectangle the guest did not ask for - which is why it did not improve the frame.
+
+**Frame unchanged, and still not gradeable under load.** The frame path is untouched this pass. One capture, with
+the host at load average **5.76** on 2 cores:
+```
+A out/frames: frames=116 coloured=40 best_colours=2332 median_colours=1 median_lit=0.0 %
+B out/ref-reference/frames: frames=180 coloured=173 best_colours=1449 median_colours=1361 median_lit=100.0 %
+DIFF median_colours +1360 (B-A)  colour_ratio 0.001  median_lit +100.0 pp
+```
+The best frame is the (ez) 2,332 colours; the median is 1 because the guest's own load and animation are
+wall-clock-driven, so under load fewer captured flips carry a composite (28/121, 29/122, 40/116 across this and
+the previous pass's runs, against 62/122 and 80/122 in (ez) on an idle host). No frame claim is made.
+
+frame diff: port 40 of 116 frames coloured, best 2,332 colours, median 1 at 0.0 % lit vs reference 173 of 180,
+best 1,449, median 1,361 at 100.0 %, colour ratio 0.001 (`python3 tools/frame_compare.py out/frames --against
+out/ref-reference/frames`).
+
+**Gate vector, from `0x403000da` (unchanged):** `gate=1`, `p1=1`, `p2=1`, `p3slot=0x40625960`, router current
+index **1**.
+
+**Reference sweep.** `python3 tools/ref_search.py 'sbase'` and `'S_BUFFER_LOAD_DWORDX4'`: three checkouts
+implement the field and agree on the two-SGPR unit (shadPS4 `scalar_memory.cpp:60`/`:83`, orbital-qemu
+`gcn_parser.c:965`, Ryty `RdnaMemoryOpDecoder.cpp:398`/`:416`); recorded in `docs/BLOCKER-REFERENCES.md` with the
+NOT COVERED rows. No code was copied; the rule was implemented from those lines.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison is
+`tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Read the guest submit address (`P2_FLIP_CALLER=1`) and the app state (`P2_APP_STATE=1`) of
+the flip that presents the page draw, to say whether the page is the loading screen or the front end's own frame.

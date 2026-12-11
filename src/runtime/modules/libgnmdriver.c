@@ -2306,9 +2306,15 @@ static unsigned xf_vs_constants(uint64_t *body_addr, unsigned *sbase_out, unsign
             sbase = (t >> 9) & 0x3Fu;
             off = t & 0xFFu;
             if (op == 10u) {
-                /* A buffer descriptor at SH 0x4c + sbase: its base dword is the
-                 * address, and the offset field is a dword index into it. */
-                unsigned w0 = 0x4cu + sbase;
+                /* A buffer descriptor at SH 0x4c + sbase * 2: the SMRD SBASE field is in units of
+                 * two SGPRs, and a buffer descriptor is four SGPRs. `shadPS4`
+                 * `src/shader_recompiler/frontend/translate/scalar_memory.cpp:83`
+                 * (`const IR::ScalarReg sbase{inst.src[0].code * 2};`, and the same at line 60 for
+                 * `S_LOAD_DWORD`) is the reference: GPL-2.0, read for behaviour, no code copied.
+                 * Measured 2026-12-11 (fb): the VS body's four `S_BUFFER_LOAD_DWORDX4` carry
+                 * `sbase = 4`, and the guest writes the constant descriptor at SH 0x54 = SGPR 8, so
+                 * the unscaled form reported SH 0x50 (zero) and an address of 0x10. */
+                unsigned w0 = 0x4cu + sbase * 2u;
                 if (w0 + 3u < P2_XF_SHREGS) {
                     addr = g_xf.sh[w0] + (uint64_t)off * 4u;
                     kind = "S_BUFFER_LOAD_DWORDX4 through the buffer descriptor at";
@@ -2316,8 +2322,8 @@ static unsigned xf_vs_constants(uint64_t *body_addr, unsigned *sbase_out, unsign
                 }
             } else {
                 /* A plain S_LOAD_DWORDX4: the address is the 64-bit value in the SGPR
-                 * pair sbase:sbase+1, i.e. the two user-data words at SH 0x4c + sbase. */
-                unsigned w0 = 0x4cu + sbase;
+                 * pair sbase*2:sbase*2+1, the same two-SGPR unit as above. */
+                unsigned w0 = 0x4cu + sbase * 2u;
                 if (w0 + 3u < P2_XF_SHREGS) {
                     addr = ((uint64_t)g_xf.sh[w0] | ((uint64_t)g_xf.sh[w0 + 1u] << 32)) +
                            (uint64_t)off * 4u;
@@ -2337,7 +2343,7 @@ static unsigned xf_vs_constants(uint64_t *body_addr, unsigned *sbase_out, unsign
         *addr_out = addr;
     if (what && whatlen)
         snprintf(what, whatlen, "%s SH 0x%02x (s%u)", kind ? kind : "no SMRD constant load",
-                 0x4cu + sbase, sbase);
+                 0x4cu + sbase * 2u, sbase * 2u);
     return found;
 }
 
@@ -6404,17 +6410,47 @@ static void quad_dump_window(const char *who, unsigned w0, unsigned long draw_no
     }
 }
 
-static void quad_dump_const(unsigned long draw_no, int full_target)
+/* The window the last dumped draw named, and how many draws still report what it holds. A pool the
+ * guest rewrites a draw or two later is a ring the port reads at the wrong moment; one that keeps
+ * its bytes is the data the guest submitted (2026-12-11 (fb)). */
+static uint64_t g_const_watch;
+static unsigned g_const_watch_left;
+
+static void quad_dump_const(unsigned long draw_no, int full_target, int page)
 {
-    static unsigned told_full, told_sprite;
-    unsigned *told = full_target ? &told_full : &told_sprite;
+    static unsigned told_full, told_sprite, told_page;
+    unsigned *told = page ? &told_page : (full_target ? &told_full : &told_sprite);
     if (*told >= 8u)
         return;
     (*told)++;
     fprintf(stderr, "[const] draw #%lu %s: the draw's constant data\n", draw_no,
-            full_target ? "full-target" : "sprite");
+            page ? "page (full target, larger source)" : (full_target ? "full-target" : "sprite"));
     for (unsigned k = 0; k < 3u; k++)
         quad_dump_window("VS", g_xf_windows[k], draw_no);
+    /* The window the previous dumped draw named, read again now. If the same address holds the 4x4
+     * later, the guest rewrites the pool after the draw that reads it, and the port executing the
+     * draw at submission reads the wrong bytes (2026-12-11 (fb)). */
+    {
+        static uint64_t prev;
+        const xf_sharp now = xf_read_sharp(&g_xf.sh[0x54]);
+        if (prev) {
+            const uint8_t *p = xf_resolve(prev, 64u);
+            if (p) {
+                float f[8];
+                memcpy(f, p, sizeof f);
+                fprintf(stderr,
+                        "[const]   the previous window 0x%llx now holds %g %g %g %g %g %g %g %g\n",
+                        (unsigned long long)prev, (double)f[0], (double)f[1], (double)f[2],
+                        (double)f[3], (double)f[4], (double)f[5], (double)f[6], (double)f[7]);
+            } else {
+                fprintf(stderr, "[const]   the previous window 0x%llx no longer resolves\n",
+                        (unsigned long long)prev);
+            }
+        }
+        prev = now.base;
+        g_const_watch = now.base;
+        g_const_watch_left = 6u;
+    }
     /* The buffer the draw's own vertex program names, read through the program's own SMRD loads
      * (`xf_vs_constants`): that is the address the shader takes its constants from, so it is where
      * a per-sprite constant has to be if one exists at all. */
@@ -7098,8 +7134,20 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         static int dump_const = -1;
         if (dump_const < 0)
             dump_const = getenv("P2_GPU_CONST_DUMP") != NULL;
-        if (dump_const)
-            quad_dump_const(draw_no, full_target);
+        if (dump_const) {
+            if (g_const_watch_left) {
+                g_const_watch_left--;
+                const uint8_t *p = xf_resolve(g_const_watch, 64u);
+                if (p) {
+                    float f[4];
+                    memcpy(f, p, sizeof f);
+                    fprintf(stderr, "[const]   watch 0x%llx at draw #%lu: %g %g %g %g\n",
+                            (unsigned long long)g_const_watch, draw_no, (double)f[0],
+                            (double)f[1], (double)f[2], (double)f[3]);
+                }
+            }
+            quad_dump_const(draw_no, full_target, full_target && im && im->width > dw);
+        }
     }
     if (full_target) {
         /* A constant tint is what makes the row path exact: the interpolated tint is then the

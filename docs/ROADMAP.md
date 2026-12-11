@@ -12,6 +12,15 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fb): **the vertex program's constant window is settled, and it is the one the port draws with.**
+  The bound program's four `S_BUFFER_LOAD_DWORDX4` carry `sbase = 4`, and the reference reads SMRD's SBASE in
+  units of two SGPRs (shadPS4 `scalar_memory.cpp:60`/`:83`, orbital-qemu `gcn_parser.c:965`, Ryty
+  `RdnaMemoryOpDecoder.cpp:416`), so the window is SGPR 8 = SH 0x54, which is what the guest writes and what
+  `quad_matrix()` reads. `xf_vs_constants()` now names it. The page draws carry the projection and the 4096 atlas
+  `T# 0x01e61380`, so the page is the guest's own command; a UI draw's window content is its own bytes too
+  (unchanged over the next six draws), so the (fa) nested-descriptor candidate stays reverted. `ctest` 22/22,
+  build warning-clean, 57.6 flips/s; next: read the submit address and app state of the flip that presents the
+  page draw.
 - Current stop (fa): **the draw's constant data carries no sprite rect, and a UI draw's window is a
   descriptor table, not a matrix.** `P2_GPU_CONST_DUMP` reads the four VS user-data windows of a draw:
   `SH 0x4c/0x4d` is the vertex body pointer, `SH 0x4e/0x4f` the attribute table pointer, `SH 0x50..0x53`
@@ -319,6 +328,12 @@ Vulkan validation errors, and a frame capture shows the expected geometry. The
 phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
+
+State (fb): the program's constant window is named by the reference's SBASE rule and equals the window the port
+draws with, so the matrix path and the shader agree; the page draws are the guest's own command with the right
+projection, and a UI draw's window bytes are what the guest submitted (unchanged at the six draws after #1686).
+The frame is unchanged and its capture median is still set by host load (best 2,332, median 1 at load 5.76).
+57.6 flips/s.
 
 State (fa): the draw's constant data is read, not guessed, and it holds no sprite rectangle. The composite
 window is the pixel-to-NDC 4x4; a UI draw's window of the same descriptor shape is a table that names the same
