@@ -15682,7 +15682,13 @@ route shapes (`out/logs/gf2.log`, six lines, three per shape). Build warning-cle
 frame diff: port 17 captured flips at a median of 1 colour and 0.0 % lit, reference 180 frames at a median of 1,361 colours and 100.0 % lit, ratio 0.001 - unchanged by this pass.
 
 **Reference sweep.** `python3 tools/ref_search.py 'no UV rect vertex window fill covers nothing'`:
-**NOT COVERED by all 18 checkouts consulted**. Recorded in `docs/BLOCKER-REFERENCES.md` (gg).
+NOT COVERED by all 18 checkouts consulted, and the second wording `compose route refused vertex
+window no UV` also found no hits. The one reference that does decide every draw is
+`third_party/refs/shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:188`
+(`Rasterizer::Draw`): it binds the guest's own vertex and index buffers and issues the draw to the GPU,
+so a vertex window the port fails to place does not exist there. That is the behaviour this port has to
+reach before any of its four executors can run; the sweep is recorded in
+`docs/BLOCKER-REFERENCES.md` (gg).
 
 **Reference comparison.** `python3 tools/frame_compare.py out/ge2 --against out/ref-reference/frames`
 was run on this pass's 17-flip capture: port median 1 colour, 0.0 % lit; reference median 1,361
