@@ -79,7 +79,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(fo) The composite is empty, not mis-presented: every one of a frame's 2,893 draws into 0x01f88900/0x01f9bf80 is refused as `quad (0,0)-(0,0) uv MISSING ... SKIPPED`, so the page draw is the only content that reaches a flip buffer, and at 120 s the frame is still the atlas sheet. Gate=1, router current 1.",
+  "stop": "(fq) The composite is full and faithful: the vertex fetch resolves every attribute (positions (0,0)-(1920,1080), UV 0..1, stride 32, base 0x6001fb9f8000), and the composite target holds 1,361,568 non-black pixels of 2,073,600 -- the atlas. The frame is a stack of opaque full-target quads and the last one is the atlas page. Gate=1, router 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -136,11 +136,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Read the vertex fetch of one refused composite draw (submission 8 route 0): the V# descriptor, attribute offsets and VGT_INDX_OFFSET the guest writes, and why six positions fetch as zero.",
+  "next_measurement": "For the last full-target composite draw of a frame, print the T# its own pixel stage names and the UV rect its own attributes carry, and compare with the 0x01e71380 / UV 0..1 the port samples.",
   "verified": [
-    "the 120 s capture is unchanged: flip-3050 and flip-6000 are both 41,437 colours at 65.7 % lit",
-    "composite targets 0x01f88900 and 0x01f9bf80 read 0 non-black of 2073600 at the present",
-    "the frame's 2,893 composite draws are refused with `quad (0,0)-(0,0) uv MISSING`"
+    "the vertex fetch resolves: pos (0,0)-(1920,1080), uv 0..1, stride 32, tagged base 0x6001fb9f8000",
+    "the composite target 0x1f88900 holds 1,361,568 non-black of 2,073,600 (41,437 colours)",
+    "(fo)'s 0 non-black reading is withdrawn: it was taken at the present, after the clear"
   ],
   "phases": [
     {

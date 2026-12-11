@@ -3390,3 +3390,17 @@ whose fetched positions are all zero.
 | The frame stays the atlas page for the whole run | the 2,893 composite draws of a frame are refused with a zero quad, so only the page draw reaches a flip buffer | vertex fetch for `submission 8 route 0` | open (fo) | `[surf] targets in this frame: 0x01f9bf80 x1429 0x01f88900 x1464` and `quad (0,0)-(0,0) uv MISSING ... SKIPPED` |
 | Is the present path presenting the wrong buffer? | no: the flip copies the composed offscreen, which is empty | none | settled (fo) | `[target] present source 0x01f88900 is not a registered flip buffer`; `[surf] the draw before the present is #3033 cb 0x01fb1600 <- 0x01f88900 composed` |
 | Can a colour target be read back at the present? | the compose path writes the 256-byte-unit form with the mapping tag, not the raw word | none | fixed (fo) | `P2_TARGET_PPM` resolves at `0x1f8890000` / `0x1f9bf8000` |
+
+## Sweep 2026-12-11 (fq) — the composite is a stack of full-target quads
+
+`python3 tools/ref_search.py 'VGT_INDX_OFFSET'`. Hits: orbital-qemu
+(`hw/ps4/liverpool/gca/gfx_7_2_d.h:2338` `mmVGT_INDX_OFFSET 0xa102`, `gfx_7_2_sh_mask.h:15477`
+`VGT_INDX_OFFSET__INDX_OFFSET_MASK 0xffffffff`) and shadPS4
+(`src/core/devtools/gcn/gcn_context_regs.cpp:24`). **NOT COVERED** by 12 of 21. No checkout documents
+a frame built as a stack of opaque full-target quads whose last layer is an atlas page.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Do the composite draws fetch no geometry? | no: the fetch is faithful (`dfmt 13` positions, `dfmt 11` UVs, stride 32, tagged base `0x6001fb9f8000`) | none | settled (fq) | `[fetch] vertex 1: pos ok (1920.000,0.000,0.000,1.000) uv ok (1.0000,0.0000)` |
+| Are the composite targets empty? | no: they hold the atlas (1,361,568 non-black, 41,437 colours) | none | corrected (fq) | `P2_TARGET_PPM` at run end: `1361568 non-black of 2073600` |
+| Which UV rect does a full-target composite draw carry? | open: the port samples the shared head quad's UV 0..1 | needs the draw's own attribute rect | open (fq) | port samples `0x01e71380` with UV 0..1 |

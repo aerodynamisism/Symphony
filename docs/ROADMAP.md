@@ -12,6 +12,10 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fq): **the composite is the atlas, not empty.** The vertex fetch resolves every
+  attribute of the composite draws (`dfmt 13` positions, `dfmt 11` UVs, stride 32, base
+  `0x6001fb9f8000`), and `P2_TARGET_PPM` at run end reads 1,361,568 non-black of 2,073,600 in
+  `0x1f88900`. The frame is a stack of opaque full-target quads whose last layer is the atlas page.
 - Current stop (fo): **the composite draws fetch a zero quad.** A frame's 2,893 draws into
   `0x01f88900`/`0x01f9bf80` all record `quad (0,0)-(0,0) uv MISSING ... SKIPPED`, so those targets stay
   empty (`P2_TARGET_PPM`: `0 non-black of 2073600`), the page draw is the only content that reaches a

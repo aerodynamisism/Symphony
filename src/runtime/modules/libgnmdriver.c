@@ -291,6 +291,7 @@ static int psdump_to_screen(void);
 static void psdump_mark_to_screen(void);
 static uint64_t g_xf_attr_tab_addr;
 static int xf_fetch(const uint8_t *tab, unsigned index, unsigned vertex, float out[4]);
+static void target_ppm_dump(const char *list, unsigned w, unsigned h);
 
 static unsigned xf_param_slot(unsigned param);
 static int xf_vs_param_slot(unsigned offset);
@@ -8377,6 +8378,15 @@ void p2_gnm_texprov_report(void)
             g_texprov_hits ? "" : " (nothing ever renders into it)");
     if (g_texprov_hits)
         fprintf(stderr, "[texprov] last such draw #%lu\n", g_texprov_last_draw);
+    /* The same read-only dump the present path offers, taken again where the run ends: a target the
+     * present path has already cleared still shows what the frame's own draws left in it, and that
+     * is the difference between "the composite is empty" and "the composite is full but not shown"
+     * (2026-12-11 (fq)). */
+    {
+        const char *ppm = getenv("P2_TARGET_PPM");
+        if (ppm && ppm[0])
+            target_ppm_dump(ppm, 1920u, 1080u);
+    }
     fprintf(stderr, "[texprov] other colour targets in the same 1 MiB region (0x%02x..):",
             g_texprov_word >> 20);
     if (!g_texprov_near_used)
@@ -8948,8 +8958,63 @@ static int compose_state_clips(void)
     return 0;
 }
 
+/* P2_FETCH_TRACE=1: for the first six draws whose colour target is not a flip buffer (the
+ * composite draws), dump what the vertex fetch actually has: the attribute table's slot 0
+ * descriptor, the buffer base it decodes to, the raw record bytes, and the positions and UVs the
+ * same fetch the compose path uses returns. Non-acting: it reads, prints, and changes nothing.
+ * It exists because a draw with `nverts 6` and opcode 0x2d traced as `quad (0,0)-(0,0) uv
+ * MISSING` and the next step is to say which of the descriptor, the base, the offset or the decode
+ * is empty (2026-12-11 (fq)). */
+static void fetch_trace_draw(unsigned long draw_no, unsigned nverts)
+{
+    const uint8_t *tab = g_xf_attr_tab;
+    fprintf(stderr, "[fetch] draw #%lu nverts %u: attribute table 0x%llx (%s)\n", draw_no, nverts,
+            (unsigned long long)g_xf_attr_tab_addr, tab ? "resolves" : "NULL");
+    if (!tab)
+        return;
+    for (unsigned slot = 0; slot < 3u; slot++) {
+        xf_vsharp v;
+        memset(&v, 0, sizeof(v));
+        if (!xf_vsharp_at(tab, slot, &v)) {
+            fprintf(stderr, "[fetch]   slot %u: descriptor is all zero\n", slot);
+            continue;
+        }
+        const uint64_t tag = xf_map_tag();
+        const uint8_t *rec = xf_fetch_record(&v, 0u);
+        fprintf(stderr,
+                "[fetch]   slot %u: base 0x%llx stride %llu nrec 0x%08x dfmt %u nfmt %u sel %u%u%u%u"
+                " -> record %s\n",
+                slot, (unsigned long long)v.base, (unsigned long long)v.stride, v.nrec, v.dfmt,
+                v.nfmt, v.sel[0], v.sel[1], v.sel[2], v.sel[3], rec ? "resolves" : "NULL");
+        if (rec) {
+            fprintf(stderr, "[fetch]     first 16 record byte(s):");
+            for (unsigned k = 0; k < 16u; k++)
+                fprintf(stderr, " %02x", rec[k]);
+            fprintf(stderr, "\n");
+        }
+        fprintf(stderr, "[fetch]     tagged base 0x%llx resolves %s\n",
+                (unsigned long long)(v.base | tag),
+                xf_resolve(v.base | tag, 0x10u) ? "yes" : "no");
+    }
+    for (unsigned v = 0; v < (nverts < 6u ? nverts : 6u); v++) {
+        float p[4] = {0, 0, 0, 0}, t[4] = {0, 0, 0, 0};
+        const int gotp = xf_fetch(tab, 0u, v, p);
+        const int gott = xf_fetch(tab, 1u, v, t);
+        fprintf(stderr, "[fetch]   vertex %u: pos %s (%.3f,%.3f,%.3f,%.3f) uv %s (%.4f,%.4f)\n", v,
+                gotp ? "ok" : "MISSING", (double)p[0], (double)p[1], (double)p[2], (double)p[3],
+                gott ? "ok" : "MISSING", (double)t[0], (double)t[1]);
+    }
+    fprintf(stderr, "[fetch]   VGT_INDX_OFFSET the draw uses: window first %u of %u\n",
+            quad_draw_first(nverts), nverts);
+}
+
 static int compose_try_inner(unsigned long draw_no, unsigned nverts)
 {
+    if (getenv("P2_FETCH_TRACE") && xform_scanout_of((uint64_t)g_xf.ctx[0x318]) < 0) {
+        static unsigned told;
+        if (told++ < 6u)
+            fetch_trace_draw(draw_no, nverts);
+    }
     if (!compose_mode())
         return 0;
     /* The atlas decode is paced by the frame, not by the draw that needs it, so a texture keeps

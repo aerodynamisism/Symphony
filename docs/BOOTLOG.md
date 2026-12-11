@@ -14700,3 +14700,72 @@ flip is 2 colours at 0.0 % lit.
 which attribute offsets and which `VGT_INDX_OFFSET` the guest writes for `submission 8 route 0`, and
 why the port's fetch returns six zero positions for a draw whose count is valid. That is the single
 number standing between this port and the title screen.
+
+## 2026-12-11 (fq) — the fetch is correct and the composite is full: it holds the atlas, so the earlier empty-target reading is withdrawn
+
+**What was changed.** Two non-acting dumps, no gate and no draw suppression:
+
+1. `P2_FETCH_TRACE=1` prints, for the first six draws whose colour target is not a flip buffer, the
+   attribute table's slot 0..2 descriptors, the base each decodes to, the first record's bytes, and
+   the positions and UVs the same `xf_fetch()` the compose path uses returns.
+2. `P2_TARGET_PPM` is now also read where the run ends, not only at the present: a target the present
+   path has already cleared still holds what the frame's own draws left in it.
+
+**Measured: the vertex fetch is not the fault.** `P2_FETCH_TRACE=1`, first composite draws:
+
+```
+[fetch] draw #1 nverts 4: attribute table 0x600007bffea0 (resolves)
+[fetch]   slot 0: base 0x1fb9f8000 stride 32 nrec 0x00010000 dfmt 13 nfmt 7 sel 4561 -> record resolves
+[fetch]     first 16 record byte(s): 00 00 00 00 00 00 00 00 00 00 00 00 00 00 80 3f
+[fetch]     tagged base 0x6001fb9f8000 resolves yes
+[fetch]   vertex 0: pos ok (0.000,0.000,0.000,1.000) uv ok (0.0000,0.0000)
+[fetch]   vertex 1: pos ok (1920.000,0.000,0.000,1.000) uv ok (1.0000,0.0000)
+[fetch]   vertex 2: pos ok (0.000,1080.000,0.000,1.000) uv ok (0.0000,1.0000)
+[fetch]   vertex 3: pos ok (1920.000,1080.000,0.000,1.000) uv ok (1.0000,1.0000)
+```
+
+Every attribute resolves, `dfmt 13` (three 32-bit floats) for positions, `dfmt 11` (two 32-bit
+floats) for UVs, stride 32, and the tagged base `0x6001fb9f8000` is the same buffer (fl) watched the
+guest write. There is no zero fetch, no wrong base, no offset applied twice, and no endianness fault
+on this path.
+
+**Correction, in the (fc)/(fd)/(fg)/(fh) style: (fo) said the composite targets stay empty.** (fo)
+quoted `P2_TARGET_PPM=0x01f88900,0x01f9bf80` as `0 non-black of 2073600` for both. The corrected
+number, measured at the end of the run with the same dump:
+
+```
+[target] 0x01f88900: wrote out/target-01f88900.ppm (1920x1080, 1361568 non-black of 2073600, at 0x1f8890000, 256-byte-unit form with the mapping tag)
+[target] 0x01f9bf80: wrote out/target-01f9bf80.ppm (1920x1080, 1361568 non-black of 2073600, at 0x1f9bf8000, 256-byte-unit form with the mapping tag)
+target-01f88900.ppm colours 41437 lit % 65.7
+target-01f9bf80.ppm colours 41437 lit % 65.7
+```
+
+**1,361,568 non-black of 2,073,600, 41,437 colours, 65.7 % lit** — the composite is full, and what it
+holds is the atlas sheet. (fo)'s figure was taken at the present, after the port had cleared the
+target, and read that clear rather than the frame. The `quad (0,0)-(0,0) uv MISSING ... SKIPPED`
+lines (fo) quoted are also superseded for these draws: the same draws' fetch resolves a full-screen
+quad with UV 0..1, and the surf trace's zero quad was its own record path's reading, not the
+compose path's.
+
+**What that leaves.** The guest's composite is a stack of full-target quads, each sampling a
+texture, and the last one covers the frame with the atlas page. The fetch is faithful, so the open
+question is the *texture*: which T# each of those draws names, and whether the port's sampling of it
+(`0x01e71380` with UV 0..1 over a 2048x2048 BC3 page) is what the guest asked for or the shared head
+quad's UV rect substituted for a draw whose own attributes carry none.
+
+**Reference sweep.** `python3 tools/ref_search.py 'VGT_INDX_OFFSET'`: orbital-qemu
+(`hw/ps4/liverpool/gca/gfx_7_2_d.h:2338`, `gfx_7_2_sh_mask.h:15477` mask `0xffffffff`) and shadPS4
+(`src/core/devtools/gcn/gcn_context_regs.cpp:24`); NOT COVERED by 12 of 21. No checkout documents a
+full-target quad stack whose last layer is an atlas page.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`).
+
+frame diff: port 121 frames, median 2,145 colours at 65.4 % lit, newest 2,145 at 65.7 %; reference 180
+frames, median 1,361 colours at 100.0 % lit; colour ratio 0.634 (reference over port); median lit
+34.6 pp below the reference. Pairing: the port's newest flip against the reference's title-screen
+frame `frame-0039.png` (2,663 colours, 100 % lit), not last-to-last.
+
+**Next measurement.** For the last full-target composite draw of a frame, print the T# its own pixel
+stage names and the UV rect its own attributes carry, and compare with the `0x01e71380` / UV 0..1 the
+port samples: if the draw's attributes carry a rect, the shared head scaffold is being substituted
+for it and that substitution is the bug.
