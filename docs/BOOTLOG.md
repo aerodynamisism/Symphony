@@ -10923,3 +10923,36 @@ comparison above is `python3 tools/frame_compare.py out/frames --against out/ref
 against that capture, with this pass's 221 dumped frames on the port side.
 
 **Next measurement.** Count every dfmt-37 draw at compose_try_inner's gates at 8 and 400 MB of budget, then make each atlas draw paint its own sprite rectangle and compare with tools/frame_compare.py.
+
+### Measurement, 2026-12-10: the vertex-offset window, ruled out twice
+
+`VGT_INDX_OFFSET` is context register `0x102`: address `0x028408` in
+`third_party/refs/opengnm/include/pm4/amdgfxregs.h` (`R_028408_VGT_INDX_OFFSET`), and
+`(0x28408 - 0x28000) / 4 = 0x102`. So `g_xf.ctx[0x102]` is the right register for the per-draw
+vertex base, and the guest does write it: the census counts 87,983 `IT_SET_CONTEXT_REG` packets
+against 34,141 `IT_DRAW_INDEX_AUTO` draws, and the word advances by exactly one draw's vertex count.
+
+Both readings that follow from that were tried and both made the frame worse, so the port keeps
+reading record 0:
+
+| Reading | 40-45 s run | Frames | Coloured | Median |
+| --- | --- | --- | --- | --- |
+| `first = ctx[0x102]` (the draw's own cursor) | rc 0 | 159 | **1** | 1 colour, 0.0 % lit |
+| `first = ctx[0x102] - the previous draw's vertex count` | rc 0 | 102 | **16** | 1 colour, 0.0 % lit |
+| record 0 — the baseline, pass (cy) | rc 0 | 221 | 140 | 1745 colours, 51.7 % lit |
+
+Both runs changed `quad_exec()`'s `first` only and left the route classification reading record 0,
+so neither carries the (cx) confound, where the classification and the drawing changed together.
+Both still fail: read at the cursor, the identity copies that chain the presented buffer sample
+texel (0,0) of an empty surface, so the chain becomes flat transparent black and nothing the sprite
+draws add survives.
+
+The dumps do show the cursor is right for *some* draws: draw #18184's window at `0x148` held a real
+6-vertex sprite (uv 0.208..0.373, bbox (668,68)-(880,120)), while the same draw's records 0..3 were
+the 1920x1080 atlas page. The next measurement is therefore per draw, not per run: dump both windows
+for every draw of one frame, find which draws own a sprite window, and draw the cursor window for
+those and record 0 for the rest.
+
+**No code shipped.** The experiment was reverted; the tree is unchanged from commit `370775e`.
+**Runs.** Build warning-clean; `scripts/headless_probe.sh --seconds 20` after the revert: rc 0,
+58.2 flips/s, 31,760 draws, 0 unresolvable.
