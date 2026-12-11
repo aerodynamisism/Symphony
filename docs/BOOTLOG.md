@@ -12091,3 +12091,59 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 **Next measurement.** Disassemble the writer of `record+0xd0` for type `0x40c19318` (the record the module
 begin resolves) and run that guest routine so `+0xd0` holds the object whose vtable implements slot
 `0x40`; then `p3` becomes callable and the gate can be evaluated true.
+
+## (ef) `app+0xb8e` provenance established, and the gate-init fault root-caused to a stack temporary, 2026-12-11
+
+**Command.** Delivered run: capture `P2_FLIP_EVERY=10 ... --timeout 40`, exit **0**, 39.8 flips/s while
+dumping, 0 fault lines, 0 truncated frames. Gate-init run: `P2_GATE_INIT=1 P2_APP_STATE=1 ... --timeout 40`,
+exit **0**, 0 fault lines (it used to exit 139). Build 0 warnings, `ctest` 22/22.
+
+**p4 provenance: the guest owns that byte, the port does not.**
+- Image-wide, the only instruction that writes `app+0xb8e` is `0x40176477: movb $0x1,0xb8e(%rbx)` inside the
+  App constructor. Every other reference in the readable LOAD 0 text is a `cmpb $0x0,0xb8e(...)` read.
+- The port never writes it: `grep -rn 0xb8e src/` finds only reads, in the gate mirror
+  (`src/runtime/modules/libvideoout.c:1085`, `:1369`, `:1584`).
+So `p4 = (app->[0xb8e] == 0)` is false by the guest's own construction, and it is not something this port
+can change without fabricating guest state. The gate therefore *must* pass through `p3`, which makes the
+`+0xd0` object the real target.
+
+**The gate-init fault, root-caused and fixed.** The owner handed to `0x4039f810` was `0x207eff40`, inside
+the guest stack window `0x20000000..0x20800000`: the first object in map order whose `+0x8` equals the record
+was a caller's stack temporary, not the real owner. Calling the routine on it left the app inconsistent and
+produced the later `SIGSEGV: address 0xa8`, `rip 0x407a018a (guest, LOAD 0 rx)`, `rsp 0x207ef430`.
+`front_manager_start` now skips that stack window
+(`src/runtime/modules/libgnmdriver.c`, owner scan). Measured effect: the same 40 s gate-init run now exits
+**0** with 0 fault lines, and it reports no heap owner for the record at all — the routine is not reachable
+from a live owner in this run, which is consistent with `p1 = 0` in the default run.
+
+**p3, measured again.** `[module+0x30]` (set by `0x402ecff0` from `lookup([module+0x10], 0x40c19318)->[0xd0]`)
+dereferences `+0x8` to an object whose vtable is `0x40c41170`, and slot `0x40` of that vtable is `0x0`:
+`p3 chain ... svt=0x40c41170 f40=0x0`. With `p4` unreachable and `p3` uncallable, the gate cannot be true
+for the realm record this port has.
+
+**Gate-term vector for the real module pointer (rdi at `0x402ece70`).**
+```
+[frontmgr] module from gate rdi: 0x55ca31ec0920
+[frontmgr] gate terms: module 0x55ca31ec0920 p1=0 p2=0 p3=-1 p4=0 p5=-1
+```
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634 — the same attract image.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'app flag b8e guest constructor'` and
+`'realm record sub object vtable slot 0x40'`: **NOT COVERED** by all twenty checkouts (ChonkyStation4,
+EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). No field or slot is synthesized; `+0xb8e` comes from the guest constructor and the module
+pointer from the guest's rdi.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the
+comparison is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** The record the realm returns for type `0x40c19318` must be the module host whose
+`+0xd0` object implements slot `0x40`. Dump that record's class vtable and every field it holds at gate
+time, and find which guest routine installs the host (it is not `0x402ecff0`, which only copies the
+pointer).

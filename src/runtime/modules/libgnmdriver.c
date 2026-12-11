@@ -12670,6 +12670,11 @@ static void front_manager_start(void)
                     for (unsigned long long a = lo; a + 0x10 <= hi; a += 8) {
                         if (!front_mapped(a, 0x10))
                             continue;
+                        /* The first match in map order is a stack temporary (`0x207eff40`), and calling
+                         * `0x4039f810` on it is what faulted later at guest `0x407a018a`. The real owner
+                         * is a heap object, so the guest stack window is skipped (2026-12-11 (ef)). */
+                        if (a >= 0x20000000ull && a < 0x20800000ull)
+                            continue;
                         if (*(volatile uint64_t *)(uintptr_t)(a + 8) != rec)
                             continue;
                         const uint64_t ovt = *(volatile uint64_t *)(uintptr_t)a;

@@ -2816,3 +2816,17 @@ shadPS4, uplift, vulkan-ps4). The module pointer is the guest's own rdi at `0x40
 | Gate's module identity | earlier versions used a predicate match | the guest's own argument | **settled (ee)**: they are the same object | `[frontmgr] module from gate rdi: 0x...920` equals `gate terms: module 0x...920` |
 | `(p3 || p4)` unreachable | `[[module+0x30]+8]`'s vtable `0x40c41170` has a null slot at `+0x40`, and `app->[0xb8e]` is 1 with a single writer | the record's `+0xd0` object | open, located | `p3 chain ... svt=0x40c41170 f40=0x0`; `p4=0` |
 | Module init (`0x402ecff0`) is unsafe over a long run | with it on, a 40 s capture faults at guest `0x407a018a` (address `0xa8`) | correct call order | gated behind `P2_GATE_INIT` | delivered run exit 0, 0 fault lines |
+
+## Sweep 2026-12-11 (ef) — app+0xb8e provenance and the gate-init fault
+
+`python3 tools/ref_search.py 'app flag b8e guest constructor'`: **NOT COVERED** by every checkout
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). The byte comes from the guest constructor; nothing is synthesized.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| `p4` false | `app+0xb8e` is 1 and the only writer is the guest App constructor `0x40176477`; the port only reads it | none | closed as a read-only fact (ef) | static scan of `0xb8e` in `out/disasm/load0.txt`; `grep -rn 0xb8e src/` shows reads only |
+| Gate-init fault `0x407a018a`, address `0xa8` | the routine `0x4039f810` was called with a stack temporary (`0x207eff40`) as owner | the real owner object | fixed: the stack window is skipped, the 40 s run exits 0 | before: exit 139, cleared frames; after: exit 0, 0 fault lines (docs/BOOTLOG.md (ef)) |
+| `p3` uncallable | `[module+0x30]+0x8`'s vtable `0x40c41170` has a null slot at `+0x40` | the record's `+0xd0` host object | open, located | `p3 chain ... svt=0x40c41170 f40=0x0` |
+| `p1` false in the default run | no heap owner carries the record, so `0x4039f810` is not reachable in this run | the caller that builds the owner on the stack | open | with the stack window excluded the routine cannot run at all (no owner reported) |

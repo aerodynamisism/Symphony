@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(ee) The gate's module is confirmed as the guest's own argument (`P2_CODE_COUNT=402ece70` rdi) and it is the object the predicate matched. With `p1`/`p2` set by guest routines, the block is `(p3 || p4)`: the record's `+0xd0` object (vtable `0x40c41170`) has a null slot at `+0x40`, and `app->[0xb8e]` is 1 with only one writer. Frame unchanged at 2,145 / 65.4 % / 0.634.",
+  "stop": "(ef) `app+0xb8e` is written only by the guest App constructor `0x40176477` (the port never writes it), so `p4` is false by guest construction and the gate must pass through `p3`. `p3`'s object (vtable `0x40c41170`) has a null slot at `+0x40`. The gate-init fault is root-caused: the owner was a stack temporary, now skipped, and the 40 s gate-init run exits 0. Frame unchanged at 2,145 / 65.4 % / 0.634.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Disassemble the writer of record+0xd0 for type 0x40c19318 and run it so +0xd0 holds an object whose vtable implements slot 0x40.",
+  "next_measurement": "Dump the realm record for type 0x40c19318 at gate time and find which guest routine installs its +0xd0 host object.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",
