@@ -11876,3 +11876,53 @@ reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634.
 
 **Next measurement.** Disassemble `0x405f1510` (the container's resolve-by-name, slot `0x28` of vtable
 `0x40c40670`) and dump `[app+0x30]`'s fields to learn which name it expects, instead of trying strings.
+
+## (eb) `0x402f61d0` is entered and arms the manager (+0x50=1); the gate still needs its own manager, 2026-12-11
+
+**Command.** `./build/src/p2boot Game/CUSA00743 --timeout 15` (with `P2_APP_STATE=1`): exit **0**, 0 fault
+lines. Capture run `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`: exit **0**, 40.0 flips/s
+while dumping, 0 fault lines, 0 truncated frames. Build 0 warnings, `ctest` 22/22.
+
+**The resolve, from the guest's own code.** `0x405f1510` is a four-entry linear scan: for `i` in 0..3 it
+takes `[container+8+i*8]` (container = `[app+0x30]`), calls that entry's vtable slot `0x10`, and compares
+the result with the name **by identity**. So the name the container accepts is the key one of its own
+entries returns. The port now asks entry #0 for its key with the guest's own code and writes it into
+`[framework+0x38]`. Measured: `[frontmgr] container entry #0 0x...5630 vt 0x40c405a0 key 0x...2790`,
+`key stability: first 0x...2790 second 0x...2790` (the key is stable across calls),
+`resolve 0x405f1510(container 0x...1c30, name 0x...2790) = 0x...5630` — non-null, the guest's own
+answer.
+
+**The start now completes.** `[frontmgr] start 0x402f61d0 on 0x...e580 -> armed(+0x50)=1, name at
++0x20=0x0`. The instance's words after the call: `+0x00 = 0x40c2f000`, `+0x10` the realm, `+0x38 = 1`,
+`+0x40 = 7`, **`+0x50 = 1`**. So `0x402f6244` (`name->vt[0x28]`) ran without fault, `+0x50 = 1` at
+`0x402f6267` ran, and the install slot `0x80` returned. A write watch on `+0x50` names the only other
+store as `0x402f61e1` (the prologue that clears it), so the arm is the guest's own.
+
+**What still stands in front.** `[gate] present` reports the gate's own manager from `[ctl+0x60]`, which
+held an interior pointer with no image vtable, and `mode(0x220)=0` with `gate=0` does not move. Pointing
+`[ctl+0x60]` at the armed instance makes the gate read `mgr_vt=0x40c2f000`, `mgr_state(0x50)=1`, but the
+next 40 s run crashed (exit 139) and its capture held cleared frames only, so that write is reverted:
+the app also uses that word for presentation, and overwriting it is not faithful. The gate is untouched
+in the delivered run.
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634 — the same static attract image, so
+no picture claim is made.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'container lookup by key vtable slot'` and
+`'resolve object by name container vtable'`: **NOT COVERED** by all twenty checkouts (ChonkyStation4,
+EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). Every byte used is guest data produced by guest code, so nothing is attributed to a
+reference.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the
+comparison is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Find what the gate `0x402ece70` needs from its manager besides `+0x50`: the
+instance's `+0x90` (current screen) and `+0x80` (pending transition) are 0, and the object the app keeps
+at `[ctl+0x60]` had `+0x90` = the screen — copy that field from the guest's own object instead of
+replacing the pointer.

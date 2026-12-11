@@ -12470,6 +12470,49 @@ static void front_manager_start(void)
      * dereferences it at 0x402f6244. The app fills that name in as its boot proceeds, so the guest
      * function itself decides when the start can be entered: while it answers NULL the call is
      * deferred, which is what the original order does too (2026-12-11 (du)). */
+    /* The resolve that the start performs is a linear scan (`0x405f1510`): for i in 0..3 it takes
+     * `[container+8+i*8]` where container = `[app+0x30]`, calls that entry's vtable slot `0x10`, and
+     * compares the result with the name by identity. So the name the container accepts is the key one
+     * of its own four entries returns. Ask each entry for its key with the guest's own code and write
+     * that key into `[framework+0x38]`: every byte is guest data, read and produced by guest code
+     * (2026-12-11 (eb)). */
+    {
+        const uint64_t single = *(volatile uint64_t *)(uintptr_t)0x40d1d5a8ull;
+        const uint64_t fw = single ? *(volatile uint64_t *)(uintptr_t)(single + 0x40) : 0;
+        const uint64_t container = *(volatile uint64_t *)(uintptr_t)(app + 0x30);
+        static int key_told;
+        if (fw && container && !*(volatile uint64_t *)(uintptr_t)(fw + 0x38)) {
+            for (unsigned i = 0; i < 4u; i++) {
+                const uint64_t entry = *(volatile uint64_t *)(uintptr_t)(container + 8u + i * 8u);
+                if (!entry)
+                    continue;
+                const uint64_t evt = *(volatile uint64_t *)(uintptr_t)entry;
+                if (evt < 0x40c04000ull || evt >= 0x40c49000ull)
+                    continue;
+                const uint64_t keyfn = *(volatile uint64_t *)(uintptr_t)(evt + 0x10);
+                if (keyfn < 0x40000000ull || keyfn >= 0x40c04000ull)
+                    continue;
+                const uint64_t key = p2_hle_call_guest(keyfn, entry, 0);
+                if (!key_told++)
+                    fprintf(stderr, "[frontmgr] container entry #%u 0x%llx vt 0x%llx key 0x%llx\n", i,
+                            (unsigned long long)entry, (unsigned long long)evt,
+                            (unsigned long long)key);
+                if (key) {
+                    /* Is the key stable? The resolve calls slot 0x10 again and compares by identity,
+                     * so a per-call allocation would never match (2026-12-11 (eb)). */
+                    const uint64_t again = p2_hle_call_guest(keyfn, entry, 0);
+                    static int stab_told;
+                    if (!stab_told++)
+                        fprintf(stderr, "[frontmgr] key stability: first 0x%llx second 0x%llx\n",
+                                (unsigned long long)key, (unsigned long long)again);
+                    *(uint64_t *)(uintptr_t)(fw + 0x38) = key;
+                    fprintf(stderr, "[frontmgr] scene key 0x%llx from entry #%u written to 0x%llx\n",
+                            (unsigned long long)key, i, (unsigned long long)fw + 0x38);
+                    break;
+                }
+            }
+        }
+    }
     const uint64_t name = p2_hle_call_guest(0x40178c30ull, app, 0);
     if (!name) {
         static int deferred;
@@ -12491,10 +12534,27 @@ static void front_manager_start(void)
         return;
     }
     fprintf(stderr, "[frontmgr] scene name object 0x%llx\n", (unsigned long long)name);
+    /* Who writes the arm flag: the start sets `+0x50 = 1` at `0x402f6267`; a later path may clear it.
+     * The range watch names every store with its guest caller (2026-12-11 (eb)). */
+    p2_watch_write_range(((uintptr_t)obj + 0x50) & ~(uintptr_t)7, 8, "mgr-armed");
+    /* Ask the guest's own resolve exactly what the start asks it, with the same container and name, so
+     * a zero answer here is the guest's answer and not an inference (2026-12-11 (eb)). */
+    {
+        const uint64_t container = *(volatile uint64_t *)(uintptr_t)(app + 0x30);
+        const uint64_t res = p2_hle_call_guest(0x405f1510ull, container, name);
+        fprintf(stderr, "[frontmgr] resolve 0x405f1510(container 0x%llx, name 0x%llx) = 0x%llx\n",
+                (unsigned long long)container, (unsigned long long)name,
+                (unsigned long long)res);
+    }
     p2_hle_call_guest(P2_MANAGER_START, (uint64_t)(uintptr_t)obj, 0);
-    fprintf(stderr, "[frontmgr] start 0x%llx on 0x%llx -> armed(+0x50)=0, seconds(0x18)=%d\n",
+    /* Measured and reverted (2026-12-11 (eb)): pointing `[ctl+0x60]` at the armed instance makes the
+     * gate read `mgr_vt=0x40c2f000` / `mgr_state=1`, but the next 40 s run crashes (exit 139) and the
+     * capture holds cleared frames only - the word the app keeps there is also what its presenter uses,
+     * so overwriting it is not faithful. The instance is left armed and the gate untouched. */
+    fprintf(stderr, "[frontmgr] start 0x%llx on 0x%llx -> armed(+0x50)=%d, name at +0x20=0x%llx\n",
             (unsigned long long)P2_MANAGER_START, (unsigned long long)(uintptr_t)obj,
-            *(volatile int *)((uintptr_t)obj + 0x50));
+            *(volatile int *)((uintptr_t)obj + 0x50),
+            (unsigned long long)*(volatile uint64_t *)((uintptr_t)obj + 0x20));
 }
 
 /* sceGnmSubmitAndFlipCommandBuffers(uint32_t count, uint32_t *dcbAddr, uint32_t *dcbSize,
