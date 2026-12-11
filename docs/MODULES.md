@@ -328,6 +328,15 @@ i.e. every draw that puts content into the frame was dropped by the budget; afte
 `quad_exec_one()` because the guest's own viewport registers for them are all zero
 (`[quad] draw #50: no quad from own window [0,4) (verts 6, target 1920x1080)`).
 
+**Measured, as of (fw).** The front-end gate is measured to one message. `P2_CODE_COUNT=0x402ff57f` (the
+screen-switch handler's type test) reads 8 hits with 824 faults elsewhere on its page, so the handler runs;
+`0x402ff586` (reached only when the message type is `0xc`) reads **0 hits with 802,843 faults elsewhere**,
+and `0x402ff59a` (payload `0x71`) reads 0 with 789,118; the switch `0x40806df0` reads 0 with 351,073. The
+controller's `onMessage` entry `0x40351370` does run (40 hits, types `0x2`/`0x5`/`0x23`, never `0xe`), while
+its flag setter `0x403630d0` and both state setters read 0 with traps in force. `P2_APP_STATE` finds the
+router with index 1 and an 8-record screen table (superseding the earlier "not located, index 0" reading).
+Status: `done` for the measurement, `open` for the gate: no screen is installed, so no title scene exists.
+
 **Measured, as of (fv).** `P2_GPU_SURFACE_DUMP` now writes one file per **distinct texture** (up to eight),
 because the old counter was charged on every sampling draw and four dumps were four copies of the 4096 page.
 With both pages written, the 2048x2048 `dfmt 37` page `0x01e71380` measures as a white alpha mask: the port's

@@ -12,6 +12,13 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fw): **the title gate is one missing message.** The app's screen-switch handler
+  (`0x402ff57f`) runs, but the type-`0xc` message with payload `0x71` that reaches its call to
+  `0x40806df0` never arrives: `0x402ff586` reads 0 hits with 802,843 faults elsewhere on the page, and the
+  switch itself reads 0 hits with 351,073. The controller's message entry does run (40 hits, types
+  `0x2`/`0x5`/`0x23`, never `0xe`) and its flag and state setters read 0 hits. The router is found with
+  index 1 and an 8-record table. Gate 3 stays **not met**; the captured frame at flips 500-502 is the
+  sprite sheet (4,849 colours, 65.7 % lit).
 - Current stop (fv): **the frame is the guest's own work and the title is never built.** The 2048x2048
   `dfmt 37` page `0x01e71380` decodes to a white alpha mask (independent BC3 decode of its raw bytes: RGB
   `(255,255,255)` on all 4,194,304 samples), so the 128 MB white frame is the guest's own full-target quad.

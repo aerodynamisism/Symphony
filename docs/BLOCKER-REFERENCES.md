@@ -3475,3 +3475,18 @@ come from this guest's own draw and its own texture bytes, which is what the tai
 | Is the white frame the port's decode? | no: the page is white in the guest's own blocks | none | settled (fv) | independent BC3 decode of `out/atlas-raw-01e71380.bin`: one RGB value `(255,255,255)` on 4,194,304 samples; port decode: 256 values, every RGB `ffffff` |
 | Why does the same page look different at 8 MB? | the allowance admits the 4096 sheet's blit and drops the 2048 mask's quads | the composition allowance | measured (fv) | flip 500: 8 MB 2,145 colours at 65.4 % lit (the sprite sheet, inspected), 128 MB one colour at 100.0 % |
 | Why is no title frame ever produced? | the app never installs the front-end screen, so no title scene exists | the controller phase byte, set only after its state-2 body advances | measured (fv) | 30 of 30 `[gate]` samples: `phase(0x1c)=0`, `inner(0x20)=2`, `gate=0`, `C=0` |
+## Sweep 2026-12-11 (fw) — the front-end screen switch and its type-0xc message
+
+`python3 tools/ref_search.py 'screen router switch'`: **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). No reference models this engine's screen router or its message protocol, so
+the gate had to be measured on this guest with the code-count probe and the image's own call sites.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Does the controller's message entry ever run? | yes: 40 hits, but message types `0x2`/`0x5`/`0x23`, never the `0xe` its messenger forwards | the type-0xe sender | measured (fw) | `code count summary: 40 hit(s) at guest 0x351370`, page faulted 2,357 times elsewhere |
+| Do the state setters or the flag setter run? | no: all three read 0 hits with the trap in force | the task callback the messenger would invoke | measured (fw) | `0x403630d0`: 0 hits, 606,049 faults elsewhere; `0x4033593a`: 0, 3,792; `0x40335a26`: 0, 3,927 |
+| Does the app's screen-switch handler run? | the handler runs; its type-0xc branch does not | the type-0xc message with payload `0x71` | measured (fw) | `0x402ff57f`: 8 hits, 824 faults; `0x402ff586`: 0 hits, 802,843; `0x402ff59a`: 0 hits, 789,118 |
+| Does the screen switch itself run? | no: 0 hits with the trap in force | the branch above | measured (fw) | `0x40806df0`: 0 hits, 351,073 faults elsewhere; two call sites only, `0x402ff5b4` and `0x402ff9b7` |
+| Is the router missing? | no: it is found with index 1 and an 8-record table | none | corrected (fw) | `[route] present sw.router ... id(0x78)=1 table(0x30)=0x... n=8 cap(0x40)=0x...` |

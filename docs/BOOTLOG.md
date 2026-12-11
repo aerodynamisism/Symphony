@@ -15090,3 +15090,82 @@ measure whether the message entry `0x40351370` is ever entered, and whether the 
 `0x4033593a`/`0x40335a26` runs; the phase byte `+0x1c` is 0 in every sample, so the app never builds the
 title screen and no frame can show it until that path runs.
 
+
+## 2026-12-11 (fw) — the title gate is measured to the byte: the screen-switch call waits for a type-0xc message that never arrives
+
+**What was changed.** No source change. This pass pays the debt (fv) left: it instruments the controller's
+message path and the app's screen-switch call site with the code-count probe, and reads the call site from
+the image. Every number below comes from a run of this build in this pass.
+
+**Measured: the controller's message entry runs, and its state setters do not.**
+
+| probe | hits | page in force (faults elsewhere) | meaning |
+| --- | --- | --- | --- |
+| `0x40351370` (controller `onMessage`, `P2_CODE_COUNT_MAX=4`) | 4 | 197 | the entry is reached, from `ret=0x40806ada` |
+| `0x40351370` (`MAX=40`) | 40 | 2,357 | message types seen: `0x2`, `0x5`, `0x23`; none is `0xe` |
+| `0x403630d0` (completion-flag setter) | 0 | 606,049 | never runs |
+| `0x4033593a` (state-1 setter) | 0 | 3,792 | never runs |
+| `0x40335a26` (state-2 setter) | 0 | 3,927 | never runs |
+
+So the controller is reached and receives messages, but never the type-`0xe` message its messenger
+forwards to the task (the callback that sets the flag); the state setters are never entered either. With
+`P2_APP_STATE=1` in the same run, `phase(0x1c)=0` in **30 of 30** samples.
+
+**Measured: the app's screen-switch handler runs, and its type-0xc branch does not.**
+
+| probe | hits | page in force | meaning |
+| --- | --- | --- | --- |
+| `0x402ff57f` (`cmp $0xc,0x8(%r14)`) | 8 (limit) | 824 | the handler runs |
+| `0x402ff586` (first instruction after that compare) | 0 | 802,843 | no message of type `0xc` ever reaches it |
+| `0x402ff59a` (after the `0x71` payload test) | 0 | 789,118 | nor a payload of `0x71` |
+| `0x40806df0` (the screen switch itself) | 0 | 351,073 | never runs |
+
+The call site, read from the image and byte-scanned (`e8 rel32` to `0x806df0`: exactly two sites,
+`0x402ff5b4` and `0x402ff9b7`):
+
+```
+0x402ff57f: cmpl $0xc,0x8(%r14)     ; message type 12
+0x402ff586: cmpl $0x1,0x220(%rbx)   ; app switch state 1
+0x402ff594: cmp $0x71,%ax           ; payload word 0x14 == 0x71
+0x402ff5a8: movb $0x1,0x19(%rax)
+0x402ff5b4: call 0x40806df0         ; switch the router to screen mode 3
+```
+
+The handler is entered; the message it needs is not sent.
+
+**Measured: the router exists and is not the missing piece.** `P2_APP_STATE=1` prints
+`[route] present sw.router ... id(0x78)=1 table(0x30)=0x... n=8 cap(0x40)=0x...`, i.e. the front-end
+router is found, its index is **1**, and its screen table holds **8** records. Earlier entries read
+"router not located" and index 0; that reading is superseded. The switch still never runs, because it is
+called only from the handler above.
+
+**Measured: the frame captured this pass is the sprite sheet, not the title.**
+`P2_GPU_PRESENT_ALIAS=0 P2_FRAME_DUMP=3 P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=500 --timeout 25`, exit 0:
+frames at flips **500, 501, 502**, each 1,361,568 non-black, **4,849 colours (5-bit) at 65.7 % lit**.
+The frame was opened as an image: it is the UI sprite sheet - the Peggle logo, the "2", the rainbow, the
+cloud sprites and a progress-bar strip laid out in a grid on black. It is not the title screen.
+
+**Gate 3 is not met.** No frame captured in this pass shows the title screen, and the measured reason is
+one missing message: the app's screen-switch handler waits for a type-`0xc` message with payload `0x71`
+and never receives it, so `0x40806df0` never installs a screen, the controller never leaves state 2, and
+`phase(+0x1c)` stays 0. This supersedes (fv)'s "find the writer of the phase" wording by narrowing it to
+the message itself, and it supersedes the "router not located, index 0" readings in (kg).
+
+**Reference sweep.** `python3 tools/ref_search.py 'screen router switch'`: **NOT COVERED** by all 20
+checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). No reference models this engine's front-end router, so the gate had to be
+measured on this guest. Recorded in `docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`);
+`tools/frame_compare.py out/fw --against out/ref-reference/frames` was run on this pass's frames instead.
+
+frame diff: port 3 frames, median 2,145 colours at 65.4 % lit; reference 180 frames, median 1,361 colours
+at 100.0 % lit; colour ratio 0.634 (reference over port); median lit 34.6 pp below the reference. Pairing:
+the port's flips 500-502 against the reference capture, not last-to-last.
+
+**Next measurement.** Find the producer of the type-`0xc` message with payload `0x71` (scan the image for
+the stack store that writes `0xc` to a message's `+8` and `0x71` to its `+0x14`), then measure whether that
+producer runs: if it runs, the message is lost between producer and handler; if it does not, name the
+screen or service that would send it, which is the last link before the title can be built.
+
