@@ -51,6 +51,7 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.4 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
+      "(gj) The guard's divergence is a sampling grid: it reads rows 0, 64, 128 ... while the painted rows are 270, 540 and 810, so it calls a painted surface empty. Sampling every 16th row changed no pixel and widening the repeat rule to every source format made the press run slower (23.0 vs 35.4 flips/s), so both are reverted. The default rate is now 33.6-34.9 flips/s against this session's 50.9 baseline, and that regression, not the guard, is the top blocker.",
       "(gi) The frame surface 0x1f88900 does receive the atlas page: 18 kind 2 draws read after 00ffffff fbffffff ffffffff, the composite receives it at #18766 and the present copy carries it at #18787. The surface then reads opaque black (ff000000) at the next refusal, which is painted content, but the row-copy guard still reports 'source holds no pixels', so its own pointer or stride diverges from the surface; the captured frame at draw 18900 is still one colour.",
       "(gg) The dispatch now names its executor for every refused route: a kind 2 rejected blit is a repeat the collapse rule already ran, and a kind 0 fill writes nothing because the port cannot place its vertex window (covers 0). Both end on the same predicate, the source 0x1f88900 holds no pixels, and no draw in the run writes it. The frame is unchanged at one colour; the next wall is the per-draw rect in the draw's constant data.",
       "(gc) The zero tint's root cause is the colour multiply reading raw PS user data: the program V_MUL_F32 v1, s2, v6 has no scalar load, and s2..s5 hold zeros and the V# descriptor words of the same draw. p2_program_tint now takes a coefficient only when the program fetched one with its own S_LOAD; the composite draws report '1 1 1 1'. The present-source record and the repeat-collapse rule are shipped with it and the rate is held (press 56.1 flips/s, default capture 31.4 against 34.4). The frame is still one colour: both frame surfaces fall through to 'refused' and stay zero.",
@@ -89,8 +90,8 @@
       "The atlas draw is the guest's own command: viewport 960/960/-540/540, a 1920x1080 pixel-to-NDC matrix and UV 0..1, so the composite really is the atlas sheet drawn over the whole target.",
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ],
-    "stop": "(gi) Gate 3 is NOT MET. The painted chain reaches the flip buffer (#18787 route blit, after 00ffffff) but lasts one flip: the row-copy guard (libgnmdriver.c:10633) reports the source empty while the same surface resolves to ff000000, so the next composite blit is refused.",
-    "next_measurement": "Print the guard's own src pointer and sw beside xf_resolve_gcn's pointer for the same draw to name the divergence, then re-capture at draws 17067, 18766, 18787 and 18900."
+    "stop": "(gj) Gate 3 is NOT MET. The frame is one colour at every capture point, the guard's 64-row grid reads painted bytes as empty, and the present-source exemption that lets the frame's own draws run costs the default run a third of its rate (34.9 vs 50.9 flips/s).",
+    "next_measurement": "Measure the exemption's full-target blits per flip with P2_GPU_COMPOSE_STATS=1 and cut that cost without dropping the exemption, so the same-session default rate returns to about 50 flips/s."
   },
   "stop": "(gb) Gate 3 is NOT MET. The frame's source draws are skipped by the byte allowance and drop to a zero tint when they run, so the composite is black; the present chain is measured but not yet fixed.",
   "layers": [
@@ -151,9 +152,9 @@
   ],
   "next_measurement": "Read the pixel program's colour multiply for the draws that build the composite (tint 0.00 0.00 0.00 0.00 in the flip tail) with P2_GPU_CONST_DUMP=1: the four SGPRs it reads and the window they live in.",
   "verified": [
-    "0x01f88900 painted: #17067 route quad after 00ffffff fbffffff ffffffff (out/logs/gh2.log)",
-    "composite and flip carry it: #18766 after 00ffffff, #18787 route blit after 00ffffff (out/logs/gh6.log)",
-    "guard reports empty on painted bytes: [refuse] #51 source ... ff000000 ff000000 ff000000 beside 'row copy declined: source holds no pixels' (out/logs/gh3.log)"
+    "guard grid proved off the painted rows: 270/540/810 are not multiples of 64; source reads ff000000 there (out/logs/gh3.log)",
+    "16-row scan: 30 flips, all one colour, 35.4 press and 40.8 default flips/s at load 6.40 - reverted (out/gj1)",
+    "widening the repeat rule to all formats: press+capture 23.0 flips/s, still one colour - reverted (out/gk2)"
   ],
   "phases": [
     {

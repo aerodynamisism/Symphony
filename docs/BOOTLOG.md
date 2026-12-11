@@ -15758,3 +15758,59 @@ port 1 colour, 0.0 % lit; reference 1,361 colours, 100.0 % lit; ratio 0.001.
 **Next measurement.** Print the guard's own `src` pointer and `sw` beside the probe's `xf_resolve_gcn`
 pointer for the same draw, so the divergence is named (pointer, stride or region), then re-capture at
 draws 17067, 18766, 18787 and 18900 and see whether the white chain survives the clear.
+
+
+## 2026-12-11 (gj) — the guard's sampling grid is the divergence, two repairs measured and reverted, and the rate floor is now broken
+
+**The divergence is a sampling grid, and it is proved by arithmetic on the printed rows.** The guard
+scans `src` at `y += 64` and `x += 64` (`src/runtime/modules/libgnmdriver.c:10630-10633`). The probe
+that reads the same surface through `xf_resolve_gcn` samples rows `h/4`, `h/2`, `3h/4` = **270, 540,
+810** at `x = 960` (`out/logs/gh3.log`). None of 270, 540 or 810 is a multiple of 64, so the guard
+never reads the rows that hold `ff000000`. Its "source holds no pixels" is truthful for its own grid
+and false for the surface.
+
+**Repair 1: sample every 16th row (`:10630`).** Built, warning-clean, guest run 32 s with
+`P2_FLIP_EVERY=25`: `out/gj1` wrote 30 flips and every one is one colour, `frame_compare` ratio 0.001.
+Press run with capture `35.4 flips/s`, default run `40.8 flips/s` at load 6.40 against the session's
+`50.9 flips/s` at 4.4. **Reverted**: it changed no pixel and it does not hold the rate.
+
+**Repair 2: widen the repeat rule to every source format (`:10505`).** The page blits repeat 24 times
+per flip from `T# 0x01e71380` (`dfmt 37`), and the rule only matched `dfmt 10`. Measured: default run
+`32.6 flips/s` and the press run with capture **`23.0 flips/s`**, worse than the 35.4 it replaced, with
+the frame still one colour (`out/gk1.log`, `out/gk2.log`). **Reverted** (`git status` clean for the
+source file).
+
+**The rate floor is broken, and that is now the top blocker.** Default run, no capture, this session:
+
+| Run | Load average | flips/s |
+| --- | --- | --- |
+| `out/logs/gc3.log` (before the present-source exemption, the session baseline) | ~4.4 | **50.9** |
+| `out/logs/gj4.log` (current tree, after pass (gi)) | 4.95 | **33.6** |
+| `out/logs/gk3.log` (same tree, re-measured) | 5.61 | **34.9** |
+
+The present-source exemption from (gc) is what lets the frame's own source draws run, and it costs
+roughly a third of the default rate even with the repeat rule in place. Per the owner's rule the rate
+wins: the exemption's cost has to come down before more content work.
+
+**Nothing shipped on the frame path in this pass.** Both repairs are measured negatives and are
+reverted; the working tree carries only documentation. Gate 3 is NOT MET and the frame is one colour
+at every capture point (`out/gj1`, `out/gj3`).
+
+frame diff: port 30 flips at a median of 1 colour and 0.0 % lit, reference 180 frames at a median of 1,361 colours and 100.0 % lit, ratio 0.001 - unchanged by this pass.
+
+**Reference sweep.** `python3 tools/ref_search.py 'probe grid row stride surface content check'`:
+NOT COVERED by all 18 checkouts; a second wording `surface content probe alpha` also found no hits.
+The references never inspect a surface before drawing
+(`third_party/refs/shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:188`), so the guard and its
+grid are this port's own. Recorded in `docs/BLOCKER-REFERENCES.md` (gj).
+
+**Reference comparison.** `python3 tools/frame_compare.py out/gj1 --against out/ref-reference/frames`:
+port 30 flips, median 1 colour, 0.0 % lit; reference 180 frames, median 1,361 colours, 100.0 % lit;
+ratio 0.001. `out/gj3` (3 flips after flip 400) reads the same.
+
+**Host load.** 4.35-6.40 over this pass's runs, against 4.4 for the 50.9 baseline.
+
+**Next measurement.** Count the full-target blits the exemption admits per flip and their wall time
+(`P2_GPU_COMPOSE_STATS=1`, per flip), and cut that cost without dropping the exemption: the repeat
+rule must catch the alternating page/composite pattern, which is the only way to hold 50 flips/s and
+keep the frame's own draws.

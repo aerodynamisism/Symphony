@@ -3630,3 +3630,16 @@ surface's bytes to decide whether to draw, so the guard is this port's own devic
 | guard reports empty on painted bytes | its scan (`:10633`) reads alpha and still finds zero, while `xf_resolve_gcn` reads `ff000000` at three points: pointer or stride of the guard's `src` diverges | none | open (gi) | `[refuse] #51 source ... ff000000 ff000000 ff000000` beside `row copy declined: source holds no pixels` |
 | the painted chain is one flip wide | the guest clears again and the guard refuses the next composite blit | the row above | open (gi) | `#18787 ... after 00ffffff`, then the dump at draw 18900 is one colour |
 | atlas page over the screen | the page draw is a full-target quad with UV 0..1, so it paints the sheet, not the scene | the per-draw rect | open (ez, gi) | `#17067 ... T# 0x01e71380 2048x2048 ... uv yes (0,0)-(1,1)` |
+
+### 2026-12-11 (gj) - the guard grid and the rate floor
+
+| Pattern | Hits | NOT COVERED |
+| --- | --- | --- |
+| `probe grid row stride surface content check` | none | all 18 checkouts |
+| `surface content probe alpha` | none | all 18 checkouts |
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| guard reads a painted surface as empty | it samples rows 0, 64, 128 ... and the painted rows are 270/540/810 | none | open (gj), `:10630` | `[refuse] #51 source ... ff000000 ff000000 ff000000` with `source holds no pixels` |
+| default rate 33.6-34.9 flips/s against a 50.9 baseline | the present-source exemption admits the frame's own full-target blits; the repeat rule does not catch the alternating pattern | the rate work | open (gj), regression from (gc) | `out/logs/gc3.log` 50.9 at 4.4; `out/logs/gk3.log` 34.9 at 5.61 |
+| frame one colour | the composite copies a surface the guard refuses, then the guest clears again | the two above | open (gj) | `out/gj1`: 30 flips, median 1 colour, 0.0 % lit |
