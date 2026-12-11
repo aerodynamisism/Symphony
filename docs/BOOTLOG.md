@@ -12840,3 +12840,90 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 **Next measurement.** `0x4033e6c0` runs 6 times and returns to `0x402fa945`; follow that caller and the
 controller `0x...7088` it is given, and print what `0x4033e6c0` writes into the controller, to find which
 field the presentation path reads that is still zero.
+
+## (ep) Screen 1's controller begins at 0x40350c50: measured, and the frame still does not move, 2026-12-11
+
+**Command.** Capture run: `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`, exit **0**, 39.8
+flips/s while dumping, 0 fault lines, 0 truncated frames. Probe run: `P2_CTL_SITE=1 P2_GATE_SITE=1 ...
+--timeout 30`, exit **0**, 0 fault lines. Build 0 warnings, `ctest` 22/22.
+
+**Fix shipped: a controller-start probe.** `src/boot/boot.c`: `p2_ctl_site_arm` / `p2_ctl_site_handle`
+(`P2_CTL_SITE=1`) arm one INT3 at guest `0x4033e6c0` and print the controller's own fields from `rdi`:
+vtable, `+0x10`, `+0x18`, `vt[0x58]`, `+0x20`, `+0x28`, `+0x30`, and the return address on the stack. It
+re-arms through TF and stops after 200 hits.
+
+**Measured: what `0x4033e6c0` does, and what it needs.**
+```
+0x4033e6c9: cmpq $0x0,0x10(%rbx)   ; controller+0x10 must be non-null
+0x4033e6ce: je 0x4033e6e3          ; else return without beginning anything
+0x4033e6d0: cmpb $0x0,0x18(%rbx)   ; already started?
+0x4033e6d4: jne 0x4033e6e3
+0x4033e6dc: call *0x58(%rax)       ; vt[0x58] = begin
+0x4033e6df: movb $0x1,0x18(%rbx)   ; started = 1
+```
+Six controllers reach it in a run. The screen-1 one is the last:
+```
+[ctlsite] hit=5 ctl=0x...4cd0 vt=0x40c37300 g10=0x...dd0 g18=0 begin58=0x40350c50
+          g20=0x0 g28=0x0 g30=0x0 ret=0x408072e8
+```
+So `[ctl+0x10] = 0x...dd0` is **not** null (it is the same realm record the gate's `p5` reads, `p5rec`), the
+started byte is 0, and the begin slot is `0x40350c50`. The call comes from `0x408072e8`, the show path of
+`0x408072e0`. The other five controllers, with their begin slots, are `0x...9f00 vt=0x40c2fd70
+begin=0x402fa700 ret=0x40178231`, `0x...a048 vt=0x40c37d20 begin=0x403549d0 ret=0x402fa920`, `0x...a088
+vt=0x40c2e000 begin=0x402e6660 ret=0x402fa945`, `0x...ab10 vt=0x40c2f9f0 begin=0x402f8410 ret=0x402fa9f6`,
+`0x...3920 vt=0x40c2ef80 begin=0x402ecf70 ret=0x402faff3`.
+
+**Measured: `0x40350c50` is a real begin, not a stub.**
+```
+0x40350c63: mov 0x9009b6(%rip),%rax   # 0x40c51620
+0x40350c71: lea 0x9576b8(%rip),%rbx   # 0x40ca8330  (the app global)
+0x40350c7b: mov $0x138,%edi; add 0x10(%rax),%rdi
+0x40350cc1: call 0x4081cb00           ; build a delegate
+0x40350cc9: mov 0x900(%rax),%rdi; call *0x78(%rax)   ; app+0x900 -> vt[0x78](0)
+0x40350cdf: mov 0x10(%r14),%rdi; call 0x402df5d0(.., 0x40c1f1f8)
+0x40350ceb: call 0x4017e5f0
+0x40350cf0: movq $0x0,0xa0(%r14); movq $0x0,0x1c(%r14)
+0x40350d08: call 0x40914b30; movb $0x0,(%rax); mov %rax,0x38(%r14)
+0x40350d14: mov $0x130,%edi; call 0x40914b30
+```
+It clears `+0xa0` and `+0x1c`, allocates a byte at `+0x38`, calls the app's scene manager slot
+`[app+0x900]->vt[0x78]`, and looks up `0x40c1f1f8` from `[ctl+0x10]`. So the screen-1 controller is created
+and begun at a named address, and the begin does real work.
+
+**What is still zero, and where the frame stops.** The presented frame is unchanged: median 2,145 colours,
+65.4 % lit, ratio 0.634. The gate returns 1, the router's `current` is 1, screen 1's show `0x403002a0` runs,
+and its controller's begin `0x40350c50` runs — yet the composited frame is the same attract image. The
+short-circuit is therefore after the begin, in the scene the begin installs: `0x40350c50` calls
+`[app+0x900]->vt[0x78](0)` and stores the result of `0x40914b30` at `[ctl+0x38]`, and the present path still
+draws the loading screen's command buffers. The next measurement is inside `0x40350c50`'s install: print
+`[app+0x900]`, its vtable and slot `0x78`, and `[ctl+0x38]` after the call, then follow the scene object the
+present path reads.
+
+**Gate vector, still printed from `0x403000da`.**
+```
+[gatesite] gate=1 module=0x...920 p1=1 p1_addr=0x...ebe p2=1 p3slot=0x40625960 p3obj=0x...aa0
+           p4=0 p5rec=0x...dd0 0x3c=1 0x30=0x...7e0 0x28=0x...dd0
+           router=0x...0a8 current=0 switch=0x...f00 ctl88=0x...cd0 ctlvt=0x40c37300 vt18=0x4033e6c0
+```
+(`router=0x0` in the `P2_CTL_SITE` run because the chooser probe was not armed there; the router base and
+`current=1` are the (eo) measurement, unchanged.)
+
+**Per-gate-term writers.** Unchanged from (eo): `p1` `0x40179012`/`0x4039f82a` at `app+0x6ee`; `p2`
+`0x402ed00c` at `module+0x3c`; `p3` `0x402ed02b`/`0x402ecf9c` at `module+0x30`; `p4` `0x40176477` at
+`app+0xb8e`; `p5` from `0x402df5d0([module+0x28], 0x40c19318)`.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'state controller begin scene install'` reports NOT COVERED
+by all twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). `0x4033e6c0`, `0x40350c50`, `0x408072e8` and the controller fields are read from
+the guest image and guest memory.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Print `[app+0x900]`, its vtable and slot `0x78`, and `[ctl+0x38]` after `0x40350c50`
+returns, then follow the scene object the present path reads to find the field that is still zero.

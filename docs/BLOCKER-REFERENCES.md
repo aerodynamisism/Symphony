@@ -2957,3 +2957,15 @@ vulkan-ps4). Every address below is read from the guest image and guest memory.
 | Gate vector never seen with p1=1 and p3=1 | the 10 Hz host watch missed the single frame; the gate is evaluated once per chooser call at `0x403000d5` | none | resolved (eo) | `[gatesite] gate=1 ... p1=1 ... p3slot=0x40625960 ... 0x30=0x...7e0` |
 | Screen 1 not alive | **superseded**: screen 1's show `0x403002a0` runs and its controller `[switch+0x88]` starts at `0x4033e6c0` | none | resolved (eo) | break hit at `0x3002a0` with `ret=0x408072e8`; `P2_CODE_COUNT=4033e6c0` = 6 hits |
 | Presented frame still the attract image | the controller's start runs but the frame does not change; the field the present path reads is still zero | `0x4033e6c0`'s writes into controller `0x...7088` | open, located | `frame_compare` 2,145 / 65.4 % / 0.634 unchanged |
+
+## Sweep 2026-12-11 (ep) — the controller start and the screen-1 begin
+
+`python3 tools/ref_search.py 'state controller begin scene install'`: **NOT COVERED** by every checkout
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). Every address below is read from the guest image and guest memory.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Screen-1 controller never begun | **superseded**: `[ctl+0x10]` is non-null and `0x4033e6c0` calls `vt[0x58] = 0x40350c50` | none | resolved (ep) | `[ctlsite] hit=5 ... g10=0x...dd0 g18=0 begin58=0x40350c50 ret=0x408072e8` |
+| Presented frame still the attract image | the begin runs but the scene it installs is not what the present path draws; `[ctl+0x38]` and `[app+0x900]->vt[0x78]` are the next fields | the scene object the present path reads | open, located | `frame_compare` 2,145 / 65.4 % / 0.634 unchanged |

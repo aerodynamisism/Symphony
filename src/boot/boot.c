@@ -2871,15 +2871,101 @@ static int p2_gate_site_handle(ucontext_t *uc, unsigned long long rip)
     return 1;
 }
 
+/* ---- controller start probe (P2_CTL_SITE=1) -------------------------------------
+ * `0x4033e6c0` is `InitStateController`'s start slot (vtable `0x40c37300` slot `0x18`):
+ * `0x4033e6c9 cmpq $0x0,0x10(%rbx); je 0x4033e6e3` — with `[ctl+0x10] == 0` it returns without
+ * calling `vt[0x58]` (begin) and without setting `[ctl+0x18] = 1`. This probe traps at its entry
+ * and prints the controller's own fields, so a null target is measured, not inferred
+ * (2026-12-11 (ep)). */
+#define P2_CTL_SITE_GUEST 0x33e6c0ull
+static uintptr_t g_cs_host;
+static unsigned char g_cs_orig;
+static int g_cs_step;
+static unsigned g_cs_hits;
+#define P2_CTL_SITE_MAX 200u
+
+static void p2_ctl_site_arm(void)
+{
+    if (!g_image || g_cs_host)
+        return;
+    const char *e = getenv("P2_CTL_SITE");
+    if (!e || !*e || *e == '0')
+        return;
+    uintptr_t host = (uintptr_t)g_image->base + (uintptr_t)P2_CTL_SITE_GUEST;
+    uintptr_t page = host & ~(uintptr_t)0xfff;
+    if (!p2_hle_guest_pointer(host, 1) ||
+        mprotect((void *)page, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        char line[192];
+        snprintf(line, sizeof(line), "[trace] ctl site NOT armed at guest 0x%llx: %s\n",
+                 (unsigned long long)P2_CTL_SITE_GUEST, errno ? strerror(errno) : "not guest memory");
+        fputs(line, stderr);
+        return;
+    }
+    g_cs_orig = *(volatile unsigned char *)host;
+    *(volatile unsigned char *)host = 0xcc;
+    g_cs_host = host;
+    char line[192];
+    snprintf(line, sizeof(line), "[trace] ctl site armed at guest 0x%llx (original 0x%02x)\n",
+             (unsigned long long)P2_CTL_SITE_GUEST, g_cs_orig);
+    fputs(line, stderr);
+    fflush(NULL);
+}
+
+static int p2_ctl_site_handle(ucontext_t *uc, unsigned long long rip)
+{
+    if (g_cs_step) {
+        g_cs_step = 0;
+        uc->uc_mcontext.gregs[REG_EFL] &= ~(greg_t)0x100;
+        if (g_cs_host && g_cs_hits < P2_CTL_SITE_MAX)
+            *(volatile unsigned char *)g_cs_host = 0xcc;
+        else
+            g_cs_host = 0;
+        return 1;
+    }
+    if (!g_cs_host || (uintptr_t)rip != g_cs_host + 1)
+        return 0;
+    uint64_t guest_fs = fs_get();
+    restore_host_fs();
+    *(volatile unsigned char *)g_cs_host = g_cs_orig;
+    uc->uc_mcontext.gregs[REG_RIP] = (greg_t)g_cs_host;
+    const uint64_t ctl = (uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_RDI];
+    const uint64_t vt = chs_qword(ctl);
+    char line[320];
+    snprintf(line, sizeof(line),
+             "[ctlsite] hit=%u ctl=0x%llx vt=0x%llx g10=0x%llx g18=%d begin58=0x%llx "
+             "g20=0x%llx g28=0x%llx g30=0x%llx ret=0x%llx\n",
+             g_cs_hits, (unsigned long long)ctl, (unsigned long long)vt,
+             (unsigned long long)chs_qword(ctl + 0x10),
+             p2_hle_guest_pointer(ctl + 0x18, 1)
+                 ? (int)*(volatile unsigned char *)(uintptr_t)(ctl + 0x18)
+                 : -1,
+             (unsigned long long)(vt ? chs_qword(vt + 0x58) : 0),
+             (unsigned long long)chs_qword(ctl + 0x20),
+             (unsigned long long)chs_qword(ctl + 0x28),
+             (unsigned long long)chs_qword(ctl + 0x30),
+             (unsigned long long)chs_qword((uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_RSP]));
+    write_str(line);
+    g_cs_hits++;
+    if (g_cs_hits >= P2_CTL_SITE_MAX)
+        g_cs_host = 0;
+    else {
+        uc->uc_mcontext.gregs[REG_EFL] |= (greg_t)0x100;
+        g_cs_step = 1;
+    }
+    fs_set(guest_fs);
+    return 1;
+}
+
 static void p2_break_arm(void)
 {
     if (!g_image)
         return;
     p2_chooser_arm();
     p2_gate_site_arm();
+    p2_ctl_site_arm();
     const char *e = getenv("P2_BREAK_GUEST");
     if (!e || !*e) {
-        g_brk_armed = g_chs_host != 0 || g_gs_host != 0;
+        g_brk_armed = g_chs_host != 0 || g_gs_host != 0 || g_cs_host != 0;
         fflush(NULL);
         return;
     }
@@ -3175,6 +3261,8 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
     if (p2_chooser_handle(uc, rip))
         return 1;
     if (p2_gate_site_handle(uc, rip))
+        return 1;
+    if (p2_ctl_site_handle(uc, rip))
         return 1;
     for (int i = 0; i < P2_BREAK_MAX; i++) {
         if (!g_brk[i].host || (uintptr_t)rip != g_brk[i].host + 1)
