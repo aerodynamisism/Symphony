@@ -15631,3 +15631,66 @@ program fetched with an `S_LOAD` - is this port's own decision and is recorded a
 on the 17-flip timeline: port median 1 colour and 0.0 % lit, reference 180 frames, median 1,361
 colours, 100.0 % lit, ratio 0.001. `out/ge1` and `out/ge2/flip-*.png` are the same measurement.
 
+
+
+## 2026-12-11 (gg) — the route dispatch now names each executor, and every route into the frame surface ends on an empty source
+
+**Measured cause of the flat frame, with the executor named.** New `[refuse]` line at the dispatch's
+fall-through (`src/runtime/modules/libgnmdriver.c:10572`) prints, for the first three draws of every
+route shape, the draw's target, its T#, its size and format, `kind`, `covers`, `have_uv`, the vertex
+count, the primitive, the blend bit, and which of the four executors declined. `src/runtime/modules/libgnmdriver.c:7184`
+holds `g_quad_why`, the reason the quad attempt left a draw unpainted. Guest run with
+`P2_GPU_UI_TRACE=1` and a press script (`out/logs/gf1.log`, `out/logs/gf2.log`):
+
+```
+[refuse] #51 cb 0x01f9bf80 T# 0x01f88900 1920x1080 dfmt 10 kind 2 covers 1 uv 1 nv 6 prim 4 blend 0
+         presented -1: quad declined (not called), fill not applicable, blit declined,
+         row copy declined: source holds no pixels
+[refuse] #52 cb 0x01f9bf80 T# 0x01f88900 1920x1080 dfmt 10 kind 0 covers 0 uv 0 nv 6 prim 4 blend 0
+         presented -1: quad declined (not called), fill declined, blit declined,
+         row copy declined: source holds no pixels
+```
+
+Read together with the tail, the two shapes are:
+
+| Shape | What happens | File |
+| --- | --- | --- |
+| `kind 2`, `covers 1`, UV present | the quad is not even called: an earlier identical blit in the same flip already ran, so the repeat rule returned before `quad_exec` | `:10505` (`repeat`), `:10458` (`compose_blit_repeats`) |
+| `kind 0`, `covers 0`, no UV | the fill branch calls `quad_exec(..., NULL, ...)` and it writes nothing, so the draw falls through | `:10475`, `:7184` (`g_quad_why`) |
+
+Both end on the same predicate, the row copy's own guard: **the source surface holds no pixels**
+(`:10590`, `p2_target_was_written` does not hold it either). The surface is `0x01f88900`, and no draw
+in the run writes it: the only draws that name it as their target are the `kind 0`, `covers 0` fills,
+and those paint nothing. `[compose] draw #52: source 0x1f8890000 1920x1080 data_format 10: the draw's
+attributes (table 0x600007bffea0) carry no UV rect` names the same fact from the attribute side.
+
+**So the tint, the present-source record and the repeat rule are all correct and none of them is the
+wall.** The wall is the one this file has recorded since (ez) and (ey): a `kind 0` draw whose vertex
+window the port cannot place (`covers 0`) and a `kind 2` draw whose rect lives in the draw's constant
+data, not in its vertices. The port only paints the shared full-target quad that record 0 of the
+staging buffer holds, so the surface the UI is composed into is never written.
+
+**Shipped.** The `[refuse]` diagnostic (`:10572`) and `g_quad_why` (`:7184`, set at `:7268` and
+`:7274`). No behaviour changed on the frame path, so the frame is unchanged and I do not claim it.
+
+**Verification of the change itself.** The line prints in a guest run and names the executors for both
+route shapes (`out/logs/gf2.log`, six lines, three per shape). Build warning-clean; `ctest` 23/23.
+
+**Frame.** Unchanged: `P2_FLIP_EVERY=25` over a 25 s press run dumped 17 flips, all one colour
+(`out/ge2`, `out/logs/ge2.log`).
+
+frame diff: port 17 captured flips at a median of 1 colour and 0.0 % lit, reference 180 frames at a median of 1,361 colours and 100.0 % lit, ratio 0.001 - unchanged by this pass.
+
+**Reference sweep.** `python3 tools/ref_search.py 'no UV rect vertex window fill covers nothing'`:
+**NOT COVERED by all 18 checkouts consulted**. Recorded in `docs/BLOCKER-REFERENCES.md` (gg).
+
+**Reference comparison.** `python3 tools/frame_compare.py out/ge2 --against out/ref-reference/frames`
+was run on this pass's 17-flip capture: port median 1 colour, 0.0 % lit; reference median 1,361
+colours, 100.0 % lit; ratio 0.001.
+
+**Host load.** 3.6-5.5 over this pass's runs.
+
+**Next measurement.** Decode the per-draw rectangle from the draw's constant data (the same words the
+`SAMPLER`/`VERTEX_BUFFER` packet writes at `SH 0x54`, which `[xform] draw #N: constant buffer (4 rows
+x float4)` already prints) so a `kind 0`, `covers 0` fill lands on its own rect instead of nothing,
+then the surface `0x01f88900` has bytes and the composite blits carry them.

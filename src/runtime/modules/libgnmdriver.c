@@ -7181,6 +7181,10 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
     return wrote;
 }
 
+/* Why the last quad attempt declined, so the route dispatch can name the executor and the predicate
+ * instead of printing `refused` with no cause (2026-12-11 (gf)). */
+static const char *g_quad_why = "not called";
+
 static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned dh,
                          unsigned dpitch, const struct xf_image *im, unsigned first,
                          unsigned nverts)
@@ -7231,9 +7235,11 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                     (double)xf_ctx_float(0x2111u), (double)xf_ctx_float(0x2112u),
                     xf_ctx_written(0x210Fu), xf_ctx_written(0x2110u), xf_ctx_written(0x2111u),
                     xf_ctx_written(0x2112u));
+        g_quad_why = "no quad from the draw's own vertex window";
         return 0;
     }
     if (textured && !quad_attributes_from(&q, first, q.n, slot)) {
+        g_quad_why = "no UV/tint attribute in the draw's own window";
         static unsigned told_uv;
         if (dbg_trace && told_uv++ < 6u)
             fprintf(stderr, "[quad] draw #%lu: no UV/tint in own window [%u,%u) (uv slot %d)\n",
@@ -10573,6 +10579,22 @@ ui_trace_done:;
                           im.dfmt, kind, covers, qu0, qv0, qu1, qv1, have_uv, CT_TAIL_REFUSED,
                           qq.c[0], NULL, 0, 0, 0);
         g_compose_refused++;
+        {
+            /* One line per route shape names the exact predicate that stopped the draw: the quad's
+             * own reason for kind 2, and for kind 0 the fill attempt beside it. */
+            static unsigned told[8];
+            const unsigned idx = (kind == 2u ? 0u : kind == 0u ? 1u : 2u) * 2u + (have_uv ? 1u : 0u);
+            if (idx < 8u && told[idx]++ < 3u)
+                fprintf(stderr,
+                        "[refuse] #%lu cb 0x%08x T# 0x%08x %ux%u dfmt %u kind %u covers %d uv %d "
+                        "nv %u prim %u blend %d presented %d: quad declined (%s), fill %s, blit %s, "
+                        "row copy %s\n",
+                        draw_no, (unsigned)cb, (unsigned)(uint32_t)im.base_field, im.width, im.height,
+                        im.dfmt, kind, covers, have_uv, nverts, g_xf.uc[0x242u],
+                        (int)(g_xf.ctx[0x1E0] & 1u), presented, g_quad_why,
+                        kind == 0u ? "declined" : "not applicable", "declined",
+                        presented < 0 ? "declined: source holds no pixels" : "declined");
+        }
         return 0;
     }
     /* A surface that holds nothing is not copied: an 8.3 MB memcpy per present-source draw cost

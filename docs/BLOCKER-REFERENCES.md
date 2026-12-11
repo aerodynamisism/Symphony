@@ -3596,3 +3596,20 @@ fetched with its own `S_LOAD`, not raw user data - is this port's own decision a
 | Frame's source draws skipped | present-source record held the draw's target | none | fixed (gc), `libgnmdriver.c:8941` | 24 draws per flip now route `quad`, not `budget-skip` |
 | 24 identical full-target blits per flip | no repeat rule | the exemption | fixed (gc), `libgnmdriver.c:9160` | press run 56.1 flips/s (`out/logs/gd8.log`) |
 | Both frame surfaces stay zero | the draws into `0x1f88900` and `0x1f9bf80` fall through to `refused` (quad, fill, blit and copy all declined) | which executor declines, and why | open, next | `P2_FLIP_TAIL=24` in `out/logs/gd8.log`: `#18499 ... route refused`, `#18522 ... after 00000000` |
+
+### 2026-12-11 (gg) - the refused routes into the frame surface
+
+| Pattern | Hits | NOT COVERED |
+| --- | --- | --- |
+| `no UV rect vertex window fill covers nothing` | none | all 18 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4) |
+
+**What the references say.** Nothing: every reference recompiles the guest's draws with a real GPU
+pipeline, so "the port could not place this quad" does not exist there. The gap is the port's own
+vertex-window model.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| `0x01f88900` never written | the only draws that target it are `kind 0`, `covers 0` fills, and `quad_exec(..., NULL, ...)` writes nothing for them | the draw's rect in constant data | open (gg) | `[refuse] #52 ... kind 0 covers 0 uv 0 ... fill declined` |
+| Composite blits read an empty source | they sample `0x01f88900`, which is empty, so they copy zero | the row above | open (gg) | `[refuse] #51 ... row copy declined: source holds no pixels` |
+| Repeat-collapse hides the second blit | an identical earlier blit in the same flip already ran | none | by design, `:10505` | `quad declined (not called)` for `kind 2` shapes |
+| Frame stays one colour | all of the above | the rect decode | open, next | 17 flips, median 1 colour, 0.0 % lit (`out/ge2`) |
