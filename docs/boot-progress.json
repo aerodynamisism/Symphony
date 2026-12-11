@@ -51,6 +51,7 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.4 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
+      "(fe) A quad that put every corner on x = 960 did so because the 64 bytes at its constants window were the submission's own command words: read as floats the x scale is 3.4e-44, so only the viewport offset survived. The window's own descriptor names the buffer with the transform, and `quad_matrix()` now follows it when the window does not read as one. Draw #87's dump spans (0,0)-(1920,1080).",
       "(fd) The pixel program samples one image, not three: `s4..s7` is the T# its `IMAGE_SAMPLE` binds and `s12..s15` is its sampler. The presented picture is a 1:1 copy of the composed surface into the flip buffer, and the port prepares the same draw twice: `quad_prepare_from()` lands #87 on 0..1920 / 0..1080, the draw-dump site on x = 960 for every corner.",
       "(fc) The rect the port draws is the guest's own vertex data, not an inferred one: the loading screen's composite draw fetches positions (0,0),(1920,0),(0,1080),(1920,1080) in one slot and UVs (0,0),(1,0),(0,1),(1,1) in the next, and the port picks that slot. After the load edge at flip 414 the port presents one still atlas page.",
       "(fb) The vertex program's constant window is settled by the reference: SMRD's SBASE field counts two SGPRs, so the four `S_BUFFER_LOAD_DWORDX4` at `sbase = 4` read SGPR 8, which is SH 0x54, the window the guest writes and the port draws with. `xf_vs_constants()` now names that window. The page draws carry the same projection and sample the 4096 atlas, so the page is the guest's own command.",
@@ -77,7 +78,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(fd) The pixel program samples one image (`IMAGE_SAMPLE` with `srsrc = 1`, so SGPRs 4..7) and `s12..s15` is its sampler; what is presented is a 1:1 copy of the composed surface into the flip buffer. The port then prepares the same draw twice: `quad_prepare_from()` puts #87's corners on 0..1920 / 0..1080, and the draw-dump site has all of them on x = 960. Gate=1, router current 1.",
+  "stop": "(fe) The 64 bytes at the constants window can be the stream's own words, which read as denormals and set the x scale to zero; `quad_matrix()` now follows the descriptor group inside the window and uses the transform it names, so #87's dump spans (0,0)-(1920,1080). The presented picture is still the atlas page (best 2,145, 41 of 116 flips coloured). Gate=1, router current 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -124,8 +125,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(fd) the pixel program has one `IMAGE_SAMPLE` and one sampler; the frame is a 1:1 copy of the composed 1920x1080 surface into the flip buffer",
-      "gap": "the same draw is prepared at two places with different results (corners on x = 960 at one site, 0..1920 at the other), so the composite still lands nowhere: best 2,145 colours against the reference's 1,361, median 1"
+      "detail": "(fe) the transform is followed one level down when the constants window holds other words, so a draw's corners land on the viewport instead of a single line",
+      "gap": "the picture that reaches the screen is still the atlas page (coloured flips rose to 41 of 116, the image did not change): best 2,145 colours against the reference's 1,361, median 1"
     },
     {
       "name": "Audio, input, save, profile",
@@ -134,11 +135,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Find the second place that prepares a quad for draw #87 - the one `P2_GPU_DUMP_DRAW` prints with every corner on x = 960 - and say why it lands there where `quad_prepare_from()` lands on 0..1920.",
+  "next_measurement": "Name the last writer of the presented surface after the fix: dump a post-load sprite draw's quad and the page draw's own, to say which of the two covers the other.",
   "verified": [
-    "(fd) the pixel program has one `IMAGE_SAMPLE`; the second group is its sampler, not a texture",
-    "(fd) draw #87 prepares to px 0..1920 / 0..1080, while the draw-dump site has every corner on x = 960",
-    "(fd) frame diff: port 26/121 coloured, best 2,145, median 1 / 0.0 % vs 1,361 / 100.0 %"
+    "(fe) the constants window can hold the stream's own words; the descriptor inside it names the transform",
+    "(fe) draw #87's dump now spans (0,0)-(1920,1080) where it read 960 for every corner",
+    "(fe) frame diff: port 41/116 coloured, best 2,145, median 1 / 0.0 % vs 1,361 / 100.0 %"
   ],
   "phases": [
     {

@@ -13844,3 +13844,94 @@ pointer and its address is `lo << 8` with `hi << 8 << 32` (Ryty `ShaderConstants
 
 **Next measurement.** Find the second place that prepares a quad for draw #87 - the one `P2_GPU_DUMP_DRAW` prints
 with every corner on x = 960 - and say why it lands there where `quad_prepare_from()` lands on 0..1920.
+
+## (fe) The constant window can hold the stream's own words, so the transform is followed one level down, 2026-12-11
+
+**Command.** `P2_SH_ONLY=54 P2_GPU_XFORM=1 ... --timeout 25` (`/tmp/shonly.log`),
+`P2_GPU_XFORM_DUMP=1 ... --timeout 25`, `P2_GPU_DUMP_DRAW=87 ... --timeout 25`, capture
+`P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40` (`out/logs/fe-frame2.log`): all exit **0**, no fault
+line. Plain probe: **60.0 flips/s**, 352 exports, 9,838 draws, **0 unresolvable**. Build 0 warnings,
+`ctest` **22/22**.
+
+**What differs from (fd).** `quad_matrix()` no longer takes the 64 bytes at the constants binding as the
+transform on trust: when those bytes do not read as one, it follows the descriptor group inside them and uses
+the matrix there. One `P2_SH_ONLY=<register>` probe joins the others.
+
+**Correction to (fd).** The (fd) entry said "two sites prepare a quad for the same draw". That is wrong, and this
+pass measured it: there is **one** prepare per draw. The numbers only looked contradictory because the two log
+lines are one draw apart - the `[xform]` header prints `g_xf.draws + 1` while the `[dump]` prints the executor's
+own counter - and because the 64 bytes at the constants binding had already been rewritten by the time the draw
+was prepared:
+```
+[xform] prepare q 0x207eca40 draw #88 first 0 nverts 6 tw 1920 th 1080   (nv 6, the real draw)
+[xform] prepared q 0x207eca40 draw #88 n 6 bbox (960,540)-(960,1.18937e+06)
+[dump] draw #87 quad 0x207eca40 first 0 n 6                              (the same quad, one counter behind)
+```
+So the collapse is not a second code path; it is one path reading a window that no longer holds the draw's
+constants.
+
+**Why the transform collapsed.** With `P2_SH_ONLY=54` the bind of the constants window is printed with the first
+four words at its base. At every bind the guest has already written the matrix there (`3a888889` = 0.00104167):
+```
+[sh] SET_SH_REG 0x54 +4: 07e01464 00100000 00000004 20077fac  (draw 5) [3a888889 00000000 00000000 00000000]
+```
+At the draw that follows the same binding, the 16 words are the submission's own command words:
+```
+00000018 00000000 00fff000 01500000 00000000 c0027600 0000004e 07bffea0 00006000 c0001000 68750004 c0047600 00000054 07e013b4 00100000 00000004
+```
+Read as floats that is `3.36e-44 0 2.35e-38 ...`: the x scale is zero, so `x = mat[0] * raw + mat[12]` is zero on
+every corner and the screen x is the viewport offset, 960. The y scale survives (`-2.0384521`), which is why the
+corners formed one vertical line instead of one point.
+
+**The fix.** The window's last dword group is a descriptor for the buffer that holds the transform
+(`00000054 07e013b4` is the register word followed by base `0x07e013b4`, then stride 16 and 4 records). The
+probe names it:
+```
+[mat] draw #88 implausible window: candidate at dword 13 base 07e013b4 stride 16 records 4 -> reads as a transform
+[mat] draw #88 implausible window: candidate at dword 6 base a00000004e stride 1983 records 24576 -> not a transform
+```
+`quad_matrix()` now scans the 64 window bytes for such a group (a base that resolves in guest memory, a stride of
+at least 16 bytes, 4 or more records) and uses the 64 bytes there **only** when they read as a transform: every
+element finite, and the two scales that map pixels into clip space present (1e-6 to 1e2). A window whose bytes do
+read as a transform keeps them, so no draw that resolved before changes.
+
+**The draw now spans the viewport, in the actual draw dump.**
+```
+[dump] draw #87 target 1920x1080 pitch 7680 textured 1 dfmt 10 1920x1080
+[dump]   rec 0 raw (0,0,0,1) px (0.00,0.00)      uv (0.0000,0.0000)
+[dump]   rec 1 raw (1920,0,0,1) px (1920.00,0.00) uv (1.0000,0.0000)
+[dump]   rec 2 raw (0,1080,0,1) px (0.00,1080.00) uv (0.0000,1.0000)
+[dump]   rec 3 raw (1920,1080,0,1) px (1920.00,1080.00) uv (1.0000,1.0000)
+[dump]   bbox (0.0,0.0)-(1920.0,1080.0)
+```
+Before this pass the same dump read `px (960.00,540.00)` for all six records and `bbox (960,540)-(960,1.19e6)`.
+
+**The picture is still the atlas page.** More flips carry a composite, but what they carry did not change: the
+late frames of the capture are one identical image of the texture atlas at 37,374 colours and 48.0 % lit, the
+same sheet the (fc) and (fd) captures show.
+```
+A out/frames: frames=116 coloured=41 best_colours=2145 median_colours=1 median_lit=0.0 %
+B out/ref-reference/frames: frames=180 coloured=173 best_colours=1449 median_colours=1361 median_lit=100.0 %
+DIFF median_colours +1360 (B-A)  colour_ratio 0.001  median_lit +100.0 pp
+```
+The harmless part moved (coloured flips 26 of 121 in (fd), 41 of 116 and 56 of 122 in this pass's two captures);
+the picture did not.
+
+frame diff: port 41 of 116 frames coloured, best 2,145 (5-bit), median 1 at 0.0 % lit vs reference 173 of 180
+coloured, best 1,449, median 1,361 at 100.0 %, colour ratio 0.001
+(`python3 tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Gate vector, from `0x403000da` (unchanged):** `gate=1`, `p1=1`, `p2=1`, `p3slot=0x40625960`, router current
+index **1**.
+
+**Reference sweep.** `python3 tools/ref_search.py 'nested constant buffer descriptor'`,
+`'descriptor in the constant window'` and `'S_BUFFER_LOAD'`: no checkout documents a constants window that holds
+a descriptor for the constants; the opcode itself is decoded by ChonkyStation4
+(`ShaderDecompiler.cpp:777`), GPCS4 (`GCNInstructionDefs.cpp:1288`) and Kyty (`ShaderParse.cpp:2425`). Recorded
+in `docs/BLOCKER-REFERENCES.md` with the NOT COVERED rows. No code was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison is
+`tools/frame_compare.py`, quoted above.
+
+**Next measurement.** Name the last writer of the presented surface after the fix: dump a post-load sprite draw's
+quad and the page draw's own, to say which of the two covers the other.

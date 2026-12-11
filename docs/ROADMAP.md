@@ -12,6 +12,14 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fe): **the constants window is followed one level down, and the corners land on the viewport.**
+  The 64 bytes at the constants binding can be the submission's own command words
+  (`00000018 00000000 00fff000 01500000`), which read as denormals: the x scale becomes 3.4e-44, so every
+  corner takes the viewport offset and the quad is one vertical line. The window's own last dword group names
+  the buffer that holds the transform (`0x07e013b4`, stride 16, 4 records), and `quad_matrix()` now uses it
+  when the window does not read as a transform. Draw #87's dump spans `(0,0)-(1920,1080)` where it read 960
+  before. The picture is still the atlas page (41 of 116 flips coloured, best 2,145). `ctest` 22/22, build
+  warning-clean, 60.0 flips/s; next: name the last writer of the presented surface.
 - Current stop (fd): **one texture input, and the same draw prepared twice.**
   The pixel program has exactly one `IMAGE_SAMPLE`, whose descriptor is `s4..s7`; `s12..s15` is its sampler, so
   the composition's single texture is correct and the (fc) reading of "three inputs" was wrong. The presented
@@ -344,6 +352,10 @@ Vulkan validation errors, and a frame capture shows the expected geometry. The
 phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
+
+State (fe): a draw whose constants window holds the stream's own words no longer collapses - the transform is
+followed through the descriptor the window carries - but the picture that reaches the screen is unchanged: the
+atlas page still covers it.
 
 State (fd): the pixel program reads one image plus its sampler, so the composition's single texture matches the
 guest's program, and the screen carries a 1:1 copy of the composed surface. The remaining fault is the port's own:

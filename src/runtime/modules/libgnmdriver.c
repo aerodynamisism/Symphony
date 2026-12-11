@@ -1414,6 +1414,7 @@ static void passes_flush(void)
  * command stream rather than from the read that consumes it. */
 static unsigned long g_sh_ps_pkts, g_sh_ps_nonzero, g_sh_vs_pkts, g_sh_vs_nonzero;
 
+
 static int sh_dump_wanted(void)
 {
     const char *v = getenv("P2_SH_DUMP");
@@ -1465,6 +1466,36 @@ static void xform_track(unsigned op, const uint32_t *payload, uint32_t payload_w
                 g_sh_vs_nonzero++;
         }
         const char *want = getenv("P2_SH_DUMP");
+        /* `P2_SH_ONLY=<hex register>`: every write of one register, uncapped and in stream order,
+         * so the moment a bind changes can be read against the draws around it. */
+        {
+            static long only = -2;
+            if (only == -2) {
+                const char *v = getenv("P2_SH_ONLY");
+                only = (v && v[0]) ? strtol(v, NULL, 16) : 0;
+            }
+            if (only > 0 && (long)reg == only) {
+                fprintf(stderr, "[sh] SET_SH_REG 0x%02x +%u:", reg, payload_words - 1u);
+                for (uint32_t i = 1; i < payload_words; i++)
+                    fprintf(stderr, " %08x", payload[i]);
+                fprintf(stderr, "  (draw %lu)", g_xf.draws);
+                /* The bound buffer's own first 16 bytes, read at the moment of the bind: what the
+                 * binding points at now, against what the draw finds there when it executes. */
+                if ((long)reg == 0x54l && payload_words >= 2u) {
+                    const uint32_t lo = payload[1], hi = payload_words >= 3u ? payload[2] : 0u;
+                    const uint64_t base = (uint64_t)lo | ((uint64_t)(hi & 0xFFu) << 32);
+                    const uint8_t *raw = xf_resolve(base, 64u);
+                    if (raw) {
+                        uint32_t w0[4];
+                        memcpy(w0, raw, sizeof(w0));
+                        fprintf(stderr, " [%08x %08x %08x %08x]", w0[0], w0[1], w0[2], w0[3]);
+                    } else {
+                        fprintf(stderr, " [unresolved base %08llx]", (unsigned long long)base);
+                    }
+                }
+                fprintf(stderr, "\n");
+            }
+        }
         if (want && want[0] == '1' && nz && shown++ < 60u) {
             fprintf(stderr, "[sh] SET_SH_REG 0x%02x +%u:", reg, payload_words - 1u);
             for (uint32_t i = 1; i < payload_words; i++)
@@ -5875,6 +5906,28 @@ struct p2_quad {
  * (fa) measured that some UI draws' window holds a descriptor table instead of a 4x4 and that the
  * table's own dword 2 names the same projection, but following it was not shipped: the frame did
  * not improve (see docs/BOOTLOG.md (fa)). */
+/* Whether 16 floats can be this draw's transform: finite, and with the two scales that map the
+ * guest's pixel coordinates into clip space present. A pool word that reads as a denormal (the
+ * stream's own command words do) fails on the scale, which is what a quad whose corners all land
+ * on the viewport centre looks like from the outside. */
+static int quad_matrix_plausible(const float m[16])
+{
+    for (unsigned k = 0; k < 16u; k++)
+        if (!isfinite((double)m[k]))
+            return 0;
+    const float ax = fabsf(m[0]), ay = fabsf(m[5]);
+    if (!(ax >= 1.0e-6f && ax <= 1.0e2f))
+        return 0;
+    if (!(ay >= 1.0e-6f && ay <= 1.0e2f))
+        return 0;
+    return 1;
+}
+
+/* How many draws took their transform from the descriptor nested in the window, and how many were
+ * left with a window that reads as neither. */
+static unsigned long g_mat_nested;
+static unsigned long g_mat_live_implausible;
+
 static int quad_matrix(float mat[16])
 {
     xf_sharp c = xf_read_sharp(&g_xf.sh[0x54]);
@@ -5886,6 +5939,44 @@ static int quad_matrix(float mat[16])
     if (!m)
         return 0;
     memcpy(mat, m, 64u);
+    if (quad_matrix_plausible(mat))
+        return 1;
+    g_mat_live_implausible++;
+    /* The bound window does not read as a transform. It can hold the guest's own descriptor for
+     * the buffer that does: (fa) read exactly that at draw #1686 (a table whose dword 2 named a
+     * four-record buffer with the projection in it) and (fe) reads it again here, where the 64
+     * bytes at the binding are the stream's command words and the fourth dword group names
+     * `0x07e013b4` with 4 records of 16 bytes. Follow one level, accept it only when those bytes do
+     * read as a transform, so a window with no such descriptor keeps its own bytes. */
+    {
+        uint32_t mw[16];
+        memcpy(mw, m, 64u);
+        static unsigned told;
+        const int trace = getenv("P2_GPU_XFORM_DUMP") != NULL && told < 4u;
+        for (unsigned i = 0; i + 2u < 16u; i++) {
+            const uint32_t b0 = mw[i], b1 = mw[i + 1u], nrec = mw[i + 2u];
+            const uint64_t base = (uint64_t)b0 | ((uint64_t)(b1 & 0xFFu) << 32);
+            const unsigned stride = (b1 >> 16) & 0x3FFFu;
+            if (!base || nrec < 4u || nrec > 65536u || stride < 16u)
+                continue;
+            const uint8_t *p = xf_resolve(base, 64u);
+            float cand[16];
+            const int ok = p && (memcpy(cand, p, 64u), quad_matrix_plausible(cand));
+            if (trace)
+                fprintf(stderr,
+                        "[mat] draw #%lu implausible window: candidate at dword %u base %08llx"
+                        " stride %u records %u -> %s\n",
+                        g_xf.draws + 1u, i, (unsigned long long)base, stride, nrec,
+                        !p ? "does not resolve" : (ok ? "reads as a transform" : "not a transform"));
+            if (!ok)
+                continue;
+            if (trace)
+                told++;
+            memcpy(mat, cand, sizeof(cand));
+            g_mat_nested++;
+            return 1;
+        }
+    }
     return 1;
 }
 
@@ -5918,6 +6009,17 @@ static int quad_prepare_from(unsigned first, unsigned nverts, struct p2_quad *q,
 {
     const uint8_t *tab = g_xf_attr_tab;
     memset(q, 0, sizeof(*q));
+    /* `P2_GPU_XFORM_DUMP=1`: which call filled which quad. Two quads can be prepared for one draw
+     * (the executor's and another site's), and the numbers only read as a contradiction when the
+     * two are told apart by their own identity. */
+    {
+        static int on = -1;
+        if (on < 0)
+            on = getenv("P2_GPU_XFORM_DUMP") != NULL;
+        if (on)
+            fprintf(stderr, "[xform] prepare q %p draw #%lu first %u nverts %u tw %u th %u\n",
+                    (const void *)q, g_xf.draws + 1u, first, nverts, tw, th);
+    }
     if (!tab || nverts < 3u || !quad_matrix(mat))
         return 0;
     q->n = nverts > P2_QUAD_MAX ? P2_QUAD_MAX : nverts;
@@ -6002,15 +6104,19 @@ static int quad_prepare_from(unsigned first, unsigned nverts, struct p2_quad *q,
              * the stream - the first-draws bound above covers the opening copies only. */
             const int named = want > 0 && g_xf.draws + 1u == (unsigned long)want;
             if (on && (shown < 12u || named)) {
-                if (i == 0u)
-                    fprintf(stderr, "[xform] draw #%lu: mat %.8g %.8g %.8g %.8g / %.8g %.8g %.8g %.8g /"
-                                    " %.8g %.8g %.8g %.8g / %.8g %.8g %.8g %.8g vport xs %g xo %g ys %g"
-                                    " yo %g\n", g_xf.draws + 1u,
-                            (double)mat[0], (double)mat[1], (double)mat[2], (double)mat[3],
-                            (double)mat[4], (double)mat[5], (double)mat[6], (double)mat[7],
-                            (double)mat[8], (double)mat[9], (double)mat[10], (double)mat[11],
-                            (double)mat[12], (double)mat[13], (double)mat[14], (double)mat[15],
-                            (double)xs, (double)xo, (double)ys, (double)yo);
+                if (i == 0u) {
+                    uint32_t mw[16];
+                    memcpy(mw, mat, sizeof(mw));
+                    fprintf(stderr, "[xform] draw #%lu: V# %08x %08x %08x %08x, vport xs %g xo %g ys"
+                                    " %g yo %g, %lu implausible live / %lu from the nested"
+                                    " descriptor, 16 dwords",
+                            g_xf.draws + 1u, g_xf.sh[0x54], g_xf.sh[0x55], g_xf.sh[0x56],
+                            g_xf.sh[0x57], (double)xs, (double)xo, (double)ys, (double)yo,
+                            g_mat_live_implausible, g_mat_nested);
+                    for (unsigned k = 0; k < 16u; k++)
+                        fprintf(stderr, " %08x", mw[k]);
+                    fprintf(stderr, "\n");
+                }
                 fprintf(stderr, "[xform]   v%u raw %g %g %g %g -> clip %g %g -> px %g %g\n", i,
                         (double)p[0], (double)p[1], (double)p[2], (double)p[3], (double)cx,
                         (double)cy, (double)q->x[i], (double)q->y[i]);
@@ -6028,6 +6134,15 @@ static int quad_prepare_from(unsigned first, unsigned nverts, struct p2_quad *q,
             q->y1 = q->y[i];
     }
     q->ok = 1;
+    {
+        static int on = -1;
+        if (on < 0)
+            on = getenv("P2_GPU_XFORM_DUMP") != NULL;
+        if (on)
+            fprintf(stderr, "[xform] prepared q %p draw #%lu n %u bbox (%g,%g)-(%g,%g) first %u nverts %u\n",
+                    (const void *)q, g_xf.draws + 1u, q->n, (double)q->x0, (double)q->y0,
+                    (double)q->x1, (double)q->y1, first, nverts);
+    }
     return 1;
 }
 
@@ -6966,6 +7081,8 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             fprintf(stderr, "[dump] draw #%lu target %ux%u pitch %u textured %d dfmt %u %ux%u\n",
                     draw_no, dw, dh, dpitch, textured, im ? im->dfmt : 0u, im ? im->width : 0u,
                     im ? im->height : 0u);
+            fprintf(stderr, "[dump]   quad %p first %u n %u nv %u\n", (const void *)&q, first, q.n,
+                    nv);
             fprintf(stderr, "[dump]   vport 0x10F %g %g %g %g written %d%d%d%d  scissor 0x190 %08x"
                             " 0x191 %08x  blend %08x  prim %u verts %u nv %u uvslot %d\n",
                     (double)xf_ctx_float(0x10Fu), (double)xf_ctx_float(0x110u),

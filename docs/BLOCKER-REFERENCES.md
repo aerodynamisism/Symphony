@@ -3172,3 +3172,28 @@ every checkout that names it, and its address is `lo << 8` with `hi << 8 << 32`.
 | The pixel program reads more than one texture | it does not: it has exactly one `IMAGE_SAMPLE`, and the second group is its S# | none | corrected (fd) | `[sample] draw #8: ps 0x6001fcfffe00 sample 1 (1 IMAGE_SAMPLE), 1 image(s)` |
 | Two quad preparations for one draw | the draw path prepares the quad at `quad_exec_one()`, and another site prints a quad for the same draw with different positions | which of the two executes the draw | open, measured (fd) | `[xform] draw #87 ... px 0 0 / 1920 0 / 0 1080 / 1920 1080` vs `[dump] ... px (960.00,540.00) x4` |
 | The frame lands late | the guest's own loading is on its clock: the same build presents 26 of 121 coloured frames at load 4.74 and 40 of 116 at load 5.76 | host scheduling | open, measured | `out/logs/fd-frame.log`, `fb-frame.log` |
+
+## Sweep 2026-12-11 (fe) — a constant window that holds a descriptor instead of the matrix
+
+`python3 tools/ref_search.py 'nested constant buffer descriptor'`, `'descriptor in the constant window'` and
+`'S_BUFFER_LOAD'`. No checkout documents a constant window that holds a *descriptor for the constants*; the
+opcode is decoded by every one of them, so the behaviour below is derived from the guest's own bytes and from
+the (fa)/(fb) readings, not copied from a reference.
+
+| Reference | File:line | What it says |
+| --- | --- | --- |
+| ChonkyStation4 | `GCN/Shader/ShaderDecompiler.cpp:777`, `:778` | `S_BUFFER_LOAD_DWORD` / `S_BUFFER_LOAD_DWORDX2` cases |
+| GPCS4 | `Tools/GCNInstructionDefs.cpp:1288`, `:1289` | the same two opcodes as `ScalarMemRd` |
+| Kyty | `source/emulator/src/Graphics/ShaderParse.cpp:2425` | `case 0x08: s_buffer_load_dword` |
+| shadPS4 | `src/shader_recompiler/frontend/translate/scalar_memory.cpp:60`, `:83` | SMRD's SBASE in units of two SGPRs (the (fb) rule) |
+| orbital-qemu | `hw/ps4/liverpool/gca/gcn_parser.c:965` | `insn->smrd.sbase << 1` |
+| Ryty | `core/shader/recompiler/RdnaDecoder/src/RdnaMemoryOpDecoder.cpp:416` | `sbase * 2u` |
+
+**NOT COVERED** by all twenty checkouts for the phrase `'nested constant buffer descriptor'` and for
+`'descriptor in the constant window'`.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| A quad collapses onto one line (every corner on `x = 960`) | `quad_matrix()` copied 64 bytes at the bound window; those bytes can be the stream's own words (`00000018 00000000 00fff000 01500000`), which read as denormals, so the x scale is 0 | none | fixed (fe) | `[mat] draw #88 ... candidate at dword 13 base 07e013b4 stride 16 records 4 -> reads as a transform` |
+| The (fd) claim of two prepare sites | wrong: one site prepares one quad per draw; the draw numbers of the two logs are offset by one and the window had already been rewritten | none | corrected (fe) | `[xform] prepare q ... draw #88 first 0 nverts 6` and `[dump] draw #87 quad 0x207eca40 first 0 n 6` |
+| The picture is still the atlas page | the composite draws that write the presented surface still put the whole atlas there | which draw is the last writer | open, measured (fe) | `frame_compare`: 41 of 116 coloured, best 2,145, median 1 / 0.0 % vs 1,361 / 100.0 % |
