@@ -6998,6 +6998,33 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
          * pixel that the edge test would keep is left out. */
         float tminx = fminf(fminf(ax, bx), cx), tmaxx = fmaxf(fmaxf(ax, bx), cx);
         float tminy = fminf(fminf(ay, by), cy), tmaxy = fmaxf(fmaxf(ay, by), cy);
+        /* `P2_GPU_PROBE_REGION=<first draw>`: name every draw whose triangle reaches the bottom-left
+         * corner of the target (x 0..700, y 700..1080), from that draw number on, where the scene
+         * frame still carries a white triangle none of the sprites explain (2026-12-10 (da)). */
+        static long probe_from = -1;
+        if (probe_from < 0) {
+            const char *v = getenv("P2_GPU_PROBE_REGION");
+            probe_from = v ? strtol(v, NULL, 10) : 0;
+        }
+        if (probe_from > 0 && draw_no >= (unsigned long)probe_from && tmaxx > 0.0f &&
+            tminx < 700.0f && tmaxy > 700.0f && tminy < 1082.0f) {
+            static unsigned probed;
+            if (probed++ < 24u) {
+                fprintf(stderr,
+                        "[area] draw #%lu tri %u prim %u verts %u textured %d tint %.2f %.2f %.2f"
+                        " %.2f tri (%.0f,%.0f) (%.0f,%.0f) (%.0f,%.0f) bbox (%.0f,%.0f)-(%.0f,%.0f)\n",
+                        draw_no, tri, prim, q.n, textured, (double)q.c[0][0], (double)q.c[0][1],
+                        (double)q.c[0][2], (double)q.c[0][3], (double)ax, (double)ay, (double)bx,
+                        (double)by, (double)cx, (double)cy, (double)tminx, (double)tminy,
+                        (double)tmaxx, (double)tmaxy);
+                for (unsigned i = 0; i < q.n; i++)
+                    fprintf(stderr, "[area]   record %u (%.1f,%.1f) uv (%.3f,%.3f)\n", i,
+                            (double)q.x[i], (double)q.y[i], (double)q.u[i], (double)q.v[i]);
+                fprintf(stderr, "[area]   mat0 %g %g %g %g | mat1 %g %g %g %g\n", (double)mat[0],
+                        (double)mat[4], (double)mat[12], (double)mat[13], (double)mat[5],
+                        (double)mat[9], (double)mat[14], (double)mat[15]);
+            }
+        }
 
         int xa = (int)floorf(tminx) - 2, xb = (int)ceilf(tmaxx) + 2;
         int ya = (int)floorf(tminy) - 2, yb = (int)ceilf(tmaxy) + 2;

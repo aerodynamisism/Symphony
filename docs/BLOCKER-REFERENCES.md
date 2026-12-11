@@ -2508,3 +2508,24 @@ it for behaviour and copies no code.
 | --- | --- | --- | --- | --- |
 | The white band across the frame | a six-vertex triangle list was painted as a fan over its first four records, so one triangle was the wrong shape | `VGT_PRIMITIVE_TYPE` | **fixed (da)** | 24.1 % of the scene frame's pixels changed, colours 29,359 -> 28,700, the band is gone; 58.1 flips/s, rc 0 |
 | One white triangle, bottom-left | the draw that paints it is not identified yet | the draw's own tint and records | open, measured | the corner triangle is still in the scene frame |
+
+## (db) the bottom-left white triangle, 2026-12-10
+
+**Sweep 1.** `python3 tools/ref_search.py 'VGT_PRIMITIVE_TYPE PRIM_TYPE TRILIST'`
+- `opengnm`: `include/pm4/amdgfxregs.h:7387` `R_030908_VGT_PRIMITIVE_TYPE`, with
+  `:7395 V_030908_DI_PT_TRILIST 4`, `:7396 V_030908_DI_PT_TRIFAN 5`,
+  `:7397 V_030908_DI_PT_TRISTRIP 6`.
+
+**Sweep 2.** `python3 tools/ref_search.py 'V_030908_DI_PT_TRILIST'`
+- `opengnm` only; **NOT COVERED** by the other nineteen checkouts.
+
+**What the sweep means.** The hardware's own enum confirms the mapping pass (da) applied to
+`VGT_PRIMITIVE_TYPE`, so the primitive decode is not this blocker. What the corner carries is not a
+triangle the guest drew into it: only two triangles reach it, both from one full-target copy
+(`#17919`) whose UVs are `(0,0) (1,0) (0,1)` for the corner triangle - correct sampling of its source.
+The white is in the source surface.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| White triangle, bottom-left of the scene frame | the only draw that covers it is a full-target copy (`#17919`) sampling a source surface that already holds white there; the copy is right, the source is not | the draw that writes white into that source, or a missing clear | open, narrowed | `[area]` probe: 2 triangles, both `#17919`, UVs correct, matrix = pixels to NDC |
+| The primitive decode | - | - | **closed (db)** | `opengnm: include/pm4/amdgfxregs.h:7395` matches the enum the port uses |

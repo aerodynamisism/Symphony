@@ -11079,3 +11079,55 @@ frame diff: port 43 of 124 frames coloured, best 1,674 colours, median 1 at 0.0 
 **Next measurement.** Name the draw that paints the bottom-left white triangle: print every draw
 into the flip target that carries a white tint, with its primitive type and its records, then paint
 it as the guest declared.
+
+## 2026-12-10 (db) — the bottom-left white triangle: named its only covering draw, and it is a faithful copy of its source
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`, `quad_exec_one()`: a new instrument,
+`P2_GPU_PROBE_REGION=<first draw>`. For every triangle from that draw number on whose own bounds
+reach the bottom-left corner of the target (x 0..700, y 700..1080) it prints the draw number, its
+triangle index, `VGT_PRIMITIVE_TYPE`, its vertex count, its tint, the triangle's three corners, its
+bounds, all of its records with their UVs, and the matrix rows it was transformed by. Off by default,
+first 24 hits. A rule that skipped triangles far outside the target was tried and removed: it changed
+no pixel and cost 1.8 flips/s.
+
+**What the instrument named.** Over a 30 s run only **two** triangles reach that corner, and both
+belong to the same draw, `#17919`:
+- 6 vertices, `VGT_PRIMITIVE_TYPE` 4 (triangle list), white tint `1 1 1 1`, textured;
+- records `(0,0) uv(0,0)`, `(1920,0) uv(1,0)`, `(0,1080) uv(0,1)`, `(1920,1080) uv(1,1)`,
+  `(0,0) uv(0,0)`, `(1920,0) uv(0,0)`;
+- matrix `x = 0.00104167 * x - 1`, `y = -0.00185185 * y + 1`, i.e. pixels to NDC, which the viewport
+  maps straight back to the same pixels: the transform is right and the records are already pixels;
+- triangle 0 is `(0,0) (1920,0) (0,1080)` with UVs `(0,0) (1,0) (0,1)`, and its diagonal crosses the
+  target at exactly the line the white shape's edge follows.
+
+So the white triangle is **triangle 0 of a full-target copy**, and its UVs are correct: it samples
+its source surface near the source's bottom-left corner. The white is in the source, and the copy
+reproduces it faithfully. No draw in the scene phase writes that area on its own, and no draw is
+refused (`P2_GPU_UI_TRACE=1`, 22 s: `0` "no quad from own window").
+
+**What that rules out, and what is left.** The corner is not a packing, primitive-type, viewport,
+scissor or transform defect of `quad_exec_one()`: the geometry of the covering draw is right and it
+paints what it was given. The remaining candidate is the **source surface**: the 1920x1080
+`dfmt 10` surface that the copy reads keeps white in its bottom-left corner from an earlier frame,
+because no draw in the scene phase clears or repaints it. That is where the next pass has to look -
+the load-phase draw that first writes white into that surface, or the missing clear.
+
+**Frame, measured.** No frame changed: the scene frame is the same 28,700 colours as at `70f10e1`, and
+the white triangle is still in the bottom-left corner. 20 s headless probe: rc 0, 56.1 flips/s with
+the removed rule gone this build measures 58.2 flips/s, 0 unresolvable, 30,678 draws.
+frame diff: port 43 of 124 frames coloured, best 1,674 colours, median 1 at 0.0 % lit vs reference
+173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.001.
+
+**Reference sweep.** `python3 tools/ref_search.py 'VGT_PRIMITIVE_TYPE PRIM_TYPE TRILIST'`:
+`opengnm: include/pm4/amdgfxregs.h:7387-7397` gives `R_030908_VGT_PRIMITIVE_TYPE` with
+`V_030908_DI_PT_TRILIST 4`, `V_030908_DI_PT_TRIFAN 5`, `V_030908_DI_PT_TRISTRIP 6`, so the mapping
+(da) applied is the hardware's own and is not the defect. Second wording
+`python3 tools/ref_search.py 'V_030908_DI_PT_TRILIST'` hits `opengnm` only; **NOT COVERED** by the
+other nineteen checkouts.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator binary
+with its own renderer, `docs/TOOLING.md`); the comparison is `tools/frame_compare.py out/frames
+--against out/ref-reference/frames`.
+
+**Next measurement.** Dump the source surface of draw `#17919` (its T# at the moment of the draw) and
+find the draw that writes white into its bottom-left corner, or show that the guest never clears it.
