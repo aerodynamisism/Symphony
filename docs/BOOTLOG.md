@@ -11651,3 +11651,51 @@ comparison is `tools/frame_compare.py` against `out/ref-reference/frames`, quote
 **Next measurement.** Find the guest writer of `[framework+0x38]` (the front-end scene name) and the
 scene push it belongs to: the class-`0x40c2f000` start cannot be entered until that field holds a name
 object, and no reference implements the scene push.
+
+## (dv) The name field is still 0 and the start is still deferred; the retry is now bounded and cached, 2026-12-11
+
+**Command.** `./build/src/p2boot Game/CUSA00743 --timeout 12`, exit **0**, 60.3 flips/s, no fault line;
+capture run `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`, exit **0**, 39.8 flips/s while
+dumping, no fault line.
+
+**What I tried and what it cost.** Two attempts to push the front-end scene name and enter
+`0x402f61d0` failed and were reverted:
+
+1. Dumping `[framework+0x110]` and `[framework+0x138]` as name objects faulted: those two fields hold
+   the small integers `0x9` and `0xc1`, not pointers, so `0x403afdb0` does not copy a name into them.
+2. Finding the name class's vtable live (an object whose slot `0x28` begins `lea 0x8(%rdi),%rax; ret`)
+   and writing a synthesized name object into `[framework+0x38]` faulted at
+   `address 0x7fa9ea1d3000 (unmapped)` with `rip` inside `p2boot` before any `[frontmgr]` line for the new
+   object was printed. That attempt is gone from the tree.
+
+Both faults were mine, not the guest's; the delivered run contains neither.
+
+**What ships.** The hook no longer pays its cost on every frame and no longer retries forever: the app
+pointer, the realm and the instance are cached (`static uint64_t cached_app, cached_realm, cached_obj`),
+the deferral is bounded at 600 attempts, and each diagnostic prints once
+(`src/runtime/modules/libgnmdriver.c:12400`-`:12440`). Measured effect: the log carries 5 `[frontmgr]`
+lines instead of one per flip, and the flip rate is 60.3/s against 60.1/s in (du).
+
+**The blocker, unchanged and measured.** `0x40178c30(app)` → `[app+0x900]` slot `0x70` = `0x40448030`
+→ singleton `0x40d1d5a8` → `[+0x40]` (framework, vtable `0x40c3b490`) → slot `0x70` = `0x403afda0` =
+`mov 0x38(%rdi),%rax; ret`. `[framework+0x38]` is 0 for the whole run, so the start is never entered and
+`+0x50` stays 0.
+
+**Frame: unchanged.** 79 of 120 captured frames coloured, median 2,145 colours at 65.4 % lit — the same
+static attract image as (dn) and (du), so nothing about the picture is claimed.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'scene name provider object vtable inline string'`
+reports **NOT COVERED** by all twenty checkouts. No synthesized object ships in this pass, so nothing
+is attributed to a reference.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the
+comparison is `tools/frame_compare.py` against `out/ref-reference/frames`.
+
+**Next measurement.** Find the guest writer of `[framework+0x38]`. It is a plain store to
+`0x38(%rXX)` in the readable LOAD 0 text (`out/disasm/load0.txt` lists 40+ candidates); narrow them by
+which one is reached from the app's own screen push, using a thread-aware trace of `0x403000a0`'s
+caller rather than by trying addresses.

@@ -12397,32 +12397,50 @@ static uint64_t front_manager_realm(void)
 static void front_manager_start(void)
 {
     static int done;
+    static unsigned tries;
+    static uint64_t cached_app, cached_realm, cached_obj;
     if (done)
         return;
-    const uint64_t app = *(volatile uint64_t *)(uintptr_t)P2_APP_GLOBAL;
-    if (!app)
-        return;
-    const uint64_t realm = front_manager_realm();
-    if (!realm)
-        return;
-    done = 1;
-    uint64_t *obj = (uint64_t *)p2_heap_alloc(0x100, 16);
-    if (!obj) {
-        fprintf(stderr, "[frontmgr] no guest heap for the manager instance\n");
+    /* The realm is cached and the retries are bounded: while the start is deferred this runs on every
+     * flip, and the realm search walks the guest's mappings, so an unbounded repeat would pay that cost
+     * on every frame of the run (2026-12-11 (dv)). */
+    if (tries >= 600u && cached_app && cached_realm) {
+        done = 1;
+        fprintf(stderr, "[frontmgr] giving up after %u deferrals: no front-end scene name\n", tries);
         return;
     }
-    memset(obj, 0, 0x100);
-    obj[0] = P2_CLASS_VT;
-    *(uint64_t *)((uintptr_t)obj + 0x10) = realm;
+    tries++;
+    const uint64_t app = cached_app ? cached_app
+                                    : *(volatile uint64_t *)(uintptr_t)P2_APP_GLOBAL;
+    if (!app)
+        return;
+    cached_app = app;
+    const uint64_t realm = cached_realm ? cached_realm : front_manager_realm();
+    if (!realm)
+        return;
+    cached_realm = realm;
+    uint64_t *obj = (uint64_t *)(uintptr_t)cached_obj;
+    if (!obj) {
+        obj = (uint64_t *)p2_heap_alloc(0x100, 16);
+        if (!obj) {
+            fprintf(stderr, "[frontmgr] no guest heap for the manager instance\n");
+            return;
+        }
+        cached_obj = (uint64_t)(uintptr_t)obj;
+        memset(obj, 0, 0x100);
+        obj[0] = P2_CLASS_VT;
+        *(uint64_t *)((uintptr_t)obj + 0x10) = realm;
+        fprintf(stderr, "[frontmgr] app=0x%llx realm=0x%llx instance=0x%llx\n",
+                (unsigned long long)app, (unsigned long long)realm, (unsigned long long)cached_obj);
+    }
+    done = 1;
     const uint64_t found = p2_hle_call_guest(0x402df5d0ull, realm, P2_SCENE_TYPE);
-    fprintf(stderr, "[frontmgr] app=0x%llx realm=0x%llx instance=0x%llx lookup(scene)=0x%llx\n",
-            (unsigned long long)app, (unsigned long long)realm, (unsigned long long)(uintptr_t)obj,
-            (unsigned long long)found);
     if (!found)
         return; /* the realm does not resolve the scene type: the start would return early */
     /* Why the start's name lookup can fail: it asks `[app+0x900]`'s vtable slot 0x70 for the front-end
-     * scene name and falls back to `[app+0xaf0]`. Print the chain so a NULL is named, not guessed. */
-    {
+     * scene name and falls back to `[app+0xaf0]`. Print the chain once so a NULL is named, not guessed. */
+    static int chain_told;
+    if (!chain_told++) {
         const uint64_t svc = *(volatile uint64_t *)(uintptr_t)(app + 0x900);
         const uint64_t vt = svc ? *(volatile uint64_t *)(uintptr_t)svc : 0;
         const uint64_t slot70 = vt ? *(volatile uint64_t *)(uintptr_t)(vt + 0x70) : 0;

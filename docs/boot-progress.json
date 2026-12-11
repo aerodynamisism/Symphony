@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(du) The class-`0x40c2f000` manager instance is now built in guest heap memory and the guest's own lookup `0x402df5d0` answers the scene record on it, but the start `0x402f61d0` is deferred: the front-end scene name `[[0x40d1d5a8]+0x40]+0x38` is 0 for the whole run, so the guest never pushes a front-end scene. The frame is unchanged at 2,145 colours / 65.4 % lit / ratio 0.634.",
+  "stop": "(dv) The class-`0x40c2f000` instance is built once and the guest lookup answers, but the start stays deferred: `[framework+0x38]` is 0 for the whole run and two attempts to supply it (dumping +0x110/+0x138 as objects, then a live name-class vtable scan) faulted and were reverted. The retry is now cached and bounded. The frame is unchanged at 2,145 colours / 65.4 % lit / ratio 0.634.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Find the guest writer of [framework+0x38], the front-end scene name, and the scene push it belongs to.",
+  "next_measurement": "Find the guest writer of [framework+0x38] by tracing the caller of the screen entry 0x403000a0, not by trying addresses.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",

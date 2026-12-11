@@ -2688,3 +2688,15 @@ reference: each one comes from the guest's own start prologue and from live gues
 | The screen manager of class `0x40c2f000` is never constructed | the vtable address appears in no byte of the decrypted image, so no constructor is reachable by a static reference | a valid instance is now built by the port | implemented + guest-verified (instance built, guest lookup answers) | `[frontmgr] app=... realm=... instance=... lookup(scene)=0x...` in the (du) run |
 | The start `0x402f61d0` is never entered | its first step needs the front-end scene name `[[0x40d1d5a8]+0x40]+0x38`; that field is 0 for the whole run | the guest must push a front-end scene | open, with the deferral that keeps the run clean | entering it anyway faults at `0x402f6244` with `rbx = 0` (measured (du)); delivered run has no fault |
 | Deviation: host-built manager instance | the original constructor is unreachable from the image | none | implemented, documented (this row) | fields `+0x00` vtable, `+0x10` realm, rest zero, taken from `0x402f61d0` at `0x402f61e1`-`0x402f61f4`; `[frontmgr]` line names them per run |
+
+## Sweep 2026-12-11 (dv) — scene name provider object
+
+`python3 tools/ref_search.py 'scene name provider object vtable inline string'`: **NOT COVERED** by every
+checkout (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). No object was synthesized in this pass, so no field is attributed.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| `[framework+0x38]` stays 0, so `0x402f61d0` is never entered | the guest never pushes a front-end scene; the field is a plain store to `0x38(%rXX)` that no reached path performs | the app's own screen push | open | `[frontmgr] start deferred` in every run; `[gate] present` shows `mgr_state(0x50)=0` |
+| The hook retried every frame and leaked an instance per attempt | the deferral cleared `done` after allocating | none | fixed + guest-verified | `static uint64_t cached_app, cached_realm, cached_obj`, 600-attempt bound; 5 log lines per run, 60.3 flips/s (docs/BOOTLOG.md (dv)) |
