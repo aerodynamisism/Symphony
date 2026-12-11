@@ -52,7 +52,7 @@
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.4 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
       "(fy) The producer door is closed by measurement: the app's message entry 0x402fb300 received 5,000 messages in 40 s with nine types (0x1,0x2,0x3,0x23,0x4,0x5,0x6,0x8,0x9) and never type 0xc, and the image's 264 immediate-type send wrappers contain no type 0xc. 0x40806620 is a vector push, not a registration call.",
-      "(fx) The producer chain ends at the message: the app subscribes to type 0xc (the initializer at 0x4034ffc4 registers 0xa-0xe through 0x40806620) and its switch sits in mode 1 in 14 of 21 samples, yet the handler 0x402ff510 is entered 40 times with types 0x3/0x5/0x23 only. No image site stores the immediate 0x71 (0 32-bit, 0 16-bit) and the only 0xc store to a +8 field is a record-table initializer, so the payload is computed by a sender that never runs. The capture window was extended to flip 1000 and the frame is unchanged.",
+      "(fx) The producer chain ends at the message: the app subscribes to type 0xc (the initializer at 0x4034ffc4 pushes 0xa-0xe into a vector at app+0x78) and its switch sits in mode 1 in 14 of 21 samples, yet the handler 0x402ff510 is entered 40 times with types 0x3/0x5/0x23 only. No image site stores the immediate 0x71 (0 32-bit, 0 16-bit) and the only 0xc store to a +8 field is a record-table initializer, so the payload is computed by a sender that never runs. The capture window was extended to flip 1000 and the frame is unchanged.",
       "(fw) The title gate is measured to one missing message: the app's screen-switch handler `0x402ff57f` runs (8 hits, trap in force) but its type-0xc branch `0x402ff586` does not (0 hits, 802,843 faults elsewhere), so `0x40806df0` never runs and no screen is installed. The controller's message entry does run (40 hits, types 0x2/0x5/0x23, never 0xe), and its flag and state setters read 0 hits with the trap in force. The router is found with index 1 and an 8-record table.",
       "(fv) The white frame is the guest's own draw, not a decode defect: `0x01e71380` decodes to 256 values with every RGB `ffffff`, and the guest's own BC3 blocks decode independently to `(255,255,255)` on all 4,194,304 samples, with alpha as the only varying channel. The 8 MB frame at the same flip is the sprite sheet (viewed: Peggle logo, \"2\", rainbow and clouds in a grid).",
       "(fu) At the same flip the composition allowance decides the picture, and neither picture is the title: 8 MB presents the atlas sheet (4,849 colours at 65.7 % lit) and 128 MB presents one white colour. `P2_FLIP_TAIL` names the draw: a full-target quad of the 2048x2048 `dfmt 37` page `0x01e71380` with its own UV 0..1 and blend 0 writes white, and the last quad copies it into the flip buffer.",
@@ -131,14 +131,14 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(fx) the port draws every draw the guest submits and the frame at flips 1000-1002 is the sprite sheet (4,849 colours at 65.7 % lit), unchanged from flip 500",
-      "gap": "no screen is installed: the app subscribes to type 0xc and sits in mode 1, but the message is never delivered, so 0x40806df0 has 0 hits and no title scene exists"
+      "detail": "(fy) the port draws every draw the guest submits and the frame at flips 1000-1002 is the sprite sheet (4,849 colours at 65.7 % lit), unchanged from flip 500",
+      "gap": "no screen is installed: no message of type 0xc is ever sent (5,000 deliveries, nine types), so 0x40806df0 has 0 hits and no title scene exists"
     },
     {
       "name": "Audio, input, save, profile",
       "value": 84,
-      "detail": "(fy) the port draws every draw the guest submits and the frame at flips 1000-1002 is the sprite sheet (4,849 colours at 65.7 % lit), unchanged from flip 500",
-      "gap": "no screen is installed: no message of type 0xc is ever sent (5,000 deliveries, nine types), so 0x40806df0 has 0 hits and no title scene exists"
+      "detail": "pad live, 561 reads; ATRAC9 clean",
+      "gap": "MP3 undecoded; no save written"
     }
   ],
   "next_measurement": "Probe the message builder 0x40765400 (called by the type-5 wrapper at 0x40303c59) and read the type it writes, then scan its callers for a 0xc argument.",
