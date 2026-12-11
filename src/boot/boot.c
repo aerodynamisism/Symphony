@@ -2530,7 +2530,9 @@ static uintptr_t g_chs_host;
 static unsigned char g_chs_orig;
 static int g_chs_step;   /* the guest is inside the single instruction we un-hooked */
 static unsigned g_chs_dumps;
-#define P2_CHOOSER_DUMPS 40
+/* A cap that only stops the probe from perturbing the loop forever. The dump is now
+ * change-driven, so a screen switch after the load is still reported (2026-12-11 (en)). */
+#define P2_CHOOSER_DUMPS 4000
 
 static void p2_chooser_arm(void)
 {
@@ -2582,12 +2584,20 @@ static void p2_chooser_dump(ucontext_t *uc)
     uint64_t table = chs_qword(router + 0x30);
     snprintf(line, sizeof(line),
              "[chooser] router=0x%llx current=%u table=0x%llx begin=0x%llx end=0x%llx "
-             "policy g50=0x%llx g60=0x%llx fn70=0x%llx\n",
+             "policy g50=0x%llx g60=0x%llx fn70=0x%llx sf48fn=0x%llx sf48ctx=0x%llx "
+             "g38=0x%llx g40=0x%llx\n",
              (unsigned long long)router, cur, (unsigned long long)table,
              (unsigned long long)begin, (unsigned long long)end,
              (unsigned long long)chs_qword(router + 0x50),
              (unsigned long long)chs_qword(router + 0x60),
-             (unsigned long long)chs_qword(router + 0x70));
+             (unsigned long long)chs_qword(router + 0x70),
+             /* `router+0x70` is the std::function trampoline `0x4080b8a0`, which jumps to
+              * `[0x48+8]([0x48+0x18] + [0x48+0x10])`: the real chooser policy and its context object
+              * (2026-12-11 (en)). */
+             (unsigned long long)chs_qword(router + 0x48 + 8),
+             (unsigned long long)chs_qword(router + 0x48 + 0x18),
+             (unsigned long long)chs_qword(router + 0x38),
+             (unsigned long long)chs_qword(router + 0x40));
     write_str(line);
     {
         /* Was a transition ever registered for any source screen? The table's first
@@ -2672,11 +2682,24 @@ static int p2_chooser_handle(ucontext_t *uc, unsigned long long rip)
     {
         uint64_t rbp = (uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
         uint64_t b = chs_qword(rbp - 0x48), e2 = chs_qword(rbp - 0x40);
+        /* Print only when the state the walk sees changes: the screen, its table and the current
+         * list. A per-frame cap of 40 samples never reached the moment after the load, so a switch
+         * could not be reported at all (2026-12-11 (en)). */
+        static uint64_t sig_prev;
+        static unsigned sig_printed;
+        const uint64_t router = (uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_R15];
+        const uint64_t sig = (router ? chs_qword(router + 0x30) : 0) ^ (b << 1) ^ (e2 << 17) ^
+                             (router ? chs_qword(router + 0x78) << 41 : 0);
+        if (sig == sig_prev && sig_printed)
+            goto chooser_done;
+        sig_prev = sig;
+        sig_printed = 1;
         snprintf(line, sizeof(line), "[chooser] sample %u candidates=%llu\n", g_chs_dumps,
                  (unsigned long long)((b && e2 > b) ? (e2 - b) / 0x68 : 0));
     }
     write_str(line);
     p2_chooser_dump(uc);
+chooser_done:
     g_chs_dumps++;
     if (g_chs_dumps >= P2_CHOOSER_DUMPS)
         g_chs_host = 0; /* enough samples: stop perturbing the loop */

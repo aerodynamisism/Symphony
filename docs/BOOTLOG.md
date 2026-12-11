@@ -12679,3 +12679,75 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 the guest registers a transition row, no second `InitStateController` can exist, and the gate's `p1` and `p3`
 cannot be true together. The next step is to find the registration entry that fills those rows, not to sample
 again.
+
+## (en) The gate does return 1: the router moves from screen 0 to screen 1, measured at `0x40806f90`, 2026-12-11
+
+**Command.** Delivered run: capture `P2_FLIP_EVERY=10 ... --timeout 40`, exit **0**, 39.8 flips/s while
+dumping, 0 fault lines, 0 truncated frames. Chooser run: `P2_CHOOSER=1 ... --timeout 40`, exit **0**,
+0 fault lines, 59.4 flips/s. Build 0 warnings, `ctest` 22/22.
+
+**Fix shipped: the chooser dump is change-driven and reaches past the load.** It used to stop after 40
+samples, all of which fell inside the loading screen, so a switch could never be reported. It now prints only
+when the state the walk sees changes (screen, table, current index, list bounds) and keeps a high cap
+(`src/boot/boot.c`, `p2_chooser_handle`). It also prints the real chooser target behind the `std::function`
+trampoline.
+
+**Measured: the router switches screen.**
+```
+[chooser] sample 0     candidates=0
+[chooser] router=0x...0a8 current=0 table=0x...ec0 begin=0x0 end=0x0
+          policy g50=0x403000a0 g60=0x...f00 fn70=0x4080b8a0
+          sf48fn=0x403000a0 sf48ctx=0x...f00 g38=0x...fc0 g40=0x...fe0
+[chooser] sample 1594  candidates=0
+[chooser] router=0x...0a8 current=1 table=0x...ec0 begin=0x0 end=0x0
+```
+`current` goes **0 -> 1** at sample 1594. `0x40807325 mov %ebx,0x78(%r14)` is the only writer of that field,
+so the chooser returned 1 and the router stored it. That is the measured proof that the screen gate
+`0x402ece70` returned **1** for the module it is called on: the chooser's mode-0 branch is
+`0x403000ce mov 0x80(%rbx),%rdi; 0x403000d5 call 0x402ece70; 0x403000da mov %al,%cl; mov $0x1,%eax`, and the
+value it returns is the new index.
+
+**The chooser chain, named by address.**
+- `router+0x70` = `0x4080b8a0`, a `std::function` trampoline: `mov 0x8(%rax),%rcx; mov 0x18(%rax),%rdi;
+  add 0x10(%rax),%rdi; jmp *%rcx`.
+- The trampoline is called with `rdi = router+0x48` (`0x40807045 mov 0x70(%r15),%rax; add $0x48,%r15`), so the
+  real policy is `[router+0x50] = 0x403000a0` with context `[router+0x60] = 0x...f00`.
+- `0x403000a0` is the screen switch state machine: it reads `switch+0x220` (mode, 0..7) and at mode 0 calls
+  the gate on `[switch+0x80]`, returning 1 when the gate is true.
+
+**Why the rows were empty in (em), corrected.** The eight `0x20`-byte rows are the transition lists *of the
+current screen*; screen 0 (the loading screen) has none, and that is why `candidates=0` there. It is not a
+missing registration: the switch to screen 1 happens through the chooser's return value, not through a row.
+After the switch, screen 1's own list is also empty (`begin=0x0 end=0x0`), which is the next thing to explain.
+
+**Gate-term vector, unchanged and consistent with the switch.**
+```
+n=1    p1=0 p2=0 p3=0 p5=0 slot=0x0        0x3c=0 0x30=0x0     app_6ee=0
+n=2    p1=0 p2=1 p3=1 p5=1 slot=0x40625960 0x3c=1 0x30=0x...7e0 app_6ee=0
+n=399  p1=1 p2=1 p3=0 p5=1 slot=0x0        0x3c=1 0x30=0x0     app_6ee=1
+```
+The 10 Hz watch cannot see the single frame where `p1` and `p3` hold together; the router's own `current`
+field proves that frame happened.
+
+**What stands in front of the draw now.** The switch reaches screen 1, and screen 1 has no transition list and
+no controller of its own yet: the module the gate was evaluated on is the loading screen's, and it is hidden
+(`+0x30 = 0`) after the switch. The next obstacle is the creation and begin of the screen-1 controller, which
+is what would install a screen whose `+0x30` is non-zero while `app+0x6ee` is 1.
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634 — the same attract image.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'chooser policy std function trampoline'` reports NOT
+COVERED by all twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). `0x4080b8a0`, `0x403000a0`, `router+0x48/0x50/0x60/0x70/0x78`
+and `switch+0x220/0x80` are read from the guest image and guest memory.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Follow the screen-1 entry at `[router+0x10] + 1*0x90`: print its `+0x8/+0x18` flags,
+`+0x28` show callback and `+0x30` object, and name the guest call that creates the controller for it.

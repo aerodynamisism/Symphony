@@ -2931,3 +2931,16 @@ vulkan-ps4). The router fields and the empty rows come from guest memory at `0x4
 | No screen ever follows the loading screen | the router's transition table has no registered rows: `[0..7] 0..0` | the guest registration entry | measured wall (em) | `[chooser] table rows:` line; `candidates=0` on every sample |
 | `p1`/`p3` exclusion | consequence of the above: only the loading controller carries `+0x30`, and it is torn down as `app+0x6ee` is set | a second controller | explained (em) | three-sample vector in (el) plus the empty table here |
 | `[ctl+0x60]` | realm record `R` for `0x40c19318`; `[R+0]` is data | none | resolved (el) | `[route]` line in `docs/BOOTLOG.md` (el) |
+
+## Sweep 2026-12-11 (en) — the chooser policy and the measured screen switch
+
+`python3 tools/ref_search.py 'chooser policy std function trampoline'`: **NOT COVERED** by every checkout
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). `0x4080b8a0`, `0x403000a0` and the router fields come from the guest image and guest memory.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Gate never true (earlier claim) | **superseded**: the gate returns 1 and the router moves to screen 1 | none | corrected (en) | `[chooser] ... current=0` then `current=1` at sample 1594 |
+| Empty transition rows | they are screen 0's own list; the switch is driven by the chooser's return value, not by a row | none | explained (en) | `[chooser] table rows:` line in (em) plus the switch here |
+| No screen-1 controller | screen 1 has no controller and no transition list; the loading controller is hidden after the switch | the guest call that creates the screen-1 controller | open, located | `current=1` with `begin=0x0 end=0x0`; `0x30=0x0` after the switch |
