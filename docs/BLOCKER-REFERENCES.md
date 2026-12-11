@@ -3506,3 +3506,18 @@ measured on this guest.
 | Does the screen switch run? | no: 0 hits with the trap in force | the branch above | measured (fx) | `0x40806df0`: 0 hits, 231,907 faults elsewhere |
 | Does the app subscribe to type 0xc? | yes: the initializer registers `0xa`-`0xe` through `0x40806620` | none | measured (fx) | `0x4034ffc4` stores `0xc` and calls `0x40806620` |
 | Is the payload an image constant? | no: 0 immediate `0x71` stores (32-bit or 16-bit), 41 immediate `0xc` stores, no pair within 64 bytes | the run-time sender | measured (fx) | image scan of `out/disasm/load0.bin` |
+## Sweep 2026-12-11 (fy) — the message send wrapper and its type
+
+`python3 tools/ref_search.py 'message send wrapper type'`: **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). No reference models this engine's message wrappers, so the producer door was
+measured on this guest.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Does the app message entry run? | yes: 5,000 deliveries (limit) in 40 s | none | measured (fy) | `0x402fb300`: 5,000 hits, page 0x402fb000 faulted 250,014 times elsewhere |
+| Does any delivery carry type 0xc? | no: types `0x1` 1,258, `0x2` 1,257, `0x3` 1,239, `0x23` 1,239, `0x5` 2, `0x4` 2, `0x9` 1, `0x8` 1, `0x6` 1 | the type-0xc sender | measured (fy) | `P2_CODE_COUNT_ALL=1` tally of 5,000 hits |
+| Who calls the entry? | eight wrappers: `0x403013fb`, `0x403014dc`, `0x4030162e`, `0x40300fb7` (49 each), `0x40303c79`, `0x403039cc`, `0x4030380c`, `0x4030102c` (1 each) | none | measured (fy) | `ret=` field of the 200-hit run |
+| Does the image build type 0xc? | no: 264 immediate-type wrappers, types `0`-`0x23` without `0xc` | the missing sender | measured (fy) | image scan of `out/disasm/load0.bin` |
+| Is `0x40806620` a registration call? | no: it is a vector push; `0x4034ffc4` pushes `0xa`-`0xe` into `app+0x78` | none | corrected (fy) | disassembly of `0x40806620` |

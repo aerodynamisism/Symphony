@@ -328,6 +328,16 @@ i.e. every draw that puts content into the frame was dropped by the budget; afte
 `quad_exec_one()` because the guest's own viewport registers for them are all zero
 (`[quad] draw #50: no quad from own window [0,4) (verts 6, target 1920x1080)`).
 
+**Measured, as of (fy).** The producer door is closed. `P2_CODE_COUNT=0x402fb300` (the app's message
+entry) with `P2_CODE_COUNT_MAX=5000 P2_CODE_COUNT_ALL=1` reads **5,000 hits** (limit) and 250,014 faults
+elsewhere on its page; the deliveries carry types `0x1` (1,258), `0x2` (1,257), `0x3` (1,239), `0x23`
+(1,239), `0x5` (2), `0x4` (2), `0x9` (1), `0x8` (1) and `0x6` (1), and never `0xc`. The entry is reached
+only through listener slot `0x28`, from eight wrappers (`0x403013fb`, `0x403014dc`, `0x4030162e`,
+`0x40300fb7` 49 times each; `0x40303c79`, `0x403039cc`, `0x4030380c`, `0x4030102c` once each). An image
+scan finds 264 wrappers of that shape and no type `0xc`. `0x40806620` is a vector push, not a
+registration call: `0x4034ffc4` pushes `0xa`-`0xe` into the vector at `app+0x78`. Status: `done` for the
+measurement, `open` for the gate: no screen is installed, so no title scene exists.
+
 **Measured, as of (fx).** The producer chain ends at the message. `P2_CODE_COUNT=0x402ff510` (the app
 switch handler entry) reads 40 hits (limit) with 4,300 faults elsewhere on its page, and the types it
 receives are `0x3`, `0x5` and `0x23`; the type-`0xc` branch `0x402ff586` reads 0 hits (532,587 faults

@@ -51,6 +51,7 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.4 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
+      "(fy) The producer door is closed by measurement: the app's message entry 0x402fb300 received 5,000 messages in 40 s with nine types (0x1,0x2,0x3,0x23,0x4,0x5,0x6,0x8,0x9) and never type 0xc, and the image's 264 immediate-type send wrappers contain no type 0xc. 0x40806620 is a vector push, not a registration call.",
       "(fx) The producer chain ends at the message: the app subscribes to type 0xc (the initializer at 0x4034ffc4 registers 0xa-0xe through 0x40806620) and its switch sits in mode 1 in 14 of 21 samples, yet the handler 0x402ff510 is entered 40 times with types 0x3/0x5/0x23 only. No image site stores the immediate 0x71 (0 32-bit, 0 16-bit) and the only 0xc store to a +8 field is a record-table initializer, so the payload is computed by a sender that never runs. The capture window was extended to flip 1000 and the frame is unchanged.",
       "(fw) The title gate is measured to one missing message: the app's screen-switch handler `0x402ff57f` runs (8 hits, trap in force) but its type-0xc branch `0x402ff586` does not (0 hits, 802,843 faults elsewhere), so `0x40806df0` never runs and no screen is installed. The controller's message entry does run (40 hits, types 0x2/0x5/0x23, never 0xe), and its flag and state setters read 0 hits with the trap in force. The router is found with index 1 and an 8-record table.",
       "(fv) The white frame is the guest's own draw, not a decode defect: `0x01e71380` decodes to 256 values with every RGB `ffffff`, and the guest's own BC3 blocks decode independently to `(255,255,255)` on all 4,194,304 samples, with alpha as the only varying channel. The 8 MB frame at the same flip is the sprite sheet (viewed: Peggle logo, \"2\", rainbow and clouds in a grid).",
@@ -83,7 +84,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(fx) The producer chain ends at the message: the app subscribes to type 0xc and its switch reaches mode 1 (14 of 21 samples), but the handler 0x402ff510 gets only types 0x3/0x5/0x23 in 40 hits. So the type-0xc branch 0x402ff586 reads 0 hits (532,587 faults elsewhere) and the screen switch 0x40806df0 never runs (0 hits, 231,907 faults). No image site stores the 0x71 payload. phase(0x1c)=0 in 21 of 21 samples; the frame at flips 1000-1002 is the sprite sheet. Gate=1, router 1.",
+  "stop": "(fy) Gate 3 is NOT MET. The app's message entry 0x402fb300 received 5,000 messages in 40 s with nine types and never type 0xc; the image's 264 send wrappers contain no type 0xc. So the switch 0x40806df0 never runs (0 hits, 239,059 faults elsewhere), no screen is installed, and phase(0x1c)=0 in 21 of 21 samples. The frame at flips 1000-1002 is the sprite sheet. Gate=1, router 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -136,15 +137,15 @@
     {
       "name": "Audio, input, save, profile",
       "value": 84,
-      "detail": "pad live, 561 reads; ATRAC9 clean",
-      "gap": "MP3 undecoded; no save written"
+      "detail": "(fy) the port draws every draw the guest submits and the frame at flips 1000-1002 is the sprite sheet (4,849 colours at 65.7 % lit), unchanged from flip 500",
+      "gap": "no screen is installed: no message of type 0xc is ever sent (5,000 deliveries, nine types), so 0x40806df0 has 0 hits and no title scene exists"
     }
   ],
-  "next_measurement": "Probe the message-send entry that pairs with the registration call 0x40806620 and read the type and payload of every message it sends: the first send with type 0xc names the producer.",
+  "next_measurement": "Probe the message builder 0x40765400 (called by the type-5 wrapper at 0x40303c59) and read the type it writes, then scan its callers for a 0xc argument.",
   "verified": [
-    "handler 0x402ff510: 40 hits, types 3/5/0x23; type-0xc branch 0x402ff586: 0 hits (532,587 faults)",
-    "switch mode(0x220)=1 in 14 of 21 samples, and phase(0x1c)=0 in 21 of 21",
-    "app subscribes to type 0xc (0x4034ffc4); no image site stores the 0x71 payload"
+    "message entry 0x402fb300: 5,000 deliveries, types 1/2/3/23/4/5/6/8/9, never 0xc",
+    "264 image send wrappers, no type 0xc; 0x40806620 is a vector push, not a registration",
+    "switch 0x40806df0: 0 hits (239,059 faults elsewhere); phase(0x1c)=0 in 21 of 21 samples"
   ],
   "phases": [
     {

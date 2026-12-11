@@ -15235,3 +15235,84 @@ the port's flips 1000-1002 against the reference capture, not last-to-last.
 registration call `0x40806620`, and read the type and payload of every message it sends: the first send
 with type `0xc` names the producer, and its caller is the screen or service that never runs.
 
+
+## 2026-12-11 (fy) — the producer door is closed by measurement: 5,000 messages reach the app, none is type 0xc
+
+**What was changed.** No source change. This pass measures the message producer door that (fx) left open:
+it counts every message delivered to the app's message entry, lists the senders, re-measures every probe
+of the chain in this build, scans the image for a wrapper that builds type `0xc`, and captures a frame at
+flip 1000. Every number below comes from a run or an image scan of this pass.
+
+**Measured: the app's message entry receives 5,000 messages and none is type `0xc`.**
+`P2_CODE_COUNT=0x402fb300 P2_CODE_COUNT_MAX=5000 P2_CODE_COUNT_ALL=1`, 40 s, exit 0: **5,000 hits** (limit),
+page `0x402fb000` faulted **250,014** times elsewhere, so the trap was in force. The types of those 5,000
+deliveries:
+
+| type | deliveries |
+| --- | --- |
+| `0x1` | 1,258 |
+| `0x2` | 1,257 |
+| `0x3` | 1,239 |
+| `0x23` | 1,239 |
+| `0x5` | 2 |
+| `0x4` | 2 |
+| `0x9` | 1 |
+| `0x8` | 1 |
+| `0x6` | 1 |
+
+Type `0xc` appears **0** times. A 200-hit run of the same probe names the eight senders that call the entry:
+`0x403013fb`, `0x403014dc`, `0x4030162e`, `0x40300fb7` (49 calls each) and `0x40303c79`, `0x403039cc`,
+`0x4030380c`, `0x4030102c` (1 each). Each is a small wrapper that builds a message on its stack and calls
+the listener's slot `0x28`; the app's entry is reached only through that slot.
+
+**Measured: the handler and its branch are unchanged.** `0x402ff510` (handler entry) **40 hits** (limit),
+4,300 faults elsewhere, types `0x3`, `0x5`, `0x23`; `0x402ff586` (after `cmp $0xc`) **0 hits**, 536,330
+faults elsewhere; `0x402ff59a` (after the `0x71` test) **0 hits**, 534,295; `0x40806df0` (the switch)
+**0 hits**, 239,059. Controller chain: `0x40351370` 40 hits (limit, 2,357 faults elsewhere), types `0x2`,
+`0x5`, `0x23`; `0x403630d0` 0 hits (320,570 faults elsewhere); `0x4033593a` 0 hits (1,986); `0x40335a26`
+0 hits (1,968).
+
+**Measured: the switch still reaches the mode the branch needs.** `P2_APP_STATE=1 P2_APP_STATE_MS=1000`,
+30 s: 42 switch samples, `mode(0x220)=1` in **14**, `=0` in 7, and `phase(0x1c)=0` in **21 of 21**. The
+router is found with `n=8` and `id(0x78)=0`.
+
+**Measured: no wrapper in the image builds type `0xc`.** An image scan for the wrapper shape (an immediate
+type store to a stack slot followed within 90 bytes by `call *0x28(%rax)`) finds **264** wrappers. Their
+types are `0`, `1`, `2`, `3`, `4`, `7`, `8`, `0xe`, `0xf`, `0x12`, `0x16`, `0x17`, `0x18`, `0x19`, `0x1a`,
+`0x1c`, `0x1d`, `0x1e`, `0x1f`, `0x20`, `0x22`, `0x23`. Type `0xc` is **not among them**.
+
+**Correction to (fx).** (fx) called `0x40806620` a message-handler registration. It is a **vector push**:
+it grows a vector and writes one 4-byte element. The initializer at `0x4034ffc4` pushes the values `0xa`,
+`0xb`, `0xc`, `0xd` and `0xe` into the vector at `app+0x78`. That is a list of message types, not a
+registration call. This supersedes that sentence in (fx); the conclusion (the app expects type `0xc`) holds.
+
+**Measured: the frame at flip 1000 is the sprite sheet, not the title.**
+`P2_GPU_PRESENT_ALIAS=0 P2_FRAME_DUMP=3 P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=1000 P2_FRAME_DIR=out/fy
+--timeout 30`, exit 0: frames at flips **1000, 1001, 1002**, each 1,361,568 non-black, **4,849 colours
+(5-bit) at 65.7 % lit**, top colours white (734,906 px) and black (712,032 px). The frame was opened as an
+image: the Peggle logo, the "2", the rainbow, the clouds and a progress-bar strip in a grid on black. The
+run presents 1,181 flips in 30 s, so flip 1000 is inside the last 15 % of the run and the picture does not
+change from flip 500 to flip 1000.
+
+**Gate 3 is NOT MET.** No frame captured in this pass shows the title screen. The terminal cause is
+measured, not inferred: the app's message entry is reached only through listener slot `0x28`, it received
+5,000 messages in 40 s with nine types and never type `0xc`, and the image's 264 immediate-type wrappers
+contain no type `0xc`. So the sender of the type-`0xc`/`0x71` message is never reached in this session, the
+switch `0x40806df0` never runs, no screen is installed, and `phase(0x1c)` stays 0 in 21 of 21 samples. No
+port-side lever was found: the port delivers every message the guest's own wrappers send, and the missing
+message is guest state.
+
+**Reference sweep.** `python3 tools/ref_search.py 'message send wrapper type'`: **NOT COVERED** by all 20
+checkouts. Recorded in `docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`);
+`tools/frame_compare.py out/fy --against out/ref-reference/frames` was run on this pass's frames.
+
+frame diff: port 3 frames, median 2,145 colours at 65.4 % lit; reference 180 frames, median 1,361 colours
+at 100.0 % lit; colour ratio 0.634 (reference over port); median lit 34.6 pp below the reference. Pairing:
+the port's flips 1000-1002 against the reference capture, not last-to-last.
+
+**Next measurement.** Probe the message builder `0x40765400` (called by the type-`5` wrapper at
+`0x40303c59` to fill a message before the send) and read the type it writes, then scan its callers for a
+`0xc` argument: that is the only remaining shape that could build the missing message.
+

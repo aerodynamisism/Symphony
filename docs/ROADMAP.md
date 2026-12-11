@@ -12,7 +12,14 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (fx): **the producer chain ends at the message.** The app subscribes to type `0xc` (the
+- Current stop (fy): **the producer door is closed by measurement.** The app's message entry `0x402fb300`
+  received **5,000** messages in 40 s with nine types (`0x1` 1,258, `0x2` 1,257, `0x3` 1,239, `0x23`
+  1,239, `0x5` 2, `0x4` 2, `0x9` 1, `0x8` 1, `0x6` 1) and never type `0xc`. The image's **264** send
+  wrappers (immediate type store plus `call *0x28`) contain no type `0xc`. The switch `0x40806df0` reads 0
+  hits (239,059 faults elsewhere) and `phase(0x1c)=0` in 21 of 21 samples. The frame at flips 1000-1002 is
+  the sprite sheet (4,849 colours, 65.7 % lit). Gate 3 stays **NOT MET**. (fy) also corrects (fx):
+  `0x40806620` is a vector push, not a registration call.
+- Previous stop (fx): **the producer chain ends at the message.** The app subscribes to type `0xc` (the
   initializer at `0x4034ffc4` registers `0xa`-`0xe` through `0x40806620`) and its switch sits in mode 1 in
   14 of 21 samples, but the handler `0x402ff510` is entered 40 times with types `0x3`, `0x5` and `0x23`
   only. The type-`0xc` branch `0x402ff586` reads 0 hits (532,587 faults elsewhere) and the switch
