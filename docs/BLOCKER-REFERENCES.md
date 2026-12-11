@@ -2774,3 +2774,17 @@ returns from its own slot `0x10`, produced by guest code, and every other field 
 | `0x402f61d0` returned before arming | the resolve `0x405f1510` compares the name by identity against each container entry's slot `0x10` result, and the port passed a name the container did not own | the container's own key | **fixed (eb), guest-verified** | `resolve 0x405f1510(container, name) = entry`, then `armed(+0x50)=1`; write watch shows only the prologue store at `0x402f61e1` |
 | The gate never sees a manager | it reads `[ctl+0x60]`, which held an interior pointer with no image vtable | the app's own registration | open, with the failed write measured | `mgr_vt=0x43800000780` before; overwriting it made the gate read `0x40c2f000`/state 1 but crashed (exit 139) and produced cleared frames, so it is reverted |
 | Frame still the attract image | the screen path above the gate has not run yet | the gate's manager fields `+0x80` / `+0x90` | open | capture median 2,145 / 65.4 % / 0.634 |
+
+## Sweep 2026-12-11 (ec) — the gate's real terms
+
+`python3 tools/ref_search.py 'gate check manager state screen module'`: **NOT COVERED** by every checkout
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). Every value used is guest memory read through a mapping guard, so no field
+or slot is attributed to a reference.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The gate returns 0 | its first term `p1` is `0x40178c60(record for type 0x40c1f090)` and that record's `+0x6ee` byte is 0 | the module's own update path | open, located | `[frontmgr] gate terms: module 0x... p1=0 p2=0 p3=-1 p4=0 p5=-1` (docs/BOOTLOG.md (ec)) |
+| Superseded: "the gate needs a manager at `[ctl+0x60]`" | the gate never reads that word; it takes `[switch+0x80]` and reads five terms | none | corrected (ec) | full disassembly of `0x402ece70` in the (ec) entry; arming `+0x50` leaves `gate=0` |
+| `p3` / `p5` unmeasured | they call guest slots whose arguments are not proven, and calling them blind crashed | a proven argument set | open | `p3=-1 p5=-1` reported instead of called; crashed probe line `0x7fa74e1d3000` recorded |

@@ -12360,6 +12360,33 @@ static uint64_t h_gnm_submit_command_buffers(uint64_t count, uint64_t dcbs, uint
 #define P2_SCENE_TYPE 0x40c3cfb8ull
 #define P2_MANAGER_START 0x402f61d0ull
 
+/* True when [a, a+n) lies inside one readable mapping: the gate probe reads guest structures whose
+ * fields are only valid when the guest has filled them, so a read is guarded by the map, not by hope. */
+static int front_mapped(uint64_t a, uint64_t n)
+{
+    if (a < 0x10000ull || a + n < a)
+        return 0;
+    FILE *maps = fopen("/proc/self/maps", "r");
+    if (!maps)
+        return 0;
+    char line[512];
+    int ok = 0;
+    while (fgets(line, sizeof(line), maps)) {
+        unsigned long long lo = 0, hi = 0;
+        char perms[8] = {0};
+        if (sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) != 3)
+            continue;
+        if (perms[0] != 'r')
+            continue;
+        if (a >= lo && a + n <= hi) {
+            ok = 1;
+            break;
+        }
+    }
+    fclose(maps);
+    return ok;
+}
+
 static uint64_t front_manager_realm(void)
 {
     uint64_t realm = 0;
@@ -12551,6 +12578,64 @@ static void front_manager_start(void)
      * gate read `mgr_vt=0x40c2f000` / `mgr_state=1`, but the next 40 s run crashes (exit 139) and the
      * capture holds cleared frames only - the word the app keeps there is also what its presenter uses,
      * so overwriting it is not faithful. The instance is left armed and the gate untouched. */
+    /* What the gate `0x402ece70` actually asks (disassembled 2026-12-11 (ec)): with r14 = its argument
+     * (`[switch+0x80]`, the module, vtable 0x40c2ef80) it computes
+     *   p1 = 0x40178c60(lookup([r14+0x10], type 0x40c1f090))   (a byte at +0x6ee)
+     *   p2 = [r14+0x3c] != 0
+     *   p3 = [r14+0x30] ? [r14+0x30]->[0x8] ? that->vt[0x40]() : 0 : 0
+     *   p4 = app->[0xb8e] == 0
+     *   p5 = 0x402ac130(lookup([r14+0x28], type 0x40c19318))
+     * and returns p1 && p2 && (p3 || p4) && p5. Evaluate them on the live module so the failing term is
+     * named instead of guessed. */
+    {
+        /* The gate's argument is the module `[switch+0x80]`, and the switch is the object with vtable
+         * 0x40c2fd70 whose mode at +0x220 is one of 0..7 (the values `0x403000a0`'s jump table covers).
+         * The module must then carry vtable 0x40c2ef80, which is the class `[gate] present` prints. */
+        uint64_t module = 0;
+        FILE *maps = fopen("/proc/self/maps", "r");
+        char line[512];
+        while (maps && fgets(line, sizeof(line), maps) && !module) {
+            unsigned long long lo = 0, hi = 0;
+            char perms[8] = {0};
+            if (sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) != 3)
+                continue;
+            if (perms[0] != 'r' || perms[1] != 'w')
+                continue;
+            for (unsigned long long a = lo; a + 0x228 <= hi; a += 8) {
+                if (*(volatile uint64_t *)(uintptr_t)a != 0x40c2fd70ull)
+                    continue;
+                if (*(volatile unsigned int *)(uintptr_t)(a + 0x220) > 7u)
+                    continue;
+                const uint64_t m = *(volatile uint64_t *)(uintptr_t)(a + 0x80);
+                if (!m || !front_mapped(m, 0x40))
+                    continue;
+                if (*(volatile uint64_t *)(uintptr_t)m != 0x40c2ef80ull)
+                    continue;
+                module = m;
+                break;
+            }
+        }
+        if (maps)
+            fclose(maps);
+        if (module) {
+            const uint64_t o10 = *(volatile uint64_t *)(uintptr_t)(module + 0x10);
+            const uint64_t rec = p2_hle_call_guest(0x402df5d0ull, o10, 0x40c1f090ull);
+            const int p1 = (rec && front_mapped(rec + 0x6ee, 1))
+                               ? (int)*(volatile unsigned char *)(uintptr_t)(rec + 0x6ee)
+                               : -1;
+            const int p2 = front_mapped(module + 0x3c, 1)
+                               ? (*(volatile unsigned char *)(uintptr_t)(module + 0x3c) ? 1 : 0)
+                               : -1;
+            const int p3 = -1; /* not evaluated: it calls a guest slot whose arguments are unproven */
+            const int p4 = front_mapped(app + 0xb8e, 1)
+                               ? (*(volatile unsigned char *)(uintptr_t)(app + 0xb8e) == 0 ? 1 : 0)
+                               : -1;
+            const int p5 = -1; /* not evaluated: it calls a guest slot whose arguments are unproven */
+            fprintf(stderr,
+                    "[frontmgr] gate terms: module 0x%llx p1=%d p2=%d p3=%d p4=%d p5=%d\n",
+                    (unsigned long long)module, p1, p2, p3, p4, p5);
+        }
+    }
     fprintf(stderr, "[frontmgr] start 0x%llx on 0x%llx -> armed(+0x50)=%d, name at +0x20=0x%llx\n",
             (unsigned long long)P2_MANAGER_START, (unsigned long long)(uintptr_t)obj,
             *(volatile int *)((uintptr_t)obj + 0x50),

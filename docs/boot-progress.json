@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(eb) `0x402f61d0` now runs to completion on the port-built instance and arms it (`+0x50=1`), past the `0x402f6244` bail, after the port supplied the container's own key. The gate still reports `gate=0` because its manager comes from `[ctl+0x60]`, whose overwrite was measured, crashed and was reverted. Frame unchanged at 2,145 / 65.4 % / 0.634.",
+  "stop": "(ec) The gate `0x402ece70` is disassembled and evaluated on live data: it never reads a manager, it reads the module and requires p1 (`+0x6ee` on the record for type `0x40c1f090`) which is 0, plus `[module+0x3c]` (0) and `app->[0xb8e]` (non-zero). The manager is armed (`+0x50=1`) but that does not change the gate. Frame unchanged at 2,145 / 65.4 % / 0.634.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Learn what the gate needs from its manager besides +0x50: +0x90 (current screen) and +0x80 are 0; copy them from the app's own object.",
+  "next_measurement": "Find what sets +0x6ee on the record for type 0x40c1f090 and what [module+0x3c] means; let the guest populate them.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",

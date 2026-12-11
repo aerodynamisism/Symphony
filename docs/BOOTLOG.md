@@ -11926,3 +11926,65 @@ comparison is `tools/frame_compare.py out/frames --against out/ref-reference/fra
 instance's `+0x90` (current screen) and `+0x80` (pending transition) are 0, and the object the app keeps
 at `[ctl+0x60]` had `+0x90` = the screen — copy that field from the guest's own object instead of
 replacing the pointer.
+
+## (ec) The gate `0x402ece70` evaluated on live data: its first failing term is `+0x6ee` on the record for type `0x40c1f090`, 2026-12-11
+
+**Command.** `./build/src/p2boot Game/CUSA00743 --timeout 15` with `P2_APP_STATE=1`: exit **0**, 0 fault
+lines. Capture run `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`: exit **0**, 39.9 flips/s
+while dumping, 0 fault lines, 0 truncated frames. Build 0 warnings, `ctest` 22/22.
+
+**The gate, disassembled.** `0x402ece70(r14)` does not read a manager at all; `r14` is the module
+`[switch+0x80]`, and it returns
+
+```
+p1 = 0x40178c60(0x402df5d0([r14+0x10], type 0x40c1f090))   ; mov 0x6ee(%rdi),%al; ret
+p2 = [r14+0x3c] != 0
+p3 = [r14+0x30] ? [[r14+0x30]+0x8]->vt[0x40]() : 0
+p4 = app->[0xb8e] == 0
+p5 = 0x402ac130(0x402df5d0([r14+0x28], type 0x40c19318))
+return p1 && p2 && (p3 || p4) && p5
+```
+
+So last pass's reading — "the gate needs its manager at `[ctl+0x60]`" — was wrong: the gate never reads
+that word. The manager being armed (`+0x50 = 1`) does not by itself change `gate=0`, which is why the frame
+did not move. That claim is superseded here.
+
+**Measured terms on the live module.** The port now evaluates the cheap terms on the module it finds by
+predicate (the switch `vt 0x40c2fd70` with `mode(0x220) <= 7`, then `[switch+0x80]` with `vt 0x40c2ef80`):
+
+```
+[frontmgr] gate terms: module 0x562de7752920 p1=0 p2=0 p3=-1 p4=0 p5=-1
+```
+
+`p1 = 0` is the first failing term: the record the module's realm returns for type `0x40c1f090` has a zero
+byte at `+0x6ee`. `p2 = 0` (`[module+0x3c]` is zero in this run) and `p4 = 0`
+(`app->[0xb8e] != 0`) are the next two. `p3` and `p5` call guest slots whose arguments are not proven yet,
+so they are reported as `-1` instead of being called blind.
+
+**A probe that crashed, and how it was fixed.** An earlier version of the same probe read
+`rec+0x6ee` and two other fields without checking the mapping, and it faulted:
+`SIGSEGV: address 0x7fa74e1d3000 (outside the image, unmapped)`, `rip` inside `p2boot`,
+`where: p2_import_call at ... difference from rip 0x2a061`. A second version scanned for the module by
+vtable alone and faulted the same way on a false positive. The shipped version guards every read with
+`front_mapped()` (a `/proc/self/maps` containment test) and pins the module by two predicates; the
+delivered run has 0 fault lines.
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634 — the same static attract image, so no
+picture claim is made.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'gate check manager state screen module'` and
+`'container lookup by key vtable slot'`: **NOT COVERED** by all twenty checkouts (ChonkyStation4, EmuFive,
+GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries,
+opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). Every
+field read here is guest memory, so nothing is attributed to a reference.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Find what sets `+0x6ee` on the record for type `0x40c1f090` and what
+`[module+0x3c]` means: disassemble the record's class and the writers of `+0x6ee`, then make the guest
+populate it (the module's own update path) rather than writing the byte from the port.
