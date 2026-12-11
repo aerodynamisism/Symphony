@@ -51,6 +51,7 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.4 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
+      "(ga) The app's own save-data check now has a backend: the three libSceSaveData exports it calls (Initialize, DirNameSearch, Terminate, guest 0x600021/0x601004/0x600277) no longer answer 0 with nothing written. The search prints user 1, key 0, order 1, dirNamesNum 1024 and writes an empty result, 352 exports became 355, and the title transition is now measured to wait on a save-data dialog that no reached code opens: its drain site 0x403a03a0 has 0 hits and driver+0x1e4 reads 0x00.",
       "(fz) The last producer lead is read and dead: 0x40765400 is a wide-string assign into message +0x18 with 463 callers, not a type writer, and the wrapper that calls it writes the literal type 5. The app's message funnel took 5,000 deliveries with nine types and never 0xc. Gate 3 is NOT MET and the producer chain is closed.",
       "(fy) The producer door is closed by measurement: the app's message entry 0x402fb300 received 5,000 messages in 40 s with nine types (0x1,0x2,0x3,0x23,0x4,0x5,0x6,0x8,0x9) and never type 0xc, and the image's 264 immediate-type send wrappers contain no type 0xc. 0x40806620 is a vector push, not a registration call.",
       "(fx) The producer chain ends at the message: the app subscribes to type 0xc (the initializer at 0x4034ffc4 pushes 0xa-0xe into a vector at app+0x78) and its switch sits in mode 1 in 14 of 21 samples, yet the handler 0x402ff510 is entered 40 times with types 0x3/0x5/0x23 only. No image site stores the immediate 0x71 (0 32-bit, 0 16-bit) and the only 0xc store to a +8 field is a record-table initializer, so the payload is computed by a sender that never runs. The capture window was extended to flip 1000 and the frame is unchanged.",
@@ -85,7 +86,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(fz) Gate 3 is NOT MET and the producer chain is closed. Builder 0x40765400 is a wide-string assign (15 hits, 6,563,538 faults elsewhere), not a type writer; its caller 0x40303ae0 sends the literal type 5 (2 hits); and 0x402fb300 took 5,000 deliveries with nine types and never 0xc. So 0x40806df0 never runs (0 hits, 236,805 faults elsewhere) and phase(0x1c)=0 in 14 of 14 samples.",
+  "stop": "(ga) Gate 3 is NOT MET. The app requests the title and parks the delegate 0x40351070 in the driver queue; that queue drains only after the save-data dialog finishes, and the only code that opens the dialog (0x403a03a0) has 0 hits in a 25 s run with pad presses.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -108,7 +109,7 @@
     {
       "name": "Import plumbing",
       "value": 99,
-      "detail": "352 exports, no wrong NID",
+      "detail": "355 exports, no wrong NID",
       "gap": "200 unbound; 13 answered 0"
     },
     {
@@ -120,7 +121,7 @@
     {
       "name": "HLE runtime (libc, libkernel)",
       "value": 100,
-      "detail": "352 exports; 21.02 M calls, 13 zero",
+      "detail": "355 exports; 21.19 M calls, 13 zero",
       "gap": "HTTP, SSL, NP, save, trophies"
     },
     {
@@ -132,8 +133,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(fz) the port draws every draw the guest submits and the frame at flips 1000-1002 is the sprite sheet (4,849 colours at 65.7 % lit), unchanged from flip 500",
-      "gap": "no screen is installed: no type-0xc message is built or delivered (5,000 deliveries, nine types), so 0x40806df0 has 0 hits and no title scene exists"
+      "detail": "(ga) without input the frame is the sprite sheet (4,849 colours at 65.7 % lit, unchanged since flip 500); under scripted presses the guest submits three times the draws and the presented frames are one colour (0.0 % lit)",
+      "gap": "(ga) the title transition delegate 0x40351070 is parked in the driver queue: its drain needs the save-data dialog arm, whose only writer 0x403a03a0 has 0 hits, so no screen replaces the loading page"
     },
     {
       "name": "Audio, input, save, profile",
@@ -142,11 +143,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "None for the producer chain: it is closed. The next work starts above it - why the guest never asks for a screen - and needs a new instrument, because every message, setter and switch on this path is counted.",
+  "next_measurement": "Breakpoint the engine's save-data wrapper (0x405fe6b9..0x40601197, the eight callers of 0x403a03a0) and read which screen or condition gates the save-data dialog open, because that dialog is the last unarmed input to the title transition.",
   "verified": [
-    "builder 0x40765400: 15 hits, 6,563,538 faults elsewhere; it writes a string, not a type",
-    "5,000 deliveries to 0x402fb300 with nine types, never 0xc, at 250,014 faults elsewhere",
-    "switch 0x40806df0: 0 hits (236,805 faults elsewhere); phase(0x1c)=0 in 14 of 14 samples"
+    "sceSaveDataDirNameSearch: user 1, key 0, order 1, dirNamesNum 1024 -> 0 hit(s); 355 exports, no libSceSaveData NID left unimplemented",
+    "0x403a03a0 (the save-data dialog open that arms driver+0x1e4 bit 0x40): 0 hits, while the frame tail 0x39ec60 hits",
+    "with P2_PAD_SCRIPT presses the switch leaves mode 1 and the guest submits 61,259 draws in 25 s against 18,457 without a press"
   ],
   "phases": [
     {

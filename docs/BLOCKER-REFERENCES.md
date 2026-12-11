@@ -3536,3 +3536,27 @@ on this guest.
 | Do register-fed wrappers supply 0xc? | not to the app: the entry funnel saw 5,000 deliveries with nine types and never `0xc` | none | closed (fz) | 110 register-type wrappers, 100 direct sites; `0x402fb300` 5,000 hits, 250,014 faults elsewhere |
 | Does the type-0xc branch run? | no: 0 hits with the trap in force | the missing message | closed (fz) | `0x402ff586`: 0 hits, 535,074 faults elsewhere; `0x402ff59a`: 0 hits, 533,306 |
 | Does the screen switch run? | no: 0 hits with the trap in force | the branch above | closed (fz) | `0x40806df0`: 0 hits, 236,805 faults elsewhere |
+
+### 2026-12-11 (ga) - the save-data library and the title transition
+
+| Pattern | Hits | NOT COVERED |
+| --- | --- | --- |
+| `sceSaveDataDirNameSearch` | `ChonkyStation4/OS/Libraries/SceSaveData/SceSaveData.cpp:25,197`; `GPCS4/SceModules/SceSaveData/sce_savedata.cpp:22`, `sce_savedata_export.cpp:12`; `Ryty/core/libs/prx/libSceSaveData.native/Export.cpp:264,297`; `bbport/src/runtime_savedata.c:359`, `src/import_names.inc:440`; `fpPS4/tools/ps4libdoc/known_names.txt:35251`; `resogun-recomp/tools/ps4_names.txt:1490`; `shadPS4/src/core/libraries/save_data/savedata.h:103,105` | EmuFive, Kyty, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4 |
+
+**What the references say.** The search is covered by six implementers. shadPS4
+`src/core/libraries/save_data/savedata.cpp:807-830` is the behaviour this pass implemented: `OK` with
+`hitNum = 0` when the title's save folder does not exist, `NOT_INITIALIZED` before `Initialize`, and
+`PARAMETER` for a null or out-of-range argument; `:1225-1241` initializes idempotently. The two
+record layouts are that file's own structs (condition 0x40 bytes, result 0x38 bytes), and
+`savedata_error.h:8-25` supplies the 0x809Fxxxx values.
+
+**What that does not cover.** No checkout implements the engine's own save screen, which is what the
+title transition waits on: the drain at `0x4039ec60` needs bit `0x40` of `driver+0x1e4`, whose only
+writer `0x403a03c3` sits in `0x403a03a0` behind the engine's save-data wrapper. That is guest code and
+stays a guest-side question.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| `sceSaveDataDirNameSearch` answered 0 with no output | unimplemented import (0 = `OK`) | none | fixed (ga) | `[hle] sceSaveDataDirNameSearch: user 1, key 0, order 1, dirNamesNum 1024 -> 0 hit(s)`; the three NIDs are gone from the unimplemented tally; `ctest savedata` |
+| The title transition delegate never runs | the drain needs `driver+0x1e4` bit `0x40`, and its only writer `0x403a03a0` has 0 hits: no save-data dialog is opened in this session | the engine's save screen | open (ga) | `P2_BREAK_GUEST=0x3a03a0,0x39ec60`: `0x39ec60` 1 hit, `0x3a03a0` 0 hits; `driver1e4=0x00` in every sample |
+| The (fw)-(fz) producer counts | taken with the app parked in its sign-in notice (no pad press) | input | corrected (ga) | with `P2_PAD_SCRIPT` the switch leaves mode 1 and the guest submits 61,259 draws in 25 s against 18,457 without a press |

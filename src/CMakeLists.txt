@@ -23,6 +23,7 @@ add_library(p2core STATIC
   runtime/modules/libpad.c
   runtime/modules/libcommondialog.c
   runtime/modules/libsavedatadialog.c
+  runtime/modules/libsavedata.c
   runtime/modules/libnpmanager.c
   runtime/modules/libappcontent.c
   runtime/modules/librtc.c

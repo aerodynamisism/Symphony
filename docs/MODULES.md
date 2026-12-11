@@ -49,7 +49,7 @@ Fios2's mounts.
 | `libSceAudioOut` | P1 | 48 kHz stereo output, mix, latency. The game's audio is Wwise and its backend is this module (`AK::LibAudioOut` string, `N4Sexy27WwiseInteractiveAudioDriverE`), so the port must be a real device, not a silent sink | planned (M4) |
 | `libSceAjm` | P1 | ATRAC9 decode, ported from Ryty over the vendored LibAtrac9 (eq): the guest registers codec 1, creates 142 instances (initialising 16) and 251 batches in a 20 s run, and 36,866 frames (35.1 MB of PCM) decode in a 45 s run | done |
 | `libScePad` | P1 | DualShock 4 input, including the touchpad and motion | planned (M4) |
-| `libSceSaveData` | P1 | save slots; the Sexy engine wraps results in `SceSaveDataDialogResult` | planned (M5) |
+| `libSceSaveData` | P1 | save slots; the Sexy engine wraps results in `SceSaveDataDialogResult` | partial: the three imports the guest calls are implemented ((ga)); mount, read and write are not called yet |
 | `libSceSaveDataDialog` | P1 | the save/overwrite dialog the engine raises | partial: six imported exports implemented and unit-tested, not yet called by the guest ((ko)) |
 | `libSceCommonDialog` | P2 | message and error dialogs | partial: `sceCommonDialogInitialize` implemented and unit-tested, (ko) |
 | `libSceMsgDialog` | P2 | "corrupt save" and similar | unknown |
@@ -2227,6 +2227,28 @@ guest export that a wrapped buffer was writable. `src/runtime/modules.c` now rej
 | reversed-polarity test | reading `0..255` as VGPR was applied and measured: the presenting program's four multiplies then take `s4 = 9.174e-38` (`0x01f9bf80`) and `s5 = 1.469e-38` (`0x00a00000`) as factors, so the export stops being sample-derived and the composition refuses | `out/logs/zo1.log`; supersedes the (ke) claim that the polarity was inverted |
 | vertex matrix | the chain multiplies the fetched attributes by `v4..v7`, and those registers are still zero when it runs, so EXP 12 is `(0 0 0 0)` | no instruction in the walked range loads them - the missing constant-buffer fetch |
 
+
+## libSceSaveData (2026-12-11 (ga))
+
+The app's own save-data check runs once per session and calls three exports of this library, from
+its save-data wrapper (`0x405f...`/`0x4060...`), with the arguments `P2_IMPORT_ARGS=1` printed:
+`sceSaveDataInitialize` from guest `0x600021` with `(0x7f9ad4216b60)`, `sceSaveDataDirNameSearch`
+from guest `0x601004` with `(cond 0x7f9ad4216800, result 0x7f9ad42167c0)` - both records on that
+thread's stack - and `sceSaveDataTerminate` from guest `0x600277` with `(0x55703b59c088)`. All three
+were answered 0 by the unimplemented-import path, which is `OK` with no state and, for the search, no
+result written. The module is `src/runtime/modules/libsavedata.c`; the behaviour is shadPS4
+`src/core/libraries/save_data/savedata.cpp:807-830` and `:1225-1241`.
+
+| Export | Stub / NID | Observed call | Behaviour now | Status |
+| --- | --- | --- | --- | --- |
+| `sceSaveDataInitialize` | 341 / `0x664661b2408f5c5c` | once, guest `0x600021` | sets the initialized state and answers `OK`; repeatable | implementation |
+| `sceSaveDataDirNameSearch` | 347 / `0x7722219d7abfd123` | once, guest `0x601004`, `(cond, result)` | `NOT_INITIALIZED` `0x809F0001` before initialize or after terminate; `PARAMETER` `0x809F0000` for a null or unreadable record or a sort order other than 0/1; otherwise `hitNum = 0` and `setNum = 0` with `OK`, because this port has no save store for the title and user yet. Measured: `user 1, key 0, order 1, dirNamesNum 1024 -> 0 hit(s)` | implementation |
+| `sceSaveDataTerminate` | 344 / `0xc8a0f2f12e722c0d` | once, guest `0x600277` | returns the service to uninitialized and answers `OK` | implementation |
+| mount, read, write, `GetMountInfo` | - | not called in this session | `unknown`; they are implemented when a call is observed (M5) | `unknown` |
+
+The record layouts are the reference's: condition 0x40 bytes (`userId` +0, `titleId` +8,
+`dirName` +0x10, `key` +0x18, `order` +0x1c) and result 0x38 bytes (`hitNum` +0, `dirNames` +8,
+`dirNamesNum` +0x10, `setNum` +0x14, `params` +0x18, `infos` +0x20).
 
 ## libSceCommonDialog + libSceSaveDataDialog (2026-12-07 (ko))
 

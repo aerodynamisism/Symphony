@@ -589,8 +589,11 @@ State: `libSceAppContent` is real (ks). It answers the SKU flag, reads
 enumerates `<parent of the game folder>/DLC/<title id>/<label>/sce_sys/param.sfo`
 with the reference's count-query and `hit_num` semantics: five entries in this
 dump, each reported Installed. The common and save-data dialogs are modelled as
-polled state machines (ko). `libSceSaveData` itself, the dialog's file side, the
-launcher and the `user/` layout are planned.
+polled state machines (ko). `libSceSaveData` implements the three exports the app's own save-data
+check calls - initialize, an empty directory search, terminate ((ga), `docs/MODULES.md`) - so that
+check now gets a result instead of a bare 0; the mount, read and write side, the dialog's file side,
+the launcher and the `user/` layout are still planned. The title transition is measured to wait on
+the engine's save-data dialog, which no reached code opens ((ga)).
 
 ## M6 — Network, trophies, packaging — in progress (25)
 

@@ -41,6 +41,13 @@ target_link_libraries(test_savedatadialog PRIVATE p2core)
 p2_warnings(test_savedatadialog)
 add_test(NAME savedatadialog COMMAND test_savedatadialog)
 
+# libSceSaveData: initialize, the empty directory search the app's own save check makes, and
+# terminate returning the service to uninitialized.
+add_executable(test_savedata test_savedata.c)
+target_link_libraries(test_savedata PRIVATE p2core)
+p2_warnings(test_savedata)
+add_test(NAME savedata COMMAND test_savedata)
+
 # libSceNpManager's callback pump (register once, deliver once from the check poll,
 # signed-out answers without a PSN session) and libSceAppContent's add-on inventory,
 # read from a temporary DLC tree this test builds itself.

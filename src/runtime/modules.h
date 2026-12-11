@@ -133,6 +133,7 @@ extern const p2_hle_export p2_hle_ehexcept[];
  * the common dialog is initialized once per run and the save-data dialog is polled by the
  * async pump. Their shared state is declared in the module headers, not here. */
 extern const p2_hle_export p2_hle_commondialog[];
+extern const p2_hle_export p2_hle_savedata[];
 extern const p2_hle_export p2_hle_savedatadialog[];
 /* The network-account state the engine polls every frame (libnpmanager.c) and the
  * application's own content inventory, including add-on content (libappcontent.c). */

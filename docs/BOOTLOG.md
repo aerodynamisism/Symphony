@@ -15394,3 +15394,106 @@ the port's flips 1000-1002 against the reference capture, not last-to-last.
 - why the guest never asks for a screen at all - and that needs a new instrument, because every message,
 setter and switch on this path is now counted.
 
+
+
+## 2026-12-11 (ga) — the app's save-data check gets a real backend, and the title transition is measured to wait on a save-data dialog no reached code opens
+
+**What was changed.** A new module, `src/runtime/modules/libsavedata.c`, implements the three
+`libSceSaveData` exports this image imports and calls: `sceSaveDataInitialize`
+(`0x664661b2408f5c5c`), `sceSaveDataDirNameSearch` (`0x7722219d7abfd123`) and
+`sceSaveDataTerminate` (`0xc8a0f2f12e722c0d`). It is registered in `src/runtime/modules.c`
+(`kTables`) and `src/runtime/modules.h`, built by `src/CMakeLists.txt`, and pinned by the new
+`tests/test_savedata.c` (`tests/CMakeLists.txt`, ctest case `savedata`). Before this file all three
+calls were answered by the unimplemented-import path: 0, which is `OK`, with no state and - for the
+search - no result written at all, so the guest read whatever its own stack held where the result
+record belongs.
+
+**Measured: the guest makes those three calls, once each, with these arguments.** Truncated output of
+`P2_IMPORT_ARGS=1 P2_IMPORT_SUMMARY=1 P2_PAD_SCRIPT="7000:2000,7300:0,9000:4000,9400:0,15000:4000,15400:0,21000:4000,21400:0,27000:4000,27400:0,33000:4000,33400:0"
+`./build/src/p2boot Game/CUSA00743 --timeout 35`, exit 0 (`out/logs/gb_args.log`):
+
+```
+[args] libSceSaveData NID 0x664661b2408f5c5c from guest 0x600021: (0x7f9ad4216b60)
+[args] libSceSaveData NID 0x7722219d7abfd123 from guest 0x601004: (0x7f9ad4216800, 0x7f9ad42167c0)
+[args] libSceSaveData NID 0xc8a0f2f12e722c0d from guest 0x600277: (0x55703b59c088)
+```
+
+The search's two pointers are the condition and the result record on that thread's own stack. The
+caller is the engine's save-data wrapper `0x405f...`/`0x4060...`, not a system library.
+
+**Measured: the search now runs and writes an empty result.** The same run after the change
+(`out/logs/gc_savedata.log`, exit 0) prints
+
+```
+[hle] sceSaveDataDirNameSearch: user 1, key 0, order 1, dirNamesNum 1024 -> 0 hit(s)
+[boot] HLE: 355 export(s) implemented; 21485509 call(s) served, 29 answered 0
+```
+
+and the unimplemented tally no longer names any `libSceSaveData` NID. Exports **352 -> 355**. The
+behaviour is shadPS4 `src/core/libraries/save_data/savedata.cpp:807-830` and `:1225-1241`: `OK` from
+Initialize, `NOT_INITIALIZED` `0x809F0001` before it, `PARAMETER` `0x809F0000` for a null or
+unreadable argument or a bad sort order, and - the path this title takes, with no save folder for the
+title and user - `hitNum = 0`, `setNum = 0`, `OK`. The struct offsets are that file's own
+`OrbisSaveDataDirNameSearchCond` (0x40 bytes) and `OrbisSaveDataDirNameSearchResult` (0x38 bytes).
+This port keeps no save store yet, so "no save data" is the truthful answer, and the guest's own
+first-boot path is the one it executes.
+
+**Correction to (fw)-(fz): those runs sat in the sign-in notice.** The app leaves its sign-in notice
+only after a button press (zz). The (fw), (fx), (fy) and (fz) runs used no pad script, and this pass
+measured the same state again: with no press the app's switch stays in mode 1 and `phase(0x1c)` stays
+0. With `P2_PAD_SCRIPT` presses from 9 s the mode reaches 1 and the guest submits about three times
+as many draws (61,259 in 25 s against 18,457). The producer-chain counts themselves stand - they are
+counts of what was delivered - but they describe the parked notice, not a front end that is running.
+
+**Measured: the title delegate is parked behind the save-data dialog arm, and that arm never runs.**
+Reading the image this pass: the driver's delegate queue at `driver+0x140` drains at `0x4039f0a8`
+only when `eax == 3` from `sceSaveDataDialogUpdateStatus` (`0x40915640`, stub 211), and only after
+`test $0x40,%al` at `0x4039f054` passes on `driver+0x1e4`. An image scan finds exactly one writer of
+that bit: `0x403a03c3 orb $0x40,0x1e4(%r14)`, inside `0x403a03a0`, which calls
+`sceSaveDataDialogInitialize` (`0x409157b0`, stub 234) and `sceSaveDataDialogOpen` (`0x409157c0`,
+stub 235) first. `P2_BREAK_GUEST=0x3a03a0,0x39ec60` in a 25 s press run: the frame tail `0x39ec60`
+hits once, **`0x403a03a0` hits 0 times**. Its eight callers all sit in the engine's save-data wrapper
+(`0x405fe6b9`, `0x405fe80a`, `0x405ff44d`, `0x405ff5e3`, `0x405ff8a5`, `0x40600911`, `0x40600e45`,
+`0x40601197`). So the title transition `0x40351070` waits in that queue for a dialog this session
+never opens, and the app's `driver+0x1e4` reads `0x00` in every sample.
+
+**Frames.** The press path presents black, unchanged by this pass.
+`P2_FRAME_DUMP=3 P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=800 P2_FRAME_DIR=out/ga-save` with the pad
+script, 30 s, exit 0: three 1920x1080 PNGs, each one colour. The default (no-press) capture this pass
+produced no files (`P2_FRAME_AFTER=600`, 36.7 flips/s) because the host was loaded - see below.
+
+**Host load.** Every run in this pass ran with a load average of 9-11 (`krcs` at 85 % and this
+agent's own processes): flip rates read 36.7-58.6/s across runs of the same command, so this pass
+makes **no** rate claim and no rate regression claim. The draw and packet counts are comparable
+because they are guest output, not host timing.
+
+**Regression check.** `cmake --build build`: warning-clean, exit 0. `ctest --test-dir build -E
+pass_commit`: **22/22**, including the new `savedata` case. Guest runs exit 0 with no signal: 355
+exports, 0 unresolvable draws, 13 answered 0 on a default run.
+
+**Reference sweep.** `python3 tools/ref_search.py 'sceSaveDataDirNameSearch'`: hits in
+`ChonkyStation4/OS/Libraries/SceSaveData/SceSaveData.cpp:25,197`, `GPCS4/SceModules/SceSaveData/
+sce_savedata.cpp:22` and `_export.cpp:12`, `Ryty/core/libs/prx/libSceSaveData.native/Export.cpp:264,297`,
+`bbport/src/runtime_savedata.c:359` and `src/import_names.inc:440`, `fpPS4/tools/ps4libdoc/
+known_names.txt:35251`, `resogun-recomp/tools/ps4_names.txt:1490`,
+`shadPS4/src/core/libraries/save_data/savedata.h:103,105`. NOT COVERED by EmuFive, Kyty, OrbisGL,
+PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, uplift, vulkan-ps4. Recorded in `docs/BLOCKER-REFERENCES.md` (ga).
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run on this machine
+(`docs/TOOLING.md`); `tools/frame_compare.py out/ga-save --against out/ref-reference/frames` was run
+on this pass's frames.
+
+frame diff: port 3 frames, median 1 colour at 0.0 % lit; reference 180 frames, median 1,361 colours
+at 100.0 % lit; colour ratio 0.001 (reference over port); median lit 100.0 pp above the port. The
+reference frame opened this pass (`out/ref-reference/frames/frame-0039.png`) is the title screen:
+the Peggle 2 logo over clouds with a PLAY button. The port's presented frames are black.
+
+**Gate 3 is NOT MET.** No captured frame shows the title. The advance now has one measured shape:
+the app requests the title, queues the transition delegate, and the queue's only drain waits for a
+save-data dialog that no reached code opens.
+
+**Next measurement.** Breakpoint the engine's save-data wrapper entry that the app reaches
+(`0x405fe4e0` is already visible as a queued delegate; its siblings `0x405fe6b9`..`0x40601197` are the
+eight callers of `0x403a03a0`) and read which screen or condition gates it, because that dialog is
+the only remaining unarmed input to the title transition.
