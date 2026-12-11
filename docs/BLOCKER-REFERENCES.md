@@ -2830,3 +2830,18 @@ shadPS4, uplift, vulkan-ps4). The byte comes from the guest constructor; nothing
 | Gate-init fault `0x407a018a`, address `0xa8` | the routine `0x4039f810` was called with a stack temporary (`0x207eff40`) as owner | the real owner object | fixed: the stack window is skipped, the 40 s run exits 0 | before: exit 139, cleared frames; after: exit 0, 0 fault lines (docs/BOOTLOG.md (ef)) |
 | `p3` uncallable | `[module+0x30]+0x8`'s vtable `0x40c41170` has a null slot at `+0x40` | the record's `+0xd0` host object | open, located | `p3 chain ... svt=0x40c41170 f40=0x0` |
 | `p1` false in the default run | no heap owner carries the record, so `0x4039f810` is not reachable in this run | the caller that builds the owner on the stack | open | with the stack window excluded the routine cannot run at all (no owner reported) |
+
+## Sweep 2026-12-11 (eg) — InitStateController slots and the five gate terms
+
+`python3 tools/ref_search.py 'InitStateController message id 1 load complete'`: **NOT COVERED** by every
+checkout (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). Class name, vtable `0x40c2ef80` and all slots are read from the guest image;
+no vtable, slot or field is synthesized.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Gate false on every term | the module begin `0x402ecff0` never runs; it is the only writer of `module+0x3c`, `+0x30`, `+0x28` | message id 1 through vtable slot `0x68` | located (eg) | `p1=0 p2=0 p3=0 p4=0 p5=0 p3(slot=0x0 ifc=0x0 vt=0x0)`; vtable dump lists `68=0x402ecfe0` |
+| App never loads | `app+0x6ee` stays 0, so `0x40178dc0` (`movw $0x101,0x6ee`) never runs | the load-complete callback | open, located | `[app] loaded(0x6ee)=0 mode(0x668)=0 step=3 frames=1` |
+| Two deferred tasks never execute | queue `n=2` with `0x40837610`, `0x405fe4e0` and nothing draining it | the guest deque walk | open, located | `[app] present deferred q ... n=2` |
+| Calling `0x40178dc0(app)` from the flip hook | it takes the engine lock (`call 0x40914f00`) on another thread | the load thread | measured and removed | 14 s run: 0 flips, 0 gate lines, threads in `sceKernelUsleep`/`sem_wait` |

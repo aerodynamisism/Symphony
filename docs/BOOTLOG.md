@@ -12147,3 +12147,92 @@ comparison is `tools/frame_compare.py out/frames --against out/ref-reference/fra
 `+0xd0` object implements slot `0x40`. Dump that record's class vtable and every field it holds at gate
 time, and find which guest routine installs the host (it is not `0x402ecff0`, which only copies the
 pointer).
+
+## (eg) All five gate terms now evaluated from guest memory; the class is `InitStateController` and the root is the unfinished load, 2026-12-11
+
+**Command.** Delivered run: capture `P2_FLIP_EVERY=10 ... --timeout 40`, exit **0**, 39.4 flips/s while
+dumping, 0 fault lines, 0 truncated frames. Instrumented runs: `P2_GATE_TERMS=1 P2_APP_STATE=1 ... --timeout 14`
+and `P2_APP_STATE=1 P2_DUMP_VT=40c2ef80 ... --timeout 14`, both exit **0**, 0 fault lines. Build 0 warnings,
+`ctest` 22/22.
+
+**Fix shipped: `p3` and `p5` are no longer hard-coded `-1`.** They were printed as "not evaluated" for
+several passes, which reads as a wall. They are now evaluated the way the gate evaluates them
+(`src/runtime/modules/libgnmdriver.c`, gate-terms block): `p3` reads `[[module+0x30]+8]` and its vtable
+slot `0x40`, and calls it only when the slot is a non-null image address; `p5` calls
+`0x402df5d0([module+0x28], 0x40c19318)` then `0x402ac130` on the record. A null slot now reports a
+**measured** 0 with the chain printed beside it.
+
+**Gate-term vector, module captured off `rdi` at `0x402ece70`.**
+```
+[frontmgr] gate terms: module 0x...920 p1=0 p2=0 p3=0 p4=0 p5=0 p3(slot=0x0 ifc=0x0 vt=0x0)
+```
+`ifc=0` and `slot=0` are one fact, not two: `[module+0x30]` is **0**, so the chain never starts.
+
+**The module's class, read live from its own vtable (`P2_DUMP_VT=40c2ef80`, a plain guest read).**
+```
+[vt] 0x40c2ef80 typeinfo=0x40c2f060 slots:
+    00=0x402ece20 08=0x402ecda0 10=0x4033e6b0 18=0x4033e6c0 20=0x4033e6f0 28=0x4033e720
+    30=0x4033e5d0 38=0x4033e670 40=0x4033e690 48=0x40802070 50=0x40801ff0 58=0x402ecf70
+    60=0x402ecf80 68=0x402ecfe0 70=0xfffffffffffffff8 78=0x40c2f060 80=0x402ece40
+    88=0x402ecde0 90=0x4033e620 98=0x4033e680 a0=0x4033e6a0
+[vt] 0x40c2ef80 name=InitStateController
+```
+This names the two slots the gate depends on: `0x18` = `0x4033e6c0` = start
+(`if ([this+0x10] && ![this+0x18]) { vt[0x58](); [this+0x18] = 1; }`), `0x58` = `0x402ecf70` = reset
+(`[+0x38] = 0`, `[+0x3c] = 0`), `0x60` = `0x402ecf80` = stop (calls `[[+0x30]+8]->vt[0x38]()`, then
+`[+0x30] = 0`), and `0x68` = `0x402ecfe0` = the message entry:
+
+```
+0x402ecfe0: cmpl $0x1,0x8(%rsi)
+0x402ecfe4: jne  0x402ecfeb
+0x402ecfe6: jmp  0x402ecff0
+```
+
+**Per-term writers, from the disassembly (`out/disasm/load0.txt`).**
+| Term | Field | Writer (guest, exact store) |
+| --- | --- | --- |
+| p1 | `record+0x6ee` (`record` = `0x402df5d0([module+0x10], 0x40c1f090)`) | `0x40179012: movw $0x101,0x6ee(%rax)` in `0x40178dc0(app)`; also `0x4039f82a: movb $0x1,0x6ee(%rax)` in `0x4039f810` |
+| p2 | `module+0x3c` | `0x402ed00c: movb $0x1,0x3c(%rbx)` in `0x402ecff0` (begin), reached only from the message entry above |
+| p3 | `module+0x30` then `[[..]+8]->vt[0x40]()` | `0x402ed02b: mov %rax,0x30(%rbx)` in `0x402ecff0` from `0xd0(%rax)` (`0x402ed024`); cleared by `0x402ecf9c` |
+| p4 | `app+0xb8e` | `0x40176477: movb $0x1,0xb8e(%rbx)` (App ctor), the only writer in the image |
+| p5 | `module+0x28` | `0x402ed014: mov %rdi,0x28(%rbx)` in `0x402ecff0` (copies `[+0x10]`) |
+
+So `p2`, `p3` and `p5` have exactly **one** writer, all three inside `0x402ecff0`, and `0x402ecff0` has
+exactly **one** entry: the message slot `0x68` with `[msg+8] == 1`. Before the gate, that begin has not run
+in this run, which is why three terms are 0 and `p1` is 0 as well.
+
+**Why the begin never runs: the app never finishes loading.**
+```
+[app] present app 0x... mode(0x668)=0 step(0x634)=3 frames(0x638)=1 loaded(0x6ee)=0 loadedB(0x6ef)=0
+      b8c=0 b8d=1 b8e=1 wait(0x5f8)=16.667 run699=1
+[app] present deferred q 0x...2f0..0x...350 n=2: [0]0x40c373e0/0x40837610 [1]0x40c373e0/0x405fe4e0
+```
+`+0x6ee` stays 0, so the load-finished routine `0x40178dc0` never runs, so no load-complete message reaches
+`InitStateController`, so `0x402ecff0` never begins it. Two deferred tasks (`0x40837610`, `0x405fe4e0`) are
+still queued and never executed.
+
+**Measured attempt to drive it, and the result.** With `P2_LOAD_END=1` the hook called the guest's own
+`0x40178dc0(app)` once. Result: the run produced **no** gate line and **no** flip report for 14 s; the app
+stalled with its threads in `sceKernelUsleep`/`sem_wait`. That routine takes an engine lock
+(`call 0x40914f00`), so calling it from the present hook deadlocks. The experiment is removed and the
+finding recorded here: the load-finished routine must run on the guest's own load thread, not from the flip
+path.
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634 — the same attract image.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'InitStateController message id 1 load complete'`
+reports NOT COVERED by all twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework,
+Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4), so no upstream file supplies this class or its
+slots. The class name, the vtable and every slot are read from the guest image; nothing is synthesized.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Find why the two deferred tasks (`0x40837610`, `0x405fe4e0`) are never run: name the
+guest routine that walks that queue and the field it is linked to, then make that walk reachable so the
+guest's own load-finished routine runs on the load thread.

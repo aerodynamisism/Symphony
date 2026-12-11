@@ -12642,14 +12642,45 @@ static void front_manager_start(void)
             const int p2 = front_mapped(module + 0x3c, 1)
                                ? (*(volatile unsigned char *)(uintptr_t)(module + 0x3c) ? 1 : 0)
                                : -1;
-            const int p3 = -1; /* not evaluated: it calls a guest slot whose arguments are unproven */
+            /* `p3` is evaluated the way the gate evaluates it: read the slot first and call it only when it
+             * is a non-null guest address, so a null slot reports 0 instead of faulting (2026-12-11 (eg)). */
+            int p3 = 0;
+            uint64_t p3_slot = 0, p3_ifc = 0, p3_vt = 0;
+            {
+                const uint64_t o30 = front_mapped(module + 0x30, 8)
+                                         ? *(volatile uint64_t *)(uintptr_t)(module + 0x30)
+                                         : 0;
+                if (o30 && front_mapped(o30 + 8, 8)) {
+                    p3_ifc = *(volatile uint64_t *)(uintptr_t)(o30 + 8);
+                    if (p3_ifc && front_mapped(p3_ifc, 8)) {
+                        p3_vt = *(volatile uint64_t *)(uintptr_t)p3_ifc;
+                        if (p3_vt && front_mapped(p3_vt + 0x40, 8))
+                            p3_slot = *(volatile uint64_t *)(uintptr_t)(p3_vt + 0x40);
+                        if (p3_slot && p3_slot >= 0x40000000ull && p3_slot < 0x41000000ull)
+                            p3 = p2_hle_call_guest(p3_slot, p3_ifc, 0) ? 1 : 0;
+                    }
+                }
+            }
             const int p4 = front_mapped(app + 0xb8e, 1)
                                ? (*(volatile unsigned char *)(uintptr_t)(app + 0xb8e) == 0 ? 1 : 0)
                                : -1;
-            const int p5 = -1; /* not evaluated: it calls a guest slot whose arguments are unproven */
+            int p5 = 0;
+            {
+                const uint64_t o28 = front_mapped(module + 0x28, 8)
+                                         ? *(volatile uint64_t *)(uintptr_t)(module + 0x28)
+                                         : 0;
+                if (o28) {
+                    const uint64_t rec5 = o28 == o10 ? 0 : p2_hle_call_guest(0x402df5d0ull, o28, 0x40c19318ull);
+                    if (rec5)
+                        p5 = p2_hle_call_guest(0x402ac130ull, rec5, 0) ? 1 : 0;
+                }
+            }
             fprintf(stderr,
-                    "[frontmgr] gate terms: module 0x%llx p1=%d p2=%d p3=%d p4=%d p5=%d\n",
-                    (unsigned long long)module, p1, p2, p3, p4, p5);
+                    "[frontmgr] gate terms: module 0x%llx p1=%d p2=%d p3=%d p4=%d p5=%d"
+                    " p3(slot=0x%llx ifc=0x%llx vt=0x%llx)\n",
+                    (unsigned long long)module, p1, p2, p3, p4, p5,
+                    (unsigned long long)p3_slot, (unsigned long long)p3_ifc,
+                    (unsigned long long)p3_vt);
             /* `+0x6ee` is written by the guest's own routine `0x4039f810`: it calls `record->vt[0x98]()`
              * and then stores 1 at `record+0x6ee` (disassembled). Its argument is the owner whose `+0x8`
              * is that record, so find the owner by predicate and run the guest routine instead of
