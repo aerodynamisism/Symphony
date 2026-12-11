@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Dump the live vtable 0x40c3b490 and the [app+0x30] container vtable to name the scene-name class by slot.",
+  "next_measurement": "Dump live vtables 0x40c3b490 and [app+0x30]'s, name the scene-name class by slot, then prove it via guest getter 0x40178c30.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",

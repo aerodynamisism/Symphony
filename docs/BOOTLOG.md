@@ -11741,3 +11741,33 @@ comparison is `tools/frame_compare.py` against `out/ref-reference/frames`.
 **Next measurement.** Dump the framework class vtable (`0x40c3b490`, live memory, `P2_DUMP_VT`) and the
 `[app+0x30]` container's vtable, so the name class can be named by the slot that is *not* `0x70` and
 proved by calling the guest getter on a candidate instance before it is written.
+
+## (dx) Corrects pass dw: the reference sweep paragraph was missing from its entry, 2026-12-11
+
+**Command.** Same runs as (dw): plain 25 s exit **0** at 60.3 flips/s with 0 fault lines; capture
+`P2_FLIP_EVERY=10 ... --timeout 40` exit **0** at 39.9 flips/s while dumping, 0 fault lines, 0
+`framework-scene-name` store lines.
+
+**What differs from pass dw.** Nothing in the code or the measurement. That entry carried its sweep
+only in `docs/BLOCKER-REFERENCES.md`, and `ctest` case `pass_commit` requires the paragraph in the
+BOOTLOG entry itself; this entry records it so the pass is complete. The write watch armed from
+`front_manager_start` (`src/runtime/modules/libgnmdriver.c:12440`-`:12456`) stays.
+
+**Reference sweep.** `python3 tools/ref_search.py 'framework current screen name push setter'` and
+`'scene name provider object vtable inline string'`: **NOT COVERED** by all twenty checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). No object was synthesized, so no field or slot is attributed to a
+reference.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the
+comparison is `tools/frame_compare.py` against `out/ref-reference/frames`, unchanged at median 2,145
+colours, 65.4 % lit, ratio 0.634 against the reference's 1,361 at 100.0 %. The frame is the same static
+attract image, so nothing about the picture is claimed.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634.
+
+**Next measurement.** Dump the live vtable `0x40c3b490` (`P2_DUMP_VT=40c3b490`) and the `[app+0x30]`
+container's vtable to name the scene-name class by its slot, then prove a candidate instance by calling
+the guest getter `0x40178c30(app)` on it before writing `[framework+0x38]`.
