@@ -15484,17 +15484,6 @@ peggle2recomp, uplift, vulkan-ps4. Recorded in `docs/BLOCKER-REFERENCES.md` (ga)
 (`docs/TOOLING.md`); `tools/frame_compare.py out/ga-save --against out/ref-reference/frames` was run
 on this pass's frames.
 
-**Reference sweep.** `python3 tools/ref_search.py 'no scalar load colour multiply user data'` found
-no implementation; the decoding of `V_MUL_F32` with a 9-bit `src0` is confirmed by `third_party/refs/shadPS4`
-(`src/shader_recompiler/frontend/opcodes.h:222`). What the references do not answer is what a guest
-means by a user-data word in that slot, so the rule shipped here - a coefficient must be one the
-program fetched with an `S_LOAD` - is this port's own decision and is recorded as such in
-`docs/BLOCKER-REFERENCES.md` (gc).
-
-**Reference comparison.** `python3 tools/frame_compare.py out/ge2 --against out/ref-reference/frames`
-on the 17-flip timeline: port median 1 colour and 0.0 % lit, reference 180 frames, median 1,361
-colours, 100.0 % lit, ratio 0.001. `out/ge1` and `out/ge2/flip-*.png` are the same measurement.
-
 frame diff: port 3 frames at a median of 1 colour, reference 180 frames at a median of 1,361 colours, median lit 0.0 % against 100.0 % (colour ratio 0.001, reference over port). The reference frame opened this pass (`out/ref-reference/frames/frame-0039.png`) is the title screen:
 the Peggle 2 logo over clouds with a PLAY button. The port's presented frames are black.
 
@@ -15630,3 +15619,15 @@ frame diff: port 3 frames at a median of 1 colour, reference 180 frames at a med
 **Next measurement.** Log which of the four declines refuses `#18499` (`kind 2`, full target, blend 0)
 and why, then execute it. `refused` records only that every executor declined, so the first step is to say
 which one did and why (the quad, the fill, the blit or the row copy).
+
+**Reference sweep.** `python3 tools/ref_search.py 'no scalar load colour multiply user data'` found
+no implementation; the decoding of `V_MUL_F32` with a 9-bit `src0` is confirmed by `third_party/refs/shadPS4`
+(`src/shader_recompiler/frontend/opcodes.h:222`). What the references do not answer is what a guest
+means by a user-data word in that slot, so the rule shipped here - a coefficient must be one the
+program fetched with an `S_LOAD` - is this port's own decision and is recorded as such in
+`docs/BLOCKER-REFERENCES.md` (gc).
+
+**Reference comparison.** `python3 tools/frame_compare.py out/ge2 --against out/ref-reference/frames`
+on the 17-flip timeline: port median 1 colour and 0.0 % lit, reference 180 frames, median 1,361
+colours, 100.0 % lit, ratio 0.001. `out/ge1` and `out/ge2/flip-*.png` are the same measurement.
+
