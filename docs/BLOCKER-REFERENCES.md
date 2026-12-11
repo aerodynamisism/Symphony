@@ -3656,3 +3656,28 @@ surface's bytes to decide whether to draw, so the guard is this port's own devic
 | redundant full-target blits | the dedupe was limited to dfmt 10, so the dfmt 37 page blits repeated 24x per flip | none | fixed (gl), `:10505` | `[dedupe] 7000 ... skipped` in `out/logs/gl1.log` |
 | default rate under 50 | host descheduling, not composition | none | open (gl) | `longest submission ... 23.0 ms was descheduled`; compose 5.0+7.8+2.8 ms per 2000 draws |
 | painted frame goes black again | a later write clears the presented surface after `#18787` | the clear's writer | open, next | `#18787 ... after 00ffffff`, then `out/gi_18900` one colour |
+
+### 2026-12-11 (gm) - the uniform frame and the tiled page
+
+| Pattern | Hits | NOT COVERED |
+| --- | --- | --- |
+| `dfmt 37 tiled texture sample tile 13` | none | all 18 checkouts |
+| `TileMode tiled texel address` | none | all 18 checkouts |
+| `TileMode` | shadPS4 `src/video_core/texture_cache/tile_manager.h:25`; vulkan-ps4 `src/vk_ps4_command.c:297` | EmuFive, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm-stack, peggle2recomp, uplift |
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| painted frame is one uniform colour | the page `0x01e71380` (4096x4096, `dfmt 37`, `tile 13`) is sampled as a linear texture, so every texel reads one value | the tiled decode | open (gm) | `out/gm_18800` 1 colour at 100.0 % lit; `#19683 ... route blit, after 00ffffff` |
+| default rate 30.9 flips/s against 50.9 | not host load: the new run has the lower load (3.25 against 4.4) | the per-flip cost | open (gm) | `out/logs/gn2.log` 30.9 at 3.25; `out/logs/gc3.log` 50.9 at 4.4 |
+| frame alternates black/white flip to flip | the guest clears, then paints; the dump lands on either side | the two above | open (gm) | `out/gm_18850` 0.0 % lit between two 100.0 % dumps |
+
+### 2026-12-11 (gn) - the repeat must match the route
+
+| Pattern | Hits | NOT COVERED |
+| --- | --- | --- |
+| `skip identical copy route` | none | all 18 checkouts |
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| skipping a repeat can erase the frame | the record's signature matches draws that took another route, so the skipped blit was the one that painted | the route in the record | open (gn) | 44.9 flips/s but `out/go_18800` 0.0 % lit, against 30.9 flips/s with 100.0 % lit |
+| the painted flip cannot be addressed by draw number | pad timings are wall-clock, so the guest draw count moves between runs | none | open (gn) | `out/gm_18800` 100.0 % lit, `out/go2_18800` 0.0 % lit, same tree |

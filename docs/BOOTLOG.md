@@ -15863,3 +15863,102 @@ ratio 0.001.
 **Next measurement.** Find the draw that turns the presented surface back to black after the painted
 copy: log the first write to the flip buffer after `#18787`'s blit (target `0x01fc7680`) and the colour
 it writes, then stop that write from erasing a frame the guest has already painted.
+
+
+## 2026-12-11 (gm) — the presented frame is no longer black in the painted window, it is uniformly lit; the tiled page decode and the rate are the two walls left
+
+**Measured: the composite reaches the presented frame, and it paints one uniform colour.** Flips dumped
+inside the painted window (`P2_FLIP_AT_DRAW`, never past the end of the run):
+
+| Dump at guest draw | Files | median colours | median lit |
+| --- | --- | --- | --- |
+| 18,800 | `out/gm_18800` | 1 | **100.0 %** |
+| 18,850 | `out/gm_18850` | 1 | 0.0 % |
+| 18,880 | `out/gm_18880` | 1 | **100.0 %** |
+
+Two of the three are fully lit: the presented surface holds an opaque colour across every pixel, which
+no earlier pass measured (every earlier capture was 0.0 % lit). `frame_compare` still reports one
+colour, so the ratio stays 0.001.
+
+**What that flip holds.** The tail at the same moment (`out/logs/gn1.log`):
+
+```
+#19683 -> cb 0x01f9bf80 T# 0x01e71380 2048x2048 kind 2 covers 1 uv yes, route blit, after 00ffffff
+#19693 -> cb 0x01fc7680 (flip 0) T# 0x01f9bf80 1920x1080 kind 2 covers 1 uv yes, route quad, after 00ffffff
+```
+
+The flip buffer is written from the composite, and the composite from the page `0x01e71380`. The result
+is white everywhere, so the page blit is reading the page as a single value. The page's own binding says
+why that is the next layer: `[place] draw #18483: texture base 0x01e61380 4096x4096 dfmt 37 tile 13`
+(`out/logs/gh1.log`). A tiled 4096x4096 `dfmt 37` surface sampled as a linear texture returns one value.
+
+**The rate is a real regression, not host load.** Default run, no capture, this pass:
+**30.9 flips/s at load 3.25** (`out/logs/gn2.log`), against **50.9 at load ~4.4** for the session
+baseline (`out/logs/gc3.log`). The new run has the *lower* load and the lower rate, so descheduling no
+longer explains the gap. The dedupe still fires (`[dedupe] 7000 identical full-target blit(s) skipped`),
+so the cost is not the redundant writes it removes.
+
+**Nothing shipped in this pass.** The tree already carries (gl)'s dedupe; no source line changed here, so
+this entry records measurement only and I do not claim the outcome.
+
+frame diff: port flips at the painted window read 1 colour and 100.0 % lit (two of three dumps), reference 180 frames at a median of 1,361 colours and 100.0 % lit, ratio 0.001 - the lit figure moved, the colour count did not.
+
+**Reference sweep.** `python3 tools/ref_search.py 'dfmt 37 tiled texture sample tile 13'`: NOT COVERED
+by all 18 checkouts, and so was `TileMode tiled texel address`; the narrower pattern `TileMode` does hit
+shadPS4 (`src/video_core/texture_cache/tile_manager.h:25`) and vulkan-ps4
+(`src/vk_ps4_command.c:297`), so the tiled-decode behaviour this pass names as the next layer has a
+proven upstream to port. Recorded in `docs/BLOCKER-REFERENCES.md` (gm).
+
+**Reference comparison.** `python3 tools/frame_compare.py out/gm_18800 --against out/ref-reference/frames`:
+port 1 colour, 100.0 % lit; reference 180 frames, 1,361 colours, 100.0 % lit; ratio 0.001.
+
+**Host load.** 3.54 for the painted-window dump run, 3.25 for the default rate run, 4.4 for the 50.9
+baseline.
+
+**Next measurement.** Port the tiled texel address for `dfmt 37` from
+`third_party/refs/shadPS4/src/video_core/texture_cache/tile_manager.h:25` (tile 13, 4096x4096 as the
+draw binds it), so the page blit reads the sheet instead of one value; in parallel, find the flip's 19 ms
+of per-flip work at load 3.25 with `P2_GPU_COMPOSE_STATS=1` and the submission timings.
+
+
+## 2026-12-11 (gn) — a repeat must match the writer's route, and the lit window moves between runs
+
+**Correction to (gm).** The lit frames in (gm) are real (`out/gm_18800`, `out/gm_18880`: 1 colour at
+100.0 % lit) but the draw index that produces them is **not stable between runs**: the same tree, the
+same pad script and `P2_FLIP_AT_DRAW=18800` now dumps a black flip (`out/go2_18800`, 0.0 % lit,
+`out/logs/go2_18800.log`). Pad timings are wall-clock, so the guest's draw count at the painted moment
+moves. A fixed draw number cannot be used to reproduce the window; only "the first present after the
+page blit that reports `after 00ffffff`" can.
+
+**Shipped experiment, measured, reverted.** Making the repeat skip *return* instead of falling through
+to the blit chain:
+
+- default run **44.9 flips/s at load 4.01** (`out/logs/go1.log`), up from 30.9 — the fall-through was
+  indeed doing a whole sampling blit per collapsed repeat;
+- and every painted-window dump went **black**: `out/go_18800` and `out/go_18880` are 0.0 % lit, where
+  the same points were 100.0 % lit before the change.
+
+So the blit that the skip removed was the write that painted the frame: the recorded signature is
+matched by draws that did **not** write those bytes (they took the quad route). A repeat rule has to
+match the writer's route as well as the signature before it may skip. Reverted; `git status` clean for
+the source file. Content wins over rate here, and the owner's rule says the same.
+
+**State after the revert.** Default run **37.1 flips/s at load 5.04** (`out/logs/go2.log`); the frame at
+the moving painted point is uniform (1 colour, 100.0 % lit when the dump lands on it, black otherwise).
+
+**Nothing shipped in this pass.** Documentation only; the last code change is (gl)'s dedupe.
+
+frame diff: port dumps read 1 colour (100.0 % lit when the dump lands in the painted flip, 0.0 % otherwise), reference 180 frames at a median of 1,361 colours and 100.0 % lit, ratio 0.001 - unchanged by this pass.
+
+**Reference sweep.** `python3 tools/ref_search.py 'skip identical copy route'`: NOT COVERED by all 18
+checkouts; `TileMode` remains the one hit pattern for the tiled page (`shadPS4
+src/video_core/texture_cache/tile_manager.h:25`). Recorded in `docs/BLOCKER-REFERENCES.md` (gn).
+
+**Reference comparison.** `python3 tools/frame_compare.py out/go2_18800 --against out/ref-reference/frames`:
+port 1 colour, 0.0 % lit; reference 180 frames, 1,361 colours, 100.0 % lit; ratio 0.001.
+
+**Host load.** 4.01 for the 44.9 flips/s run, 5.04 for the 37.1 flips/s run, ~4.4 for the 50.9 baseline.
+
+**Next measurement.** Record the writer's route in the repeat record (quad or blit) and skip only a
+repeat by the same route; then re-measure both the rate (target 50) and the painted flip (target more
+than one colour).
