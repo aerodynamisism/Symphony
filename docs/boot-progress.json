@@ -79,7 +79,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(fi) The last writer is the guest's own opaque full-screen page blit: its quad, UV rect, viewport (guest words 960/960/-540/540) and 0xf write mask are all decoded from the stream, no substitution fires, and nothing in the whole run renders into the 2048x2048 page it samples. The sprite and the page draw carry identical vertex attributes and descriptors, so the placement difference sits in the vertex-stage constants. Frame diff: 63 of 121 coloured, median 2,145 at 65.4 % lit, ratio 0.634. Gate=1, router current 1.",
+  "stop": "(fj) Both the sprite and the page draw decode the same guest transform, so the cover is not a transform fault: the sprite reads its own quad at base vertex 0x232, while the page draw's base vertex 0x2f8 holds a 2x2 patch with UV 0,0 and the decode falls back to the buffer head, where a full-target scaffold with UV 0..1 sits. Removing that fallback blacked the capture and was reverted. The frame is still the page: 2,145 colours at 65.4 % lit. Gate=1, router current 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -136,11 +136,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "For one frame, dump the vertex-stage user data (SH 0x4c..0x5b) and the matrix descriptor a sprite rect is decoded from, for the sprite and the page draw, and say whether the page's identity matrix is the guest's write or stale staging bytes.",
+  "next_measurement": "For one frame, record every draw that writes the presented surface with its VGT_INDX_OFFSET and the pixels its own window covers, and say how many of the 2,041 target writes read the head scaffold instead of their own window.",
   "verified": [
-    "(fi) the page draw's quad, UV, viewport and mask are the guest's own values: route 2, viewport as the guest wrote, mask 0xf",
-    "(fi) nothing renders into the page texture over the whole run: `0x01e71380 as a colour target: 0 draw(s)`",
-    "(fi) frame diff: port 63 of 121 frames coloured, median 2,145 at 65.4 % lit vs reference 1,361 at 100.0 %, colour ratio 0.634"
+    "(fj) both picks decode the same guest transform (0x3a888889 = 2/1920, 0xbaf2b9d6 = -2/1080) from SH 0x54 base 0x7a005c4",
+    "(fj) the sprite reads its own quad at VGT_INDX_OFFSET 0x232; the page draw's 0x2f8 holds a 2x2 patch with UV 0,0, so it falls back to the head scaffold",
+    "(fj) that window fix blacked the capture (73 frames, 1 colour, 0.0 % lit) and was reverted; frame diff 29 of 123 coloured, ratio 0.001"
   ],
   "phases": [
     {

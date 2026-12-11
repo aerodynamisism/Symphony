@@ -12,6 +12,13 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fj): **the transform is the same for both draws; the geometry source is not.**
+  Both the sprite and the page draw decode the *same* guest transform from `SH 0x54` (base `0x07a005c4`, four records,
+  bytes `3a888889 ... baf2b9d6 ...`, i.e. `2/1920` and `-2/1080`), with no substitution. The sprite's base vertex
+  `0x232` holds its own 17x35 quad with UV `0.8174..0.8257`; the page draw's base vertex `0x2f8` holds a 2x2 patch at
+  `(750,997)` with UV `0,0`, so the decode falls back to the buffer head and reads a full-target scaffold with UV 0..1.
+  Removing that fallback blacked the capture (73 frames, 1 colour, 0.0 % lit) and was reverted. Frame diff: 29 of 123
+  coloured, lit-only median 65.4 % vs 100.0 %, ratio 0.001.
 - Current stop (fi): **the page blit that covers the frame is the guest's own draw, and its page is never rendered.**
   Provenance beside every recorded draw settles it: `route 2`, viewport `as the guest wrote` from `0x10f` with raw
   words `44700000 44700000 c4070000 44070000` (960/960/-540/540), quad from the guest's attribute 0, UV from
@@ -383,9 +390,9 @@ phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
 
-State (fi): the draw that covers the frame is proven to be the guest's own command, not a port path, and the page it
-samples is never rendered by this title. The score now tracks the picture (63 of 121 flips coloured, colour ratio
-0.634), but the picture is still the page, not the title screen.
+State (fj): the transform and the target of the covering draw are the guest's own, and the only substituted value left
+in its path is where its geometry is read - its base vertex points at another draw's records, so the decode uses the
+shared full-target head. The picture is still the page, not the title screen.
 
 State (fe): a draw whose constants window holds the stream's own words no longer collapses - the transform is
 followed through the descriptor the window carries - but the picture that reaches the screen is unchanged: the

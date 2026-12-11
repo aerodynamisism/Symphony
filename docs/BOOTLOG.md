@@ -14240,3 +14240,104 @@ ordering'` is NOT COVERED by all twenty. Recorded in `docs/BLOCKER-REFERENCES.md
 **Next measurement.** For one frame, dump the vertex-stage user data (`SH 0x4c..0x5b`) and the contents of the matrix
 descriptor the sprite's rect is decoded from, for the sprite draw and the page draw of the same frame, and say whether
 the page's identity matrix is the guest's own write or the staging buffer's previous contents.
+
+## (fj) Both draws share one transform, and the page's geometry is not at its own base vertex, 2026-12-11
+
+**Command.** `P2_SURF_TRACE=18000 ./build/src/p2boot Game/CUSA00743 --timeout 30` (`out/logs/fj-surf.log` to
+`fj-surf5.log`, exit **0**), capture `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`
+(`fj-frame3.log`, exit **0**). Build 0 warnings, `ctest` **22/22**.
+
+**What differs from (fi).** `[surf]` now carries the vertex stage: the geometry window (`VGT_INDX_OFFSET`, ctx 0x102),
+the vertices read at the guest's own window, the position descriptor's base and record count, the 16 user-data words
+`SH 0x4c..0x5b`, the descriptor `SH 0x54` binds and the 64 bytes behind it, the transform the decode used **and how
+it got it** (the guest's own window, a descriptor nested in that window, or a window that is not a transform at all),
+plus the per-vertex arithmetic that turns a guest vertex into a pixel.
+
+**The transform is the guest's own, and it is the same for both draws.**
+```
+[surf] sprite draw #18035 VS user data SH 0x4c..0x5b: 07ffff88 00006000 077ffe98 00006000 00000000 00000000 00000000 00000000 07a005c4 00100000 00000004 20077fac 00000000 00000000 00000000 00000000
+[surf] page draw #18068 VS user data SH 0x4c..0x5b: 07ffff88 00006000 077ffe98 00006000 00000000 00000000 00000000 00000000 07a005c4 00100000 00000004 20077fac 00000000 00000000 00000000 00000000
+[surf] sprite draw #18035 SH 0x54 descriptor: base 0x7a005c4 records 4 format 537362348 -> 3a888889 00000000 00000000 00000000 00000000 baf2b9d6 00000000 00000000 00000000 00000000 3f800000 00000000 bf800000 3f800000 00000000 3f800000
+[surf] page draw #18068 SH 0x54 descriptor: base 0x7a005c4 records 4 format 537362348 -> 3a888889 00000000 00000000 00000000 00000000 baf2b9d6 00000000 00000000 00000000 00000000 3f800000 00000000 bf800000 3f800000 00000000 3f800000
+[surf] sprite draw #18035 transform (the guest's own window): 0.00104167 0 0 0 0 -0.00185185 0 0 0 0 1 0 -1 1 0 1
+[surf] page draw #18068 transform (the guest's own window): 0.00104167 0 0 0 0 -0.00185185 0 0 0 0 1 0 -1 1 0 1
+```
+Every field maps to a register the repo already defines: `SH 0x4c` is `SPI_SHADER_USER_DATA_VS_0`, and the port reads
+its 4..7 as a buffer descriptor (`docs/GRAPHICS.md`, "the user-data mapping, measured (dy)", and the (fa)/(fe) notes
+in this log). The descriptor at `SH 0x54` is base `0x07a005c4`, four records, and its bytes are the 16 floats above:
+`0x3a888889` is 0.00104167 (= 2/1920) and `0xbaf2b9d6` is -0.00185185 (= -2/1080), i.e. the NDC scale for a
+1920x1080 target; `0x3f800000` is 1.0 and `0xbf800000` is -1.0 in the offset row. So
+`px = (x * 2/1920 - 1) * 960 + 960` and `py = (y * -2/1080 + 1) * -540 + 540`, which maps the guest's pixel
+coordinates onto themselves. **Both draws decode to the same transform, taken from the guest's own window, with no
+substitution** (`transform (the guest's own window)` on both lines, no `SUBSTITUTED`, and
+`quad_matrix_implausible` never fires).
+
+**What actually differs is where the geometry is read.**
+```
+[surf] sprite draw #18035 geometry window: VGT_INDX_OFFSET (ctx 0x102) 0x232, read from vertex 562 of 6, position V# base 0x1fb9f8000 records 65536
+[surf] sprite draw #18035 vertices at the guest's window 562: (964.2,929.3|0.8174,0.4624) (981.2,929.3|0.8257,0.4624) (964.2,964.3|0.8174,0.4795) ...
+[surf] page draw #18068 geometry window: VGT_INDX_OFFSET (ctx 0x102) 0x2f8, read from vertex 0 of 6, position V# base 0x1fb9f8000 records 65536
+[surf] page draw #18068 vertices at the guest's window 760: (750.0,997.0|0.0000,0.0000) (750.0,997.0|0.0000,0.0000) (750.0,999.0|0.0000,0.0000) ...
+```
+The sprite's base vertex `0x232` (562) holds its own 17x35 quad with UV `0.8174..0.8257 x 0.4624..0.4795`, so the
+port reads it correctly. The page draw's base vertex `0x2f8` (760) holds a **2x2 patch at (750,997) with UV 0,0** -
+the tail of the previous draw's records - so `quad_draw_first()` rejects that window and reads the buffer head
+instead, where a **full-target scaffold (positions (0,0)/(1920,0)/(0,1080)/(1920,1080), UV 0..1)** sits. That
+substitution, not the transform, is what turns this draw into an opaque full-frame copy of the page.
+
+**The fix was tried at that exact point and reverted on measurement.** `quad_draw_first()` was changed to keep the
+window whenever attribute 1 resolves there (all-zero UVs are a value, not a missing attribute). The capture then
+read:
+```
+A out/frames: frames=73 coloured=0 best_colours=1 median_colours=1 median_lit=0.0% median_lit_over_lit=0.0%
+  A picture: last_colours=1 last_lit=0.0% best_lit=0.0% lit_frames=0
+A presented only cleared frames: the first side did not render
+```
+Every present-chain copy takes the same path and its window also holds a 2x2 patch, so the whole chain covered two
+pixels per draw and the capture went black. The change is reverted; the head fallback stands, with the measurement
+recorded in `docs/BLOCKER-REFERENCES.md`.
+
+**Restored and measured.** With the revert, the frame is what it was:
+```
+A out/frames: frames=123 coloured=29 best_colours=2145 median_colours=1 median_lit=0.0% median_lit_over_lit=65.4%
+  A picture: last_colours=2145 last_lit=65.4% best_lit=65.4% lit_frames=29
+B out/ref-reference/frames: frames=180 coloured=173 best_colours=1449 median_colours=1361 median_lit=100.0% median_lit_over_lit=100.0%
+  B picture: last_colours=2 last_lit=0.0% best_lit=100.0% lit_frames=173
+DIFF median_colours +1360 (B-A)  colour_ratio 0.001  median_lit +100.0 pp
+DIFF picture: last_lit -65.4 pp  last_colours -2143 (B-A)
+both sides presented a rendered image (colours > 1)
+```
+
+frame diff: port 29 of 123 frames coloured, best 2,145 (5-bit), median 1 at 0.0 % lit, lit-only median 65.4 % vs
+reference 173 of 180 coloured, best 1,449, median 1,361 at 100.0 %, colour ratio 0.001
+(`python3 tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Which frames belong together.** The port's post-load frame is `out/frames/flip-1230.png` (2,145 five-bit / 41,437
+exact 8-bit colours, 65.7 % lit); the reference frame that stands for the title screen is
+`out/ref-reference/frames/frame-0039.png` (2,663 colours, 100 % lit). The reference's own last flip is 2 colours at
+0.0 % lit, so last-flip-to-last-flip pairing is wrong. The headline keeps printing both medians, so the score moves
+with the picture rather than with the count of pre-load black flips.
+
+**Correction chain.** No claim is withdrawn in this pass: it changed no pixels. (ff)'s 48.0 % -> 65.7 % sentence
+stays withdrawn in (fh), (fi) and (fj) all leave that standing, and the corrected form is the one quoted above, from
+`frame_compare`'s own output.
+
+**The captured frame, inspected.** `/tmp/fj-last3.png` (from `out/frames/flip-1230.png`): the texture atlas sheet -
+Peggle 2 logo, the numbered "2", the rainbow ball, cloud puffs and pink crescents on a black page. **Gate 3 is not
+met.**
+
+**Gate vector, from `0x403000da` (unchanged):** `gate=1`, `p1=1`, `p2=1`, `p3slot=0x40625960`, router current
+index **1**.
+
+**Reference sweep.** `python3 tools/ref_search.py 'VGT_INDX_OFFSET'` and `'firstVertex'`: `0x102` is a *base vertex*
+(ChonkyStation4 `GCN/RegisterOffsets.hpp:7036`, `GCN/Backends/Vulkan/VulkanRenderer.cpp:829`,
+`GCN/Detiler/gnm/types.h:193`; GPCS4 `gc_9_2_1_sh_mask.h:21118`; bbport `pm4_scan_names.py:25`). `'stale base
+vertex'` is NOT COVERED by all twenty. Recorded in `docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `scripts/reference_probe.sh` still cannot run here (`docs/TOOLING.md`); the comparison is
+`tools/frame_compare.py`, quoted above.
+
+**Next measurement.** For one frame, record for every draw that writes the presented surface its `VGT_INDX_OFFSET` and
+the pixels its own window covers, then say how many of the 2,041 target writes read the head scaffold instead of their
+own window: the page draw reads `0x2f8` and the chain copies read a 2x2 patch, so the state that separates the two is
+what has to be found before the head fallback can be removed without blacking the frame.

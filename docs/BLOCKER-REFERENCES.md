@@ -3280,3 +3280,25 @@ draw that samples a texture nothing in the frame renders. The (fi) entry records
 | Is the page draw's full-frame cover the port's own substitution? | no: the quad, UV, viewport and mask are the guest's own values | none | settled (fi) | `[surf] page draw #18002 route 2 viewport as the guest wrote from 0x10f raw 44700000 44700000 c4070000 44070000, quad decoded from the guest's attributes` and `CB_TARGET_MASK 0x0000000f (MRT0 0xf)` |
 | Is the sampled page ever rendered? | no draw of the whole run names it as a colour target | none | settled (fi) | `[texprov] 0x01e71380 as a colour target over the whole run: 0 draw(s) ... (nothing ever renders into it)` |
 | The sprite and the page draw carry identical vertex attributes and identical pixel descriptors | the difference is in vertex-stage constants this record does not carry | dump SH 0x4c..0x5b and the matrix descriptor for both | open, measured (fi) | both list `attr1 uv: (0.0000,0.0000) (1.0000,0.0000) (0.0000,1.0000) (1.0000,1.0000)`, and the sprite lands at `(964,929)-(981,964)` while the page covers `(0,0)-(1920,1080)` |
+
+## Sweep 2026-12-11 (fj) — the base vertex, and where a draw's geometry is read
+
+`python3 tools/ref_search.py 'VGT_INDX_OFFSET'` and `'firstVertex'`.
+
+| Reference | File:line | What it says |
+| --- | --- | --- |
+| ChonkyStation4 | `GCN/RegisterOffsets.hpp:7036` | `mmVGT_INDX_OFFSET = 0xA102`, so `0x102` is the register |
+| ChonkyStation4 | `GCN/Backends/Vulkan/VulkanRenderer.cpp:829` | `const u32 vtx_offs = regs[Reg::mmVGT_INDX_OFFSET];` — the value is passed as a vertex offset |
+| GPCS4 | `Tools/gc_9_2_1_sh_mask.h:21118` | `VGT_INDX_OFFSET__INDX_OFFSET__SHIFT 0x0` |
+| bbport | `tools/re/pm4_scan_names.py:25` | `0x102:'VGT_INDX_OFFSET'` |
+| bbport / fpPS4 | `gpu/third_party/gcn/include/gcn/si_ci_vi_merged_offset.h:7065` | `mmVGT_INDX_OFFSET = 0xA102` |
+| ChonkyStation4 | `GCN/Detiler/gnm/types.h:193` | the guest's own structure carries a `firstVertex` field |
+
+Those agree that `0x102` is a *base vertex*, not a byte offset. **NOT COVERED** by all twenty for `'stale base
+vertex'`: no checkout documents a guest that leaves the base vertex pointing at another draw's records, which is
+what (fj) measures.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The page draw's full-target quad is not at its own base vertex | its `VGT_INDX_OFFSET` 0x2f8 points at a 2x2 patch with UV 0,0, so the decode falls back to the buffer head, where a full-target scaffold with UV 0..1 sits | the state that tells a chain copy from this page draw | open, measured (fj) | `vertices at the guest's window 760: (750.0,997.0|0.0000,0.0000) ... (750.0,999.0|0.0000,0.0000)` while the draw reports `quad (0,0)-(1920,1080)` |
+| Reading the window whenever it has positions blacked the capture | every present-chain copy takes the same path and its window also holds a 2x2 patch | none | reverted (fj) | capture: `frames=73 coloured=0 best_colours=1 median_lit=0.0%` |

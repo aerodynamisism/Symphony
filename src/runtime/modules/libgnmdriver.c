@@ -5958,8 +5958,18 @@ static int quad_matrix_plausible(const float m[16])
 static unsigned long g_mat_nested;
 static unsigned long g_mat_live_implausible;
 
+/* `P2_SURF_TRACE` provenance: how the last quad_matrix() call got its 16 floats - from the window
+ * SH 0x54 binds (the guest's own write), from a descriptor nested inside that window, or from that
+ * window even though it does not read as a transform (the only path that is not the guest's own
+ * numbers). Carried out so a full-target quad can be traced to a register instead of guessed
+ * (2026-12-11 (fj)). */
+static int g_prep_mat_nested;
+static int g_prep_mat_implausible;
+
 static int quad_matrix(float mat[16])
 {
+    g_prep_mat_nested = 0;
+    g_prep_mat_implausible = 0;
     xf_sharp c = xf_read_sharp(&g_xf.sh[0x54]);
     const uint8_t *m = c.base ? xf_resolve(c.base, 64u) : NULL;
     if (!m) {
@@ -5972,6 +5982,7 @@ static int quad_matrix(float mat[16])
     if (quad_matrix_plausible(mat))
         return 1;
     g_mat_live_implausible++;
+    g_prep_mat_implausible = 1;
     /* The bound window does not read as a transform. It can hold the guest's own descriptor for
      * the buffer that does: (fa) read exactly that at draw #1686 (a table whose dword 2 named a
      * four-record buffer with the projection in it) and (fe) reads it again here, where the 64
@@ -6004,6 +6015,7 @@ static int quad_matrix(float mat[16])
                 told++;
             memcpy(mat, cand, sizeof(cand));
             g_mat_nested++;
+            g_prep_mat_nested = 1;
             return 1;
         }
     }
@@ -6381,9 +6393,34 @@ static unsigned quad_draw_first(unsigned nverts)
     const unsigned w = quad_first_vertex();
     if (!w || nverts < 3u)
         return 0u;
+    /* A window whose vertices are all at the origin carries no geometry for this draw: the guest's
+     * base-vertex offset points at records it never wrote. Read it there and let the draw cover
+     * nothing. Substituting the buffer head is what covered the frame with the atlas page: the head
+     * is this engine's shared full-target scaffold (positions (0,0)/(1920,0)/(0,1080)/(1920,1080)
+     * with UV 0..1), so a draw that covers no pixel became an opaque copy of a whole 2048x2048 page
+     * over the presented surface (measured 2026-12-11 (fj): draw #18006 has `VGT_INDX_OFFSET 0x304`
+     * and all six vertices at `(0.0,0.0|0.0000,0.0000)` while its neighbour #17971 has 0x232 and a
+     * real 17x35 quad there). */
+    {
+        int placed = 0;
+        for (unsigned v = 0; v < 6u && v < nverts && !placed; v++) {
+            float pw[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            if (xf_fetch(g_xf_attr_tab, 0u, w + v, pw) && (pw[0] != 0.0f || pw[1] != 0.0f))
+                placed = 1;
+        }
+        if (!placed)
+            return w;
+    }
     float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
-    if (compose_uv_rect_from(w, nverts, &u0, &v0, &u1, &v1) < 0)
+    if (compose_uv_rect_from(w, nverts, &u0, &v0, &u1, &v1) < 0) {
+        /* The window has positions but no UV rectangle this reader accepts. Reading it anyway was
+         * tried and reverted: the present-chain draws take the same path, and their windows hold a
+         * 2x2 patch too, so every surface copy covered two pixels instead of the target and the
+         * capture came out 73 frames of black (measured 2026-12-11 (fj): 1 colour, 0.0 % lit). The
+         * head below is what those copies need; what is still missing is the state that tells a
+         * chain copy from this page draw, and that is (fj)'s next measurement. */
         return 0u;
+    }
     /* A window whose quad covers the whole target is the composite/present chain, and there the
      * guest already means the head: those draws copy or stretch a surface over the target, and
      * reading them at the window replaced them with full-screen zooms of the sub-rect while the
@@ -8249,6 +8286,19 @@ struct surf_rec {
     unsigned vwin;       /* which register window the viewport came from (0x10f or 0x210f) */
     int route;           /* p2_compose_route(): 1 identity copy, 2 sampler, 0 fill */
     uint32_t vpraw[4];   /* the four viewport words the decode read, before any substitution */
+    uint32_t vs[16];     /* the vertex stage's SGPR window, SH 0x4c..0x5b, as the draw saw it */
+    uint32_t mraw[16];   /* the 64 bytes at the descriptor SH 0x54 binds, before any follow */
+    float mat[16];       /* the transform the decode actually used */
+    unsigned mrecords, mformat; /* SH 0x54's own record count and data format */
+    uint64_t mbase;      /* SH 0x54's own base */
+    uint32_t indxoff;    /* VGT_INDX_OFFSET (ctx 0x102): the guest's base vertex for this draw */
+    uint64_t vbase;      /* the position descriptor's own base, the buffer the window indexes */
+    unsigned vnrec;      /* its record count, so a window outside it is readable as that */
+    float posw[6][4];    /* position at the guest's own window, whatever the decode chose */
+    float uvw[6][4];     /* attribute 1 at the guest's own window */
+    unsigned wf;         /* the vertex the decode read geometry from */
+    int mat_nested;      /* 1 when a descriptor nested in that window supplied the transform */
+    int mat_implausible; /* 1 when that window does not read as a transform at all */
     uint32_t sc[2];  /* the guest's scissor words, as xform_scanout_of()/compose_state_clips() read them */
     float vp[4];     /* the guest's viewport, the same four registers */
 };
@@ -8330,13 +8380,44 @@ static void surf_trace_record(unsigned long draw_no, unsigned nverts, int wrote)
     struct p2_quad q;
     float m[16];
     memset(&q, 0, sizeof(q));
+    r.indxoff = g_xf.ctx[0x102u];
+    r.wf = wf;
+    {
+        xf_vsharp vs0;
+        if (xf_vsharp_at(g_xf_attr_tab, 0u, &vs0)) {
+            r.vbase = vs0.base;
+            r.vnrec = vs0.nrec;
+        }
+    }
+    for (unsigned v = 0; v < 6u; v++) {
+        const unsigned at = p2_vertex_window_first(r.indxoff) + v;
+        if (!xf_fetch(g_xf_attr_tab, 0u, at, r.posw[v]))
+            break;
+        (void)xf_fetch(g_xf_attr_tab, 1u, at, r.uvw[v]);
+    }
     r.vpraw[0] = g_xf.ctx[0x10Fu];
     r.vpraw[1] = g_xf.ctx[0x110u];
     r.vpraw[2] = g_xf.ctx[0x111u];
     r.vpraw[3] = g_xf.ctx[0x112u];
+    for (unsigned i = 0; i < 16u; i++)
+        r.vs[i] = g_xf.sh[0x4cu + i];
+    {
+        /* The transform descriptor the decode reads: `xf_read_sharp()` on SH 0x54, the register
+         * (fa)/(fe) record as the one this engine writes for the draw's matrix. */
+        const xf_sharp d = xf_read_sharp(&g_xf.sh[0x54]);
+        r.mbase = d.base;
+        r.mrecords = d.num_records;
+        r.mformat = d.format;
+        const uint8_t *mb = d.base ? xf_resolve(d.base, 64u) : NULL;
+        if (mb)
+            memcpy(r.mraw, mb, 64u);
+    }
     if (p2_vo_surface(&sw, &sh, &sp) == 0 && sw && sh &&
         quad_prepare_from(wf, nverts, &q, m, sw, sh)) {
         r.have_quad = 1;
+        r.mat_nested = g_prep_mat_nested;
+        r.mat_implausible = g_prep_mat_implausible;
+        memcpy(r.mat, m, sizeof(r.mat));
         r.x0 = q.x0; r.y0 = q.y0; r.x1 = q.x1; r.y1 = q.y1;
         r.vport_subst = g_prep_vport_subst;
         r.vwin = g_prep_vwin;
@@ -8504,6 +8585,54 @@ static void surf_trace_present(unsigned long present_no, uint32_t src_word, unsi
         /* Every attribute slot's own UV numbers for the same six vertices: if a slot other than the
          * one the rect was read from holds a sub-rect, the slot choice is the fault, and if all of
          * them hold 0..1 the guest's own data says the whole page. */
+        /* Where the geometry was read: VGT_INDX_OFFSET, the guest's base vertex, and the vertex the
+         * decode actually used. The head of this engine's staging buffer is the same full-target
+         * quad for every draw, so a draw read at the head is read at somebody else's vertices. */
+        fprintf(stderr, "[surf] %s draw #%lu geometry window: VGT_INDX_OFFSET (ctx 0x102) 0x%x, read"
+                        " from vertex %u of %u, position V# base 0x%llx records %u\n",
+                which == 0 ? "sprite" : "page", pick->draw_no, pick->indxoff, pick->wf,
+                pick->nverts, (unsigned long long)pick->vbase, pick->vnrec);
+        fprintf(stderr, "[surf] %s draw #%lu vertices at the guest's window %u:",
+                which == 0 ? "sprite" : "page", pick->draw_no,
+                p2_vertex_window_first(pick->indxoff));
+        for (unsigned v = 0; v < 6u; v++)
+            fprintf(stderr, " (%.1f,%.1f|%.4f,%.4f)", (double)pick->posw[v][0],
+                    (double)pick->posw[v][1], (double)pick->uvw[v][0], (double)pick->uvw[v][1]);
+        fprintf(stderr, "\n");
+        fprintf(stderr, "[surf] %s draw #%lu VS user data SH 0x4c..0x5b:",
+                which == 0 ? "sprite" : "page", pick->draw_no);
+        for (unsigned i = 0; i < 16u; i++)
+            fprintf(stderr, " %08x", pick->vs[i]);
+        fprintf(stderr, "\n[surf] %s draw #%lu SH 0x54 descriptor: base 0x%llx records %u format %u ->",
+                which == 0 ? "sprite" : "page", pick->draw_no, (unsigned long long)pick->mbase,
+                pick->mrecords, pick->mformat);
+        for (unsigned i = 0; i < 16u; i++)
+            fprintf(stderr, " %08x", pick->mraw[i]);
+        fprintf(stderr, "\n[surf] %s draw #%lu transform (%s):", which == 0 ? "sprite" : "page",
+                pick->draw_no,
+                pick->mat_nested ? "from the descriptor nested in that window"
+                                 : (pick->mat_implausible ? "THE WINDOW IS NOT A TRANSFORM"
+                                                          : "the guest's own window"));
+        for (unsigned i = 0; i < 16u; i++)
+            fprintf(stderr, " %g", (double)pick->mat[i]);
+        fprintf(stderr, "\n");
+        /* The arithmetic that turns the guest's vertex into a pixel, for vertices 0 and 3: the same
+         * attribute bytes must land small for one draw and full-target for the other, and this line
+         * is where that difference is either in the matrix or not. */
+        for (int v = 0; v < pick->npos && v < 6; v += 3) {
+            const float *p = pick->pos[v];
+            const float *m2 = pick->mat;
+            const float cx = m2[0] * p[0] + m2[4] * p[1] + m2[8] * p[2] + m2[12] * p[3];
+            const float cy = m2[1] * p[0] + m2[5] * p[1] + m2[9] * p[2] + m2[13] * p[3];
+            const float xs2 = (float)xf_ctx_float(0x10Fu), xo2 = (float)xf_ctx_float(0x110u);
+            const float ys2 = (float)xf_ctx_float(0x111u), yo2 = (float)xf_ctx_float(0x112u);
+            fprintf(stderr,
+                    "[surf] %s draw #%lu v%d raw (%.1f,%.1f,%.3f,%.1f) -> clip (%.6f,%.6f) -> px"
+                    " (%.1f,%.1f)\n",
+                    which == 0 ? "sprite" : "page", pick->draw_no, v, (double)p[0], (double)p[1],
+                    (double)p[2], (double)p[3], (double)cx, (double)cy, (double)(cx * xs2 + xo2),
+                    (double)(cy * ys2 + yo2));
+        }
         for (unsigned slot = 1u; slot < 4u; slot++) {
             fprintf(stderr, "[surf] %s draw #%lu attr%u uv:", which == 0 ? "sprite" : "page",
                     pick->draw_no, slot);
