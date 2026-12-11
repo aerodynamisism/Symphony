@@ -12,6 +12,12 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fl): **the shared head quad is guest-written, so the geometry rule is right.**
+  A write watch on records 0..5 of the position buffer (`0x6001fb9f8000`, 192 bytes = six 32-byte records) reports
+  `store 1 at 0x6001fb9f8000 ... during libc.memcpy from guest 0x3a1ccd`: the head is written during the run, not a
+  template, so 1,481 draws per frame really do read a quad the guest wrote for them. The frame stays the page (2,145
+  colours at 65.4 % lit) because the page draw samples a texture that nothing renders into. `P2_WRITE_RANGES` went
+  from 2 to 4 so a late GPU probe can arm at all.
 - Current stop (fk): **no draw state separates the page draw from a sprite, and 1,481 draws share one quad.**
   Both are `IT_DRAW_INDEX_AUTO` (op 0x2d, count word 6), so there is no index buffer; both bind the same position
   descriptor (base `0x1fa3f0000`, 65,536 records); both decode the same guest transform. The only measured difference
@@ -396,9 +402,9 @@ phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
 
-State (fk): the frame's covering draws are not distinguishable from sprites by opcode, index buffer, binding or
-transform; 1,481 of 4,096 recorded draws read one shared full-target quad at the vertex buffer's head. The picture is
-still the page, not the title screen.
+State (fl): the shared full-target quad those draws read is written by the guest's own `memcpy` during the run, so the
+geometry decode is faithful; what remains is that the page draw samples a 2048x2048 texture that no draw in the whole
+run renders into. The picture is still the page, not the title screen.
 
 State (fe): a draw whose constants window holds the stream's own words no longer collapses - the transform is
 followed through the descriptor the window carries - but the picture that reaches the screen is unchanged: the

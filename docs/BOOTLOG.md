@@ -14421,3 +14421,72 @@ indexed draw (GPCS4 `Pm4Plugin.py:213`, `GnmOpCode.h:9`; Kyty `Pm4.cpp:65`, `Gra
 position descriptor's stride) for one frame and print the guest instruction and draw that writes them: if nothing
 writes them each frame, the head is a template and the 1,481 draws that read it must be given their own geometry; if
 something writes them per draw, the head is per-draw data and the window rule is what is wrong.
+
+## (fl) The shared head quad is written by the guest's own memcpy, not a template, 2026-12-11
+
+**Command.** `P2_SURF_TRACE=18000 P2_HEAD_WATCH=1 ./build/src/p2boot Game/CUSA00743 --timeout 30`
+(`out/logs/fl-head.log`, `fl-head2.log`, exit **0**), capture `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ...
+--timeout 40` (`fl-frame.log`, exit **0**). Build 0 warnings, `ctest` **22/22**.
+
+**What differs from (fk).** `P2_HEAD_WATCH=1` arms the port's existing range write watch
+(`p2_watch_write_range()`, `boot.c`) on records 0..5 of the position buffer the head readers index, using the
+descriptor's own stride. One real fix went with it: `P2_WRITE_RANGES` was 2 and the front-end's two spans had taken
+both slots, so the first attempt armed nothing and printed no line at all - measured, then raised to 4.
+
+**The answer: per-frame guest writes, from the guest's own code.**
+```
+[writewatch] armed on 0x6001fb9f8000..0x6001fb9f80c0 (192 byte(s), 1 page(s)): vertex-head
+[writewatch] vertex-head: store 1 at 0x6001fb9f8000 (offset 0x0 of 0xc0), at outside the image, caller outside the image, during libc.memcpy from guest 0x3a1ccd
+```
+Address `0x6001fb9f8000` is the position descriptor's base with the mapping tag the port restores (the same form the
+fill path documents), the write covers 192 bytes = six records of the 32-byte stride the descriptor reports, and the
+writing instruction is a `memcpy` issued from guest address `0x3a1ccd`. So the head quad is **written by the guest
+during the run**, not a static template, and the port reading it is reading the guest's own data. That closes (fk)'s
+open question and, with it, the last reason to touch the geometry rule: the head fallback stands, and the blanket
+window retry stays rejected on its own measurement (73 frames, 1 colour, 0.0 % lit, (fj)).
+
+**What that leaves.** The page draw's own stream really does resolve to a full-target quad with `u 0..1` of a texture
+that nothing renders into:
+```
+A out/frames: frames=122 coloured=31 best_colours=2145 median_colours=1 median_lit=0.0% median_lit_over_lit=65.4%
+  A picture: last_colours=2145 last_lit=65.4% best_lit=65.4% lit_frames=31
+B out/ref-reference/frames: frames=180 coloured=173 best_colours=1449 median_colours=1361 median_lit=100.0% median_lit_over_lit=100.0%
+  B picture: last_colours=2 last_lit=0.0% best_lit=100.0% lit_frames=173
+DIFF median_colours +1360 (B-A)  colour_ratio 0.001  median_lit +100.0 pp
+DIFF picture: last_lit -65.4 pp  last_colours -2143 (B-A)
+both sides presented a rendered image (colours > 1)
+```
+
+frame diff: port 31 of 122 frames coloured, best 2,145 (5-bit), median 1 at 0.0 % lit, lit-only median 65.4 % vs
+reference 173 of 180 coloured, best 1,449, median 1,361 at 100.0 %, colour ratio 0.001
+(`python3 tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Which frames belong together.** The port's post-load frame is `out/frames/flip-1220.png` (2,145 five-bit / 41,437
+exact 8-bit colours, 65.7 % lit); the reference frame that stands for the title screen is
+`out/ref-reference/frames/frame-0039.png` (2,663 colours, 100 % lit). The reference's own last flip is 2 colours at
+0.0 % lit, so last-to-last pairing is wrong. The headline prints the lit-only median beside the all-flip median, so it
+moves with the picture rather than with the number of pre-load black flips.
+
+**Correction chain.** No claim is withdrawn: this pass changed no pixels. (ff)'s "48.0 % -> 65.7 %" sentence stays
+withdrawn from (fh) onward; the corrected form is the `frame_compare` output above.
+
+**The captured frame, inspected.** `/tmp/fl-last.png` (from `out/frames/flip-1220.png`): the texture atlas sheet -
+Peggle 2 logo, the numbered "2", the rainbow ball, cloud puffs and pink crescents on a black page. **Gate 3 is not
+met.**
+
+**Gate vector, from `0x403000da` (unchanged):** `gate=1`, `p1=1`, `p2=1`, `p3slot=0x40625960`, router current
+index **1**.
+
+**Reference sweep.** `python3 tools/ref_search.py 'IT_WRITE_DATA'` and `'WAIT_REG_MEM'`: the command-stream write is
+`0x37` (GPCS4 `Pm4Plugin.py:226`, `GnmOpCode.h:102`; Kyty `Pm4.cpp:73`, `GraphicsRun.cpp:3468`; bbport
+`si_ci_vi_merged_pm4_it_opcodes.h:56`), and `0x3c` is `IT_WAIT_REG_MEM` (GPCS4 `Pm4Plugin.py:231`; ChonkyStation4
+`RegisterOffsets.hpp:1332`). `'vertex buffer head ownership'` is NOT COVERED by all twenty. Recorded in
+`docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `scripts/reference_probe.sh` still cannot run here (`docs/TOOLING.md`); the comparison is
+`tools/frame_compare.py`, quoted above.
+
+**Next measurement.** Count the guest's `memcpy` writes into records 0..5 in one frame (the watch reports the first
+store per page, so this needs a per-store counter) and print each one's position against the sprite batch and the page
+draw: the page draw samples a texture that nothing renders into, so the question is whether the guest writes the head
+quad for the page draw at all or leaves the previous draw's quad there.

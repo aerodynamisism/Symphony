@@ -476,7 +476,10 @@ typedef struct {
     char f_import[32];                       /* the HLE export that was running, if any */
     int armed;
 } p2_write_range;
-#define P2_WRITE_RANGES 2
+/* Four spans, not two: the front-end's own two probes (framework-scene-name, mgr-armed) arm at
+ * startup, and a GPU probe that arrives later must still get a slot instead of silently failing
+ * (measured 2026-12-11 (fl): `P2_HEAD_WATCH=1` armed nothing because both slots were taken). */
+#define P2_WRITE_RANGES 4
 static p2_write_range g_write_ranges[P2_WRITE_RANGES];
 unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag);
 void p2_watch_write_range_stop(void);

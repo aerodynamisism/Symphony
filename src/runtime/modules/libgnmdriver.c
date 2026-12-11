@@ -8433,6 +8433,24 @@ static void surf_trace_record(unsigned long draw_no, unsigned nverts, int wrote)
     g_surf_next = (g_surf_next + 1u) % SURF_RING;
     if (g_surf_used < SURF_RING)
         g_surf_used++;
+
+    /* `P2_HEAD_WATCH=1`: arm a write watch on records 0..5 of the position buffer the head readers
+     * index, so the guest store that fills them reports its own instruction. That is the question
+     * (fk) left open: per-frame guest writes make the head per-draw data, and no write at all during
+     * the rest of the run makes it a template (2026-12-11 (fl)). The watch is the same facility the
+     * `P2_UI_WATCH` path uses (`p2_watch_write_range()`, boot.c). */
+    {
+        static int head_armed;
+        if (!head_armed && getenv("P2_HEAD_WATCH") && r.wf == 0u && r.vbase) {
+            xf_vsharp vs0;
+            unsigned stride = 16u;
+            if (xf_vsharp_at(g_xf_attr_tab, 0u, &vs0))
+                stride = vs0.stride ? vs0.stride : 16u;
+            const uint8_t *hp = xf_resolve(r.vbase, (uint64_t)stride * 6u);
+            if (hp && p2_watch_write_range((uintptr_t)hp, (uint64_t)stride * 6u, "vertex-head"))
+                head_armed = 1;
+        }
+    }
 }
 
 static int surf_rec_is_surface(const struct surf_rec *r)

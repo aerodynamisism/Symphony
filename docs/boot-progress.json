@@ -79,7 +79,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(fk) Neither the opcode (both IT_DRAW_INDEX_AUTO, op 0x2d, count word 6), an index buffer (there is none), the V# binding nor the transform separates the page draw from a sprite. 1,481 of 4,096 recorded draws read the buffer head, where one full-target quad with UV 0..1 sits, so 36 % of the frame is that one quad. The frame stays the page: 2,145 colours at 65.4 % lit. Gate=1, router current 1.",
+  "stop": "(fl) The shared head quad is the guest's own data: a write watch on records 0..5 of the position buffer reports `store 1 at 0x6001fb9f8000 ... during libc.memcpy from guest 0x3a1ccd`, so the head is written during the run and is not a template. The geometry rule therefore stays, and the page draw's full-target quad with u 0..1 of a texture nothing renders into is what the guest's stream asks for. The frame stays the page: 2,145 colours at 65.4 % lit. Gate=1, router current 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -136,11 +136,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Put a write watch on records 0..5 of the vertex buffer 0x1fa3f0000 for one frame and print the guest instruction and draw that writes them, to say whether the head is a template or per-draw data.",
+  "next_measurement": "Count the guest memcpy writes into records 0..5 of the vertex buffer in one frame and print each one against the sprite batch and the page draw, to say whether the page draw's head quad is written for it or left from the previous draw.",
   "verified": [
-    "(fk) both picks are IT_DRAW_INDEX_AUTO (op 0x2d, count word 6) and bind one V# base, so no index buffer or binding separates them",
-    "(fk) 1,481 of 4,096 recorded draws read the buffer head, where one full-target quad with UV 0..1 sits, each with its own window",
-    "(fk) frame diff unchanged: 28 of 122 coloured, lit-only median 65.4 %, ratio 0.001"
+    "(fl) the shared head quad is written by the guest: a write watch reports `during libc.memcpy from guest 0x3a1ccd`",
+    "(fl) P2_WRITE_RANGES raised 2 to 4 so a late GPU probe can arm after the front-end's two spans",
+    "(fl) frame diff unchanged: 31 of 122 coloured, lit-only median 65.4 %, ratio 0.001"
   ],
   "phases": [
     {

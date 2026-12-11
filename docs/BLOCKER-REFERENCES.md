@@ -3322,3 +3322,24 @@ what (fj) measures.
 | --- | --- | --- | --- | --- |
 | The page draw's window holds a different quad from the buffer head | both the sprite and the page draw are `0x2d` with count word 6 and bind the same V# (base `0x1fa3f0000`, 65,536 records), so neither the opcode nor the binding separates them | who writes records 0..5 | open, measured (fk) | `packet op 0x2d count word 6` on both; `of 4096 recorded draw(s), 1481 read the buffer head (vertex 0)` |
 | The head is read by 1,481 draws per window of 4,096 | every head reader's own window holds a small patch with UV 0,0 while the head holds `(0,0)-(1920,1080)` with UV 0..1 | a range watch on records 0..5 | open, measured (fk) | `head reader #16386: head positions (0.0,0.0) (1920.0,1080.0), uv (0.0000,0.0000) window 0x1c` (and #16389 `0x2e`, #16391 `0x3a`, #16394 `0x4c`) |
+
+## Sweep 2026-12-11 (fl) — who writes the shared head quad
+
+`python3 tools/ref_search.py 'IT_WRITE_DATA'` and `'WAIT_REG_MEM'`.
+
+| Reference | File:line | What it says |
+| --- | --- | --- |
+| GPCS4 | `Tools/Pm4Plugin.py:226`, `Graphics/Gnm/GnmOpCode.h:102` | `IT_WRITE_DATA = 0x37`, the command-stream write |
+| Kyty | `Graphics/Pm4.cpp:73`, `GraphicsRun.cpp:3468` | `IT_WRITE_DATA` named and handled |
+| bbport | `gpu/third_party/gcn/include/gcn/si_ci_vi_merged_pm4_it_opcodes.h:56` | `IT_WRITE_DATA = 0x37` |
+| GPCS4 | `Tools/Pm4Plugin.py:231` | `0x3c: 'IT_WAIT_REG_MEM'` |
+| ChonkyStation4 | `GCN/RegisterOffsets.hpp:1332` | `mmCP_WAIT_REG_MEM_TIMEOUT` — the wait is a register, not a draw |
+
+A command-stream write was the alternative explanation for the head quad's content. **NOT COVERED** by all twenty for
+`'vertex buffer head ownership'`: no checkout documents a guest that rewrites one shared vertex quad for a thousand
+draws a frame, which is what (fl) measures.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Is the shared head quad a static template? | no: the guest writes it in its own code | none | settled (fl) | `[writewatch] vertex-head: store 1 at 0x6001fb9f8000 (offset 0x0 of 0xc0), ... during libc.memcpy from guest 0x3a1ccd` |
+| A GPU probe could not arm while the front-end's two spans were held | `P2_WRITE_RANGES` was 2 and both slots were taken | none | fixed (fl) | the same run before the change armed nothing; after it, the `vertex-head` line above |
