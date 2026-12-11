@@ -3681,3 +3681,14 @@ surface's bytes to decide whether to draw, so the guard is this port's own devic
 | --- | --- | --- | --- | --- |
 | skipping a repeat can erase the frame | the record's signature matches draws that took another route, so the skipped blit was the one that painted | the route in the record | open (gn) | 44.9 flips/s but `out/go_18800` 0.0 % lit, against 30.9 flips/s with 100.0 % lit |
 | the painted flip cannot be addressed by draw number | pad timings are wall-clock, so the guest draw count moves between runs | none | open (gn) | `out/gm_18800` 100.0 % lit, `out/go2_18800` 0.0 % lit, same tree |
+
+### 2026-12-11 (gq) - the route-aware skip
+
+| Pattern | Hits | NOT COVERED |
+| --- | --- | --- |
+| `route aware dedupe writer kind` | none | all 18 checkouts |
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| skipping a blit repeat removes the painter | the page blits are blits, so a blit-route rule suppresses them | which repeat may be skipped | open (gq) | 55.5 flips/s at load 6.70 but `out/gq1`, `out/gq2`, `out/gq4` all 0.0 % lit |
+| the event capture never fired | no page paint happened in that run, because the skip removed it | the rule above | open (gq) | `out/logs/gq1.log` writes only `flip #25`, `#50`, ... |

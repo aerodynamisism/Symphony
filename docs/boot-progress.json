@@ -51,7 +51,7 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.4 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
-      "(gn) The lit frames of (gm) are real but the draw index that produces them moves between runs, because the pad script is wall-clock. Making a repeat skip return instead of falling through raised the default rate to 44.9 flips/s but turned every painted dump black, so the skipped blit was the write that painted the frame: a repeat rule must also match the writer's route. Reverted; default rate 37.1 flips/s at load 5.04 and the frame is uniform.",
+      "(gq) A route-aware repeat record (quad vs blit) restored the default rate to 55.5 flips/s at load 6.70, the first time this session met the 50 floor, but every painted dump went black: the page blits are blits too, so the skip removed the writer that paints. Reverted; default 47.8 flips/s at load 9.97 and the frame is one colour.",
       "(gl) The blit dedupe now keys on the copy itself, not on the source format, so the dfmt 37 page blits stop repeating: 7,000 identical full-target writes skipped in a 25 s run and the default rate rose from 34.9 to 37.2 flips/s. P2_GPU_COMPOSE_STATS shows composition costs a few ms per 2,000 draws while the flip interval is host descheduling. The frame is still one colour: the painted chain reaches the flip (#18787, after 00ffffff) and is black again by draw 18,900.",
       "(gj) The guard's divergence is a sampling grid: it reads rows 0, 64, 128 ... while the painted rows are 270, 540 and 810, so it calls a painted surface empty. Sampling every 16th row changed no pixel and widening the repeat rule to every source format made the press run slower (23.0 vs 35.4 flips/s), so both are reverted. The default rate is now 33.6-34.9 flips/s against this session's 50.9 baseline, and that regression, not the guard, is the top blocker.",
       "(gi) The frame surface 0x1f88900 does receive the atlas page: 18 kind 2 draws read after 00ffffff fbffffff ffffffff, the composite receives it at #18766 and the present copy carries it at #18787. The surface then reads opaque black (ff000000) at the next refusal, which is painted content, but the row-copy guard still reports 'source holds no pixels', so its own pointer or stride diverges from the surface; the captured frame at draw 18900 is still one colour.",
@@ -92,8 +92,8 @@
       "The atlas draw is the guest's own command: viewport 960/960/-540/540, a 1920x1080 pixel-to-NDC matrix and UV 0..1, so the composite really is the atlas sheet drawn over the whole target.",
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ],
-    "stop": "(gn) Gate 3 is NOT MET. The frame is one uniform colour; the blit that paints it is the one a naive repeat rule removes, so the dedupe needs the writer's route in its record, and the default rate sits at 37.1 flips/s against the 50.9 baseline.",
-    "next_measurement": "Record the writer's route (quad or blit) in the repeat record and skip only a repeat by the same route, then re-measure rate and the painted flip."
+    "stop": "(gq) Gate 3 is NOT MET. The frame is one colour. A route-aware skip holds the rate but suppresses the blit that paints, so the rule must exempt the page source before it can ship.",
+    "next_measurement": "Keep the writer's route in the repeat record but exempt dfmt 37 sources from the blit skip, then measure the default rate and an event-triggered capture in one run."
   },
   "stop": "(gb) Gate 3 is NOT MET. The frame's source draws are skipped by the byte allowance and drop to a zero tint when they run, so the composite is black; the present chain is measured but not yet fixed.",
   "layers": [
@@ -154,9 +154,9 @@
   ],
   "next_measurement": "Read the pixel program's colour multiply for the draws that build the composite (tint 0.00 0.00 0.00 0.00 in the flip tail) with P2_GPU_CONST_DUMP=1: the four SGPRs it reads and the window they live in.",
   "verified": [
-    "repeat skip returning: default 44.9 flips/s at load 4.01 but painted dumps 0.0 % lit (out/go_18800) - reverted",
-    "after revert: default 37.1 flips/s at load 5.04 (out/logs/go2.log), frame uniform",
-    "the painted draw index moves: out/gm_18800 100.0 % lit vs out/go2_18800 0.0 % lit on the same tree"
+    "route-aware skip: default 55.5 flips/s at load 6.70 with [dedupe] 7000 skips (out/logs/gp1.log)",
+    "painted dumps black with it: out/gq1 19 flips, out/gq2 and out/gq4 0.0 % lit, event hook never fired",
+    "reverted: default 47.8 flips/s at load 9.97 (out/logs/gq3.log), dump black (out/gq4)"
   ],
   "phases": [
     {

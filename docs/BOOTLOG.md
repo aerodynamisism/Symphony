@@ -15962,3 +15962,47 @@ port 1 colour, 0.0 % lit; reference 180 frames, 1,361 colours, 100.0 % lit; rati
 **Next measurement.** Record the writer's route in the repeat record (quad or blit) and skip only a
 repeat by the same route; then re-measure both the rate (target 50) and the painted flip (target more
 than one colour).
+
+
+## 2026-12-11 (gq) — the route-aware skip restores the rate (55.5 flips/s) and removes the painting blit; reverted
+
+**What was built and measured.** The repeat record gained the writer's route
+(`src/runtime/modules/libgnmdriver.c`, `g_blit_rep.route`, `P2_BLIT_REP_QUAD` / `P2_BLIT_REP_BLIT`), and a
+repeat is skipped only when the same writer issued it. An event-triggered capture was also added
+(`p2_gpu_paint_flip()` in `src/runtime/modules/libgnmdriver.c`, `P2_FLIP_AFTER_PAINT` in
+`src/runtime/modules/libvideoout.c`) so a capture follows the page blit instead of a draw number.
+
+**The rate part works.** Default run, no capture: **55.5 flips/s at load 6.70** (`out/logs/gp1.log`)
+against the session baseline 50.9 at ~4.4 (`out/logs/gc3.log`), with `[dedupe] 7000 identical full-target
+blit(s) skipped` still printed. That is the first time this session met the 50 flips/s floor.
+
+**The content part fails.** Every dump taken while the composite is on screen is black: `out/gq2` and
+`out/gq4` at guest draw 18,800 read 1 colour, 0.0 % lit, and the grid capture `out/gq1` (19 flips) is the
+same. The event hook never fired in `out/logs/gq1.log` (only `flip #25`, `#50`, ... are written, no
+off-grid flip), so the page paint itself did not happen in that run: the blit-route skip suppresses the
+page blits, which are blits too. A rule that skips the blit that paints is the same defect (gn) already
+measured, only moved one step.
+
+**Reverted.** `git checkout -- src/runtime/modules/libgnmdriver.c src/runtime/modules/libvideoout.c
+src/runtime/modules.h`. After the revert: default **47.8 flips/s at load 9.97** (`out/logs/gq3.log`),
+dump at the same point black (`out/gq4`). Content is not traded for rate, and rate is not bought with
+content.
+
+**Nothing shipped in this pass.** The tree is at (gn); this entry is a measured negative for the
+route-only rule and for the event hook's first form.
+
+frame diff: port dumps read 1 colour at 0.0 % lit (out/gq1, out/gq2, out/gq4), reference 180 frames at a median of 1,361 colours and 100.0 % lit, ratio 0.001 - unchanged.
+
+**Reference sweep.** `python3 tools/ref_search.py 'route aware dedupe writer kind'`: NOT COVERED by all
+18 checkouts; the tiled page remains the only matched behaviour (`TileMode`, shadPS4
+`src/video_core/texture_cache/tile_manager.h:25`). Recorded in `docs/BLOCKER-REFERENCES.md` (gq).
+
+**Reference comparison.** `python3 tools/frame_compare.py out/gq1 --against out/ref-reference/frames`:
+port 19 flips, median 1 colour, 0.0 % lit; reference 180 frames, 1,361 colours, 100.0 % lit; ratio 0.001.
+
+**Host load.** 6.70 for the 55.5 flips/s run, 7.2-9.97 for the capture runs and the 47.8 re-measure,
+~4.4 for the 50.9 baseline.
+
+**Next measurement.** Keep the route in the record but exempt the page source (`dfmt 37`) from the blit
+skip, so the painting blit always runs while the composite repeats still collapse; then measure both the
+default rate and a capture triggered by `P2_FLIP_AFTER_PAINT` in the same run.
