@@ -2749,3 +2749,14 @@ shadPS4, uplift, vulkan-ps4). No object ships in the delivered tree, so no field
 | --- | --- | --- | --- | --- |
 | `0x402f61d0` returns at the resolve step, not at the name | `(*[app+0x30]->vt[0x28])(container, name)` answers 0, and so does the `[app+0x920]` retry | a name the container resolves | open, newly located | five runs with real candidate vtables: `armed(+0x50)=0`, `0x402f6244` never reached (docs/BOOTLOG.md (dz)) |
 | A synthesized name object is not faithful | a non-null `[framework+0x38]` makes the run fault later in every candidate case | the real name class | reverted (dz) | exit 139 in all five candidate runs; delivered run exit 0, 0 fault lines |
+
+## Sweep 2026-12-11 (ea) — bookkeeping for pass dz
+
+Pass ea changes documentation only. `python3 tools/ref_search.py 'resolve object by name container
+vtable'`: **NOT COVERED** by every checkout (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4).
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| dz entry lacked the comparison paragraph | it was written in the table only | none | closed (ea) | this section and the dz entry |

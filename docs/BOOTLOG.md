@@ -11833,10 +11833,46 @@ frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 
 reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
 tools/frame_compare.py out/frames --against out/ref-reference/frames`).
 
-**Reference sweep.** `python3 tools/ref_search.py 'resolve object by name container vtable'`:
-**NOT COVERED** by all twenty checkouts. Nothing was synthesized in the delivered tree, so nothing is
-attributed.
+**Reference sweep.** `python3 tools/ref_search.py 'resolve object by name container vtable'` and
+'scene name provider object vtable inline string': **NOT COVERED** by all twenty checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). Nothing is synthesized in the delivered tree, so no field and no vtable
+slot is attributed to a reference in this pass.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator binary
+with its own renderer, `docs/TOOLING.md`); the comparison is `tools/frame_compare.py out/frames
+--against out/ref-reference/frames`, quoted on the `frame diff:` line above: port median 2,145
+colours at 65.4 % lit against the reference's 1,361 at 100.0 %, ratio 0.634. No frame claim is made.
 
 **Next measurement.** `[app+0x30]`'s object with vtable `0x40c40670` is the container the resolve runs
 on (slot `0x28` = `0x405f1510`); dump that object's fields and disassemble `0x405f1510` to see which
 name it expects to find a scene, instead of guessing strings.
+
+## (ea) Completes the sweep and comparison paragraphs for pass dz, 2026-12-11
+
+**Command.** No new run: this entry records the paragraphs that `ctest` case `pass_commit` requires for
+the previous entry. The last measured runs are `P2_NAME_VT=0..4 --timeout 15` (exit 139 in each, the
+synthesized name reverted) and the delivered clean run `--timeout 15`, exit **0**, 59.2 flips/s, 0 fault
+lines.
+
+**What differs from pass dz.** The dz entry now also lists every reference that reported `NOT COVERED`
+and carries its own `**Reference comparison.**` paragraph; no source file changed in either pass.
+
+**Reference sweep.** `python3 tools/ref_search.py 'resolve object by name container vtable'` and
+`'framework current screen name push setter'`: **NOT COVERED** by all twenty checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). No code and no synthesized object ships, so nothing is attributed.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`, no reference
+emulator binary with its own renderer); the comparison is `tools/frame_compare.py out/frames --against
+out/ref-reference/frames`. Measured: port median 2,145 colours at 65.4 % lit, reference 1,361 at
+100.0 %, ratio 0.634. The capture is the same static attract image, so nothing about the picture is
+claimed.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634.
+
+**Next measurement.** Disassemble `0x405f1510` (the container's resolve-by-name, slot `0x28` of vtable
+`0x40c40670`) and dump `[app+0x30]`'s fields to learn which name it expects, instead of trying strings.
