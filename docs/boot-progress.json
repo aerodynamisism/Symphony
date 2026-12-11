@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(en) Measured: the gate returns 1. The chooser policy 0x403000a0 (reached through the std::function trampoline 0x4080b8a0 at router+0x70) calls 0x402ece70 on [switch+0x80] at mode 0, and the router's current index moves 0 -> 1 at sample 1594 (0x40807325 is its only writer). The empty rows in (em) are screen 0's own transition list, not a missing registration. Screen 1 has no controller yet, which is what still blocks the draw. Frame unchanged at 2,145 / 65.4 % / 0.634.",
+  "stop": "(eo) The gate vector is now printed from the guest's own call site 0x403000da: gate=1 with p1=1 and p3=1 together, [module+0x30]=0x...7e0, p4=0, p5rec=0x...dd0, p1_addr=app+0x6ee. The router moves 0->1, screen 1's show 0x403002a0 runs from 0x408072e4 through the trampoline 0x4080b880, and its controller [switch+0x88] (vtable 0x40c37300) starts at 0x4033e6c0, measured 6 times. The presented frame is still the attract image at 2,145 / 65.4 % / 0.634.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Follow the screen-1 entry at [router+0x10]+0x90: print its +0x8/+0x18 flags, +0x28 show callback and +0x30 object, and name the guest call that creates its controller.",
+  "next_measurement": "Follow 0x4033e6c0's caller 0x402fa945 and the controller 0x...7088 it is given; print what 0x4033e6c0 writes into that controller to find the field the presentation path still reads as zero.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",

@@ -12751,3 +12751,92 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 
 **Next measurement.** Follow the screen-1 entry at `[router+0x10] + 1*0x90`: print its `+0x8/+0x18` flags,
 `+0x28` show callback and `+0x30` object, and name the guest call that creates the controller for it.
+
+## (eo) The gate vector printed at the guest's own call site: p1=1 and p3=1 together, and screen 1 is alive, 2026-12-11
+
+**Command.** Capture run: `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames P2_CODE_COUNT=4033e6c0 ... --timeout 40`,
+exit **0**, 39.5 flips/s while dumping, 0 fault lines, 0 truncated frames. Probe runs:
+`P2_GATE_SITE=1 P2_CHOOSER=1 ... --timeout 40`, exit **0**, 0 fault lines, 59.3-59.4 flips/s. Build 0
+warnings, `ctest` 22/22.
+
+**Fix shipped: a gate call-site probe, and the screen record the router selects.**
+`src/boot/boot.c`: `p2_gate_site_arm` / `p2_gate_site_handle` (`P2_GATE_SITE=1`) arm one INT3 at guest
+`0x403000da`, the instruction after `0x403000d5 call 0x402ece70` inside the chooser policy `0x403000a0`. At
+that point `al` is the gate's own answer and `rbx` is the switch whose `+0x80` is the module the gate was
+called on, so every term is read from the guest's own call site instead of a 10 Hz host watch that found its
+module by scanning. The probe re-arms through TF, prints on change, and always prints a `gate=1` sample.
+`p2_chooser_dump` now also prints the selected screen record at `[router+0x10] + current*0x90`, and the router
+base the walk read is kept for the gate probe.
+
+**Measured: the vector the host watch could never catch.**
+```
+[gatesite] gate=1 module=0x...920 p1=1 p1_addr=0x...ebe p2=1 p3slot=0x40625960 p3obj=0x...aa0
+           p4=0 p5rec=0x...dd0 0x3c=1 0x30=0x...7e0 0x28=0x...dd0
+           router=0x...0a8 current=0 switch=0x...f00 ctl88=0x...cd0 ctlvt=0x40c37300 vt18=0x4033e6c0
+```
+`p1 = 1` and `p3 = 1` hold **together**, with `[module+0x30] = 0x...7e0` non-zero, and the gate returns 1.
+`p1` reads `0x...ebe` (`app+0x6ee`). `p4 = 0`, so the gate's `(p3 || p4)` is `p3`. The earlier three-sample
+vector in (el) is superseded: the 10 Hz watch never sampled the frame this probe traps on.
+
+**Measured: the switch, and the screen it selects.**
+```
+[chooser] sample 0     candidates=0
+[chooser] screen[0] rec=0x...550 g8=0x40300240 g18=0x...f00 show28=0x4080b880 obj30=0x40c194f0
+                    g38=0x40300270 g40=0x0 g48=0x...f00 hide58=0x4080b880 ctl88=0x4080b860
+[chooser] sample 1594  candidates=0
+[chooser] screen[1] rec=0x...5e0 g8=0x403002a0 g18=0x...f00 show28=0x4080b880 obj30=0x40c194f0
+                    g38=0x403002d0 g40=0x0 g48=0x...f00 hide58=0x4080b880 ctl88=0x4080b840
+```
+The router's `current` goes **0 -> 1** at sample 1594, and the record it then reads is screen 1's, with its own
+tick `+0x8 = 0x403002a0` and its own `+0x38 = 0x403002d0`.
+
+**The screen-1 controller chain, named by address.**
+- Show: `0x408072e0 lea (%rax,%rcx,1),%rdi; 0x408072e4 call *0x28(%rax,%rcx,1)` with `rax = [router+0x10]`,
+  `rcx = current*0x90`. `+0x28` is the trampoline `0x4080b880`, which jumps to `[rec+0x8]` with
+  `rdi = [rec+0x18] + [rec+0x10]` — that is `0x403002a0` with `rdi` = the switch.
+- Measured hit: `[trace] break hit guest 0x3002a0 ... rdi=0x...f00 rsi=0x...1d0 rax=0x...5e0 rbx=0x1
+  rsp=0x207efcc8 ret=0x408072e8 rdi.vt=0x40c2fd70`. So screen 1's show ran, from the switch, with the
+  router's new index in `rbx`.
+- Hide: `0x40807318 lea 0x30(%rax,%rcx,1),%rdi; 0x4080731d call *0x58(%rax,%rcx,1)`, guarded by
+  `0x40807308 cmpq $0x0,0x48(rec)` and `0x40807310 cmpq $0x0,0x38(rec)`.
+- Controller: `0x403002a0` does `0x403002a9 mov 0x50(%rbx),%rdi; call 0x402ade60` and then
+  `0x403002b2 mov 0x88(%rbx),%rdi; mov (%rdi),%rax; jmp *0x18(%rax)`. Measured `[switch+0x88] = 0x...cd0`,
+  its vtable `0x40c37300`, and `vt[0x18] = 0x4033e6c0`.
+- `0x4033e6c0` **ran 6 times** (`P2_CODE_COUNT=4033e6c0`, page trap in force: 448,193 faults elsewhere on the
+  page, so the count is measured): `rdi=0x...7088 rsi=0x...dd0 rcx=0x40c3cf20 rax=0x40c2e000 rbx=0x...7088
+  ret=0x402fa945 thread 56920 r14=0x...6f00 r14+0x80=0x...920`. `r14+0x80` is the module the gate is
+  evaluated on, so the controller's start runs on the same switch the gate is called on.
+
+**Per-gate-term writers.**
+| Term | Address read | Writer (guest instruction) |
+| --- | --- | --- |
+| p1 | `0x402df5d0([module+0x10], 0x40c1f090) + 0x6ee` = `app+0x6ee` | `0x40179012 movw $0x101,0x6ee(%rax)`; `0x4039f82a movb $0x1,0x6ee(%rax)` |
+| p2 | `module+0x3c` | `0x402ed00c movb $0x1,0x3c(%rbx)` in `0x402ecff0` |
+| p3 | `[[module+0x30]+8]->vt[0x40]()` = `0x40625960` | `0x402ed02b mov %rax,0x30(%rbx)` from `0xd0(%rax)`; cleared by `0x402ecf9c` |
+| p4 | `app+0xb8e` | `0x40176477 movb $0x1,0xb8e(%rbx)`, the only writer |
+| p5 | `0x402ac130(record)` = `record+0x88` | record from `0x402df5d0([module+0x28], 0x40c19318)` |
+
+**`[ctl+0x60]`:** the realm record `R` for `0x40c19318`; `[R+0]` is data, `[R+0xd0]` is the module host. The
+gate-site line prints the same base as `p5rec`, so the presentation path's `+0x88`/`+0xd0` and the gate's `p5`
+read one record.
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634 — the same attract image. The gate returns
+1, the router moves, screen 1's show runs and its controller's start runs 6 times, but the presented frame does
+not change yet.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'screen controller vtable slot start'` reports NOT COVERED
+by all twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). `0x403000a0`, `0x403002a0`, `0x4033e6c0`, `0x408072e0`, `0x40807318`,
+`0x4080b880` and the screen-record fields are read from the guest image and guest memory.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** `0x4033e6c0` runs 6 times and returns to `0x402fa945`; follow that caller and the
+controller `0x...7088` it is given, and print what `0x4033e6c0` writes into the controller, to find which
+field the presentation path reads that is still zero.

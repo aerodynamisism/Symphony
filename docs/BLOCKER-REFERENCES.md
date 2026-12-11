@@ -2944,3 +2944,16 @@ vulkan-ps4). `0x4080b8a0`, `0x403000a0` and the router fields come from the gues
 | Gate never true (earlier claim) | **superseded**: the gate returns 1 and the router moves to screen 1 | none | corrected (en) | `[chooser] ... current=0` then `current=1` at sample 1594 |
 | Empty transition rows | they are screen 0's own list; the switch is driven by the chooser's return value, not by a row | none | explained (en) | `[chooser] table rows:` line in (em) plus the switch here |
 | No screen-1 controller | screen 1 has no controller and no transition list; the loading controller is hidden after the switch | the guest call that creates the screen-1 controller | open, located | `current=1` with `begin=0x0 end=0x0`; `0x30=0x0` after the switch |
+
+## Sweep 2026-12-11 (eo) — the gate call site and the screen-1 controller chain
+
+`python3 tools/ref_search.py 'screen controller vtable slot start'`: **NOT COVERED** by every checkout
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). Every address below is read from the guest image and guest memory.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Gate vector never seen with p1=1 and p3=1 | the 10 Hz host watch missed the single frame; the gate is evaluated once per chooser call at `0x403000d5` | none | resolved (eo) | `[gatesite] gate=1 ... p1=1 ... p3slot=0x40625960 ... 0x30=0x...7e0` |
+| Screen 1 not alive | **superseded**: screen 1's show `0x403002a0` runs and its controller `[switch+0x88]` starts at `0x4033e6c0` | none | resolved (eo) | break hit at `0x3002a0` with `ret=0x408072e8`; `P2_CODE_COUNT=4033e6c0` = 6 hits |
+| Presented frame still the attract image | the controller's start runs but the frame does not change; the field the present path reads is still zero | `0x4033e6c0`'s writes into controller `0x...7088` | open, located | `frame_compare` 2,145 / 65.4 % / 0.634 unchanged |

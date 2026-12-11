@@ -2561,6 +2561,11 @@ static void p2_chooser_arm(void)
     fflush(NULL);
 }
 
+/* The router base the chooser walk read, kept for the gate-site probe: the gate call site
+ * (`0x403000da`) holds the switch, not the router, and the router is only in `r15` inside
+ * `0x40806f90` (2026-12-11 (eo)). */
+static volatile uint64_t g_chs_router;
+
 static uint64_t chs_qword(uint64_t at)
 {
     uint64_t v = 0;
@@ -2575,6 +2580,7 @@ static void p2_chooser_dump(ucontext_t *uc)
 {
     uint64_t rbp = (uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
     uint64_t router = (uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_R15];
+    g_chs_router = router;
     uint64_t begin = chs_qword(rbp - 0x48);
     uint64_t end = chs_qword(rbp - 0x40);
     char line[320];
@@ -2634,6 +2640,32 @@ static void p2_chooser_dump(ucontext_t *uc)
         }
         snprintf(row + used, sizeof(row) - used, "\n");
         write_str(row);
+    }
+    /* The screen record the router selects: `0x4080730a lea (%rax,%rcx,1),%r12` with
+     * `rax = [router+0x10]` and `rcx = current*0x90`, then `0x4080730f mov 0x8(%r12),%rax` and
+     * `0x40807314 mov 0x18(%r12),%rdi`. Printing its flags, show callback and object says whether
+     * the selected screen is alive at all (2026-12-11 (eo)). */
+    {
+        const uint64_t screens = chs_qword(router + 0x10);
+        const uint64_t rec = screens ? screens + (uint64_t)cur * 0x90 : 0;
+        if (rec && p2_hle_guest_pointer(rec, 0x90)) {
+            snprintf(line, sizeof(line),
+                     "[chooser] screen[%u] rec=0x%llx g8=0x%llx g18=0x%llx show28=0x%llx "
+                     "obj30=0x%llx g38=0x%llx g40=0x%llx g48=0x%llx hide58=0x%llx ctl88=0x%llx\n",
+                     cur, (unsigned long long)rec, (unsigned long long)chs_qword(rec + 0x8),
+                     (unsigned long long)chs_qword(rec + 0x18),
+                     (unsigned long long)chs_qword(rec + 0x28),
+                     (unsigned long long)chs_qword(rec + 0x30),
+                     (unsigned long long)chs_qword(rec + 0x38),
+                     (unsigned long long)chs_qword(rec + 0x40),
+                     /* `0x40807308`/`0x40807310` test `+0x48` and `+0x38` before the hide
+                      * `0x4080731d call *0x58(rec)`; `0x403002a0` (screen 1's tick) dispatches
+                      * through `[rec+0x88]->vt[0x18]` (2026-12-11 (eo)). */
+                     (unsigned long long)chs_qword(rec + 0x48),
+                     (unsigned long long)chs_qword(rec + 0x58),
+                     (unsigned long long)chs_qword(rec + 0x88));
+            write_str(line);
+        }
     }
     if (!begin || end <= begin || !p2_hle_guest_pointer(begin, 0x68))
         return;
@@ -2712,14 +2744,142 @@ chooser_done:
     return 1;
 }
 
+/* ---- gate call-site probe (P2_GATE_SITE=1) --------------------------------------
+ * The screen gate `0x402ece70` is evaluated at exactly one place: `0x403000d5 call 0x402ece70`
+ * inside the chooser policy `0x403000a0` (mode 0). A 10 Hz host watch cannot see the single
+ * frame where `p1` and `p3` hold together, and it reads a module it found by scanning, not the
+ * one the gate was called on. This probe arms one INT3 at `0x403000da`, the instruction after
+ * the call, so `al` is the gate's own answer and `rbx` is the switch whose `+0x80` is the module
+ * the gate was called on. Every field below is read from guest memory at that moment; no guest
+ * code is called from the trap, because the guest is mid-call. `p3` is reported as the slot
+ * address the gate would call (`[[module+0x30]+8]->vt[0x40]`) and its object, and `p5` as the
+ * record `[module+0x28]`; the gate's own `al` is the authoritative combination of all five. */
+#define P2_GATE_SITE_GUEST 0x3000daull
+static uintptr_t g_gs_host;
+static unsigned char g_gs_orig;
+static int g_gs_step;
+static unsigned g_gs_hits;
+#define P2_GATE_SITE_MAX 4000u
+
+static void p2_gate_site_arm(void)
+{
+    if (!g_image || g_gs_host)
+        return;
+    const char *e = getenv("P2_GATE_SITE");
+    if (!e || !*e || *e == '0')
+        return;
+    uintptr_t host = (uintptr_t)g_image->base + (uintptr_t)P2_GATE_SITE_GUEST;
+    uintptr_t page = host & ~(uintptr_t)0xfff;
+    if (!p2_hle_guest_pointer(host, 1) ||
+        mprotect((void *)page, 0x1000, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        char line[192];
+        snprintf(line, sizeof(line), "[trace] gate site NOT armed at guest 0x%llx: %s\n",
+                 (unsigned long long)P2_GATE_SITE_GUEST, errno ? strerror(errno) : "not guest memory");
+        fputs(line, stderr);
+        return;
+    }
+    g_gs_orig = *(volatile unsigned char *)host;
+    *(volatile unsigned char *)host = 0xcc;
+    g_gs_host = host;
+    char line[192];
+    snprintf(line, sizeof(line), "[trace] gate site armed at guest 0x%llx (original 0x%02x)\n",
+             (unsigned long long)P2_GATE_SITE_GUEST, g_gs_orig);
+    fputs(line, stderr);
+    fflush(NULL);
+}
+
+static int p2_gate_site_handle(ucontext_t *uc, unsigned long long rip)
+{
+    if (g_gs_step) {
+        g_gs_step = 0;
+        uc->uc_mcontext.gregs[REG_EFL] &= ~(greg_t)0x100;
+        if (g_gs_host && g_gs_hits < P2_GATE_SITE_MAX)
+            *(volatile unsigned char *)g_gs_host = 0xcc;
+        else
+            g_gs_host = 0;
+        return 1;
+    }
+    if (!g_gs_host || (uintptr_t)rip != g_gs_host + 1)
+        return 0;
+    uint64_t guest_fs = fs_get();
+    restore_host_fs();
+    *(volatile unsigned char *)g_gs_host = g_gs_orig;
+    uc->uc_mcontext.gregs[REG_RIP] = (greg_t)g_gs_host;
+    const int gate = (int)(uc->uc_mcontext.gregs[REG_RAX] & 0xff);
+    const uint64_t sw = (uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_RBX];
+    const uint64_t module = chs_qword(sw + 0x80);
+    /* `0x40ca8330` is the app global the gate's `p4` reads (`0x402eceb0 mov 0x40ca8330,%rax`),
+     * the same address `src/runtime/modules/libgnmdriver.c` uses for its watch. */
+    const uint64_t app = chs_qword(0x40ca8330ull);
+    const uint64_t o30 = chs_qword(module + 0x30);
+    const uint64_t ifc = o30 ? chs_qword(o30 + 8) : 0;
+    const uint64_t vt = ifc ? chs_qword(ifc) : 0;
+    const uint64_t slot = vt ? chs_qword(vt + 0x40) : 0;
+    const uint64_t router = g_chs_router;
+    unsigned cur = 0;
+    if (router && p2_hle_guest_pointer(router + 0x78, 4))
+        memcpy(&cur, (const void *)(uintptr_t)(router + 0x78), sizeof(cur));
+    const int p1 = (app && p2_hle_guest_pointer(app + 0x6ee, 1))
+                       ? (*(volatile unsigned char *)(uintptr_t)(app + 0x6ee) ? 1 : 0)
+                       : -1;
+    const int p2 = p2_hle_guest_pointer(module + 0x3c, 1)
+                       ? (*(volatile unsigned char *)(uintptr_t)(module + 0x3c) ? 1 : 0)
+                       : -1;
+    const int p4 = (app && p2_hle_guest_pointer(app + 0xb8e, 1))
+                       ? (*(volatile unsigned char *)(uintptr_t)(app + 0xb8e) == 0 ? 1 : 0)
+                       : -1;
+    /* Change-driven, but a gate result of 1 is always printed: that is the frame the host watch
+     * could never catch. */
+    static uint64_t sig_prev;
+    static unsigned printed;
+    const uint64_t sig = (uint64_t)gate ^ ((uint64_t)p1 << 4) ^ ((uint64_t)p2 << 8) ^
+                         ((uint64_t)p4 << 12) ^ (module << 20) ^ (o30 << 3) ^ ((uint64_t)cur << 44);
+    if ((sig != sig_prev || !printed) && g_gs_hits < P2_GATE_SITE_MAX) {
+        sig_prev = sig;
+        printed = 1;
+        char line[400];
+        snprintf(line, sizeof(line),
+                 "[gatesite] gate=%d module=0x%llx p1=%d p1_addr=0x%llx p2=%d p3slot=0x%llx "
+                 "p3obj=0x%llx p4=%d p5rec=0x%llx 0x3c=%d 0x30=0x%llx 0x28=0x%llx "
+                 "router=0x%llx current=%u switch=0x%llx ctl88=0x%llx ctlvt=0x%llx "
+                 "vt18=0x%llx\n",
+                 gate, (unsigned long long)module, p1,
+                 (unsigned long long)(app ? app + 0x6ee : 0), p2, (unsigned long long)slot,
+                 (unsigned long long)ifc, p4, (unsigned long long)chs_qword(module + 0x28),
+                 p2_hle_guest_pointer(module + 0x3c, 1)
+                     ? (int)*(volatile unsigned char *)(uintptr_t)(module + 0x3c)
+                     : -1,
+                 (unsigned long long)o30, (unsigned long long)chs_qword(module + 0x28),
+                 (unsigned long long)router, cur, (unsigned long long)sw,
+                 /* `0x403002a0` (screen 1's show, reached from `0x408072e4 call *0x28(rec)` through
+                  * the trampoline `0x4080b880`) does `0x403002b2 mov 0x88(%rbx),%rdi; mov (%rdi),%rax;
+                  * jmp *0x18(%rax)`: `[switch+0x88]` is the screen's controller and `vt[0x18]` its
+                  * update (2026-12-11 (eo)). */
+                 (unsigned long long)chs_qword(sw + 0x88),
+                 (unsigned long long)chs_qword(chs_qword(sw + 0x88)),
+                 (unsigned long long)chs_qword(chs_qword(chs_qword(sw + 0x88)) + 0x18));
+        write_str(line);
+    }
+    g_gs_hits++;
+    if (g_gs_hits >= P2_GATE_SITE_MAX)
+        g_gs_host = 0;
+    else {
+        uc->uc_mcontext.gregs[REG_EFL] |= (greg_t)0x100;
+        g_gs_step = 1;
+    }
+    fs_set(guest_fs);
+    return 1;
+}
+
 static void p2_break_arm(void)
 {
     if (!g_image)
         return;
     p2_chooser_arm();
+    p2_gate_site_arm();
     const char *e = getenv("P2_BREAK_GUEST");
     if (!e || !*e) {
-        g_brk_armed = g_chs_host != 0;
+        g_brk_armed = g_chs_host != 0 || g_gs_host != 0;
         fflush(NULL);
         return;
     }
@@ -3013,6 +3173,8 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
     if (sig != SIGTRAP || !g_brk_armed)
         return 0;
     if (p2_chooser_handle(uc, rip))
+        return 1;
+    if (p2_gate_site_handle(uc, rip))
         return 1;
     for (int i = 0; i < P2_BREAK_MAX; i++) {
         if (!g_brk[i].host || (uintptr_t)rip != g_brk[i].host + 1)
