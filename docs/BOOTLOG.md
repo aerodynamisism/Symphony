@@ -14879,3 +14879,51 @@ frame `frame-0039.png` (2,663 colours, 100 % lit), not last-to-last.
 which size the guest asks for at `0x13337000`, what the call returns, and whether the caller's completion
 (a semaphore or event the read is supposed to post) is ever signalled. The stream stopping with the
 handle open is the single fact standing between this port and the title screen.
+
+## 2026-12-11 (ft) — the composition budget, not the loader, decides the picture
+
+**What was changed.** Two measurements, no code change to the run path.
+
+**Measured: the port composes one full-target draw per flip and skips the rest.** The run's own
+counters, over 200,000 draws:
+
+```
+[compose] 200000 draw(s): 2248 naming a registered buffer, 2246 naming a known present source, 3925 copied, 190732 skipped, 1087 refused, 4975 on the full-target row path, 254 through the per-pixel loop, 2.2 ms spent
+[compose] targets: 0x01f9bf80 x98848 0x01f7cd80 x1 0x01f7c400 x1 0x01f7ba80 x1 0x01f7b100 x1 0x01fc7680 x1166 0x01f88900 x98900 0x01fb1600 x1082
+```
+
+**190,732 of 200,000 draws are skipped**, and the reason is the composition allowance:
+`compose_budget_bytes()` defaults to `P2_GPU_COMPOSE_BUDGET_MB` = **8 MB per flip**, while one
+1920x1080 target is 8.29 MB — so a flip composes about one full-target draw and drops every draw after
+it. The picture is therefore whichever single draw fits, which is the atlas blit. This is a
+port-side, draw-dropping budget, and it is what decides the frame; it is not the guest.
+
+**Measured: raising the allowance changes the picture, so the budget is the cause.**
+
+```
+P2_GPU_COMPOSE_BUDGET_MB=512, 45 s: flips 12.8/s, 22 captured frames, newest flip-0440.png = 2 colours at 100.0 % lit
+```
+
+The frame is no longer the atlas: it is a single flat colour, because the draws that follow the atlas
+blit now execute too and the last one is a full-target fill. So the chain after the atlas is real and
+ordered, and the budget was hiding it.
+
+**What this means for the earlier passes.** (fs)'s "the asset stream stops" reading stands as a fact
+(322 MB then 128 KB), but it is not what keeps the title off the screen: with the allowance raised the
+port composes thousands of draws it previously dropped, and the frame changes. The loader stall and the
+composition budget are two separate defects; the budget one is measured to control the picture.
+
+**Reference sweep.** `python3 tools/ref_search.py 'scheduler budget'`: **NOT COVERED** by all 21 — no
+reference drops draws by a host-side byte allowance.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`).
+
+frame diff: port 121 frames, median 2,145 colours at 65.4 % lit, newest 2,145 at 65.7 %; reference 180
+frames, median 1,361 colours at 100.0 % lit; colour ratio 0.634 (reference over port); median lit
+34.6 pp below the reference. Pairing: the port's newest flip against the reference's title-screen
+frame `frame-0039.png` (2,663 colours, 100 % lit), not last-to-last.
+
+**Next measurement.** With the allowance raised, follow the last draws of a flip in stream order (the
+`[cend]` ring) and print each one's route and blend against what it writes: the flat colour on top is
+the last full-target fill, so the question is whether that fill's blend/alpha is honoured or whether a
+fill that the guest draws earlier is executed last.

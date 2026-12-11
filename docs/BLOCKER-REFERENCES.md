@@ -3437,3 +3437,15 @@ No checkout documents that state, so the port has to measure it here.
 | Are command-buffer submissions dropped? | no: the frame count is `P2_FLIP_EVERY` sampling | none | settled (fs) | 6,000 flips at 120 s, `1780 command buffer(s) decoded` |
 | Why does the front end never draw the title UI? | the asset stream stops at `0x13337000` bytes with the handle open | the stopping `sceFiosFHRead` | open (fs) | `30 s: 484 read(s), 0x13317000` vs `60 s: 492 read(s), 0x13337000` |
 | Is the app-state machine the blocker? | no: forcing transitions makes the picture worse | none | settled (fs) | `P2_GPU_STATE_TOGGLE=1500`: 21 transitions, 14 of 16 frames black |
+
+## Sweep 2026-12-11 (ft) — a host-side byte allowance that drops draws
+
+`python3 tools/ref_search.py 'scheduler budget'`: **NOT COVERED** by all 21 checkouts — no reference drops
+guest draws by a host byte allowance. The mechanism is this port's own (`compose_budget_bytes()`,
+`P2_GPU_COMPOSE_BUDGET_MB`, 8 MB per flip), so it cannot be justified by any reference and is measured
+here instead.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Why does only one draw per flip show? | the 8 MB/flip composition allowance is smaller than one 1920x1080 target (8.29 MB) | none | measured (ft) | `[compose] 200000 draw(s): ... 190732 skipped ...` |
+| Is the allowance what decides the picture? | yes: raising it changes the frame from the atlas to a flat colour | none | measured (ft) | `P2_GPU_COMPOSE_BUDGET_MB=512`: `flip-0440.png colours 2 lit % 100.0` |
