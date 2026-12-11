@@ -6024,6 +6024,10 @@ int p2_compose_quad_covers(const float *x, const float *y, unsigned n, unsigned 
 /* A UI batch of more than this is not a batch: the count came from a packet this port misread. */
 #define P2_BATCH_MAX_VERTICES 4096u
 
+/* Set while the extra quads of a batched strip are drawn: the per-draw trace lines describe the
+ * draw, not each of its quads, so they are printed for the first quad only (2026-12-11 (eq)). */
+static int g_quad_sub_quiet;
+
 unsigned p2_prim_quad_count(unsigned prim, unsigned nverts)
 {
     if (nverts < 4u)
@@ -6559,7 +6563,43 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
     /* The draw's own window, from its `VGT_INDX_OFFSET` (2026-12-11 (df)): record 0 of the shared
      * staging buffer holds a full-target quad with UV 0..1, so reading from the head paints the
      * whole page for every draw. */
-    return quad_exec_one(draw_no, dst, dw, dh, dpitch, im, quad_draw_first(nverts), nverts);
+    const unsigned first0 = quad_draw_first(nverts);
+    /* A strip that carries more than one quad is drawn quad by quad. Drawing only the first four
+     * records of a batch paints one quad spanning the union of every rectangle in it with the union
+     * of their UVs, which is the atlas page over the target instead of the scene (the defect the
+     * comment above records). `p2_prim_quad_count`/`p2_prim_quad_start` are the guest's own
+     * primitive rule: a triangle list holds `n/4` quads at a stride of four records, a strip or fan
+     * `(n-2)/2` quads at a stride of two with four records each. Each quad is drawn with its own
+     * four records, so its UVs are its own (2026-12-11 (eq)). */
+    const unsigned prim = g_xf.uc[0x242u];
+    unsigned nq = p2_prim_quad_count(prim, nverts);
+    /* The union quad is drawn first and kept: it is what covers the target, and a run that drew
+     * only the per-quad rectangles presented cleared frames (measured 2026-12-11 (eq): 121 frames,
+     * `frame_compare` "A presented only cleared frames"). The per-quad pass then paints each
+     * rectangle of the batch over it, so a sprite lands where its own four records say instead of
+     * the atlas page's union (2026-12-11 (eq)). */
+    int wrote = quad_exec_one(draw_no, dst, dw, dh, dpitch, im, first0, nverts);
+    /* Off by default: measured 2026-12-11 (eq), a run that drew the per-quad rectangles presented
+     * cleared frames (121 frames, `frame_compare` "A presented only cleared frames"), with the union
+     * quad drawn first and without it. The batch's own record order is therefore still not
+     * understood, and the union quad stays the delivered behaviour until it is. `P2_QUAD_STRIP=1`
+     * keeps the experiment runnable for the pass that works the order out from the records. */
+    static int strip_on = -1;
+    if (strip_on < 0) {
+        const char *v = getenv("P2_QUAD_STRIP");
+        strip_on = v && *v && *v != '0';
+    }
+    if (!strip_on || nq <= 1u)
+        return wrote;
+    if (nq > 256u)
+        nq = 256u; /* a bound on one draw's work, not on the guest's batch */
+    for (unsigned k = 0; k < nq; k++) {
+        const unsigned off = p2_prim_quad_start(prim, k);
+        g_quad_sub_quiet = 1;
+        wrote |= quad_exec_one(draw_no, dst, dw, dh, dpitch, im, first0 + off, 4u);
+    }
+    g_quad_sub_quiet = 0;
+    return wrote;
 }
 
 static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned dh,
@@ -6671,8 +6711,9 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             for (unsigned i = 0; i < q.n; i++)
                 for (unsigned k = 0; k < 4u; k++)
                     q.c[i][k] = pt[k];
-            fprintf(stderr, "[quad] draw #%lu: tint from the draw's own pixel program: %s\n",
-                    draw_no, how);
+            if (!g_quad_sub_quiet)
+                fprintf(stderr, "[quad] draw #%lu: tint from the draw's own pixel program: %s\n",
+                        draw_no, how);
         }
     }
     if (!textured) {

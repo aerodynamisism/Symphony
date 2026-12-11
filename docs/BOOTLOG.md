@@ -12927,3 +12927,70 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 
 **Next measurement.** Print `[app+0x900]`, its vtable and slot `0x78`, and `[ctl+0x38]` after `0x40350c50`
 returns, then follow the scene object the present path reads to find the field that is still zero.
+
+## (eq) The per-quad strip pass presents cleared frames: measured, and the union quad stays, 2026-12-11
+
+**Command.** Delivered run: `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`, exit **0**, 39.9
+flips/s while dumping, 0 fault lines, 0 truncated frames, 121 frames written, 0 dropped. Build 0 warnings,
+`ctest` 22/22.
+
+**What the frame actually is.** The port's presented frame is not an empty attract image: it is the title
+screen's own content — the Peggle 2 logo, the clouds, the rainbow ball and a loading bar at the top right —
+drawn with **black rectangles around every sprite** and a **white lower half with a diagonal edge**. The
+reference title screen at the same point is the full-screen cloud background with the logo, the PLAY button
+and the copyright line. So the guest is drawing the front-end scene, and the defect is in how the port paints
+a batched UI strip, not in which scene is selected.
+
+**The change, and what it measured.** `src/runtime/modules/libgnmdriver.c`, `quad_exec`: a strip that carries
+more than one quad is now drawn quad by quad with `p2_prim_quad_count`/`p2_prim_quad_start` (the guest's own
+primitive rule: a triangle list holds `n/4` quads at a stride of four records, a strip or fan `(n-2)/2` at a
+stride of two, four records each), each quad with its own four records so its UVs are its own. Two variants
+were run:
+- per-quad only: `frame_compare` reported **"A presented only cleared frames: the first side did not render"**
+  (121 frames, median colours +1,360 against the port's own baseline, ratio 0.001);
+- union quad first, then per-quad on top: the same cleared-frame result.
+
+So the extra rectangles paint black over the target: their four records do not carry the sprite's own UVs. The
+pass is therefore kept behind `P2_QUAD_STRIP=1` and **off by default**; the delivered behaviour is the union
+quad, unchanged. `g_quad_sub_quiet` keeps the per-draw trace lines to one per draw.
+
+**Measured after the change (default path).** `frame_compare`: median **2,145** colours, **65.4 %** lit,
+ratio **0.634** — the same as the baseline, because the default path is the old one. The experiment's numbers
+are the cleared-frame result above.
+
+**What remains blocked, by address.** The batch's record order is still not understood, so the union quad
+(`quad_exec` → `quad_exec_one` with `first = quad_draw_first(nverts)` and all `nverts`) stays. The measured
+facts are: `p2_prim_quad_count(2, 6) = 1`, so the front-end's six-record draws are already one quad each and
+are unaffected; the draws that change are the ones with `nverts >= 8`, and their four-record sub-quads sample
+black. The next step is to read one such draw's records with `P2_GPU_DUMP_DRAW=<n>` and take the order from
+the records themselves, not from a stride guess.
+
+**Gate vector, still printed from `0x403000da`** (unchanged from (eo)/(ep)):
+```
+[gatesite] gate=1 module=0x...920 p1=1 p1_addr=0x...ebe p2=1 p3slot=0x40625960 p3obj=0x...aa0
+           p4=0 p5rec=0x...dd0 0x3c=1 0x30=0x...7e0 0x28=0x...dd0
+           router=0x...0a8 current=0 switch=0x...f00 ctl88=0x...cd0 ctlvt=0x40c37300 vt18=0x4033e6c0
+```
+Router base `0x...0a8`, current index **1** (measured in (eo) at sample 1594). Screen 1's begin
+`0x40350c50` runs (measured in (ep)).
+
+**Per-gate-term writers.** Unchanged: `p1` `0x40179012`/`0x4039f82a` at `app+0x6ee`; `p2` `0x402ed00c` at
+`module+0x3c`; `p3` `0x402ed02b`/`0x402ecf9c` at `module+0x30`; `p4` `0x40176477` at `app+0xb8e`; `p5` from
+`0x402df5d0([module+0x28], 0x40c19318)`.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'batched UI strip quad vertex order'` reports NOT COVERED by
+all twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). The primitive rule used is the port's own `p2_prim_quad_count`/`p2_prim_quad_start`
+(`src/runtime/modules/libgnmdriver.c`), which follows VGT_PRIMITIVE_TYPE.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above, plus a direct look at
+`out/frames/flip-*.png` against `out/ref-reference/frames/frame-*.png`.
+
+**Next measurement.** `P2_GPU_DUMP_DRAW=<n>` on a draw with `nverts >= 8` from the front-end batch: read its
+records' positions and UVs and take the quad order from them, then enable `P2_QUAD_STRIP=1` and compare.

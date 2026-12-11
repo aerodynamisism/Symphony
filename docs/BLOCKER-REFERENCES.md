@@ -2969,3 +2969,17 @@ vulkan-ps4). Every address below is read from the guest image and guest memory.
 | --- | --- | --- | --- | --- |
 | Screen-1 controller never begun | **superseded**: `[ctl+0x10]` is non-null and `0x4033e6c0` calls `vt[0x58] = 0x40350c50` | none | resolved (ep) | `[ctlsite] hit=5 ... g10=0x...dd0 g18=0 begin58=0x40350c50 ret=0x408072e8` |
 | Presented frame still the attract image | the begin runs but the scene it installs is not what the present path draws; `[ctl+0x38]` and `[app+0x900]->vt[0x78]` are the next fields | the scene object the present path reads | open, located | `frame_compare` 2,145 / 65.4 % / 0.634 unchanged |
+
+## Sweep 2026-12-11 (eq) — the batched UI strip and the quad order
+
+`python3 tools/ref_search.py 'batched UI strip quad vertex order'`: **NOT COVERED** by every checkout
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). The primitive rule is the port's own `p2_prim_quad_count`/`p2_prim_quad_start`
+(`src/runtime/modules/libgnmdriver.c`), which follows `VGT_PRIMITIVE_TYPE`.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Sprites paint black rectangles; lower half white | the port draws one quad spanning the union of a batched strip's rectangles and UVs, so the atlas page is painted instead of the scene | the batch's record order | open, measured | `out/frames/flip-*.png` vs `out/ref-reference/frames/frame-*.png` |
+| Per-quad strip pass | the four-record sub-quads do not carry the sprite's own UVs | the record order | tried, reverted to opt-in (eq) | `frame_compare`: "A presented only cleared frames", 121 frames |
+| Screen-1 begin | resolved in (ep): `0x40350c50` runs with `[ctl+0x10]` non-null | none | resolved | `[ctlsite] hit=5 ... begin58=0x40350c50` |

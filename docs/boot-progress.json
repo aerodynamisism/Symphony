@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(ep) Screen 1's controller (vtable 0x40c37300, ctl 0x...4cd0) reaches 0x4033e6c0 from 0x408072e8 with [ctl+0x10]=0x...dd0 non-null and [ctl+0x18]=0, so its begin 0x40350c50 runs: it clears +0xa0/+0x1c, allocates +0x38, calls [app+0x900]->vt[0x78] and looks up 0x40c1f1f8. The presented frame is still the attract image at 2,145 / 65.4 % / 0.634, so the short-circuit is after the begin, in the scene it installs.",
+  "stop": "(eq) The port's frame is the title screen's own content (logo, clouds, ball, loading bar) with black rectangles around every sprite and a white lower half, not an empty attract image. Drawing a batched strip quad by quad with the guest's own primitive rule presents cleared frames (measured: 121 frames, 'A presented only cleared frames'), so the batch record order is still unknown and the union quad stays; the pass is kept behind P2_QUAD_STRIP=1, off by default. Frame unchanged at 2,145 / 65.4 % / 0.634.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Print [app+0x900], its vtable and slot 0x78, and [ctl+0x38] after 0x40350c50 returns, then follow the scene object the present path reads to find the field still zero.",
+  "next_measurement": "P2_GPU_DUMP_DRAW=<n> on a front-end draw with nverts >= 8: read its records' positions and UVs, take the quad order from them, then enable P2_QUAD_STRIP=1 and compare.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",
