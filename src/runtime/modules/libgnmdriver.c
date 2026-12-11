@@ -6147,10 +6147,19 @@ static unsigned quad_draw_first(unsigned nverts)
     struct p2_quad wq;
     float wm[16];
     memset(&wq, 0, sizeof(wq));
-    if (p2_vo_surface(&tw, &th, &tp) == 0 && tw && th &&
-        quad_prepare_from(w, nverts, &wq, wm, tw, th) &&
-        p2_compose_quad_covers(wq.x, wq.y, wq.n, tw, th))
-        return 0u;
+    /* The window is the draw's own `VGT_INDX_OFFSET`, which shadPS4 passes as the unindexed
+     * `vkCmdDraw` firstVertex (`third_party/refs/shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:151`,
+     * GPL-2.0, read for behaviour). The earlier rule returned the buffer head for every window whose
+     * quad covered the target, and that is what kept the atlas page on screen: draw #8 has window
+     * `0x20` and draw #47 `0xe6`, and both were replaced by record 0, the full-target scaffold with
+     * UV 0..1 (measured 2026-12-11 (ex): `[dd] draw #8 ... first 0 indxoff 0x20`,
+     * `[dd] draw #47 ... first 0 indxoff 0xe6`). (void) keeps the previous scaffold read available to
+     * the no-window case below. */
+    (void)tw;
+    (void)th;
+    (void)tp;
+    (void)wq;
+    (void)wm;
     return w;
 }
 
@@ -6569,6 +6578,19 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
      * staging buffer holds a full-target quad with UV 0..1, so reading from the head paints the
      * whole page for every draw. */
     const unsigned first0 = quad_draw_first(nverts);
+    /* Draws 1..48 of a flip: the render target, the sampled surface and the vertex window, which is
+     * the set the presented frame is built from (2026-12-11 (ex)). */
+    {
+        static unsigned told;
+        if (draw_no <= 48u && told < 48u) {
+            told++;
+            fprintf(stderr,
+                    "[dd] draw #%lu target %ux%u pitch %u tex %d src %ux%u dfmt %u prim %u verts %u "
+                    "first %u indxoff 0x%x\n",
+                    draw_no, dw, dh, dpitch, im != NULL, im ? im->width : 0u, im ? im->height : 0u,
+                    im ? im->dfmt : 0u, g_xf.uc[0x242u], nverts, first0, g_xf.ctx[0x102u]);
+        }
+    }
     /* A strip that carries more than one quad is drawn quad by quad. Drawing only the first four
      * records of a batch paints one quad spanning the union of every rectangle in it with the union
      * of their UVs, which is the atlas page over the target instead of the scene (the defect the

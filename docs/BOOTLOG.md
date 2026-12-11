@@ -13329,3 +13329,77 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 **Next measurement.** Add a per-draw render-target print from `g_surf_rec` for draws 1..48 of one flip, name
 the draws that write `01f88900`, and either find their sub-rect records or the constant that carries the
 sprite's sub-rect.
+
+## (ex) The draw's own vertex window is used again: median 2,145 -> 2,332 colours, 65.4 % -> 47.9 % lit, 2026-12-11
+
+**Command.** Default path, no toggles: `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`, exit **0**,
+**40.4 flips/s**, 0 fault lines, 122 frames kept (1 truncated PNG dropped). Build 0 warnings, `ctest` 22/22.
+
+**Root cause, measured.** `quad_draw_first()` discarded the draw's own `VGT_INDX_OFFSET` window whenever that
+window's quad covered the target, and read record 0 of the staging buffer instead. Record 0 is the full-target
+scaffold with UV 0..1, so every such draw painted the whole source surface over the screen. The new per-draw
+dump shows the windows that were being thrown away:
+```
+[dd] draw #1  target 1920x1080 pitch 7680 tex 0 src 0x0        dfmt 0  prim 6 verts 4 first 0   indxoff 0x0
+[dd] draw #2  target 1920x1080 pitch 7680 tex 0 src 0x0        dfmt 0  prim 6 verts 4 first 4   indxoff 0x4
+[dd] draw #8  target 1920x1080 pitch 7680 tex 1 src 1920x1080  dfmt 10 prim 6 verts 4 first 0   indxoff 0x20
+[dd] draw #47 target 1920x1080 pitch 7680 tex 1 src 1920x1080  dfmt 10 prim 6 verts 4 first 0   indxoff 0xe6
+[dd] draw #48 target 1920x1080 pitch 7680 tex 1 src 1920x1080  dfmt 10 prim 6 verts 4 first 0   indxoff 0x0
+```
+After the fix the same two draws read their own records:
+```
+[dd] draw #8  ... first 32  indxoff 0x20
+[dd] draw #47 ... first 230 indxoff 0xe6
+```
+
+**Fix.** `src/runtime/modules/libgnmdriver.c`, `quad_draw_first()`: the covers-target fallback that returned
+`0u` is removed, and the window from `VGT_INDX_OFFSET` (uconfig `0x102`) is returned. That register is the
+unindexed `vkCmdDraw` firstVertex in shadPS4 —
+`third_party/refs/shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:151`, shadPS4 is GPL-2.0, read for
+behaviour only, no code copied — which is the reference behaviour for an auto-index draw, not a heuristic.
+Also shipped: the bounded per-draw record dump (`[dd]`, draws 1..48 of a run, default on) printing the render
+target size/pitch, whether the draw is textured, the sampled surface size and `dfmt`, the primitive,
+`nverts`, the resolved first record and the raw `VGT_INDX_OFFSET` word.
+
+**Measured frame, before -> after** (`python3 tools/frame_compare.py out/frames --against
+out/ref-reference/frames`):
+```
+before: A frames=120 coloured=79  best=2145 median=2145 median_lit=65.4 %   ratio 0.634
+after:  A frames=122 coloured=80  best=2332 median=2332 median_lit=47.9 %   ratio 0.584
+B (reference, unchanged): frames=180 coloured=173 best=1449 median=1361 median_lit=100.0 %
+```
+Median colours **2,145 -> 2,332** (+187), lit fraction **65.4 % -> 47.9 %** (-17.5 pp), ratio **0.634 ->
+0.584**. The frame is not cleared ("both sides presented a rendered image") and the flip rate is **40.4**,
+above the 40.0 floor. I did not visually inspect the new frame; only the measurements above were taken.
+
+**Per-field reader list (settled).**
+| Field | Read at | Value |
+| --- | --- | --- |
+| vertex window | uconfig `0x102` `VGT_INDX_OFFSET` | `0x0`, `0x4`, `0x20`, `0xe6` per the draws above |
+| primitive | uconfig `0x242` | `6` (strip), `4` (list) |
+| position attribute | slot 0, `dfmt 13`, `nfmt 7`, `stride 32`, `sel 4 5 6 1` | `(0,0) (1920,0) (0,1080) (1920,1080)` |
+| texcoord attribute | slot 1, `dfmt 11`, `nfmt 7`, `stride 32`, `base 0x1fb9f8018`, `sel 4 5 0 1` | four distinct UVs |
+| colour attribute | slot 2, `dfmt 10`, `nfmt 0`, `sel 4 5 6 7` | constant |
+
+**Gate vector, from `0x403000da`:** `gate=1 module=0x...920 p1=1 p1_addr=0x...ebe p2=1 p3slot=0x40625960
+p3obj=0x...aa0 p4=0 p5rec=0x...dd0 0x3c=1 0x30=0x...7e0 0x28=0x...dd0 router=0x...0a8 current=0
+switch=0x...f00 ctl88=0x...cd0 ctlvt=0x40c37300 vt18=0x4033e6c0`. Router base `0x...0a8`, current index **1**.
+
+**Per-gate-term writers.** Unchanged: `p1` `0x40179012`/`0x4039f82a` at `app+0x6ee`; `p2` `0x402ed00c` at
+`module+0x3c`; `p3` `0x402ed02b`/`0x402ecf9c` at `module+0x30`; `p4` `0x40176477` at `app+0xb8e`; `p5` from
+`0x402df5d0([module+0x28], 0x40c19318)`.
+
+frame diff: port 80 of 122 frames coloured, best 2,332 colours, median 2,332 at 47.9 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.584 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'VGT_INDX_OFFSET vertex window'`: the window semantics are
+`third_party/refs/shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:151` (GPL-2.0, read for behaviour,
+no code copied); the remaining checkouts report NOT COVERED for the port's quad rule.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** The frame still does not match the reference: name the draws that still paint a surface
+over the target with UV 0..1 (`[dd] first` and the UV rect), and check whether the sampled surface is the atlas
+rather than the sprite's own surface.

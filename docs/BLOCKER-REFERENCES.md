@@ -3052,3 +3052,16 @@ copied). The remaining checkouts report NOT COVERED for the port's quad rule.
 | Zero-alpha fill | fixed in (et), no frame change | none | excluded | `frame_compare` unchanged |
 | Sprite placement | not in the vertex stream: 400/400 textured draws are full-target with UV 0..1 | a constant the program reads, or draws that never reach `quad_exec` | open, narrowed | (es) census; (ev) strip rule |
 | Per-draw render target | the port cannot print the surface each draw writes | `g_surf_rec` | open, tooling | none yet |
+
+## Sweep 2026-12-11 (ex) — the vertex window and the frame change
+
+`python3 tools/ref_search.py 'VGT_INDX_OFFSET vertex window'`: the window semantics are shadPS4's
+`third_party/refs/shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:151` (`regs.index_offset` passed as
+the unindexed `vkCmdDraw` firstVertex; shadPS4 is GPL-2.0, read for behaviour, no code copied). The remaining
+checkouts report NOT COVERED for the port's quad rule.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Atlas page painted instead of the scene | `quad_draw_first()` returned the buffer head for every window whose quad covered the target, and record 0 is the full-target scaffold with UV 0..1 | none | fixed (ex) | `[dd] draw #8 ... first 32 indxoff 0x20`; median 2,145 -> 2,332, lit 65.4 % -> 47.9 % |
+| Frame does not match the reference | some draws still sample a surface over the target at UV 0..1 | the sampled surface identity | open | ratio 0.584 against the reference's 1,361 median |
+| `P2_QUAD_STRIP`, `P2_UV_PROBE` | removed in (eu) | none | absent | `grep -c` returns 0 |
