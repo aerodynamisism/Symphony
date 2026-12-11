@@ -12,6 +12,11 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fu): **at the same flip the allowance decides between the atlas and a white page.**
+  With the flip buffer really written (`P2_GPU_PRESENT_ALIAS=0`), flip 500 presents 4,849 colours at 65.7 % lit
+  at 8 MB and one white colour at 128 MB. The new `P2_FLIP_TAIL` names the draw: a full-target quad of the
+  2048x2048 `dfmt 37` page `0x01e71380`, UV 0..1, blend 0, writes white (`#23431`), and the last quad copies that
+  surface into flip 0. Neither picture is the title; whether the page's decode or the guest is white is next.
 - Current stop (ft): **the composition allowance decides the frame.** 190,732 of 200,000 draws are
   skipped against an 8 MB per-flip allowance, smaller than one 1920x1080 target (8.29 MB). Raising it
   to 512 MB turns the atlas sheet into a flat colour, so the draws after the atlas are real and the

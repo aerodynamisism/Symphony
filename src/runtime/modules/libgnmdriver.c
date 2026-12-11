@@ -9064,6 +9064,145 @@ static void compose_end_record(unsigned long draw_no, uint32_t cb, uint32_t tex,
         g_ce_used++;
 }
 
+/* P2_FLIP_TAIL=<n>: the last `n` composition draws of a flip, in stream order, each with the route it
+ * actually took (fill, quad, blit, copy, or the gate that dropped it) and the guest's own blend enable
+ * and tint. (ft) measured that the composition allowance decides the picture and asked which draw puts
+ * the flat colour on top once the allowance is raised, and whether the blend or the draw order is what
+ * erases the atlas. A per-draw record in stream order answers that from the run itself. The flip it
+ * belongs to is the one the counter names when the tail is printed, and at most three flips are printed
+ * (`P2_FLIP_TAIL_FROM=<flip>` selects the first), because every flip of a stage repeats the same draws.
+ * Non-acting: it records decisions and prints them, nothing else. */
+enum {
+    CT_TAIL_SKIP_BUDGET = 0,
+    CT_TAIL_FILL,
+    CT_TAIL_QUAD,
+    CT_TAIL_BLIT,
+    CT_TAIL_COPY,
+    CT_TAIL_REFUSED,
+    CT_TAIL_FILL_NO_GEOM,
+    CT_TAIL_ROUTES
+};
+static const char *const g_ct_tail_route[CT_TAIL_ROUTES] = {"budget-skip", "fill",       "quad",
+                                                         "blit",        "copy",       "refused",
+                                                         "fill-no-geom"};
+
+struct compose_tail_rec {
+    unsigned long draw;
+    uint32_t cb, tex;
+    unsigned w, h, dfmt, kind, covers, blend;
+    int have_uv, have_tint, route;
+    unsigned long long after[3]; /* the target's own bytes after this draw: (0,0), centre, last */
+    float u0, v0, u1, v1;
+    float tint[4];
+};
+#define COMPOSE_TAIL_RING 24u
+static struct compose_tail_rec g_ct_tail[COMPOSE_TAIL_RING];
+static unsigned g_ct_tail_used, g_ct_tail_next, g_ct_tail_prints;
+static unsigned long g_ct_tail_flip;
+static int g_ct_tail_on = -1;
+
+static void compose_tail_flush(void)
+{
+    if (!g_ct_tail_used)
+        return;
+    fprintf(stderr, "[tail] flip %lu: %u draw(s), oldest first:\n", g_ct_tail_flip, g_ct_tail_used);
+    for (unsigned k = 0; k < g_ct_tail_used; k++) {
+        const unsigned at =
+            (g_ct_tail_next + COMPOSE_TAIL_RING - g_ct_tail_used + k) % COMPOSE_TAIL_RING;
+        const struct compose_tail_rec *r = &g_ct_tail[at];
+        const int flip = xform_scanout_of((uint64_t)r->cb);
+        char where[24];
+        char tint[72];
+        if (flip >= 0)
+            snprintf(where, sizeof(where), "flip %d", flip);
+        else
+            snprintf(where, sizeof(where), "offscreen");
+        if (r->have_tint)
+            snprintf(tint, sizeof(tint), "(%.2f %.2f %.2f %.2f)", (double)r->tint[0],
+                     (double)r->tint[1], (double)r->tint[2], (double)r->tint[3]);
+        else
+            snprintf(tint, sizeof(tint), "-");
+        fprintf(stderr,
+                "[tail]   #%lu -> cb 0x%08x (%s), T# 0x%08x %ux%u dfmt %u, kind %u covers %u "
+                "uv %s (%.4f,%.4f)-(%.4f,%.4f), blend %u tint %s, route %s, after %08llx %08llx "
+                "%08llx\n",
+                r->draw, r->cb, where, r->tex, r->w, r->h, r->dfmt, r->kind, r->covers,
+                r->have_uv ? "yes" : "MISSING", (double)r->u0, (double)r->v0, (double)r->u1,
+                (double)r->v1, r->blend, tint, g_ct_tail_route[r->route], r->after[0], r->after[1],
+                r->after[2]);
+    }
+    g_ct_tail_used = 0;
+    g_ct_tail_next = 0;
+}
+
+static void compose_tail_note(unsigned long draw_no, uint32_t cb, uint32_t tex, unsigned w,
+                              unsigned h, unsigned dfmt, unsigned kind, unsigned covers, float u0,
+                              float v0, float u1, float v1, int have_uv, int route,
+                              const float *tint, const uint8_t *dst, unsigned dpitch, unsigned tw,
+                              unsigned th)
+{
+    if (g_ct_tail_on < 0) {
+        const char *e = getenv("P2_FLIP_TAIL");
+        g_ct_tail_on = e && e[0] ? 1 : 0;
+    }
+    if (!g_ct_tail_on)
+        return;
+    {
+        static unsigned long from;
+        static int from_read;
+        if (!from_read) {
+            const char *e = getenv("P2_FLIP_TAIL_FROM");
+            from = e && e[0] ? strtoul(e, NULL, 0) : 0ul;
+            from_read = 1;
+        }
+        const unsigned long flips = p2_vo_flips();
+        if (flips != g_ct_tail_flip) {
+            if (g_ct_tail_flip >= from)
+                compose_tail_flush();
+            else
+                g_ct_tail_used = g_ct_tail_next = 0;
+            g_ct_tail_flip = flips;
+            g_ct_tail_prints = 0;
+        }
+        if (g_ct_tail_flip < from || g_ct_tail_prints >= 3u)
+            return;
+    }
+    struct compose_tail_rec *r = &g_ct_tail[g_ct_tail_next];
+    r->draw = draw_no;
+    r->cb = cb;
+    r->tex = tex;
+    r->w = w;
+    r->h = h;
+    r->dfmt = dfmt;
+    r->kind = kind;
+    r->covers = covers;
+    r->blend = g_xf.ctx[0x1E0] & 1u; /* CB_BLEND0_CONTROL.enable, the guest's own bit */
+    r->u0 = u0;
+    r->v0 = v0;
+    r->u1 = u1;
+    r->v1 = v1;
+    r->have_uv = have_uv;
+    r->have_tint = tint != NULL;
+    for (unsigned k = 0; k < 4u; k++)
+        r->tint[k] = tint ? tint[k] : 0.0f;
+    r->route = route;
+    /* The target's own bytes after the draw, at three fixed points: a draw that turns the whole
+     * surface one value is named here rather than inferred from the picture. */
+    r->after[0] = r->after[1] = r->after[2] = 0ull;
+    if (dst && dpitch && tw && th) {
+        const unsigned fx[3] = {0u, tw / 2u, tw - 1u};
+        const unsigned fy[3] = {0u, th / 2u, th - 1u};
+        for (unsigned p = 0; p < 3u; p++) {
+            uint32_t v = 0;
+            memcpy(&v, dst + (size_t)fy[p] * dpitch + (size_t)fx[p] * 4u, 4u);
+            r->after[p] = v;
+        }
+    }
+    g_ct_tail_next = (g_ct_tail_next + 1u) % COMPOSE_TAIL_RING;
+    if (g_ct_tail_used < COMPOSE_TAIL_RING)
+        g_ct_tail_used++;
+}
+
 extern void p2_gnm_compose_end_report(void);
 void p2_gnm_compose_end_report(void)
 {
@@ -9737,6 +9876,8 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
      * out as the guest's own art in one run and a white wedge over black in another). Only work whose
      * result no presented frame reads stays behind the budget. */
     if (!presented_ok && !present_source && !compose_budget_ok()) {
+        compose_tail_note(draw_no, (uint32_t)cb, (uint32_t)g_xf.sh[0x10], 0, 0, 0, 0xFFu, 0, 0.0f,
+                          0.0f, 0.0f, 0.0f, 0, CT_TAIL_SKIP_BUDGET, NULL, NULL, 0, 0, 0);
         g_compose_skipped++;
         return 0;
     }
@@ -9776,7 +9917,11 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
             fprintf(stderr, "[quad] fill dst: cb 0x%llx -> 0x%llx %s\n", (unsigned long long)cb,
                     (unsigned long long)cba, d ? "resolves" : "no record");
         }
-        if (d && quad_exec(draw_no, d, w, h, dp, NULL, nverts)) {
+        const int fill_ok = d && quad_exec(draw_no, d, w, h, dp, NULL, nverts);
+        compose_tail_note(draw_no, (uint32_t)cb, 0u, 0, 0, 0, 0xFFu, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0,
+                          fill_ok ? CT_TAIL_FILL : CT_TAIL_FILL_NO_GEOM, NULL, fill_ok ? d : NULL,
+                          dp, w, h);
+        if (fill_ok) {
             p2_target_note(d);
             if (presented >= 0)
                 p2_flip_write_note(draw_no, 0, d, w, h, dp);
@@ -10215,6 +10360,9 @@ ui_trace_done:;
         if (compose_cost_on())
             g_ct_quad_ms += xform_now_ms() - ct_q0;
         if (did_quad) {
+            compose_tail_note(draw_no, (uint32_t)cb, (uint32_t)im.base_field, im.width, im.height,
+                              im.dfmt, kind, covers, qu0, qv0, qu1, qv1, have_uv, CT_TAIL_QUAD,
+                              qq.c[0], dst, pitch, w, h);
             surface_note((uint32_t)g_xf.ctx[0x318], 0u);
             if (presented >= 0 && presented < 8)
                 g_present_alias[presented] = NULL; /* the buffer now holds its own bytes */
@@ -10227,6 +10375,9 @@ ui_trace_done:;
          * builds that surface instead of leaving it zero (measured (mr): every surface the frame
          * samples decoded to 0 non-black texels because nothing executed the fills). */
         if (kind == 0 && quad_exec(draw_no, dst, w, h, pitch, NULL, nverts)) {
+            compose_tail_note(draw_no, (uint32_t)cb, (uint32_t)im.base_field, im.width, im.height,
+                              im.dfmt, kind, covers, qu0, qv0, qu1, qv1, have_uv, CT_TAIL_FILL,
+                              qq.c[0], dst, pitch, w, h);
             p2_target_note(dst);
             surface_note((uint32_t)g_xf.ctx[0x318], 0u);
             if (presented >= 0 && presented < 8)
@@ -10240,6 +10391,9 @@ ui_trace_done:;
         if (compose_cost_on())
             g_ct_blit_ms += xform_now_ms() - ct_b0;
         if (did_blit) {
+            compose_tail_note(draw_no, (uint32_t)cb, (uint32_t)im.base_field, im.width, im.height,
+                              im.dfmt, kind, covers, qu0, qv0, qu1, qv1, have_uv, CT_TAIL_BLIT,
+                              qq.c[0], dst, pitch, w, h);
             surface_note((uint32_t)g_xf.ctx[0x318], 0u);
             if (presented >= 0 && presented < 8)
                 g_present_alias[presented] = NULL; /* the buffer now holds its own bytes */
@@ -10247,6 +10401,9 @@ ui_trace_done:;
                 p2_flip_write_note(draw_no, 3, dst, w, h, pitch);
             return 1;
         }
+        compose_tail_note(draw_no, (uint32_t)cb, (uint32_t)im.base_field, im.width, im.height,
+                          im.dfmt, kind, covers, qu0, qv0, qu1, qv1, have_uv, CT_TAIL_REFUSED,
+                          qq.c[0], NULL, 0, 0, 0);
         g_compose_refused++;
         return 0;
     }
@@ -10327,6 +10484,9 @@ ui_trace_done:;
         g_ct_copy_ms += ms_i;
     g_compose_calls++;
     g_compose_pixels += (unsigned long)w * (unsigned long)h;
+    compose_tail_note(draw_no, (uint32_t)cb, (uint32_t)im.base_field, im.width, im.height, im.dfmt,
+                      kind, covers, qu0, qv0, qu1, qv1, have_uv, CT_TAIL_COPY, qq.c[0], dst, pitch, w,
+                      h);
     if (presented >= 0) {
         static int told_present;
         if (!told_present) {

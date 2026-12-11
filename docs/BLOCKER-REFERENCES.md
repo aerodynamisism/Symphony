@@ -3449,3 +3449,16 @@ here instead.
 | --- | --- | --- | --- | --- |
 | Why does only one draw per flip show? | the 8 MB/flip composition allowance is smaller than one 1920x1080 target (8.29 MB) | none | measured (ft) | `[compose] 200000 draw(s): ... 190732 skipped ...` |
 | Is the allowance what decides the picture? | yes: raising it changes the frame from the atlas to a flat colour | none | measured (ft) | `P2_GPU_COMPOSE_BUDGET_MB=512`: `flip-0440.png colours 2 lit % 100.0` |
+## Sweep 2026-12-11 (fu) — a host-side per-flip composition allowance
+
+`python3 tools/ref_search.py 'compose budget'`: **NOT COVERED** by all 20 checkouts (ChonkyStation4,
+EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). No reference drops guest draws by a host byte allowance, so the behaviour `compose_budget_ok()`
+selects can only be graded from a run of this port.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Does the allowance decide the picture at the same flip? | yes: 8 MB presents the atlas sheet, 128 MB presents one white colour | none | measured (fu) | flip 500: `out/f8d/frame-0000.png` 4,849 colours at 65.7 % lit; `out/f128d/frame-0000.png` 1 colour at 100.0 % |
+| What is the flat colour (ft) reported? | a full-target textured quad of the 2048x2048 `dfmt 37` page `0x01e71380` with its own UV 0..1 and blend 0, not a fill | none | corrected (fu) | `[tail]   #23431 -> cb 0x01f9bf80 ..., T# 0x01e71380 2048x2048 dfmt 37, kind 2 covers 1 uv yes (0.0000,0.0000)-(1.0000,1.0000), blend 0 ..., route quad, after 00ffffff fbffffff ffffffff` |
+| Is that page's white the port's decode or the guest's draw? | open: the dump caps at two atlases and never wrote the 2048 page | the decode-vs-raw comparison | open (fu) | only `out/atlas-01e61380-4096x4096.rgba` exists after a 60 s run at 128 MB |

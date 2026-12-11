@@ -328,6 +328,15 @@ i.e. every draw that puts content into the frame was dropped by the budget; afte
 `quad_exec_one()` because the guest's own viewport registers for them are all zero
 (`[quad] draw #50: no quad from own window [0,4) (verts 6, target 1920x1080)`).
 
+**Measured, as of (fu).** `P2_FLIP_TAIL` records each composition draw of a flip in stream order with the
+route it took, the guest's own blend bit and the target's bytes after it, and the flip dump line now names the
+flip it belongs to. Measured at the same flip (500, `P2_GPU_PRESENT_ALIAS=0`): 8 MB presents 4,849 colours at
+65.7 % lit (the atlas sheet) and 128 MB presents one white colour. The tail names the draw: a full-target quad
+of the 2048x2048 `dfmt 37` page `0x01e71380`, UV 0..1 of its own attributes, blend 0, writes white into
+`0x01f9bf80` (`#23431`), and the last quad (`#23451`) copies that surface into flip 0. So the flat colour (ft)
+reported is a textured page blit, not a fill, and the blend is honoured. Status `done` for the probe, `known`
+for the page: whether its decode is white or the guest draws it white is the next measurement.
+
 **Measured, as of (bo).** `compose_budget_ok()` is charged in bytes written per presented flip
 (`P2_GPU_COMPOSE_BUDGET_MB`, default 8, reset at each flip, read from `g_compose_pixels`), so which offscreen draws
 run is a function of the guest's own stream and not of host speed. That made the capture reproducible: three 26 s

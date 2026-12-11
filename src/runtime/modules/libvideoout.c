@@ -500,10 +500,10 @@ static long dump_frame(const p2_vo_port *p, uint32_t index)
     if (write_png(path, p->width, p->height, src, pitch) != 0)
         return -1;
     fprintf(stderr,
-            "[hle] sceVideoOutSubmitFlip: frame %u -> %s (%ux%u from 0x%llx, buffer %u, %u "
-            "non-black pixel(s))\n",
-            g_dumps, path, p->width, p->height, (unsigned long long)p->buffers[index], index,
-            non_blank);
+            "[hle] sceVideoOutSubmitFlip: frame %u at flip %lu -> %s (%ux%u from 0x%llx, buffer %u, "
+            "%u non-black pixel(s))\n",
+            g_dumps, g_flips_total, path, p->width, p->height,
+            (unsigned long long)p->buffers[index], index, non_blank);
     g_dumps++;
     return (long)non_blank;
 }

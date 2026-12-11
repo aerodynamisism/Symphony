@@ -14927,3 +14927,90 @@ frame `frame-0039.png` (2,663 colours, 100 % lit), not last-to-last.
 `[cend]` ring) and print each one's route and blend against what it writes: the flat colour on top is
 the last full-target fill, so the question is whether that fill's blend/alpha is honoured or whether a
 fill that the guest draws earlier is executed last.
+
+## 2026-12-11 (fu) — at the same flip, the allowance decides a white page over the atlas: the last draw is a textured quad of the 2048 page, unblended, and it is honoured
+
+**What was changed.** One probe, no change to what a normal run draws: `P2_FLIP_TAIL=<n>`
+(`P2_FLIP_TAIL_FROM=<flip>`, at most three flips printed) records the composition draws of a flip in
+stream order - the route each one took (fill, quad, blit, copy, refused, budget-skip), the guest's own
+`CB_BLEND0_CONTROL` enable bit, the tint, the target and source T#, the quad's own UV rect, and the
+target's bytes at three points after the draw. The flip-buffer dump line now also prints the flip it
+belongs to, so two runs can be compared at the same flip instead of at the same wall clock. This is the
+measurement (ft) asked for. `tests/` and the default path are unchanged.
+
+**Command and result.** Both runs are the same binary, the same dump, `P2_GPU_PRESENT_ALIAS=0` so the flip
+buffer really receives the copy, and the frame dumped at flip 500 in each:
+
+```
+P2_GPU_PRESENT_ALIAS=0 P2_GPU_COMPOSE_BUDGET_MB=8   P2_FRAME_DUMP=3 P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=500 P2_FRAME_DIR=out/f8d   ./build/src/p2boot Game/CUSA00743 --timeout 25
+  exit 0; 57.7 flips/s; 1774 command buffer(s), 71,332 draw(s), 0 not resolvable; 352 exports, 21,300,837 calls, 13 answered 0
+  frame 0 at flip 500 -> out/f8d/frame-0000.png (1920x1080, buffer 1, 1,361,568 non-black)
+P2_GPU_PRESENT_ALIAS=0 P2_GPU_COMPOSE_BUDGET_MB=128 P2_FRAME_DUMP=3 P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=500 P2_FRAME_DIR=out/f128d P2_FLIP_TAIL=24 P2_FLIP_TAIL_FROM=500 ./build/src/p2boot Game/CUSA00743 --timeout 135
+  exit 0; 4.9 flips/s; 1219 command buffer(s), 36,751 draw(s), 0 not resolvable; 352 exports, 21,302,125 calls, 13 answered 0
+  frame 0 at flip 500 -> out/f128d/frame-0000.png (1920x1080, buffer 1, 2,073,600 non-black)
+```
+
+Neither run faults or stops on its own; both end at their own timeout.
+
+**Measured: same flip, same buffer geometry, different picture.**
+
+| allowance | flip 500 frame | colours (5-bit) | lit |
+| --- | --- | --- | --- |
+| 8 MB | `out/f8d/frame-0000.png` | 4,849 | 65.7 % |
+| 128 MB | `out/f128d/frame-0000.png` | 1 | 100.0 % |
+
+The 128 MB frame is white: 1,967,804 pixels `ff ff ff` and 105,796 `fe fe fe`, one quantised colour.
+Flips 501 and 502 read the same on both sides. So raising the allowance does not reveal a hidden title
+screen, and it does not fail to change the picture either: it changes the frame from the atlas sheet to
+a white page at the same presented frame.
+
+**Measured: which draw does it, from the tail at flip 500 (128 MB).**
+
+```
+[tail] flip 500: 24 draw(s), oldest first:
+[tail]   #23430 -> cb 0x01f9bf80 (offscreen), T# 0x01e71380 2048x2048 dfmt 37, kind 0 covers 0 uv MISSING ..., blend 0 tint (0.00 0.00 0.00 0.00), route refused, after 00000000 00000000 00000000
+[tail]   #23431 -> cb 0x01f9bf80 (offscreen), T# 0x01e71380 2048x2048 dfmt 37, kind 2 covers 1 uv yes (0.0000,0.0000)-(1.0000,1.0000), blend 0 tint (0.00 0.00 0.00 0.00), route quad, after 00ffffff fbffffff ffffffff
+[tail]   #23433 -> cb 0x01f9bf80 (offscreen), T# 0x01e71380 2048x2048 dfmt 37, kind 2 covers 1 uv yes (0.0000,0.0000)-(1.0000,1.0000), blend 0 tint (0.00 0.00 0.00 0.00), route quad, after 00ffffff fbffffff ffffffff
+[tail]   #23434 .. #23450 -> cb 0x01f9bf80 (offscreen), T# 0x01e71380, route budget-skip
+[tail]   #23451 -> cb 0x01fc7680 (flip 0), T# 0x01f9bf80 1920x1080 dfmt 10, kind 2 covers 1 uv yes (0.0000,0.0000)-(1.0000,1.0000), blend 0 tint (0.00 0.00 0.00 0.00), route quad, after 00ffffff fbffffff ffffffff
+[tail]   #23452 -> cb 0x01fc7680 (flip 0), T# 0x01f9bf80 1920x1080 dfmt 10, kind 2 covers 0 uv yes ..., route blit, after 00000000 00000000 ffffffff
+[tail]   #23453 -> cb 0x01fc7680 (flip 0), T# 0x01f9bf80 1920x1080 dfmt 10, kind 2 covers 1 uv yes ..., route quad, after 00ffffff fbffffff ffffffff
+```
+
+The white comes from a **full-target textured quad of the 2048x2048 `dfmt 37` page `0x01e71380`, with
+UV 0..1 of its own attributes and the guest's blend disabled**, and the last quad copies that surface into
+flip 0. The tint the port applies is the pixel program's own `1 1 1 1`; the blend enable is 0 and is
+honoured, so no alpha or blend mishandling turns the page white. The target's own bytes after the draw
+(`00ffffff`, `fbffffff`, `ffffffff`) show white with alpha 255 in most of the surface.
+
+**Correction to (ft).** (ft) wrote that with the allowance raised "the last one is a full-target fill".
+The tail shows no fill at all in this flip: every executed draw of the chain is a textured quad, and the
+last of them samples the 2048 page. The flat colour is a page blit, not a fill. (ft)'s other claim stands
+and is now measured at equal progress: the allowance decides the picture.
+
+**What that leaves.** Two causes are still open and are now separated by one probe:
+(a) the guest really draws this 2048 page full-target and unblended, in which case the port is faithful
+and the white frame is the guest's own state; or (b) the port's decode of `0x01e71380` is white where the
+guest's bytes hold art. `P2_GPU_SURFACE_DUMP` dumped only `out/atlas-01e61380-4096x4096.rgba` in a 60 s
+run at 128 MB (the decode of the 2048 page did not happen before that run ended), so the dump caps at two
+atlases and (a)/(b) cannot be told apart from the files that run wrote. That is the next measurement.
+
+**Reference sweep.** `python3 tools/ref_search.py 'compose budget'`: **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). No reference has a host-side per-flip byte allowance, so the select-it-by-
+budget behaviour is this port's own and can only be graded from a run. Recorded in
+`docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`), so
+the port's 8 MB frames were graded against the recorded reference capture instead.
+
+frame diff: port 3 frames, median 2,145 colours at 65.4 % lit; reference 180 frames, median 1,361 colours
+at 100.0 % lit; colour ratio 0.634 (reference over port); median lit 34.6 pp below the reference. Pairing:
+same flip set as the reference's title-screen capture, not last-to-last.
+
+**Next measurement.** Raise `P2_GPU_SURFACE_DUMP`'s cap from two atlases to four, then re-run at 128 MB
+long enough to decode `0x01e71380`, and compare its decoded RGBA with its raw bytes: if the decode is
+uniform white while the raw blocks are not, the page decode is the defect; if the raw bytes are white too,
+the guest's own draw is white and the next question is upstream of the GPU.
+
