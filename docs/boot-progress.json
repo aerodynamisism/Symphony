@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(eu) P2_QUAD_STRIP and P2_UV_PROBE are removed from the tree; the union quad and the slot-1 UV decode are the default path. Both per-flip copies are blend 0, so the presented surface 01fc7680 holds exactly what 01f88900 held, and the black rectangles are already in 01f88900 when draw 48 composites it. All 400 textured draws are full-target with UV 0..1, so the sprite sub-rect is not in the vertex attributes. Frame unchanged at 2,145 / 65.4 % / 0.634.",
+  "stop": "(ev) The frame is still the baseline: median 2,145 colours, 65.4 % lit, ratio 0.634. A strip drawn from its first four records changed nothing and a zero-alpha fill changed nothing, so both candidates are out. The sprite placement is not in the vertex stream the port reads, so it comes from a constant the program reads or from draws that never reach quad_exec. Nothing here is progress on the frame.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Print the render-target surface address each draw writes (g_surf_rec) for draws 1..48 of one flip plus the sampled surface, then compare against the guest-bound upload resource.",
+  "next_measurement": "Add a per-draw render-target print from g_surf_rec for draws 1..48 of one flip, name the draws that write 01f88900, and find their sub-rect records or the constant that carries the sprite's sub-rect.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",

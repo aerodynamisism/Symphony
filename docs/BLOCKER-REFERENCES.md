@@ -3039,3 +3039,16 @@ vulkan-ps4). No upstream code was copied this pass.
 | Sprite sub-rect missing | every textured draw is full-target with UV 0..1, so the sub-rect is not in the vertex attributes | the shader constant that selects it | open | 400 probed draws, 0 non-full-target |
 | `P2_QUAD_STRIP` | measured to present cleared frames with both rules | none | removed (eu) | `grep -c` returns 0 |
 | `P2_UV_PROBE` | its decode is the default decode | none | removed (eu) | `grep -c` returns 0 |
+
+## Sweep 2026-12-11 (ev) — what writing 01f88900 must be
+
+The primitive rule is shadPS4's `AmdGpu::PrimitiveType` at
+`third_party/refs/shadPS4/src/video_core/amdgpu/regs_vertex.h:11` (GPL-2.0, read for behaviour, no code
+copied). The remaining checkouts report NOT COVERED for the port's quad rule.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Strip union | **superseded**: drawing a strip from its first four records changes nothing, so no strip window has more than four records | none | excluded (ev) | median 2,145, ratio 0.634 with the rule in place |
+| Zero-alpha fill | fixed in (et), no frame change | none | excluded | `frame_compare` unchanged |
+| Sprite placement | not in the vertex stream: 400/400 textured draws are full-target with UV 0..1 | a constant the program reads, or draws that never reach `quad_exec` | open, narrowed | (es) census; (ev) strip rule |
+| Per-draw render target | the port cannot print the surface each draw writes | `g_surf_rec` | open, tooling | none yet |

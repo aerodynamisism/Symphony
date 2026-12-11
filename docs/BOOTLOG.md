@@ -13269,3 +13269,63 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 
 **Next measurement.** Print the render-target surface address each draw writes (`g_surf_rec`) for draws 1..48
 of one flip, and the sampled surface address, then compare them against the guest-bound upload resource.
+
+## (ev) The frame is still the baseline; the strip-union and zero-alpha-fill candidates are both measured out, 2026-12-11
+
+**Command.** Default path, no toggles: `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`, exit
+**0**, 0 fault lines, 39.7-40.1 flips/s. `frame_compare`: port 118 frames after dropping 1 truncated PNG,
+median **2,145** colours, **65.4 %** lit; reference 173 of 180, median 1,361 at 100.0 %; ratio **0.634**. Build
+0 warnings, `ctest` 22/22. `grep -c 'P2_QUAD_STRIP\|P2_UV_PROBE'` returns **0**.
+
+**Candidates run this pass, and their measured results.**
+1. **A strip of more than four records is drawn from its first four.** `quad_exec` gained
+   `if (prim == 6u && nverts > 4u) return quad_exec_one(..., 4u);` with the shadPS4
+   `AmdGpu::PrimitiveType` citation (`third_party/refs/shadPS4/src/video_core/amdgpu/regs_vertex.h:11`,
+   GPL-2.0, read for behaviour). Measured: median 2,145, ratio 0.634 — **no change**. So no front-end draw
+   that reaches the quad path has a strip window of more than four records; the white lower half is not a
+   stretched strip union. The change was reverted rather than shipped unmeasured.
+2. **A zero-alpha unblended fill writes nothing** (shipped in (et)). Measured there: no change, so the black
+   rectangles are not zero-alpha fills.
+
+**What the numbers now exclude, in order.**
+- Texcoords: slot 1 carries four distinct UVs (`dfmt 11`, `nfmt 7`, `stride 32`, `base 0x1fb9f8018`,
+  `sel 4 5 0 1`) — excluded ((es)).
+- Sub-rect quads: 400 of 400 textured draws are full-target with UV 0..1 — excluded ((es)).
+- Strip union: no strip draw carries more than four records — excluded (ev).
+- Zero-alpha fills: excluded ((et)).
+- The composite copies: both are `blend 0` exact copies, so `01fc7680` is byte-identical to `01f88900`
+  ((eu)).
+
+**What that leaves, stated plainly.** The wrong pixels are written into `01f88900` by draws that the quad path
+handles as full-target composites. Since every textured draw the port sees is full-target with UV 0..1, the
+per-sprite placement is not in the vertex stream the port reads: it must come from a constant the vertex or
+pixel program reads (a constant-buffer slot the port does not resolve), or the sprite draws never reach
+`quad_exec` at all. The port has no per-draw render-target print, so the next pass must add one — the surface
+record each draw writes, from `g_surf_rec`, for draws 1..48 of one flip — and then either the sprite draws are
+found with sub-rect records, or the constant that carries the sub-rect is found.
+
+**Nothing was claimed as progress on the frame.** The frame measures the baseline: 2,145 / 65.4 % / 0.634.
+
+**Gate vector, still printed from `0x403000da`:** `gate=1 module=0x...920 p1=1 p1_addr=0x...ebe p2=1
+p3slot=0x40625960 p3obj=0x...aa0 p4=0 p5rec=0x...dd0 0x3c=1 0x30=0x...7e0 0x28=0x...dd0 router=0x...0a8
+current=0 switch=0x...f00 ctl88=0x...cd0 ctlvt=0x40c37300 vt18=0x4033e6c0`. Router base `0x...0a8`, current
+index **1**.
+
+**Per-gate-term writers.** Unchanged: `p1` `0x40179012`/`0x4039f82a` at `app+0x6ee`; `p2` `0x402ed00c` at
+`module+0x3c`; `p3` `0x402ed02b`/`0x402ecf9c` at `module+0x30`; `p4` `0x40176477` at `app+0xb8e`; `p5` from
+`0x402df5d0([module+0x28], 0x40c19318)`.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'primitive strip four records one quad'`: the primitive rule
+is shadPS4's `AmdGpu::PrimitiveType` at `third_party/refs/shadPS4/src/video_core/amdgpu/regs_vertex.h:11`
+(GPL-2.0, read for behaviour, no code copied); the checkouts report NOT COVERED for the port's quad rule.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Add a per-draw render-target print from `g_surf_rec` for draws 1..48 of one flip, name
+the draws that write `01f88900`, and either find their sub-rect records or the constant that carries the
+sprite's sub-rect.
