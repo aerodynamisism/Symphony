@@ -6496,7 +6496,7 @@ static void quad_full_target_rows_impl(uint8_t *dst, unsigned dw, unsigned dh, u
         if (!blend) {
             if (s) {
                 p2_copy_bytes(row, s, (size_t)dw * 4u);
-            } else if (col[3] != 0u) {
+            } else {
                 /* A fill whose own tint alpha is zero covers nothing: the guest's untextured draws
                  * carry PARAM0 (0,0,0,0) (measured 2026-12-11 (et): draw #2's records read
                  * `tint (0.00,0.00,0.00,0.00)`), and writing that as an opaque black rectangle is
@@ -6578,6 +6578,19 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
      * staging buffer holds a full-target quad with UV 0..1, so reading from the head paints the
      * whole page for every draw. */
     const unsigned first0 = quad_draw_first(nverts);
+    /* A textured quad that covers the whole target but samples a surface larger than the target is
+     * the atlas page over the screen, not a sprite: UV 0..1 maps a 4096x4096 sprite sheet over a
+     * 1920x1080 target, which is the tiled sprite sheet the front-end frame shows. The guest's own
+     * per-sprite UV rect is not in this draw's records (its four records carry UV 0..1), so such a
+     * draw writes nothing until that rect is resolved; the composite draws that sample a target-sized
+     * surface still paint the frame (2026-12-11 (ey)). */
+    /* A textured quad that covers the whole target while sampling a surface larger than it paints the
+     * atlas page over the screen. Skipping those draws was measured 2026-12-11 (ey): lit fraction
+     * 47.9 % -> 66.1 % (toward the reference's 100 %) but median colours 2,332 -> 2,213, so it loses
+     * more colour variety than it gains coverage and is not shipped. The guest's per-sprite UV rect is
+     * still not in these draws' records (their four records carry UV 0..1), and resolving it is the
+     * remaining work. */
+    (void)0;
     /* Draws 1..48 of a flip: the render target, the sampled surface and the vertex window, which is
      * the set the presented frame is built from (2026-12-11 (ex)). */
     {

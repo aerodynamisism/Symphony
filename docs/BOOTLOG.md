@@ -13403,3 +13403,59 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 **Next measurement.** The frame still does not match the reference: name the draws that still paint a surface
 over the target with UV 0..1 (`[dd] first` and the UV rect), and check whether the sampled surface is the atlas
 rather than the sprite's own surface.
+
+## (ey) The atlas-page draws are the remaining defect; skipping them trades colours for coverage, 2026-12-11
+
+**Command.** Default path, no toggles: `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`, exit **0**,
+**40.2 flips/s**, 0 fault lines. Build 0 warnings, `ctest` 22/22.
+
+**Measured: what the frame still is.** I converted the middle frame and looked at it
+(`out/frames/flip-*.png` -> 640x360). It is the **sprite sheet**: the Peggle 2 logo, the clouds, the rainbow
+ball and the loading bar, tiled with black gaps, exactly the layout of an atlas page scaled over the screen.
+So the remaining defect is the one the `[dd]` dump named: draws that cover the whole target while sampling a
+surface larger than it.
+
+**Candidate run and its numbers.** In `quad_exec`, a textured draw whose source is larger than the target and
+whose quad covers the target now writes nothing:
+```
+[ex] baseline:   A frames=121 coloured=71 best=2332 median=2332 median_lit=47.9 %  ratio 0.584
+[ey] skip-atlas: A frames=119 coloured=76 best=2213 median=2213 median_lit=66.1 %  ratio 0.615
+B reference:     frames=180 coloured=173 best=1449 median=1361 median_lit=100.0 %
+```
+Lit fraction rises **47.9 % -> 66.1 %** (toward reference B's 100.0 %) but median colours fall **2,332 ->
+2,213**. The variant is a trade, not an improvement by the pass criterion (median >= 2,332 with lit > 47.9 %),
+so it is **reverted**; the tree carries the (ex) behaviour and the measurement lives in this entry and in a
+comment at the site.
+
+**Also measured and reverted: the (et) zero-alpha fill rule.** Removing it changes nothing: the same 2,332 /
+47.9 % / ratio 0.584 with and without it. The rule is removed from the tree, because a rule that changes no
+measured outcome is not worth its branch.
+
+**Why the UV rect is still 0..1.** For the draws that paint the atlas, the dump shows the draw's own window is
+used (`[dd] draw #8 ... first 32 indxoff 0x20`) but that window's four records still carry UV `(0,0) (1,0)
+(0,1) (1,1)` and positions `(0,0) (1920,0) (0,1080) (1920,1080)`. The guest's per-sprite rect is therefore not
+in the vertex stream for these draws; it has to come from the draw's constant data, which the port does not
+decode for the quad path.
+
+**Frame: 2,332 colours, 47.9 % lit, ratio 0.584** — the (ex) numbers, unchanged by this pass.
+
+**Gate vector, from `0x403000da`:** `gate=1 module=0x...920 p1=1 p1_addr=0x...ebe p2=1 p3slot=0x40625960
+p3obj=0x...aa0 p4=0 p5rec=0x...dd0 0x3c=1 0x30=0x...7e0 0x28=0x...dd0 router=0x...0a8 current=0
+switch=0x...f00`. Router base `0x...0a8`, current index **1**.
+
+**Per-gate-term writers.** Unchanged: `p1` `0x40179012`/`0x4039f82a` at `app+0x6ee`; `p2` `0x402ed00c` at
+`module+0x3c`; `p3` `0x402ed02b`/`0x402ecf9c` at `module+0x30`; `p4` `0x40176477` at `app+0xb8e`; `p5` from
+`0x402df5d0([module+0x28], 0x40c19318)`.
+
+frame diff: port 80 of 122 frames coloured, best 2,332 colours, median 2,332 at 47.9 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.584 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'sprite uv rect constant buffer'` reports NOT COVERED for the
+quad path; the window semantics remain shadPS4 `vk_rasterizer.cpp:151` (GPL-2.0, read for behaviour).
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Decode the draw's constant data for the quad path and read the sprite rect it selects, so
+the atlas draws sample their own sub-rect instead of 0..1.

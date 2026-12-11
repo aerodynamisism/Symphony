@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(ex) Fixed: quad_draw_first() discarded the draw's own VGT_INDX_OFFSET window when its quad covered the target and read record 0 (the full-target scaffold with UV 0..1), so every draw painted the whole source surface. The window is now used (draw #8 first 32 indxoff 0x20, draw #47 first 230 indxoff 0xe6). Measured frame: median 2,145 -> 2,332 colours, 65.4 % -> 47.9 % lit, ratio 0.634 -> 0.584, 40.4 flips/s, not cleared.",
+  "stop": "(ey) The frame is still the sprite sheet: logo, clouds, ball and loading bar tiled with black gaps, because the draws that paint it cover the whole target while sampling a larger surface, and their four records carry UV 0..1. Skipping those draws was measured: lit 47.9 % -> 66.1 % but median colours 2,332 -> 2,213, so it is reverted as a trade, not an improvement. The (et) zero-alpha fill rule was measured to change nothing and is removed. Frame: 2,332 colours, 47.9 % lit, ratio 0.584, 40.2 flips/s.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Name the draws that still paint a surface over the target with UV 0..1 ([dd] first plus the UV rect) and check whether the sampled surface is the atlas rather than the sprite's own surface.",
+  "next_measurement": "Decode the draw's constant data for the quad path and read the sprite rect it selects, so the atlas draws sample their own sub-rect instead of 0..1.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",

@@ -3065,3 +3065,16 @@ checkouts report NOT COVERED for the port's quad rule.
 | Atlas page painted instead of the scene | `quad_draw_first()` returned the buffer head for every window whose quad covered the target, and record 0 is the full-target scaffold with UV 0..1 | none | fixed (ex) | `[dd] draw #8 ... first 32 indxoff 0x20`; median 2,145 -> 2,332, lit 65.4 % -> 47.9 % |
 | Frame does not match the reference | some draws still sample a surface over the target at UV 0..1 | the sampled surface identity | open | ratio 0.584 against the reference's 1,361 median |
 | `P2_QUAD_STRIP`, `P2_UV_PROBE` | removed in (eu) | none | absent | `grep -c` returns 0 |
+
+## Sweep 2026-12-11 (ey) — the atlas-page draws and the sprite rect
+
+`python3 tools/ref_search.py 'sprite uv rect constant buffer'` reports NOT COVERED for the port's quad path. The
+vertex window remains shadPS4 `third_party/refs/shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:151`
+(GPL-2.0, read for behaviour, no code copied).
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Atlas page over the screen | draws cover the target while sampling a larger surface, and their records carry UV 0..1 | the draw's constant data | open, located | middle frame converted and inspected; `[dd] draw #8` |
+| Skipping the atlas draws | measured trade: lit 47.9 % -> 66.1 %, colours 2,332 -> 2,213 | none | rejected, reverted (ey) | `A ... median=2213 median_lit=66.1 %` |
+| Zero-alpha fill rule | measured to change nothing | none | removed (ey) | identical numbers with and without |
+| Vertex window | fixed in (ex) | none | fixed | `[dd] draw #8 ... first 32 indxoff 0x20` |
