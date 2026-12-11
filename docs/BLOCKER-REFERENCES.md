@@ -3490,3 +3490,19 @@ the gate had to be measured on this guest with the code-count probe and the imag
 | Does the app's screen-switch handler run? | the handler runs; its type-0xc branch does not | the type-0xc message with payload `0x71` | measured (fw) | `0x402ff57f`: 8 hits, 824 faults; `0x402ff586`: 0 hits, 802,843; `0x402ff59a`: 0 hits, 789,118 |
 | Does the screen switch itself run? | no: 0 hits with the trap in force | the branch above | measured (fw) | `0x40806df0`: 0 hits, 351,073 faults elsewhere; two call sites only, `0x402ff5b4` and `0x402ff9b7` |
 | Is the router missing? | no: it is found with index 1 and an 8-record table | none | corrected (fw) | `[route] present sw.router ... id(0x78)=1 table(0x30)=0x... n=8 cap(0x40)=0x...` |
+## Sweep 2026-12-11 (fx) — the producer of the type-0xc message
+
+`python3 tools/ref_search.py 'message producer screen id'`: **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). No reference models this engine's message protocol, so the producer was
+measured on this guest.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Is the app switch handler entered? | yes: 40 hits (limit), types `0x3`, `0x5`, `0x23` | the type-0xc sender | measured (fx) | `0x402ff510`: 40 hits, page 0x402ff000 faulted 4,300 times elsewhere |
+| Does the switch reach the mode the branch needs? | yes: `mode(0x220)=1` in 14 of 21 samples, `=0` in 7 | none | measured (fx) | `P2_APP_STATE=1 P2_APP_STATE_MS=1000`, 30 s, 21 switch samples |
+| Does the type-0xc branch run? | no: 0 hits with the trap in force | the type-0xc message | measured (fx) | `0x402ff586`: 0 hits, 532,587 faults elsewhere; `0x402ff59a`: 0 hits, 527,118 |
+| Does the screen switch run? | no: 0 hits with the trap in force | the branch above | measured (fx) | `0x40806df0`: 0 hits, 231,907 faults elsewhere |
+| Does the app subscribe to type 0xc? | yes: the initializer registers `0xa`-`0xe` through `0x40806620` | none | measured (fx) | `0x4034ffc4` stores `0xc` and calls `0x40806620` |
+| Is the payload an image constant? | no: 0 immediate `0x71` stores (32-bit or 16-bit), 41 immediate `0xc` stores, no pair within 64 bytes | the run-time sender | measured (fx) | image scan of `out/disasm/load0.bin` |

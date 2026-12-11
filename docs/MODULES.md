@@ -328,6 +328,17 @@ i.e. every draw that puts content into the frame was dropped by the budget; afte
 `quad_exec_one()` because the guest's own viewport registers for them are all zero
 (`[quad] draw #50: no quad from own window [0,4) (verts 6, target 1920x1080)`).
 
+**Measured, as of (fx).** The producer chain ends at the message. `P2_CODE_COUNT=0x402ff510` (the app
+switch handler entry) reads 40 hits (limit) with 4,300 faults elsewhere on its page, and the types it
+receives are `0x3`, `0x5` and `0x23`; the type-`0xc` branch `0x402ff586` reads 0 hits (532,587 faults
+elsewhere) and the payload test `0x402ff59a` reads 0 (527,118); the switch `0x40806df0` reads 0 (231,907).
+`P2_APP_STATE` shows the switch in `mode(0x220)=1` in 14 of 21 samples, so the mode is not the gate, and
+`phase(0x1c)=0` in 21 of 21. The app does subscribe: `0x4034ffc4` registers `0xa`-`0xe` through
+`0x40806620`. An image scan finds 41 immediate `0xc` stores, 0 immediate `0x71` stores (32-bit or 16-bit)
+and no pair within 64 bytes, so the payload is computed by a sender that never runs. The capture window
+was extended to flip 1000 and the frame is unchanged (4,849 colours at 65.7 % lit). Status: `done` for the
+measurement, `open` for the gate: no screen is installed, so no title scene exists.
+
 **Measured, as of (fw).** The front-end gate is measured to one message. `P2_CODE_COUNT=0x402ff57f` (the
 screen-switch handler's type test) reads 8 hits with 824 faults elsewhere on its page, so the handler runs;
 `0x402ff586` (reached only when the message type is `0xc`) reads **0 hits with 802,843 faults elsewhere**,

@@ -15169,3 +15169,69 @@ the stack store that writes `0xc` to a message's `+8` and `0x71` to its `+0x14`)
 producer runs: if it runs, the message is lost between producer and handler; if it does not, name the
 screen or service that would send it, which is the last link before the title can be built.
 
+
+## 2026-12-11 (fx) — the producer chain ends at the message: the switch reaches mode 1, no type-0xc message is ever delivered
+
+**What was changed.** No source change. This pass takes the next link after (fw): it measures the app's
+screen-switch handler entry, re-measures every probe of the chain in this build, scans the image for the
+producer of the type-`0xc`/`0x71` message, and extends the capture window to flip 1000. Every number below
+comes from a run or an image scan of this pass.
+
+**Measured: the handler is entered and receives messages, but never type `0xc`.**
+
+| probe | hits | page in force (faults elsewhere) | meaning |
+| --- | --- | --- | --- |
+| `0x402ff510` (app switch handler entry) | 40 (limit) | 4,300 | entered; types printed `0x3`, `0x5`, `0x23` |
+| `0x402ff586` (first instruction after `cmp $0xc`) | 0 | 532,587 | no type-`0xc` message reaches it |
+| `0x402ff59a` (after the `0x71` payload test) | 0 | 527,118 | nor a payload of `0x71` |
+| `0x40806df0` (the screen switch) | 0 | 231,907 | never runs |
+
+**Measured: the switch does reach the mode the branch requires.** `P2_APP_STATE=1 P2_APP_STATE_MS=1000`,
+30 s: 21 samples print the switch, `mode(0x220)=1` in **14** of them and `=0` in 7, and `phase(0x1c)=0` in
+**21 of 21**. So the gate is not a stuck mode: the switch sits in mode 1, the exact state the type-`0xc`
+branch tests, and the message still does not arrive. The router is found with `n=8`; its `id(0x78)` read
+**0** in this run and 1 in (fw)'s run, so the index varies between runs and is not the gate.
+
+**Measured: the controller chain is unchanged.** `0x40351370` 40 hits (limit, 2,357 faults elsewhere),
+types `0x2`/`0x5`/`0x23`, never `0xe`; `0x403630d0` 0 hits (380,661 faults elsewhere); `0x4033593a` 0 hits
+(1,968); `0x40335a26` 0 hits (2,082). The controller logs `state 0 -> 2 (phase=0 ready=1 R[0]=0)`.
+
+**Measured: the app does subscribe to type `0xc`.** The initializer at `0x4034ffc4` stores `0xc` to a stack
+slot and calls `0x40806620` (the message-handler registration) with it, after registering `0xa`, `0xb`,
+`0xd` and `0xe` the same way. The subscription exists; the message is not sent.
+
+**Measured: no site in the image builds the payload.** An image scan finds **41** sites that store the
+immediate `0xc` to a memory operand, **0** sites that store the immediate `0x71` as a 32-bit store and **0**
+as a 16-bit store, and **no** pair within 64 bytes. The only `0xc` store to a `+8` field is `0x405d2cbd`,
+a 16x16 record-table initializer (`{0, 0xc0, 0xc, 0x10, ...}`), not a message. So the `0x71` payload is
+computed at run time by a sender that never runs, and the producer cannot be named from the image alone.
+
+**Measured: the capture window now covers the late run, and the frame does not change.**
+`P2_GPU_PRESENT_ALIAS=0 P2_FRAME_DUMP=3 P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=1000 P2_FRAME_DIR=out/fx_late
+--timeout 30`, exit 0: frames at flips **1000, 1001, 1002**, each 1,361,568 non-black, **4,849 colours
+(5-bit) at 65.7 % lit**, top colours white (734,906 px) and black (712,032 px). The frame was opened as an
+image: the Peggle logo, the "2", the rainbow, the clouds and a progress-bar strip in a grid on black. It is
+the sprite sheet, not the title. A run at `P2_FRAME_AFTER=1200` wrote no frame because the run presents
+1,173-1,179 flips in 30 s, so 1000 is the latest window that fits.
+
+**Gate 3 is not met.** No frame captured in this pass shows the title screen. The terminal cause is exact:
+the app subscribes to message type `0xc`, its switch sits in mode 1 in 14 of 21 samples, and the handler
+`0x402ff510` is entered 40 times with types `0x3`, `0x5` and `0x23` only. The type-`0xc` message with
+payload `0x71` is never delivered, so `0x40806df0` never runs, no screen is installed, and `phase(0x1c)`
+stays 0 in 21 of 21 samples. No port-side lever was found: the port draws every draw the guest submits,
+and the missing message is guest state.
+
+**Reference sweep.** `python3 tools/ref_search.py 'message producer screen id'`: **NOT COVERED** by all 20
+checkouts. Recorded in `docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`);
+`tools/frame_compare.py out/fx_late --against out/ref-reference/frames` was run on this pass's frames.
+
+frame diff: port 3 frames, median 2,145 colours at 65.4 % lit; reference 180 frames, median 1,361 colours
+at 100.0 % lit; colour ratio 0.634 (reference over port); median lit 34.6 pp below the reference. Pairing:
+the port's flips 1000-1002 against the reference capture, not last-to-last.
+
+**Next measurement.** Find the sender of type `0xc` by probing the message-send entry that pairs with the
+registration call `0x40806620`, and read the type and payload of every message it sends: the first send
+with type `0xc` names the producer, and its caller is the screen or service that never runs.
+

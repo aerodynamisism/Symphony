@@ -12,7 +12,15 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (fw): **the title gate is one missing message.** The app's screen-switch handler
+- Current stop (fx): **the producer chain ends at the message.** The app subscribes to type `0xc` (the
+  initializer at `0x4034ffc4` registers `0xa`-`0xe` through `0x40806620`) and its switch sits in mode 1 in
+  14 of 21 samples, but the handler `0x402ff510` is entered 40 times with types `0x3`, `0x5` and `0x23`
+  only. The type-`0xc` branch `0x402ff586` reads 0 hits (532,587 faults elsewhere) and the switch
+  `0x40806df0` reads 0 hits (231,907). No image site stores the immediate `0x71` payload (0 32-bit, 0
+  16-bit), so the sender computes it at run time and never runs. `phase(0x1c)=0` in 21 of 21 samples. The
+  capture window was extended to flip 1000 and the frame is unchanged: the sprite sheet, 4,849 colours at
+  65.7 % lit. Gate 3 stays **not met**.
+- Previous stop (fw): **the title gate is one missing message.** The app's screen-switch handler
   (`0x402ff57f`) runs, but the type-`0xc` message with payload `0x71` that reaches its call to
   `0x40806df0` never arrives: `0x402ff586` reads 0 hits with 802,843 faults elsewhere on the page, and the
   switch itself reads 0 hits with 351,073. The controller's message entry does run (40 hits, types
