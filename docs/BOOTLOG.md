@@ -11013,3 +11013,69 @@ the revert).
 **Next measurement.** Decide a 6-vertex draw's triangles from its own vertices: dump its primitive
 type, its six records and the pixels each triangle covers, then paint them separately and compare with
 `tools/frame_compare.py`.
+
+## 2026-12-10 (da) — each draw paints its own vertices with the primitive type the guest declared; the white band is gone
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`, four sites:
+- `P2_QUAD_MAX` 4 -> 6 and a note: the guest's scene draws carry six vertices.
+- `quad_exec_one()` preparation: `quad_prepare_from(first, nv, ...)` with `nv = sane_nverts(nverts)`
+  instead of the fixed `4u`; a window whose later records do not resolve falls back to four, so a
+  draw that painted before still paints.
+- `quad_exec_one()` triangle walk: the triangles come from `VGT_PRIMITIVE_TYPE` (uconfig `0x242`)
+  instead of a fan from vertex 0. 4 = triangle list, three vertices per triangle; 5 = fan, sharing
+  vertex 0; 6 = strip, one vertex per triangle. The edge test divides by the triangle's own signed
+  area, so a strip's odd (reversed) triangle covers the same pixels.
+- `quad_exec_one()` full-target replay: the `q.n == 4` gate became `q.n >= 3`, so a six-vertex copy
+  still uses the recorded texel table.
+
+**Root cause.** The frame's content was already the guest's own sprites, but every draw was turned
+into one quad from its first four records. A six-vertex triangle list - the shape of 383 of the
+scene's draws (`[vbd] verts 6 prim 4`) - then became the quad `(0,1,2)+(0,2,3)` instead of the two
+triangles `(0,1,2)+(3,4,5)` the guest declared, and one of those wrong triangles is the white shape
+that covered the lower third and the right side of the frame.
+
+**Measured before/after**, both `P2_FLIP_EVERY=5 --timeout 30`, `out/frames`, against the
+`370775e` frames kept at `/tmp/frames_base`:
+- scene frame: **24.1 % of pixels changed** (threshold 8/255), mean over six sampled flips 6.9 %
+  (the black loading frames are unchanged);
+- scene frame colours 29,359 -> **28,700**: the white band's flat areas are gone, the sprites did not
+  move;
+- rich frames (more than 1,000 colours) 27 of 104 -> **43 of 124**;
+- the frame that flipped at 430 still shows the Peggle logo, the "2", the clouds, the balloons, the
+  rainbow ball and the star burst; the white band across the bottom and up the right side is gone;
+- one white triangle in the bottom-left corner of the scene frame remains, painted by a draw this
+  pass did not identify.
+
+**Performance, and the trap in it.** The first build of this change measured **49.5 flips/s** (the
+probe's band is 56.8-59.4) because the replay gate rejected the new six-vertex copies, so the
+largest full-target copies went back to the per-pixel barycentric loop every frame. With the gate
+widened the same guest run measures **58.1 flips/s, 28,489 draws, 0 unresolvable, rc 0**.
+
+**Two rules that did not survive.** A triangle whose corners are more than 8x the target apart was
+skipped to save the full-target scan: with the replay gate fixed the skip changed no pixel and cost
+0.7 flips/s, so it was removed. The per-draw `VGT_INDX_OFFSET` window (pass (cz)) stays closed.
+
+**Exact stop.** `--timeout 30`: rc 0, 58.1 flips/s on the 20 s probe, 28,489 draws decoded, 0 not
+resolvable, 352 exports answered.
+
+**What differs from the previous entry.** (cz) closed the vertex-base question and left the picture
+"real sprites in the wrong places". This entry makes the places right for the draws it reads: the
+triangles are the guest's, and the largest wrong shape is gone.
+
+**Reference sweep.** `python3 tools/ref_search.py 'PrimitiveType TriangleList TriangleFan TriangleStrip'`
+— **NOT COVERED** by all twenty checkouts (the search is on the bare names).
+`python3 tools/ref_search.py 'TriangleFan = 5'` — `shadPS4: src/video_core/amdgpu/regs_vertex.h:17`,
+`bbport: gpu/gcn/regs_geometry.h:21`, `resogun-recomp: gpu/shadps4/video_core/amdgpu/regs_vertex.h:17`;
+NOT COVERED by the other seventeen. The enum is read for behaviour
+(`third_party/refs/shadPS4/src/video_core/amdgpu/regs_vertex.h:11`, GPL-2.0-or-later); no code is
+copied. Recorded in `docs/BLOCKER-REFERENCES.md` (da).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run: the capture exists at
+`out/ref-reference/frames` and the harness needs a reference emulator backed by its own renderer,
+which `docs/TOOLING.md` records as unavailable here.
+frame diff: port 43 of 124 frames coloured, best 1,674 colours, median 1 at 0.0 % lit vs reference
+173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.001.
+
+**Next measurement.** Name the draw that paints the bottom-left white triangle: print every draw
+into the flip target that carries a white tint, with its primitive type and its records, then paint
+it as the guest declared.

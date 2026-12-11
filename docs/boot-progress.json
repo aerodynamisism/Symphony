@@ -67,7 +67,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(cz) The picture is the guest's own sprites now, and they land in the wrong places: a 6-vertex draw is painted as one quad from its first four vertices, so a white triangle covers the lower right and the background stays black.",
+  "stop": "(da) The scene's draws paint their own triangles now and the white band across the bottom and the right is gone; one white triangle in the bottom-left corner is still painted by a draw that has not been identified.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,8 +114,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(cz) 55.9 flips/s, 0 unresolvable; the picture is made of the guest's own sprites, not the atlas page: a 50 s run holds 29,359 colours from flip 430 to flip 1,390, while the atlas page carried 1,745",
-      "gap": "they land in the wrong places: a 6-vertex draw is painted as one quad from its first four vertices, so a white triangle covers the lower right and the background stays black; the reference's median frame is 1,361 colours at 100.0 % lit against the port's 1 at 0.0 %"
+      "detail": "(da) 58.1 flips/s, 0 unresolvable; each draw now paints its own vertices with the primitive type the guest declared, so the six-vertex triangle lists are two real triangles instead of a fan over four records",
+      "gap": "the white band that covered the bottom third and the right side is gone (24.1 % of the scene frame's pixels changed), one white triangle in the bottom-left corner is left; the reference's median frame is 1,361 colours at 100.0 % lit against the port's 1 at 0.0 %"
     },
     {
       "name": "Audio, input, save, profile",
@@ -124,11 +124,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Decide a 6-vertex draw's triangles from its own vertices: dump its primitive type, its six records and the pixels each triangle covers, then paint them separately and compare with tools/frame_compare.py.",
+  "next_measurement": "Name the draw that paints the bottom-left white triangle: print every draw into the flip target with a white tint, its primitive type and its six records, then paint it as the guest declared.",
   "verified": [
-    "(cz) vertex window closed: the A/B frames differ on 0.00 % of pixels over all 104 common flips",
-    "(cz) a 50 s run holds 29,359 colours from flip 430 to 1,390; headless 55.9 flips/s, rc 0",
-    "(cz) frame diff: port 42 of 118 coloured, median 1 colour / 0.0 % lit vs reference 1,361 / 100.0 %"
+    "(da) six-vertex triangle lists paint triangles (0,1,2)+(3,4,5); 24.1 % of scene pixels changed",
+    "(da) the white band across the bottom and the right is gone; headless 58.1 flips/s, rc 0",
+    "(da) frame diff: port 43 of 124 coloured, best 1,674, median 1 / 0.0 % vs reference 1,361 / 100.0 %"
   ],
   "phases": [
     {

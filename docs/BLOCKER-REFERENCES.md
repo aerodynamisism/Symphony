@@ -2485,3 +2485,26 @@ re-issues rather than carrying a per-draw base: the rule is this port's own, and
 | --- | --- | --- | --- | --- |
 | The scene's sprites land in the wrong places | a 6-vertex draw is painted from its first four vertices, so the quad is the union of the strip with one wedge across the target | the draw's primitive type and vertex order | open, measured | frame: 29,359 colours, white triangle over the lower right; **NOT** the vertex base (A/B pixel-identical) |
 | The vertex window | `VGT_INDX_OFFSET` = context `0x102` is the draw's base vertex, but at the scene's draws it reads `0`, so record 0 is already the draw's own window | none | **closed (cz)** | `[own]` probe: `ctx[0x102]` = 0 at the scene draws; A/B `0.00 %` |
+
+## (da) the draw's primitive type, 2026-12-10
+
+**Sweep 1.** `python3 tools/ref_search.py 'PrimitiveType TriangleList TriangleFan TriangleStrip'`
+- **NOT COVERED** by all twenty checkouts.
+
+**Sweep 2.** `python3 tools/ref_search.py 'TriangleFan = 5'`
+- `shadPS4`: `src/video_core/amdgpu/regs_vertex.h:17`
+- `bbport`: `gpu/gcn/regs_geometry.h:21`
+- `resogun-recomp`: `gpu/shadps4/video_core/amdgpu/regs_vertex.h:17`
+- **NOT COVERED** by: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, fpPS4,
+  liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+  uplift, vulkan-ps4.
+
+**What the sweep decided.** Three references agree on the enum this port needed:
+`TriangleList = 4`, `TriangleFan = 5`, `TriangleStrip = 6`
+(`third_party/refs/shadPS4/src/video_core/amdgpu/regs_vertex.h:11`, GPL-2.0-or-later). The port reads
+it for behaviour and copies no code.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The white band across the frame | a six-vertex triangle list was painted as a fan over its first four records, so one triangle was the wrong shape | `VGT_PRIMITIVE_TYPE` | **fixed (da)** | 24.1 % of the scene frame's pixels changed, colours 29,359 -> 28,700, the band is gone; 58.1 flips/s, rc 0 |
+| One white triangle, bottom-left | the draw that paints it is not identified yet | the draw's own tint and records | open, measured | the corner triangle is still in the scene frame |

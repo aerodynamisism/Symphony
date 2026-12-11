@@ -3067,3 +3067,15 @@ sprites (logo, "2", clouds, balloons, rainbow ball) and holds them to flip 1,390
 atlas page the (cy) entry reported is not in that run. The sprites land in the wrong places because
 `quad_exec_one()` paints a draw from its first four vertices while the scene's draws carry six, so a
 cone of white covers the lower right. Status: `partial` — content is the guest's, geometry is not.
+
+## (da) how a draw's vertices become triangles
+
+`VGT_PRIMITIVE_TYPE` (uconfig `0x242`) decides it: 4 triangle list (three vertices per triangle),
+5 triangle fan (every triangle shares vertex 0), 6 triangle strip (one vertex advances). The guest's
+scene draws are `verts 6 prim 4`, so a draw is two triangles `(0,1,2)` and `(3,4,5)`. Before this
+pass every draw was a fan over its first four records whatever the type said, which turned those
+into one quad built from the wrong vertices - the white band across the lower third and the right
+side of the scene frame. Status `done`, guest-verified by a 30 s run: 24.1 % of the scene frame's
+pixels changed, the band is gone, 58.1 flips/s, rc 0. The full-target replay (`q.n >= 3`) must keep
+covering six-vertex copies, or the biggest copies fall back to the per-pixel loop and the flip rate
+drops to 49.5/s.

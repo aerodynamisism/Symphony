@@ -5800,7 +5800,9 @@ static int compose_blit(unsigned long draw_no, uint8_t *dst, unsigned dw, unsign
  *     a straight write when it is not.
  * The texels are the guest's uploaded bytes, decoded by the same atlas cache the sampling blit
  * uses. Nothing is synthesised and no transform or colour is assumed. */
-#define P2_QUAD_MAX 4
+/* One draw's quad carries six vertices when the guest declares a triangle list (measured (cz): 383
+draws of `verts 6 prim 4`), so the fan-from-vertex-0 that only ever needed four is not enough. */
+#define P2_QUAD_MAX 6
 struct p2_quad {
     int ok;
     unsigned n;
@@ -6413,18 +6415,21 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
     /* The UV attribute slot is a property of the draw's attribute table, not of the vertex range, so
      * it is read once and used for every quad of the strip. */
     const int slot = compose_uv_rect(4u, &uv0, &uv0, &uv0, &uv0);
-    /* The first four vertices only: a 6- or 12-vertex triangle fan (measured (nj)) has later
-     * triangles that paint over the picture, so they are not drawn until the clip that removes them
-     * on the console is modelled here. */
-    /* The first four vertices only. Drawing a 6- or 12-vertex fan whole gives the same picture now
-     * that the scissor is applied (measured (nj): 1,745 colours, 51.7 % lit either way) and costs
-     * 44.1 flips/s against 49.6, because the extra triangles cover the target and are then rejected
-     * pixel by pixel; the clamp is the fast path for the same result. */
-    (void)sane_nverts(nverts);
     /* A dropped draw has to be visible: the port refuses a draw whose own vertex window does not
      * resolve, and a silent refusal reads as a black frame with no explanation (2026-12-10 (cx)). */
     const int dbg_trace = getenv("P2_GPU_UI_TRACE") != NULL;
-    if (!quad_prepare_from(first, 4u, &q, mat, dw, dh)) {
+    /* The draw's own vertices, not the first four: a triangle list of six records is one quad made of
+     * triangles (0,1,2) and (3,4,5), and reading only 0..3 painted a quad the guest never drew. A
+     * window whose later records do not resolve falls back to the first four, so a draw that painted
+     * before still paints. */
+    unsigned nv = sane_nverts(nverts);
+    if (nv > 4u && !quad_prepare_from(first, nv, &q, mat, dw, dh)) {
+        nv = 4u;
+        (void)quad_prepare_from(first, nv, &q, mat, dw, dh);
+    } else if (nv <= 4u) {
+        (void)quad_prepare_from(first, nv, &q, mat, dw, dh);
+    }
+    if (!q.ok) {
         static unsigned told;
         if (dbg_trace && told++ < 6u) {
             float m0[16];
@@ -6441,7 +6446,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             fprintf(stderr,
                     "[quad] draw #%lu: no quad from own window [%u,%u) (verts %u, target %ux%u) vport"
                     " 0x10F %g %g %g %g written %d%d%d%d, 0x210F %g %g %g %g written %d%d%d%d\n",
-                    draw_no, first, first + 4u, nverts, dw, dh, (double)xf_ctx_float(0x10Fu),
+                    draw_no, first, first + nv, nverts, dw, dh, (double)xf_ctx_float(0x10Fu),
                     (double)xf_ctx_float(0x110u), (double)xf_ctx_float(0x111u),
                     (double)xf_ctx_float(0x112u), xf_ctx_written(0x10Fu), xf_ctx_written(0x110u),
                     xf_ctx_written(0x111u), xf_ctx_written(0x112u),
@@ -6827,7 +6832,11 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
      * unit-tint multiply, the clamp and the conversion are the recording pass's operations on the same
      * values, so every byte is the one that pass wrote. */
     int ft_record = 0;
-    if (q.n == 4u && textured && atlas && !blend && full_target && dw * dh <= P2_FT_MAX_PIXELS) {
+    /* Any triangle count takes the replay: the recorded table is per pixel and already hashes
+     * `q->n` vertices, and the old `q.n == 4` gate sent the scene's six-vertex triangle lists down
+     * the per-pixel barycentric loop on every frame (measured 2026-12-10 (cz): 49.5 flips/s against
+     * the 56.8-59.4 band). */
+    if (q.n >= 3u && textured && atlas && !blend && full_target && dw * dh <= P2_FT_MAX_PIXELS) {
         int exact_unit = 1;
         for (unsigned i = 0; i < q.n && exact_unit; i++)
             for (unsigned k = 0; k < 4u; k++)
@@ -6949,8 +6958,33 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
     unsigned long written = 0;
     const double t0 = xform_now_ms();
     g_quad_loop_path++;
-    for (unsigned tri = 0; tri + 2u < q.n; tri++) {
-        const unsigned ia = 0u, ib = tri + 1u, ic = tri + 2u;
+    /* The draw's triangles, from the primitive type the guest declared for it
+     * (`VGT_PRIMITIVE_TYPE`, uconfig 0x242). The values are shadPS4's `AmdGpu::PrimitiveType`
+     * (`third_party/refs/shadPS4/src/video_core/amdgpu/regs_vertex.h:11`): 4 triangle list,
+     * 5 triangle fan, 6 triangle strip. This used to fan from vertex 0 over the first four records
+     * whatever the draw said, which turns a six-vertex triangle list into one quad built from the
+     * wrong four vertices - the white wedge across the lower right of the scene frame (2026-12-10
+     * (cz)). A strip's odd triangle winds the other way, and the edge test below divides by the
+     * triangle's own signed area, so `(i, i+1, i+2)` covers the same pixels whichever way it winds. */
+    const unsigned prim = g_xf.uc[0x242u];
+    for (unsigned tri = 0;; tri++) {
+        unsigned ia, ib, ic;
+        if (prim == 4u) { /* triangle list: three vertices per triangle */
+            ia = tri * 3u;
+            ib = ia + 1u;
+            ic = ia + 2u;
+        } else if (prim == 5u) { /* triangle fan: every triangle shares vertex 0 */
+            ia = 0u;
+            ib = tri + 1u;
+            ic = tri + 2u;
+        } else { /* triangle strip, and the default this port has always drawn */
+            ia = tri;
+            ib = ia + 1u;
+            ic = ia + 2u;
+        }
+        if (ic >= q.n)
+            break;
+        const unsigned idx[3] = {ia, ib, ic};
         const float ax = q.x[ia], ay = q.y[ia], bx = q.x[ib], by = q.y[ib];
         const float cx = q.x[ic], cy = q.y[ic];
         const float area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
@@ -6964,6 +6998,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
          * pixel that the edge test would keep is left out. */
         float tminx = fminf(fminf(ax, bx), cx), tmaxx = fmaxf(fmaxf(ax, bx), cx);
         float tminy = fminf(fminf(ay, by), cy), tmaxy = fmaxf(fmaxf(ay, by), cy);
+
         int xa = (int)floorf(tminx) - 2, xb = (int)ceilf(tmaxx) + 2;
         int ya = (int)floorf(tminy) - 2, yb = (int)ceilf(tmaxy) + 2;
         if (xa < bx0)
@@ -6984,8 +7019,8 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             float xs[3];
             unsigned nxs = 0;
             for (unsigned e = 0; e < 3u; e++) {
-                const float px0 = q.x[ia + e], py0 = q.y[ia + e];
-                const float px1 = q.x[ia + (e + 1u) % 3u], py1 = q.y[ia + (e + 1u) % 3u];
+                const float px0 = q.x[idx[e]], py0 = q.y[idx[e]];
+                const float px1 = q.x[idx[(e + 1u) % 3u]], py1 = q.y[idx[(e + 1u) % 3u]];
                 const int span = (py0 <= py && py1 >= py) || (py1 <= py && py0 >= py);
                 if (!span || py0 == py1)
                     continue;
