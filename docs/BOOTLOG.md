@@ -14490,3 +14490,148 @@ index **1**.
 store per page, so this needs a per-store counter) and print each one's position against the sprite batch and the page
 draw: the page draw samples a texture that nothing renders into, so the question is whether the guest writes the head
 quad for the page draw at all or leaves the previous draw's quad there.
+
+## 2026-12-11 (fm) — Ghidra is in the toolchain; the page's texture address is not mis-tracked, and a program-flag gate is measured-bad
+
+**What was changed.** Three additions and one revert.
+
+1. **Ghidra, as the owner asked for it.** `tools/self2elf.py` unwraps the SELF container into a
+   plain ELF64, using the rules this repository already measured: `src/loader/self.c`
+   `p2_self_read()` for the 32-byte header and its 32-byte entries, and `src/boot/boot.c`
+   `segment_container_offset()` for which program header an entry describes (`(props >> 20) & 0xfff
+   == index`, data-bearing when `props & 0x800`, file size equal). `scripts/ghidra.sh` wraps
+   `setup`, `import`, `decompile` and `run`; `tools/ghidra/DecompileAt.java` is the postScript that
+   decompiles the function around a guest address and names up to eight callers. Measured:
+   `python3 tools/self2elf.py Game/CUSA00743/eboot.bin analysis/eboot.elf` reports `SELF, 8 entries,
+   inner ELF at 0x120, 10 program headers`, PT_LOAD 0 at `0x0` size `0xc02940` placed by
+   `SELF entry table (props 0x0000000000002804)` and PT_LOAD 1 at `0xc04000` by
+   `props 0x0000000000102804`; `scripts/ghidra.sh import` reports `Analysis succeeded` and
+   `Import succeeded`; `scripts/ghidra.sh decompile 0x3a1ccd` reports `003a1ccd is inside
+   FUN_003a1c80 at 003a1c80 (164 bytes)` with its callers (`003a1b11 in FUN_003a18e0`,
+   `003a21bb`/`003a2359 in FUN_003a1dc0`, `003a4c95 in FUN_003a4ad0`, `003a5548 in FUN_003a52c0`,
+   `003a4a2d in FUN_003a49a0`, `00602365 in FUN_00601f10`) — the `libc.memcpy` wrapper (fl) traced the
+   head-quad write to. PT_LOAD 0 at guest 0 means a guest code address is also the Ghidra address,
+   so no rebasing step is needed. `AGENTS.md` records the owner's 2026-12-11 exception: the project
+   under `analysis/ghidra/` is tracked; the dump and `analysis/eboot.elf` stay out.
+2. `P2_TEX_PROV=<word>` now also counts every *other* colour target in the same 1 MiB region as the
+   watched word, which is the one thing an exact-word count cannot tell apart from "nothing writes
+   it".
+3. `P2_SURF_TRACE` prints the bound program word's own decode beside the port's T# word.
+4. **Reverted in the same pass:** gating the composite path on "the bound program samples an image".
+
+**Measured effect.** The address-mismatch candidate is dead. `P2_TEX_PROV=1e71380` over the whole
+run:
+
+```
+[texprov] 0x01e71380 as a colour target over the whole run: 0 draw(s), first #0 at flip 0 (nothing ever renders into it)
+[texprov] other colour targets in the same 1 MiB region (0x1e..): none
+```
+
+No draw targets `0x1e71380`, and **no draw in the whole 1 MiB region (`0x1e00000..0x1efffff`) targets
+anything at all**, so the write side is not naming the page by a different base than the sampler
+reads. The page is upload-only data: the atlas is pixels the guest uploaded, and it is the correct
+content of that texture, which is why the frame shows the sheet.
+
+The sampled-address candidate is open, and the new trace line shows why it is not yet decidable:
+
+```
+[surf] sprite draw #17981 bound program word: sample yes srsrc 1 ssamp 3 descriptor {01e71380 02500000 01ffc7ff 94d00fac}, port T# 0x01e71380
+[surf] page draw #18014 bound program word: sample no srsrc 0 ssamp 0 descriptor {00000000 00000000 00000000 00000000}, port T# 0x01e71380
+```
+
+The engine binds pixel programs as trampolines (`S_SWAPPC_B64 s[0:1], s[0:1]`, the shape
+`xf_vs_constants()` documents for the vertex stage), so this flag describes the *bound word*, not the
+body. Gating the composite on it was tried: it cut the capture to
+`A out/frames: frames=39 coloured=0 best_colours=1 median_colours=1 median_lit=0.0%` — black. It is
+reverted, and the line stays in the log labelled as the bound word, never acted on.
+
+**`tools/frame_compare.py`, verbatim, after the revert:**
+
+```
+A out/frames: frames=121 coloured=68 best_colours=2145 median_colours=2145 median_lit=65.4% median_lit_over_lit=65.4%
+  A picture: last_colours=2145 last_lit=65.4% best_lit=65.4% lit_frames=68
+B out/ref-reference/frames: frames=180 coloured=173 best_colours=1449 median_colours=1361 median_lit=100.0% median_lit_over_lit=100.0%
+  B picture: last_colours=2 last_lit=0.0% best_lit=100.0% lit_frames=173
+DIFF median_colours -784 (B-A)  colour_ratio 0.634  median_lit +34.6 pp
+DIFF picture: last_lit -65.4 pp  last_colours -2143 (B-A)
+both sides presented a rendered image (colours > 1)
+```
+
+frame diff: port 121 frames, median 2,145 colours at 65.4 % lit, newest frame 2,145 colours at 65.7 %;
+reference 180 frames, median 1,361 colours at 100.0 % lit, per-frame best 1,449; colour ratio 0.634
+(reference over port, as the tool prints it), median lit 34.6 pp below the reference.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`,
+"what the reference-emulator comparison did"), so what was compared is `tools/frame_compare.py`
+against the reference capture, quoted verbatim above: both sides presented a rendered image, and both
+sides' own last flip is empty (the port 2,145 colours at 65.4 %, the reference 2 colours at 0.0 %),
+which is why the tool prints `last_*` beside the lit-only median. The port's frames are the atlas page,
+the reference's are its title screen; the figures differ in the direction of "wrong picture, more
+colours", not of "less content".
+
+**Correction to (fl)'s quoted figures, same style as (fg)/(fh).** (fl) quoted
+`median_colours=1 median_lit=0.0%` and `colour_ratio 0.001`. The corrected number this pass is
+`median_colours=2145 median_lit=65.4%` and `colour_ratio 0.634`: 68 of the 121 captured frames are
+coloured, not 31 of 122, because this capture reached the presenting span sooner. The picture did not
+change (2,145 five-bit colours, 65.7 % lit on the newest frame); only the frame population did, and
+(ff)'s withdrawn "48.0 % -> 65.7 %" sentence stays withdrawn.
+
+**The captured frame, inspected.** `/tmp/fm-last.png` (from `out/frames/flip-1210.png`): the texture
+atlas sheet — the Peggle 2 logo, the "2", the rainbow ball, an orange ellipse, cloud puffs and pink
+crescents over black. **Gate 3 is not met.**
+
+**Reference sweep.** `python3 tools/ref_search.py 'S_SWAPPC_B64'`: named by orbital-qemu
+(`hw/ps4/liverpool/gca/gcn.h:137`, `gfx_7_2_enum.h:2621`), resogun-recomp and shadPS4
+(`src/shader_recompiler/frontend/opcodes.h:118`, `:1523`); **NOT COVERED** by 12 of the 21. `'shader
+user data'`: bbport `docs/parallel_gpu.md:344`, opengnm `docs/guides/command-buffers.md:273`; NOT
+COVERED by 15. Neither documents where a PS *trampoline's* body address sits, which is what the next
+measurement needs.
+
+**Next measurement.** With Ghidra in place: find where the guest writes the pixel program's user
+data for a draw that has no `IMAGE_SAMPLE` of its own, and from that decide whether `SH 0x0c:0x0d`
+carries the body address at all; then read the body for the page draw and settle whether it samples
+anything. The measurement to quote next is the body's own IMAGE_SAMPLE, not the trampoline's.
+
+**Added after the first draft of this entry: the pixel stage's user data, at the draw.** The first
+trace print read `g_xf.sh` at report time, not at the draw, and so printed the *live* window for both
+draws — the port's own state one frame later, not the draw's. The record now stores the sixteen words
+and the trace prints those. Measured (`P2_SURF_TRACE=18000`, `out/logs/fm-psud2.log`):
+
+```
+[surf] sprite draw #18020 bound program word: sample yes srsrc 1 ssamp 3 descriptor {01e71380 02500000 01ffc7ff 94d00fac}, port T# 0x01e71380
+[surf] sprite draw #18020 PS user data: 00000000 00000000 00000000 00000000 01e71380 02500000 01ffc7ff 94d00fac 00ffe000 00000000 00000000 00000000 00007012 00fff000 05500000 00000000
+[surf] page draw #18053 bound program word: sample no srsrc 0 ssamp 0 descriptor {00000000 00000000 00000000 00000000}, port T# 0x01e71380
+[surf] page draw #18053 PS user data: 00000000 00000000 00000000 00000000 01e71380 02500000 01ffc7ff 94d00fac 00ffe000 00000000 00000000 00000000 00007012 00fff000 05500000 00000000
+```
+
+The two draws leave **identical** pixel-stage user data, and s4..s7 is the atlas descriptor
+(`01e71380 02500000 01ffc7ff 94d00fac`, the same four words the port reports as T# `0x01e71380`). So
+the descriptor the port samples is the guest's own binding for this draw, not a stale one, and the
+page draw is a full-target quad that the guest binds to the atlas texture. The open question is
+therefore narrower than "stale address": it is whether this draw belongs in the presented frame at
+all, or whether the port presents a buffer the guest fills with this page before the title UI is
+drawn. (fl) measured the page draw as the presented frame's last writer; that stands.
+
+**Is the guest code encrypted? No.** The container is a SELF (`4f153d1d`, `key_type 0x101`,
+`header_len 1024`, `meta_len 976`, eight entries: `0x110004`, `0x002804`, `0x310004`, `0x102804`,
+`0x510004`, `0x702804`, `0x710004`, `0x802804` — data-bearing when bit `0x800` is set, and none sets
+bit `0x1`). The segment bytes are plaintext: PT_LOAD 0 begins with `/libexec/ld-elf.`, and Ghidra
+decompiles x86-64 from it. `FUN_003a1c80`, the function (fl)'s write watch named, decompiles to a ring
+buffer writer — it wraps at `*(int *)(base + 0x3c)` and copies `plVar1[8] * count` bytes to
+`iVar3 * 0x20 + *(*plVar1 + 0x10)` — which is the guest's own vertex-ring upload, the shape (fl)
+measured. No key and no decryption step is involved, and no tooling here decrypts anything
+(`docs/TOOLING.md`).
+
+**Ghidra additions.** `scripts/ghidra.sh findstring <text>` lists the strings that contain a
+substring with the function each sits in (`tools/ghidra/SearchString.java`). Measured:
+`findstring Gnm` reports `5 string(s) matched`, including `0096b492 ... "Gnm::submitDone failed:
+0x%08X"` and `0097cbf0 ... "C:\\Program Files (x86)\\SCE\\ORBIS SDKs\\1.700\\target\\src\\gnmx\\gfxcontext.cpp"`.
+The first reading is kept as text in `analysis/decompiled/FUN_003a1c80.c`; the 133 MB project database
+and the converted image are ignored and rebuilt by `scripts/ghidra.sh import` (`.gitignore`, and
+`AGENTS.md` records the owner's decision of 2026-12-11).
+
+**Next measurement (unchanged, now narrower).** Take the presented frame's last writer and ask
+whether the guest asks for that page draw at this point of the run at all: run past the atlas blit
+(`--timeout 120`) and record whether the page draw's own quad, UV and T# change once the front end
+starts its title UI. If they do not, the port is presenting a buffer the guest fills before the title
+UI exists.

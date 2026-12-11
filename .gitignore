@@ -20,6 +20,13 @@ compile_commands.json
 # Reference checkouts (read-only upstreams, fetched for comparison; never committed)
 third_party/refs/
 
+# Ghidra itself is a fetched tool (scripts/ghidra.sh setup), and the project it writes is a 133 MB
+# database: both are rebuilt from the dump in minutes, so neither is committed. What is committed
+# under analysis/ is the decompiled text a reading produced (analysis/decompiled/), which is the
+# artifact worth reading and diffing. Owner decision 2026-12-11: Ghidra is part of the toolchain.
+third_party/ghidra/
+analysis/ghidra/
+
 # Port state
 user/
 logs/
@@ -40,6 +47,10 @@ addcont/
 *.prx
 *.bin
 *.elf
+# analysis/eboot.elf is derived and rebuilt by `scripts/ghidra.sh import`; the Ghidra project
+# directory beside it (analysis/ghidra/) is tracked by the owner's 2026-12-11 decision.
+analysis/*.elf
+!analysis/ghidra/**
 *.sfo
 # Packaged or image forms of a dump, in case the user keeps one here
 *.pkg

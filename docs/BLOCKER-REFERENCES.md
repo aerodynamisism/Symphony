@@ -3343,3 +3343,27 @@ draws a frame, which is what (fl) measures.
 | --- | --- | --- | --- | --- |
 | Is the shared head quad a static template? | no: the guest writes it in its own code | none | settled (fl) | `[writewatch] vertex-head: store 1 at 0x6001fb9f8000 (offset 0x0 of 0xc0), ... during libc.memcpy from guest 0x3a1ccd` |
 | A GPU probe could not arm while the front-end's two spans were held | `P2_WRITE_RANGES` was 2 and both slots were taken | none | fixed (fl) | the same run before the change armed nothing; after it, the `vertex-head` line above |
+
+## Sweep 2026-12-11 (fm) — how a pixel program's trampoline names its body
+
+`python3 tools/ref_search.py 'S_SWAPPC_B64'` and `'shader user data'`.
+
+| Reference | File:line | What it says |
+| --- | --- | --- |
+| orbital-qemu | `hw/ps4/liverpool/gca/gcn.h:137`, `gfx_7_2_enum.h:2621` | `S_SWAPPC_B64` exists as an SOP1 opcode (`30` / `SQ_S_SWAPPC_B64 0x21`) |
+| shadPS4 | `src/shader_recompiler/frontend/opcodes.h:118`, `:1523` | the same opcode, numbered `33` in its map |
+| bbport | `docs/parallel_gpu.md:344` | user data reaches a shader through `Shader::Info::UserData()` |
+| opengnm | `docs/guides/command-buffers.md:273` | user-data registers are how resources are bound to a stage |
+
+**NOT COVERED** by 12 of the 21 checkouts for `'S_SWAPPC_B64'` (EmuFive, Kyty, OrbisGL, PopCapFramework,
+Ryty, liborbis, obliteration, oosdk_libraries, opengnm-stack, peggle2recomp, uplift, vulkan-ps4) and by
+15 for `'shader user data'`. No checkout documents **where a PS trampoline's body address sits**, which is
+the fact the next measurement needs; the port's own vertex-stage answer (`SH 0x4c:0x4d`, measured in (fb))
+is the only one on record here.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Are the page's writes attributed to a different colour target than the sampler reads? | no: nothing in the region is a colour target at all | none | settled (fm) | `[texprov] other colour targets in the same 1 MiB region (0x1e..): none` |
+| Is the sampled T# stale for the page draw? | open: the bound program word decodes with no `IMAGE_SAMPLE`, but it is a trampoline | needs the PS body address | open (fm) | `[surf] page draw #18014 bound program word: sample no srsrc 0 ssamp 0` |
+| Can the composite be gated on "the program samples an image"? | the flag describes the trampoline, not the body | none | rejected (fm) | gating it gave `frames=39 coloured=0`, 0.0 % lit |
+| Reading the guest image without a decompiler | no tool | none | fixed (fm) | `scripts/ghidra.sh decompile 0x3a1ccd` → `FUN_003a1c80 at 003a1c80 (164 bytes)` |

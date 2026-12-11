@@ -472,6 +472,60 @@ the empty path. It is how the sign-in event was shown to be consumed but not to 
 poll rate is identical before and after the event is delivered (1200+ calls in 20 s, always from guest
 `0x39eb69`). Use it before attributing a black screen to a missing service event.
 
+## Ghidra — reading the guest's own decisions
+
+The port's answers have to come from what the guest does, and the guest's code is the last word on
+questions a trace only narrows down ("which pixel program is bound to this draw", "what builds this
+uniform"). Ghidra reads that code. Three pieces, all in this repository:
+
+| Piece | What it does |
+| --- | --- |
+| `tools/self2elf.py` | unwraps `eboot.bin` (a SELF) into a plain ELF64 Ghidra can import |
+| `scripts/ghidra.sh` | `setup`, `import`, `decompile`, `run` |
+| `tools/ghidra/DecompileAt.java` | postScript: decompile the function around a guest address, name its callers |
+
+```bash
+scripts/ghidra.sh setup                  # fetch and unpack Ghidra under third_party/ghidra (ignored)
+scripts/ghidra.sh import                 # build analysis/eboot.elf and analysis/ghidra/eboot.gpr
+scripts/ghidra.sh decompile 0x3a1ccd     # the function that contains that guest address
+scripts/ghidra.sh run DecompileAt.java 0x3a1ccd 0x3a888889
+scripts/ghidra.sh findstring "Gnm::submitDone"   # strings, with the function each one sits in
+```
+
+`findstring` is the fast way in: an error or format string usually sits in the function that builds
+the thing you are chasing. Measured on this image: `findstring Gnm` reports
+`0096b14f (no function) "?Gnm::deleteEqEvent failed: 0x%08X"`, `0096b231 ... "Gnm::addEqEvent
+failed: 0x%08X"`, `0096b492` and `00972198 ... "Gnm::submitDone failed: 0x%08X"`, and
+`0097cbf0 ... "C:\\Program Files (x86)\\SCE\\ORBIS SDKs\\1.700\\target\\src\\gnmx\\gfxcontext.cpp"`
+— the guest's own SCE GNMX strings, in the clear.
+
+### Nothing here is decrypted, because nothing is encrypted
+
+The dump's `eboot.bin` is a SELF, but its segments are plaintext: this is what a decrypted-PKG tool
+leaves behind, which is why the port runs it (`src/loader/self.h`). Measured on the container: header
+`4f153d1d`, version 0, mode 1, endian 1, `key_type 0x101`, `header_len 1024`, `meta_len 976`, and
+eight entries whose properties are `0x110004`, `0x002804`, `0x310004`, `0x102804`, `0x510004`,
+`0x702804`, `0x710004`, `0x802804` — the data-bearing ones are the `...2804` words (bit `0x800`), and
+none sets bit `0x1`. The bytes at PT_LOAD 0's first offset are ASCII (`/libexec/ld-elf.`), and Ghidra
+decompiles real x86-64 from the same image (`FUN_003a1c80`, 164 bytes). No key, no decryption step,
+and no tooling here downloads or decrypts anything.
+
+The unwrap follows the rules this repository already measured, not a second reading of the format:
+`src/loader/self.c` `p2_self_read()` for the 32-byte container header and its 32-byte entries, and
+`src/boot/boot.c` `segment_container_offset()` for which program header an entry describes
+(`(props >> 20) & 0xfff == index`, data-bearing when `props & 0x800`, file size equal). The image
+keeps PT_LOAD 0 at guest address 0, so **a guest virtual address is also the Ghidra address** and no
+rebasing is needed: a `0x6001fb9f8000` style heap pointer has to be traced in the port's own logs,
+but code addresses (`0x3a1ccd`, the `libc.memcpy` caller) resolve directly.
+
+`analysis/eboot.elf` is ignored by git (`*.elf`) and rebuilt in seconds by `import`; the project
+directory `analysis/ghidra/` is tracked, which the owner approved on 2026-12-11 (`AGENTS.md`, ground
+rules). No key material is involved: the dumped eboot already carries plaintext segments, which is
+why the guest runs at all.
+
+Ghidra is a reading tool, not a source of truth about behaviour. A decompiled function says what the
+guest's code is; the port's claim about a draw still has to come from the register dump of that draw.
+
 ## `tools/import_audit.py` — the import surface, against the image
 
 ```bash

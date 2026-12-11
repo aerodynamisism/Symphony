@@ -8292,6 +8292,11 @@ struct surf_rec {
     unsigned mrecords, mformat; /* SH 0x54's own record count and data format */
     uint64_t mbase;      /* SH 0x54's own base */
     uint32_t indxoff;    /* VGT_INDX_OFFSET (ctx 0x102): the guest's base vertex for this draw */
+    int ps_sample;       /* the pixel program samples an image at all */
+    unsigned ps_srsrc;   /* the SGPR window its IMAGE_SAMPLE names, in four-register units */
+    unsigned ps_ssamp;   /* and its sampler window */
+    uint32_t ps_res[4];  /* the resource descriptor at that window, as the program asks for it */
+    uint32_t ps_ud[16];  /* the pixel stage's user data s0..s15 as they stand at this draw */
     uint8_t it;          /* the draw packet's own opcode, which says whether it is indexed */
     uint32_t icount;     /* the count word the packet carried */
     uint64_t vbase;      /* the position descriptor's own base, the buffer the window indexes */
@@ -8316,6 +8321,13 @@ static int g_surf_printed;
 static uint32_t g_texprov_word;
 static int g_texprov_armed;
 static unsigned long g_texprov_hits, g_texprov_first_draw, g_texprov_last_draw, g_texprov_first_flip;
+/* Every other colour target in the same 1 MiB region as the watched word, with its draw count: a
+ * surface the write side names by a different base than the sampler reads shows up here, which is
+ * what an exact-word count cannot tell apart from "nothing writes it" (2026-12-11 (fm)). */
+#define TEXPROV_NEAR 16u
+static uint32_t g_texprov_near[TEXPROV_NEAR];
+static unsigned long g_texprov_near_n[TEXPROV_NEAR];
+static unsigned g_texprov_near_used;
 
 void p2_gnm_texprov_note(uint32_t cb, unsigned long draw_no);
 void p2_gnm_texprov_note(uint32_t cb, unsigned long draw_no)
@@ -8325,8 +8337,23 @@ void p2_gnm_texprov_note(uint32_t cb, unsigned long draw_no)
         g_texprov_armed = 1;
         g_texprov_word = (e && e[0]) ? (uint32_t)strtoul(e, NULL, 16) : 0u;
     }
-    if (!g_texprov_word || cb != g_texprov_word)
+    if (!g_texprov_word)
         return;
+    if (cb != g_texprov_word) {
+        if ((cb >> 20) != (g_texprov_word >> 20))
+            return;
+        for (unsigned k = 0; k < g_texprov_near_used; k++)
+            if (g_texprov_near[k] == cb) {
+                g_texprov_near_n[k]++;
+                return;
+            }
+        if (g_texprov_near_used < TEXPROV_NEAR) {
+            g_texprov_near[g_texprov_near_used] = cb;
+            g_texprov_near_n[g_texprov_near_used] = 1;
+            g_texprov_near_used++;
+        }
+        return;
+    }
     if (!g_texprov_hits) {
         g_texprov_first_draw = draw_no;
         g_texprov_first_flip = p2_vo_flips();
@@ -8350,6 +8377,13 @@ void p2_gnm_texprov_report(void)
             g_texprov_hits ? "" : " (nothing ever renders into it)");
     if (g_texprov_hits)
         fprintf(stderr, "[texprov] last such draw #%lu\n", g_texprov_last_draw);
+    fprintf(stderr, "[texprov] other colour targets in the same 1 MiB region (0x%02x..):",
+            g_texprov_word >> 20);
+    if (!g_texprov_near_used)
+        fprintf(stderr, " none");
+    for (unsigned k = 0; k < g_texprov_near_used; k++)
+        fprintf(stderr, " 0x%08x x%lu", g_texprov_near[k], g_texprov_near_n[k]);
+    fprintf(stderr, "\n");
 }
 
 static void surf_trace_record(unsigned long draw_no, unsigned nverts, int wrote)
@@ -8383,6 +8417,23 @@ static void surf_trace_record(unsigned long draw_no, unsigned nverts, int wrote)
     float m[16];
     memset(&q, 0, sizeof(q));
     r.indxoff = g_xf.ctx[0x102u];
+    {
+        uint64_t psaddr = 0;
+        const uint8_t *code = xform_program(0x08u, &psaddr);
+        struct xf_psinfo ps;
+        if (code) {
+            xf_ps_decode(code, 0x400u, &ps);
+            r.ps_sample = ps.sample;
+            r.ps_srsrc = ps.srsrc;
+            r.ps_ssamp = ps.ssamp;
+            const unsigned k = (ps.srsrc & 0x1Fu) * 4u;
+            if (k + 3u < 16u)
+                for (unsigned j = 0; j < 4u; j++)
+                    r.ps_res[j] = g_xf.sh[0x0c + k + j];
+        }
+    }
+    for (unsigned j = 0; j < 16u; j++)
+        r.ps_ud[j] = g_xf.sh[0x0c + j];
     r.it = (uint8_t)g_xf_it;
     r.icount = g_xf_icount;
     r.wf = wf;
@@ -8638,6 +8689,23 @@ static void surf_trace_present(unsigned long present_no, uint32_t src_word, unsi
                         " word %u\n",
                 which == 0 ? "sprite" : "page", pick->draw_no, pick->indxoff, pick->wf,
                 pick->nverts, (unsigned long long)pick->vbase, pick->vnrec, pick->it, pick->icount);
+        /* The bound program word's own decode, beside the port's T# word (`sh[0x10]`). This is the
+         * trampoline, NOT the program body: for the page draw it reports `sample no`, which says
+         * nothing yet about whether the body samples an image (2026-12-11 (fm); gating on this flag
+         * blacked the capture, so it is reported and never acted on). */
+        fprintf(stderr, "[surf] %s draw #%lu bound program word: sample %s srsrc %u ssamp %u"
+                        " descriptor {%08x %08x %08x %08x}, port T# 0x%08x\n",
+                which == 0 ? "sprite" : "page", pick->draw_no, pick->ps_sample ? "yes" : "no",
+                pick->ps_srsrc, pick->ps_ssamp, pick->ps_res[0], pick->ps_res[1], pick->ps_res[2],
+                pick->ps_res[3], pick->ts);
+        /* The pixel stage's user data (s0..s15 at SH 0x0c:0x2b), as the draw leaves them. The
+         * descriptor the bound word names is folded from these, so a window that reads zero says
+         * the port never saw the guest write it (2026-12-11 (fm)). */
+        fprintf(stderr, "[surf] %s draw #%lu PS user data:", which == 0 ? "sprite" : "page",
+                pick->draw_no);
+        for (unsigned i = 0; i < 16u; i++)
+            fprintf(stderr, " %08x", pick->ps_ud[i]);
+        fprintf(stderr, "\n");
         fprintf(stderr, "[surf] %s draw #%lu vertices at the guest's window %u:",
                 which == 0 ? "sprite" : "page", pick->draw_no,
                 p2_vertex_window_first(pick->indxoff));
@@ -8702,6 +8770,18 @@ static void surf_trace_present(unsigned long present_no, uint32_t src_word, unsi
         fprintf(stderr, "\n");
     }
 }
+
+/* Whether the bound pixel program samples an image at all. The T# register does not say: this
+ * guest leaves its last texture binding in SH 0x10 for a draw whose program has no IMAGE_SAMPLE,
+ * and sampling that binding painted a whole 2048x2048 page over the frame (measured 2026-12-11
+ * (fm): the page draw decodes to `pixel sample: no srsrc 0 ssamp 0` while `sh[0x10]` still holds
+ * 0x01e71380). Read from the program bytes by the same decoder the rest of this file uses, cached
+ * by the program's own address so the decode runs once per program, not once per draw. */
+/* Gating a composite on "the pixel program samples an image" was tried on 2026-12-11 (fm) and is
+ * measured-bad: the bound platform-draw program is decoded from its trampoline word, so the flag is
+ * 0 for nearly every draw, and gating on it cut the capture to 39 cleared frames (`frame_compare`:
+ * frames=39 coloured=0). The flag is therefore not evidence about the body until the body's own
+ * address is tracked, and the gate is not in the path. */
 
 /* Executes one draw of the guest's own copy chain. Returns 1 when it copied or blitted. The time
  * is credited to the submission in flight on this thread, so a frame's cost is attributed to the

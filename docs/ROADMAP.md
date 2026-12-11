@@ -12,6 +12,12 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fm): **the page texture has no writer and no neighbour writer.** `P2_TEX_PROV=1e71380`
+  reports `other colour targets in the same 1 MiB region (0x1e..): none`, so the write side is not naming
+  the page by a different base: the atlas is upload-only data and the page draw is sampling the correct
+  content of that texture. What is left is whether the draw names that texture at all; its bound program
+  word decodes with no `IMAGE_SAMPLE`, but the word is a trampoline, so gating on the flag blacked the
+  capture (`frames=39 coloured=0`) and is reverted. Ghidra (`scripts/ghidra.sh`) now reads the guest image.
 - Current stop (fl): **the shared head quad is guest-written, so the geometry rule is right.**
   A write watch on records 0..5 of the position buffer (`0x6001fb9f8000`, 192 bytes = six 32-byte records) reports
   `store 1 at 0x6001fb9f8000 ... during libc.memcpy from guest 0x3a1ccd`: the head is written during the run, not a

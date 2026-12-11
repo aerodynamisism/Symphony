@@ -8,7 +8,11 @@ Symphony (Peggle 2 Ps4 Recomp) — Peggle 2 for PS4, `CUSA00743`. Read [README.m
 - **Bring your own dump.** `Game/CUSA00743/` (the dump) and `Game/DLC/` (the add-ons) are the user's own
   game data. Never commit them, never copy bytes out of them into the repository (no `eboot.bin`,
   no `main.rsb`, no extracted textures, no disassembly dumps checked in), and never write tooling
-  that downloads or decrypts game content.
+  that downloads or decrypts game content. **Owner change, 2026-12-11:** Ghidra is part of the
+  toolchain, so work read out of the guest image lives under `analysis/`: the decompiled text
+  (`analysis/decompiled/`, small, committed and diffable) is tracked, and the Ghidra project database
+  (`analysis/ghidra/`, 133 MB) and the converted image (`analysis/eboot.elf`) are ignored because
+  `scripts/ghidra.sh import` rebuilds both from the dump in minutes. `Game/` is still never committed.
 - **English only** in code, comments, docs and commit messages.
 - **Docs are the spec.** If you change a decision (a module's behaviour, a memory model, an
   environment variable), update the matching file in `docs/` in the same change. A design note
