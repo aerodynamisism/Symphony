@@ -10956,3 +10956,60 @@ those and record 0 for the rest.
 **No code shipped.** The experiment was reverted; the tree is unchanged from commit `370775e`.
 **Runs.** Build warning-clean; `scripts/headless_probe.sh --seconds 20` after the revert: rc 0,
 58.2 flips/s, 31,760 draws, 0 unresolvable.
+
+## 2026-12-10 (cz) — the per-draw vertex window is closed: record 0 *is* the draw's own window, and the picture is real sprites in the wrong places
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`: `quad_own_window()` (new, before
+`p2_compose_copy_kind()`) and a per-draw choice in `quad_exec()`. The rule takes the draw's own vertex
+window at GCN's `VGT_INDX_OFFSET` — `R_028408_VGT_INDX_OFFSET` = `0x028408` in
+`third_party/refs/opengnm/include/pm4/amdgfxregs.h:4169`, and shadPS4's
+`externals/mesa-kosmickrisp/externals/mesa/src/gallium/drivers/r600/r600d.h:2974`, so context register
+`(0x28408 - 0x28000) / 4 = 0x102` — only when that window resolves through the draw's own matrix and
+viewport, its UV attribute is inside `[0, 1]`, its rectangle is at least 4x4 pixels, and it does not
+cover the whole target. Every other draw keeps record 0, and the route classification
+(`kind == 1`, the identity copies that chain the presented buffer) stays on record 0 untouched.
+
+**Measured effect: none.** Frames from the rule and from the unchanged tree are **pixel-identical**:
+`0.00 %` of pixels differ, over all 104 flips the two 30 s runs share (`P2_FLIP_EVERY=5`, `--timeout 30`,
+`out/frames`), at both the black loading frames (1 colour) and the scene frames (29,359 colours). The
+rule fires only for a handful of early draws (`[own] draw #2: cursor 0x4 -> own window`, a 256x256
+rectangle), and those draws paint nothing the picture keeps. So the change was reverted and ships
+nothing: `src/` is identical to `370775e`.
+
+**The premise this pass was asked to act on is stale.** The picture is *not* the 4096 atlas page any
+more. A 50 s run (`P2_FLIP_EVERY=10`, `--timeout 50`) presents 1 colour until flip 430 and then
+**29,359 colours from flip 430 to flip 1,390**, with one frame at 29,069. The `[own]` probe also shows
+why: at the draws that build the scene `ctx[0x102]` reads `0`, so record 0 *is* the draw's own first
+vertex and reading it was never the defect. The atlas page the (cy) entry measured (1,745 colours,
+51.7 % lit) belongs to the envelope of older runs, not to this one.
+
+**What is wrong instead.** The frame's content is real guest sprites — the Peggle logo, the "2",
+clouds, balloons, the rainbow ball — and they land in the wrong places over a black background, with a
+white triangle across the lower right. `quad_exec_one()` paints a draw from its **first four**
+vertices (`quad_prepare_from(first, 4u, ...)`), while the guest's scene draws carry six, and
+`p2_prim_quad_count()` still has no caller. That union/wedge is what puts the white triangle over the
+lower right and the sprites at the wrong scale.
+
+**Exact stop.** `--timeout 50`: rc 0, 37.3 flips/s over the presenting span, 20 s headless probe 55.9
+flips/s, 25,895 draws, 0 unresolvable, 352 exports answered.
+
+**What differs from the previous entry.** (cy) ended on "the picture is still the 4096 atlas page".
+It is not: from flip 430 the port presents 29,359 colours of the guest's own sprites, and the vertex
+window is not the cause. This entry supersedes the (cy) reading of the picture, not its code: the
+viewport fix stays.
+
+**Reference sweep.** `python3 tools/ref_search.py 'VGT_INDX_OFFSET base vertex index draw'` — **NOT COVERED** by
+all twenty checkouts. `python3 tools/ref_search.py 'R_028408_VGT_INDX_OFFSET'` — `opengnm:
+include/pm4/amdgfxregs.h:4169`, shadPS4: `r600/evergreend.h:2014` and `r600/r600d.h:2974`; NOT COVERED
+by the other eighteen. Recorded in `docs/BLOCKER-REFERENCES.md` (cz).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run: its capture already exists at
+`out/ref-reference/frames` and the harness needs a reference emulator backed by its own renderer,
+which `docs/TOOLING.md` records as unavailable here.
+frame diff: port 42 of 118 frames coloured, best 1,745, median 1 colour at 0.0 % lit vs reference 173
+of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.001 (30 s run, `P2_FLIP_EVERY=5`, before
+the revert).
+
+**Next measurement.** Decide a 6-vertex draw's triangles from its own vertices: dump its primitive
+type, its six records and the pixels each triangle covers, then paint them separately and compare with
+`tools/frame_compare.py`.

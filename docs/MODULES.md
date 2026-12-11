@@ -3052,3 +3052,18 @@ object's address. Observed call: none - a data import is read, never called; the
 `[reloc] data import libkernel 0x7fbb8ec58f663355 ... is not implemented` line disappearing from the boot.
 Status: `done` (served with the ABI a data import needs; the value is a stable constant, not a console
 secret).
+
+## (cz) the draw's vertex window, and what the picture is made of
+
+`VGT_INDX_OFFSET` is context register `0x102` (`R_028408_VGT_INDX_OFFSET` = `0x028408`, so
+`(0x28408-0x28000)/4 = 0x102`; `third_party/refs/opengnm/include/pm4/amdgfxregs.h:4169`). The guest
+writes it and the word steps by one draw's vertex count, but at the draws that build the scene it reads
+`0`, so record 0 of the attribute buffer **is** the draw's first vertex. A per-draw rule that took the
+window at the cursor measured inert: `0.00 %` of pixels differ from the same run with record 0, over
+104 common flips (2026-12-10 (cz)). Record 0 stays, and the vertex base is not a blocker.
+
+What the frame is made of, measured: from flip 430 a 50 s run presents 29,359 colours of the guest's own
+sprites (logo, "2", clouds, balloons, rainbow ball) and holds them to flip 1,390; the 1,745-colour
+atlas page the (cy) entry reported is not in that run. The sprites land in the wrong places because
+`quad_exec_one()` paints a draw from its first four vertices while the scene's draws carry six, so a
+cone of white covers the lower right. Status: `partial` — content is the guest's, geometry is not.

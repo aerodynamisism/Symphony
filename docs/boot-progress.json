@@ -1,5 +1,5 @@
 {
-  "title": "Symphony \u2014 Peggle 2 for PC",
+  "title": "Symphony — Peggle 2 for PC",
   "subtitle": "CUSA00743 . measured on this dump, not estimated",
   "updated": "2026-12-10",
   "overall": {
@@ -67,7 +67,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(cy) The draws that build the composite are executed now, and the picture is still the 4096 atlas page: each draw reads record 0 of its V#, which holds an earlier full-screen quad, so the port needs the vertex base the guest binds before a sprite can land at its own rectangle. 1,745 colours and 51.7% median lit against the reference's 1,361 and 100.0%.",
+  "stop": "(cz) The picture is the guest's own sprites now, and they land in the wrong places: a 6-vertex draw is painted as one quad from its first four vertices, so a white triangle covers the lower right and the background stays black.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,8 +114,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(cy) 58.1 flips/s; the zero-viewport test now judges the register window it read, so the front-end batch draws are executed instead of refused (0 refusals, was 6+); 140 of 221 dumped frames carry colour",
-      "gap": "each draw is read from record 0 of its V# (the scaffold), so the frame is the atlas page: 1,745 colours, 51.7% lit against the reference's 1,361 and 100.0%; 8 dfmt-37 draws reach the executor in 20 s; no Vulkan draw"
+      "detail": "(cz) 55.9 flips/s, 0 unresolvable; the picture is made of the guest's own sprites, not the atlas page: a 50 s run holds 29,359 colours from flip 430 to flip 1,390, while the atlas page carried 1,745",
+      "gap": "they land in the wrong places: a 6-vertex draw is painted as one quad from its first four vertices, so a white triangle covers the lower right and the background stays black; the reference's median frame is 1,361 colours at 100.0 % lit against the port's 1 at 0.0 %"
     },
     {
       "name": "Audio, input, save, profile",
@@ -124,11 +124,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Count every dfmt-37 draw at compose_try_inner's gates at 8 and 400 MB of budget, then make each atlas draw paint its own sprite rectangle and compare with tools/frame_compare.py.",
+  "next_measurement": "Decide a 6-vertex draw's triangles from its own vertices: dump its primitive type, its six records and the pixels each triangle covers, then paint them separately and compare with tools/frame_compare.py.",
   "verified": [
-    "(cy) zero-viewport test: refusals 6+ -> 0, 140 of 221 frames coloured; headless 58.1 flips/s, rc 0",
-    "(cy) draw #50 carried matrix and vertex that resolve; only the viewport test refused it",
-    "(cy) frame diff: port 1745 colours / 51.7% lit vs reference 1361 / 100.0%"
+    "(cz) vertex window closed: the A/B frames differ on 0.00 % of pixels over all 104 common flips",
+    "(cz) a 50 s run holds 29,359 colours from flip 430 to 1,390; headless 55.9 flips/s, rc 0",
+    "(cz) frame diff: port 42 of 118 coloured, median 1 colour / 0.0 % lit vs reference 1,361 / 100.0 %"
   ],
   "phases": [
     {

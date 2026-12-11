@@ -2460,3 +2460,28 @@ whose registers hold a descriptor.
 | Front-end batch draws refused with "no quad from own window" | `quad_prepare_from()` tested `xf_ctx_range_written(0x10F)` against values it had just read from the `0x210F` window, so a draw whose 0x10F words are a descriptor (0xC0016900) and whose 0x2xxx copy is unwritten was refused as "a zero viewport the guest wrote" | none | **fixed (cy)** | `no quad from own window` 6+ -> 0; `[ui] #130 ... covers 1 quad (0,0)-(1920,1080)` (was `covers 0 quad (0,0)-(0,0)`); 140 of 221 dumped frames coloured (was 122 of 217) |
 | The presented frame is still the atlas page | each draw is read from record 0 of its V#, which holds an earlier full-screen quad | the V# base the guest binds | open | (cx) `[vbd]` window at `ctx[0x102]` holds the sprite, record 0 the scaffold |
 | The atlas draws reach the executor only rarely | 8 dfmt-37 draws reached `quad_exec()` in a 20 s run; the rest are dropped at the budget gate | the draw's own target vs the presenter's source | open, measured | `[route]` gate line of (cx) plus the `own window` count |
+
+## (cz) the draw's vertex window and the picture, 2026-12-10
+
+**Sweep 1.** `python3 tools/ref_search.py 'VGT_INDX_OFFSET base vertex index draw'`
+- **NOT COVERED** by: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport,
+  fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+  peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4.
+
+**Sweep 2.** `python3 tools/ref_search.py 'R_028408_VGT_INDX_OFFSET'`
+- `opengnm`: `include/pm4/amdgfxregs.h:4169` — `#define R_028408_VGT_INDX_OFFSET 0x028408 /* gfx7, gfx8 */`
+- `shadPS4`: `externals/mesa-kosmickrisp/externals/mesa/src/gallium/drivers/r600/evergreend.h:2014` and
+  `.../r600/r600d.h:2974` — the same address.
+- **NOT COVERED** by: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport,
+  fpPS4, liborbis, obliteration, oosdk_libraries, opengnm-stack, orbital-qemu, peggle2recomp,
+  resogun-recomp, uplift, vulkan-ps4.
+
+**What the sweep means.** The register's address is agreed by two references. Neither reference
+decides *when* a draw's vertices must be read from it, because both bind a vertex buffer that the guest
+re-issues rather than carrying a per-draw base: the rule is this port's own, and it measured inert
+(`0.00 %` of pixels differ between the rule and record 0 over 104 common flips), so record 0 stays.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The scene's sprites land in the wrong places | a 6-vertex draw is painted from its first four vertices, so the quad is the union of the strip with one wedge across the target | the draw's primitive type and vertex order | open, measured | frame: 29,359 colours, white triangle over the lower right; **NOT** the vertex base (A/B pixel-identical) |
+| The vertex window | `VGT_INDX_OFFSET` = context `0x102` is the draw's base vertex, but at the scene's draws it reads `0`, so record 0 is already the draw's own window | none | **closed (cz)** | `[own]` probe: `ctx[0x102]` = 0 at the scene draws; A/B `0.00 %` |
