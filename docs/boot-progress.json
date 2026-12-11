@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(er) Found the primitive-numbering mismatch: uconfig 0x242 uses shadPS4's AmdGpu::PrimitiveType (4 list, 5 fan, 6 strip) while p2_prim_quad_count/p2_prim_quad_start use 2/3, so the (eq) per-quad pass drew overlapping groups. With the translation corrected the per-quad pass still presents cleared frames (ratio 0.001, 15.1 flips/s), so it is reverted; the union quad stays and the frame is unchanged at 2,145 / 65.4 % / 0.634. A triangle-list draw with nverts >= 8 has no known record-to-quad mapping.",
+  "stop": "(es) The texcoord attribute is slot 1 (dfmt 11, nfmt 7, stride 32, base 0x1fb9f8018, sel 4 5 0 1) and it yields four distinct UVs (0,0)(1,0)(0,1)(1,1); slot 0 is the position and slot 2 the colour. Every textured front-end draw probed (#8, #47..#59) is a full-target composite with UV 0..1, so the UV decode is correct and the black rectangles come from the source surfaces those composites read, not from the quad's UVs. Frame unchanged at 2,145 / 65.4 % / 0.634.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "P2_GPU_DUMP_DRAW=<n> on a triangle-list draw with nverts >= 8: print prim, verts and every record's raw position and UV, and take the record-to-quad mapping from those numbers.",
+  "next_measurement": "Name the source surface each of draws #8 and #47..#59 samples ([copy] rows, P2_GPU_SAMPLE_DUMP) and find which draw fills it with the atlas page instead of the scene.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",

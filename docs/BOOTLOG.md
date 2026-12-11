@@ -13068,3 +13068,68 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 
 **Next measurement.** `P2_GPU_DUMP_DRAW=<n>` on a triangle-list draw with `nverts >= 8`: print `prim`,
 `verts` and every record's raw position and UV, and take the record-to-quad mapping from those numbers.
+
+## (es) The front-end's textured draws are full-target composites with UV 0..1: the UV decode is correct, 2026-12-11
+
+**Command.** Delivered run (default path, no toggles): `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ...
+--timeout 40`, exit **0**, 39.8 flips/s while dumping, 0 fault lines. Probe run: `P2_UV_PROBE=60 ...
+--timeout 20`, exit **0**, 0 fault lines, 60 textured draws printed. Build 0 warnings, `ctest` 22/22.
+
+**Fix shipped: `P2_UV_PROBE=<n>`.** `src/runtime/modules/libgnmdriver.c`, `uv_probe()`, called from
+`quad_exec_one` for every textured draw: it prints the draw number, its first vertex, its vertex count, its
+`VGT_PRIMITIVE_TYPE`, and for each of the four attribute slots the descriptor (`dfmt`, `nfmt`, `stride`,
+`base`, `sel[0..3]`) plus the decoded value and the raw record bytes for records 0..3. This is the measurement
+the previous pass lacked: the earlier dump read `uvslot 1` with every texcoord `(0,0)`, but that draw was
+`textured 0`, so no texcoord was ever fetched.
+
+**Measured: where the texcoords live.** Draw #8, `prim 6`, `nverts 4`, textured:
+```
+[uv] draw #8 first 0 nverts 4 prim 6
+[uv]   slot 0 dfmt 13 nfmt 7 stride 32 base 0x1fb9f8000 sel 4 5 6 1
+[uv]     rec 0 ok (0 0 0 1)      bytes 00 00 00 00 00 00 00 00
+[uv]     rec 1 ok (1920 0 0 1)   bytes 00 00 f0 44 00 00 00 00
+[uv]     rec 2 ok (0 1080 0 1)   bytes 00 00 00 00 00 00 87 44
+[uv]     rec 3 ok (1920 1080 0 1) bytes 00 00 f0 44 00 00 87 44
+[uv]   slot 1 dfmt 11 nfmt 7 stride 32 base 0x1fb9f8018 sel 4 5 0 1
+[uv]     rec 0 ok (0 0 0 1)      bytes 00 00 00 00 00 00 00 00
+[uv]     rec 1 ok (1 0 0 1)      bytes 00 00 80 3f 00 00 00 00
+[uv]     rec 2 ok (0 1 0 1)      bytes 00 00 00 00 00 00 80 3f
+[uv]     rec 3 ok (1 1 0 1)      bytes 00 00 80 3f 00 00 80 3f
+[uv]   slot 2 dfmt 10 nfmt 0 stride 32 base 0x1fb9f8010 sel 4 5 6 7
+[uv]     rec 0..3 ok (0 0 0 1)   bytes 00 00 00 ff ...
+```
+So the texcoord attribute is **slot 1**, `dfmt 11` (float2), `nfmt 7`, `stride 32`, `base 0x1fb9f8018`
+(offset `0x18` into the same 32-byte record as the position at `0x1fb9f8000`), `sel 4 5 0 1`. It yields four
+**distinct** UV pairs: `(0,0) (1,0) (0,1) (1,1)`. Slot 0 is the position (`dfmt 13`, `sel 4 5 6 1`) and slot 2
+the colour (`dfmt 10`, constant `(0,0,0,1)`).
+
+**Measured: every textured front-end draw is a full-target composite.** All 60 probed draws (#8, #47..#59 and
+the rest) report slot-0 positions `(0,0) (1920,0) (0,1080) (1920,1080)` and slot-1 UVs
+`(0,0) (1,0) (0,1) (1,1)`. Their primitives are `6` (strip, 4 records) and `4` (list, 6 records). So the
+front-end's textured draws are whole-surface composites, not sprites: the port's `p2_compose_copy_kind`
+classifies them as case 1 (identity whole-surface copy) and that classification is right.
+
+**What that settles, and what it does not.** The UV decode is not the defect: the port reads the right slot,
+the right descriptor and four distinct texcoords. The black rectangles and the white lower half therefore come
+from the **source surfaces** these composites read, not from the quad's UVs. `quad_exec`'s union quad is also
+harmless for these draws: a 6-record list whose records 0..3 are the full target and 4,5 the next quad's
+corners still spans the full target.
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'vertex attribute descriptor texcoord slot'` reports NOT
+COVERED by all twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). The descriptor fields are read from the guest's own vertex
+sharps; no upstream code was copied this pass.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** The composites read source surfaces; name the surface each of draws #8, #47..#59 samples
+(`[copy]` rows and `P2_GPU_SAMPLE_DUMP`), and find which draw fills that surface with the atlas page instead of
+the scene.

@@ -2998,3 +2998,16 @@ behaviour, no code copied).
 | Primitive numbering mismatch | uconfig `0x242` is shadPS4's numbering (4/5/6); `p2_prim_quad_count`/`p2_prim_quad_start` use 2/3 | none | found, measured (er) | `[dump] ... prim 6 verts 4 nv 4`; strip rule `(n-2)/2` applied to a list |
 | Triangle-list draw with `nverts >= 8` | no known record-to-quad mapping: strip rule and list rule both paint black | the draw's own records | open, measured | `frame_compare`: "A presented only cleared frames", ratio 0.001, 15.1 flips/s |
 | Sprites paint black rectangles | union quad paints the atlas page | the record mapping | open | `out/frames/flip-*.png` vs `out/ref-reference/frames/frame-*.png` |
+
+## Sweep 2026-12-11 (es) — the vertex attribute descriptors and the texcoord slot
+
+`python3 tools/ref_search.py 'vertex attribute descriptor texcoord slot'`: **NOT COVERED** by every checkout
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). The descriptor fields are read from the guest's own vertex sharps; no upstream code was copied.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Texcoords read as one texel | **superseded**: the earlier dump was an untextured draw; slot 1 carries four distinct UVs | none | resolved (es) | `[uv] draw #8 ... slot 1 ... (0,0)(1,0)(0,1)(1,1)` |
+| Black rectangles, white lower half | the full-target composites read source surfaces that hold the atlas page, not the scene | the surface each composite samples | open, located | all 60 probed draws are full-target with UV 0..1 |
+| Union quad for `nverts >= 8` | harmless for these draws: records 0..3 already span the full target | none | not the defect | `[uv]` positions `(0,0)..(1920,1080)` |
