@@ -15014,3 +15014,79 @@ long enough to decode `0x01e71380`, and compare its decoded RGBA with its raw by
 uniform white while the raw blocks are not, the page decode is the defect; if the raw bytes are white too,
 the guest's own draw is white and the next question is upstream of the GPU.
 
+
+## 2026-12-11 (fv) — the white page is the guest's own alpha mask, the decode is byte-correct, and the gate's blocker is the controller phase
+
+**What was changed.** The atlas dump is now one file per **distinct texture** (up to eight), not one per
+draw. (fu) asked for the cap to be raised; raising the count alone wrote the same 4096 page four times,
+because the old counter was charged on every sampling draw (`[surfacedump] atlas decode 0x01e61380` four
+times). The dump records each base word and skips a page it already wrote. The default run path is
+unchanged.
+
+**Commands and results.** Same binary, same dump, `P2_GPU_PRESENT_ALIAS=0` so the flip buffer really
+receives the copy:
+
+```
+P2_GPU_SURFACE_DUMP=1 P2_GPU_COMPOSE_BUDGET_MB=128 P2_GPU_PRESENT_ALIAS=0 ./build/src/p2boot Game/CUSA00743 --timeout 150
+  exit 0; [surfacedump] atlas decode 0x01e61380 4096x4096 -> out/atlas-01e61380-4096x4096.rgba
+             [surfacedump] atlas bytes  0x01e61380 16777216 -> out/atlas-raw-01e61380.bin
+             [surfacedump] atlas decode 0x01e71380 2048x2048 -> out/atlas-01e71380-2048x2048.rgba
+             [surfacedump] atlas bytes  0x01e71380 4194304 -> out/atlas-raw-01e71380.bin
+```
+Both pages are now written, which is what the next measurement needed.
+
+**Measured: the 2048 page is a white alpha mask, and the port's decode of it is right.**
+`out/atlas-01e71380-2048x2048.rgba` holds **256 distinct RGBA values and every RGB is `ffffff`**
+(white pixels: 4,194,304 of 4,194,304, 100.0 %), with the alpha ramp
+`0 x1,253,930 / 255 x1,222,602 / 253 x329,175 / 252 x301,147`. Decoding
+`out/atlas-raw-01e71380.bin` independently (BC3 blocks, 262,144 blocks, 4,194,304 samples) gives
+**one RGB value, `(255,255,255)`, on every sample**, with alpha
+`0 x1,293,593 / 255 x1,222,602 / 252 x299,354 / 253 x299,033`. So the guest's own blocks carry white
+colour everywhere and alpha as the only varying channel; the port's decode reproduces the RGB exactly and
+the same alpha ramp, differing only in the palette interpolation rounding on about 1 % of values
+(253/252 swap, alpha-0 count 1,253,930 against 1,293,593). No art is lost: there is none in this page.
+
+**What that settles.** The flat white at 128 MB is **the guest's own textured draw**: a full-target
+unblended quad of a white alpha-mask page, UV 0..1 of its own attributes ((fu)'s `[tail] #23431`). It is
+not a decode defect and not a blend or alpha mishandling by the port. (fu)'s open (a)/(b) question is
+answered: (a) the guest draws it.
+
+**Measured: neither frame is the title, and the port shows a sprite sheet.**
+`out/f8d/frame-0000.png` at flip 500 (8 MB) is the texture sheet itself - the Peggle logo, the "2", the
+rainbow and the cloud sprites laid out in a grid on black - inspected as an image at 960x540 this pass.
+`out/f128d/frame-0000.png` at the same flip (128 MB) is one quantised colour, 100 % lit.
+`tools/frame_compare.py out/f8d --against out/ref-reference/frames`: the port side is median **2,145
+colours at 65.4 % lit**, the reference 180 frames median **1,361 colours at 100.0 % lit**, colour ratio
+**0.634**; the 128 MB side reads `presented only cleared frames: the first side did not render`.
+
+**Measured: why no composition change can produce the title.** Thirty `[gate]` samples of a 40 s run
+(`P2_APP_STATE=1 P2_APP_STATE_MS=6000`, exit 0) read `phase(0x1c)=0` in **all thirty**, with
+`inner(0x20)=2`, `mode(0x220)=1`, `loaded(0x6ee)=1`, `frames(0x638)=1`, `gate=0`, `C=0`. The controller
+is in its state-2 body and never reaches the state that writes the phase byte, so the app never installs
+a front-end screen and never builds the title scene. The GPU layer is therefore drawing everything the
+guest submits, and the guest submits the loading sheet and a white mask page.
+
+**Gate 3 is not met, and this entry does not move it.** No captured frame's own image shows the title
+screen. The blocker is measured: the controller's phase byte never leaves 0 (30 of 30 samples), so no
+title screen is ever built for the composition to draw. This supersedes (fu)'s open question and (ft)'s
+"fill" reading, and it agrees with (kh)'s state-2 finding, re-measured here.
+
+**Reference sweep.** `python3 tools/ref_search.py 'alpha mask page'`: **NOT COVERED** by all 20
+checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). No reference composites a game's UI from a white alpha-mask page, so the
+page's meaning has to come from this guest's own draws, which is what the tail and the dumps measure.
+Recorded in `docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`);
+the recorded capture `out/ref-reference/frames` was compared instead.
+
+frame diff: port 3 frames, median 2,145 colours at 65.4 % lit; reference 180 frames, median 1,361 colours
+at 100.0 % lit; colour ratio 0.634 (reference over port); median lit 34.6 pp below the reference. Pairing:
+same flip set (500-502) against the reference title capture, not last-to-last.
+
+**Next measurement.** Find the writer of the controller phase: dump the controller's `onMessage` slot and
+measure whether the message entry `0x40351370` is ever entered, and whether the state-field setter
+`0x4033593a`/`0x40335a26` runs; the phase byte `+0x1c` is 0 in every sample, so the app never builds the
+title screen and no frame can show it until that path runs.
+

@@ -328,6 +328,14 @@ i.e. every draw that puts content into the frame was dropped by the budget; afte
 `quad_exec_one()` because the guest's own viewport registers for them are all zero
 (`[quad] draw #50: no quad from own window [0,4) (verts 6, target 1920x1080)`).
 
+**Measured, as of (fv).** `P2_GPU_SURFACE_DUMP` now writes one file per **distinct texture** (up to eight),
+because the old counter was charged on every sampling draw and four dumps were four copies of the 4096 page.
+With both pages written, the 2048x2048 `dfmt 37` page `0x01e71380` measures as a white alpha mask: the port's
+decode has 256 RGBA values, every RGB `ffffff`; an independent BC3 decode of the same raw bytes gives one RGB
+value, `(255,255,255)`, on all 4,194,304 samples, with alpha as the only varying channel (the histograms differ
+only in palette-interpolation rounding, about 1 % of values). The flat white at 128 MB is therefore the guest's
+own full-target unblended quad of that page, not a decode defect. Status `done` for the dump and the decode.
+
 **Measured, as of (fu).** `P2_FLIP_TAIL` records each composition draw of a flip in stream order with the
 route it took, the guest's own blend bit and the target's bytes after it, and the flip dump line now names the
 flip it belongs to. Measured at the same flip (500, `P2_GPU_PRESENT_ALIAS=0`): 8 MB presents 4,849 colours at

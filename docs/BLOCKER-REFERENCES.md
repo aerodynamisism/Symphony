@@ -3462,3 +3462,16 @@ selects can only be graded from a run of this port.
 | Does the allowance decide the picture at the same flip? | yes: 8 MB presents the atlas sheet, 128 MB presents one white colour | none | measured (fu) | flip 500: `out/f8d/frame-0000.png` 4,849 colours at 65.7 % lit; `out/f128d/frame-0000.png` 1 colour at 100.0 % |
 | What is the flat colour (ft) reported? | a full-target textured quad of the 2048x2048 `dfmt 37` page `0x01e71380` with its own UV 0..1 and blend 0, not a fill | none | corrected (fu) | `[tail]   #23431 -> cb 0x01f9bf80 ..., T# 0x01e71380 2048x2048 dfmt 37, kind 2 covers 1 uv yes (0.0000,0.0000)-(1.0000,1.0000), blend 0 ..., route quad, after 00ffffff fbffffff ffffffff` |
 | Is that page's white the port's decode or the guest's draw? | open: the dump caps at two atlases and never wrote the 2048 page | the decode-vs-raw comparison | open (fu) | only `out/atlas-01e61380-4096x4096.rgba` exists after a 60 s run at 128 MB |
+## Sweep 2026-12-11 (fv) — a white alpha-mask page behind a full-target quad
+
+`python3 tools/ref_search.py 'alpha mask page'`: **NOT COVERED** by all 20 checkouts (ChonkyStation4,
+EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). No reference composites a game's UI from a white alpha-mask page, so the page's meaning had to
+come from this guest's own draw and its own texture bytes, which is what the tail and the dumps measured.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Is the white frame the port's decode? | no: the page is white in the guest's own blocks | none | settled (fv) | independent BC3 decode of `out/atlas-raw-01e71380.bin`: one RGB value `(255,255,255)` on 4,194,304 samples; port decode: 256 values, every RGB `ffffff` |
+| Why does the same page look different at 8 MB? | the allowance admits the 4096 sheet's blit and drops the 2048 mask's quads | the composition allowance | measured (fv) | flip 500: 8 MB 2,145 colours at 65.4 % lit (the sprite sheet, inspected), 128 MB one colour at 100.0 % |
+| Why is no title frame ever produced? | the app never installs the front-end screen, so no title scene exists | the controller phase byte, set only after its state-2 body advances | measured (fv) | 30 of 30 `[gate]` samples: `phase(0x1c)=0`, `inner(0x20)=2`, `gate=0`, `C=0` |

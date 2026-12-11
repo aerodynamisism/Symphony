@@ -51,6 +51,7 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.4 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
+      "(fv) The white frame is the guest's own draw, not a decode defect: `0x01e71380` decodes to 256 values with every RGB `ffffff`, and the guest's own BC3 blocks decode independently to `(255,255,255)` on all 4,194,304 samples, with alpha as the only varying channel. The 8 MB frame at the same flip is the sprite sheet (viewed: Peggle logo, \"2\", rainbow and clouds in a grid).",
       "(fu) At the same flip the composition allowance decides the picture, and neither picture is the title: 8 MB presents the atlas sheet (4,849 colours at 65.7 % lit) and 128 MB presents one white colour. `P2_FLIP_TAIL` names the draw: a full-target quad of the 2048x2048 `dfmt 37` page `0x01e71380` with its own UV 0..1 and blend 0 writes white, and the last quad copies it into the flip buffer.",
       "(ff) The copies that ping-pong the two 1920x1080 surfaces read 3,221,321,984 as their vertex count, because that word is the next packet's header. The UV rect was then a 4063x2499 crop of the source, stretched over the target; it is now read from one quad's worth of records and takes 0..1. The presented frame changed from 37,374 colours at 48.0 % lit to 41,437 at 65.7 %, and it is still the texture sheet.",
       "(fe) A quad that put every corner on x = 960 did so because the 64 bytes at its constants window were the submission's own command words: read as floats the x scale is 3.4e-44, so only the viewport offset survived. The window's own descriptor names the buffer with the transform, and `quad_matrix()` now follows it when the window does not read as one. Draw #87's dump spans (0,0)-(1920,1080).",
@@ -80,7 +81,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(fu) At the same flip (500) the allowance decides the picture and neither side is the title: 8 MB presents the atlas sheet (4,849 colours, 65.7 % lit), 128 MB presents one white colour, written by a full-target unblended quad of the 2048x2048 dfmt 37 page 0x01e71380 (#23431) that the last quad then copies into flip 0. Gate=1, router 1.",
+  "stop": "(fv) No frame is the title and the blocker is guest state: 30 of 30 [gate] samples read phase(0x1c)=0 with inner(0x20)=2, so the app never builds the title screen. The frame the port does show is the guest's own work: the 2048x2048 page 0x01e71380 is a white alpha mask (independent BC3 decode of its raw bytes gives RGB (255,255,255) on all 4,194,304 samples). Gate=1, router 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -127,8 +128,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(fu) every composition draw of a flip is recorded in stream order with the route it took, the guest's own blend bit, and the target's bytes after it; at flip 500, 8 MB presents 4,849 colours at 65.7 % lit and 128 MB presents one white colour",
-      "gap": "the frame is a full-target unblended quad of the 2048x2048 dfmt 37 page 0x01e71380; whether that page's decode is white or the guest draws it white is not yet separated"
+      "detail": "(fv) the sprite sheet is drawn faithfully: the page 0x01e71380 is a white alpha mask and the port's decode matches its own BC3 blocks; the 8 MB frame at flip 500 is the sheet, the 128 MB frame is that mask's white",
+      "gap": "the title scene is never built: [gate] reads phase(0x1c)=0 in 30 of 30 samples of a 40 s run, so the app never installs the front-end screen"
     },
     {
       "name": "Audio, input, save, profile",
@@ -137,11 +138,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Raise P2_GPU_SURFACE_DUMP's cap from two atlases to four, decode 0x01e71380, and compare its decoded RGBA with its raw bytes: a uniform white decode over non-white blocks is the port's defect, white raw bytes mean the guest draws white.",
+  "next_measurement": "Dump the controller's onMessage slot and measure whether the message entry 0x40351370 is ever entered and whether the state setter 0x4033593a/0x40335a26 runs: phase(+0x1c) is 0 in every sample, so the title screen is never built.",
   "verified": [
-    "the allowance decides the picture at the same flip: 8 MB 4,849 colours at 65.7 % lit, 128 MB one colour at 100.0 %",
-    "the flat colour is a textured quad of 0x01e71380 2048x2048 dfmt 37 with its own UV 0..1 and blend 0, not a fill",
-    "P2_FLIP_TAIL prints every composition draw's route, blend and the target's bytes after it"
+    "the 2048 page is a white alpha mask: the port's decode has every RGB ffffff, and its raw BC3 blocks decode to (255,255,255) on all 4,194,304 samples",
+    "the atlas dump now writes one file per distinct texture: 0x01e61380 4096x4096 and 0x01e71380 2048x2048 both written",
+    "phase(0x1c)=0 in 30 of 30 [gate] samples of a 40 s run, with inner(0x20)=2 and gate=0"
   ],
   "phases": [
     {

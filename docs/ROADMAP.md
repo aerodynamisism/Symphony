@@ -12,6 +12,11 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fv): **the frame is the guest's own work and the title is never built.** The 2048x2048
+  `dfmt 37` page `0x01e71380` decodes to a white alpha mask (independent BC3 decode of its raw bytes: RGB
+  `(255,255,255)` on all 4,194,304 samples), so the 128 MB white frame is the guest's own full-target quad.
+  Gate 3 stays **not met** because `[gate]` reads `phase(0x1c)=0` in 30 of 30 samples of a 40 s run: the app
+  never installs the front-end screen, so no title scene exists to draw.
 - Current stop (fu): **at the same flip the allowance decides between the atlas and a white page.**
   With the flip buffer really written (`P2_GPU_PRESENT_ALIAS=0`), flip 500 presents 4,849 colours at 65.7 % lit
   at 8 MB and one white colour at 128 MB. The new `P2_FLIP_TAIL` names the draw: a full-target quad of the

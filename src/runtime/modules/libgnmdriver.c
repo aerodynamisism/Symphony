@@ -7316,8 +7316,18 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         /* The decoded atlas as this stage sees it, so a stripe in the picture can be traced to the
          * decode or ruled out of it from the image itself. P2_GPU_SURFACE_DUMP=1, first two atlases. */
         if (getenv("P2_GPU_SURFACE_DUMP") && atlas) {
+            /* One dump per distinct texture, not per draw: the counter used to be charged on every
+             * draw that sampled a page, so four dumps were four copies of the same 4096 surface and a
+             * different page drawn later was never written (measured (fv)). */
+            static uint32_t dumped_addr[8];
             static unsigned dumped_atlas;
-            if (dumped_atlas < 2u) {
+            int seen = 0;
+            const uint32_t this_addr = (uint32_t)im->base_field;
+            for (unsigned d = 0; d < dumped_atlas; d++)
+                if (dumped_addr[d] == this_addr)
+                    seen = 1;
+            if (!seen && dumped_atlas < 8u) {
+                dumped_addr[dumped_atlas] = this_addr;
                 mkdir("out", 0777);
                 char path[128];
                 snprintf(path, sizeof(path), "out/atlas-%08x-%ux%u.rgba",
