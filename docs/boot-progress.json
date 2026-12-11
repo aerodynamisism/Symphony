@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(et) The 256-sized draw is #2, untextured, so its (0,0) UVs are not texcoords; all 400 probed textured draws are full-target quads with UV 0..1, so there are no sprite sub-quads to fix. The presented frame is two 1920x1080 copies per flip (01f88900 -> 01f9bf80 blended, 01f9bf80 -> 01fc7680 exact). Shipped: an unblended fill with tint alpha 0 now writes nothing; the frame is unchanged at 2,145 / 65.4 % / 0.634.",
+  "stop": "(eu) P2_QUAD_STRIP and P2_UV_PROBE are removed from the tree; the union quad and the slot-1 UV decode are the default path. Both per-flip copies are blend 0, so the presented surface 01fc7680 holds exactly what 01f88900 held, and the black rectangles are already in 01f88900 when draw 48 composites it. All 400 textured draws are full-target with UV 0..1, so the sprite sub-rect is not in the vertex attributes. Frame unchanged at 2,145 / 65.4 % / 0.634.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Name the draws that write 01f88900 before the composite at draw 48 and the surface each samples, then compare that surface against the sprite the guest registered.",
+  "next_measurement": "Print the render-target surface address each draw writes (g_surf_rec) for draws 1..48 of one flip plus the sampled surface, then compare against the guest-bound upload resource.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",

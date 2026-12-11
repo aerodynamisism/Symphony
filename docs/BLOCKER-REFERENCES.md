@@ -3025,3 +3025,17 @@ vulkan-ps4). No upstream code was copied this pass.
 | Sprites stretched to one texel | **superseded**: all 400 textured draws are full-target with UV 0..1 | none | not the defect | `P2_UV_PROBE=400`: 0 non-full-target draws |
 | Black rectangles, white lower half | the wrong pixels are written into `01f88900` before the composite at draw 48 | the draws before the composite | open, located | `[copy] 01f88900 -> 01f9bf80 ... last draw 48` |
 | Zero-alpha fill | fixed: an unblended fill with tint alpha 0 writes nothing | none | implemented, no frame change | `frame_compare` unchanged at 2,145 / 65.4 % / 0.634 |
+
+## Sweep 2026-12-11 (eu) — the composite chain and the texture resource
+
+`python3 tools/ref_search.py 'texture descriptor base resource resolution'`: **NOT COVERED** by every checkout
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). No upstream code was copied this pass.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Black rectangles in the presented frame | they are already in `01f88900` when draw 48 composites it; both copies are `blend 0` exact copies | the draws that write `01f88900` | open, located | `[copy] 01f88900 -> 01f9bf80 ... last draw 48`; `01f9bf80 -> 01fc7680 ... last draw 86` |
+| Sprite sub-rect missing | every textured draw is full-target with UV 0..1, so the sub-rect is not in the vertex attributes | the shader constant that selects it | open | 400 probed draws, 0 non-full-target |
+| `P2_QUAD_STRIP` | measured to present cleared frames with both rules | none | removed (eu) | `grep -c` returns 0 |
+| `P2_UV_PROBE` | its decode is the default decode | none | removed (eu) | `grep -c` returns 0 |

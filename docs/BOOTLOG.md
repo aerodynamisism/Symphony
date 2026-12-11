@@ -13203,3 +13203,69 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 
 **Next measurement.** Name the draws that write `01f88900` before the composite at draw 48, and the surface
 each of them samples, then compare that surface against the sprite the guest registered.
+
+## (eu) Both toggles removed; the black rectangles are in 01f88900 before the composite, 2026-12-11
+
+**Command.** Delivered run (default path, no toggles): `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ...
+--timeout 40`, exit **0**, **40.1 flips/s** while dumping, 0 fault lines, 120 frames. Build 0 warnings,
+`ctest` 22/22.
+
+**Change shipped: the toggles are gone.** `src/runtime/modules/libgnmdriver.c`:
+- `P2_QUAD_STRIP` and the per-quad loop are **removed**. The pass was measured twice to present cleared
+  frames ("A presented only cleared frames", ratio 0.001, 15.1 flips/s) with both the strip rule and the list
+  rule, and every textured front-end draw measured in (es) is a full-target quad with UV 0..1, so there is no
+  sub-quad to draw. The union quad is the delivered path.
+- `P2_UV_PROBE` and `uv_probe()` are **removed**. The decode it measured is the default decode: slot 1,
+  `dfmt 11`, `nfmt 7`, `stride 32`, `base 0x1fb9f8018`, `sel 4 5 0 1`, four distinct UVs.
+`grep -c 'P2_QUAD_STRIP\|P2_UV_PROBE\|uv_probe'` on the file now returns **0**.
+
+**Measured: where the black rectangles are.** `P2_GPU_COPY_TRACE=1` (recorded in (et), unchanged):
+```
+[copy] flip 1: 2 full-target copy(ies), 16200 KB, 3 already equal
+[copy]   01f88900 -> 01f9bf80 row-tex 1x 8100 KB (last draw 48, blend 0, tint alpha 255, source fully opaque 0)
+[copy]   01f9bf80 -> 01fc7680 row-tex 1x 8100 KB (last draw 86, blend 0, tint alpha 255, source fully opaque 1)
+```
+Both copies are `blend 0`, so `quad_full_target_rows_impl` takes the exact-copy branch and writes the source
+bytes unchanged. The presented surface `01fc7680` therefore holds exactly what `01f88900` held, and the black
+rectangles are already in `01f88900` when draw 48 composites it.
+
+**Measured: the draws that write 01f88900 are full-target composites too.** All 400 textured draws probed in
+(es) are full-target quads with UV 0..1, so the sprite content in `01f88900` is not produced by a sub-rect
+quad. The remaining explanation the numbers support is that the sprite's sub-rect is not in the vertex
+attributes at all: the guest draws a full-target quad and the sub-rect is selected elsewhere (a constant the
+shader reads), which is why every textured draw's own UVs are 0..1.
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634. The toggle removal is a correctness and
+hygiene change, not a frame change, and it is reported as such.
+
+**What remains blocked, by address.** The pixels are written into `01f88900` before draw 48. Naming the exact
+draw needs the render-target address per draw, which the port does not print today; the next pass must print
+it (the surface record the draw writes, from `g_surf_rec`) for draws 1..48 of one flip, then compare the
+sampled surface against the guest-bound upload resource.
+
+**Gate vector, still printed from `0x403000da`** (unchanged from (eo)/(ep)):
+```
+[gatesite] gate=1 module=0x...920 p1=1 p1_addr=0x...ebe p2=1 p3slot=0x40625960 p3obj=0x...aa0
+           p4=0 p5rec=0x...dd0 0x3c=1 0x30=0x...7e0 0x28=0x...dd0
+           router=0x...0a8 current=0 switch=0x...f00 ctl88=0x...cd0 ctlvt=0x40c37300 vt18=0x4033e6c0
+```
+Router base `0x...0a8`, current index **1**.
+
+**Per-gate-term writers.** Unchanged: `p1` `0x40179012`/`0x4039f82a` at `app+0x6ee`; `p2` `0x402ed00c` at
+`module+0x3c`; `p3` `0x402ed02b`/`0x402ecf9c` at `module+0x30`; `p4` `0x40176477` at `app+0xb8e`; `p5` from
+`0x402df5d0([module+0x28], 0x40c19318)`.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'texture descriptor base resource resolution'` reports NOT
+COVERED by all twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). No upstream code was copied this pass.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Print the render-target surface address each draw writes (`g_surf_rec`) for draws 1..48
+of one flip, and the sampled surface address, then compare them against the guest-bound upload resource.

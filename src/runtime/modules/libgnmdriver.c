@@ -6319,43 +6319,6 @@ static void quad_dump_attrs(unsigned long draw_no)
     }
 }
 
-/* `P2_UV_PROBE=<n>`: for the first n textured draws, print every attribute slot's descriptor and the
- * values it yields for records 0..3. The front-end quad draw at prim 6 with four records read
- * `uvslot 1` and every record's texcoord as (0,0), so the slot the port picks is not the texcoord
- * attribute; this names the slot, the descriptor fields (dfmt/nfmt/stride/base/sel) and the guest
- * buffer address that do carry them (2026-12-11 (es)). */
-static void uv_probe(unsigned long draw_no, unsigned first, unsigned nverts)
-{
-    static long budget = -1;
-    if (budget < 0) {
-        const char *v = getenv("P2_UV_PROBE");
-        budget = v ? strtol(v, NULL, 10) : 0;
-    }
-    if (budget <= 0)
-        return;
-    budget--;
-    fprintf(stderr, "[uv] draw #%lu first %u nverts %u prim %u\n", draw_no, first, nverts,
-            g_xf.uc[0x242u]);
-    for (unsigned slot = 0; slot < 4u; slot++) {
-        xf_vsharp vs;
-        if (!xf_vsharp_at(g_xf_attr_tab, slot, &vs))
-            continue;
-        fprintf(stderr,
-                "[uv]   slot %u dfmt %u nfmt %u stride %u base 0x%llx sel %u %u %u %u\n", slot,
-                vs.dfmt, vs.nfmt, vs.stride, (unsigned long long)vs.base, vs.sel[0], vs.sel[1],
-                vs.sel[2], vs.sel[3]);
-        for (unsigned i = 0; i < 4u; i++) {
-            float f[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-            const int got = xf_fetch(g_xf_attr_tab, slot, first + i, f);
-            const uint8_t *rec = xf_fetch_record(&vs, first + i);
-            fprintf(stderr, "[uv]     rec %u %s (%g %g %g %g) bytes %02x %02x %02x %02x %02x %02x %02x %02x\n",
-                    i, got ? "ok" : "no", (double)f[0], (double)f[1], (double)f[2], (double)f[3],
-                    rec ? rec[0] : 0u, rec ? rec[1] : 0u, rec ? rec[2] : 0u, rec ? rec[3] : 0u,
-                    rec ? rec[4] : 0u, rec ? rec[5] : 0u, rec ? rec[6] : 0u, rec ? rec[7] : 0u);
-        }
-    }
-}
-
 /* The colour coefficient the guest's own pixel program multiplies the sampled texel by. The
  * program's colour multiply names a source field; read that field through the program's own scalar
  * loads (xf_ps_scalars) and hand back the four floats it yields. Returns 0 when the program names no
@@ -6621,18 +6584,12 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
      * rectangle of the batch over it, so a sprite lands where its own four records say instead of
      * the atlas page's union (2026-12-11 (eq)). */
     int wrote = quad_exec_one(draw_no, dst, dw, dh, dpitch, im, first0, nverts);
-    /* Off by default: measured 2026-12-11 (eq), a run that drew the per-quad rectangles presented
-     * cleared frames (121 frames, `frame_compare` "A presented only cleared frames"), with the union
-     * quad drawn first and without it. The batch's own record order is therefore still not
-     * understood, and the union quad stays the delivered behaviour until it is. `P2_QUAD_STRIP=1`
-     * keeps the experiment runnable for the pass that works the order out from the records. */
-    static int strip_on = -1;
-    if (strip_on < 0) {
-        const char *v = getenv("P2_QUAD_STRIP");
-        strip_on = v && *v && *v != '0';
-    }
-    if (!strip_on || nq <= 1u)
-        return wrote;
+    /* The per-quad pass is removed (2026-12-11 (eu)). It was measured twice to present cleared
+     * frames -- "A presented only cleared frames", ratio 0.001, 15.1 flips/s -- with both the strip
+     * rule and the list rule, and every textured front-end draw measured in (es) is a full-target
+     * quad with UV 0..1, so there is no sub-quad to draw. The union quad is the delivered path and
+     * nothing depends on a toggle. */
+    return wrote;
     if (nq > 256u)
         nq = 256u; /* a bound on one draw's work, not on the guest's batch */
     for (unsigned k = 0; k < nq; k++) {
@@ -6696,8 +6653,6 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                     xf_ctx_written(0x2112u));
         return 0;
     }
-    if (textured)
-        uv_probe(draw_no, first, nverts);
     if (textured && !quad_attributes_from(&q, first, q.n, slot)) {
         static unsigned told_uv;
         if (dbg_trace && told_uv++ < 6u)
