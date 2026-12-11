@@ -3011,3 +3011,17 @@ vulkan-ps4). The descriptor fields are read from the guest's own vertex sharps; 
 | Texcoords read as one texel | **superseded**: the earlier dump was an untextured draw; slot 1 carries four distinct UVs | none | resolved (es) | `[uv] draw #8 ... slot 1 ... (0,0)(1,0)(0,1)(1,1)` |
 | Black rectangles, white lower half | the full-target composites read source surfaces that hold the atlas page, not the scene | the surface each composite samples | open, located | all 60 probed draws are full-target with UV 0..1 |
 | Union quad for `nverts >= 8` | harmless for these draws: records 0..3 already span the full target | none | not the defect | `[uv]` positions `(0,0)..(1920,1080)` |
+
+## Sweep 2026-12-11 (et) — the 256/1920 draw reconciliation and the composite chain
+
+`python3 tools/ref_search.py 'alpha zero fill covers nothing'`: **NOT COVERED** by every checkout
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). No upstream code was copied this pass.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| 256 vs 1920 UV contradiction | two different draws: #2 is `textured 0`, so it has no texcoords | none | resolved (et) | `[dump] draw #2 ... textured 0`; `[uv] draw #8 ... slot 1 (0,0)(1,0)(0,1)(1,1)` |
+| Sprites stretched to one texel | **superseded**: all 400 textured draws are full-target with UV 0..1 | none | not the defect | `P2_UV_PROBE=400`: 0 non-full-target draws |
+| Black rectangles, white lower half | the wrong pixels are written into `01f88900` before the composite at draw 48 | the draws before the composite | open, located | `[copy] 01f88900 -> 01f9bf80 ... last draw 48` |
+| Zero-alpha fill | fixed: an unblended fill with tint alpha 0 writes nothing | none | implemented, no frame change | `frame_compare` unchanged at 2,145 / 65.4 % / 0.634 |

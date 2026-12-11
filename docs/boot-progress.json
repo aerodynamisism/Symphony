@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(es) The texcoord attribute is slot 1 (dfmt 11, nfmt 7, stride 32, base 0x1fb9f8018, sel 4 5 0 1) and it yields four distinct UVs (0,0)(1,0)(0,1)(1,1); slot 0 is the position and slot 2 the colour. Every textured front-end draw probed (#8, #47..#59) is a full-target composite with UV 0..1, so the UV decode is correct and the black rectangles come from the source surfaces those composites read, not from the quad's UVs. Frame unchanged at 2,145 / 65.4 % / 0.634.",
+  "stop": "(et) The 256-sized draw is #2, untextured, so its (0,0) UVs are not texcoords; all 400 probed textured draws are full-target quads with UV 0..1, so there are no sprite sub-quads to fix. The presented frame is two 1920x1080 copies per flip (01f88900 -> 01f9bf80 blended, 01f9bf80 -> 01fc7680 exact). Shipped: an unblended fill with tint alpha 0 now writes nothing; the frame is unchanged at 2,145 / 65.4 % / 0.634.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Name the source surface each of draws #8 and #47..#59 samples ([copy] rows, P2_GPU_SAMPLE_DUMP) and find which draw fills it with the atlas page instead of the scene.",
+  "next_measurement": "Name the draws that write 01f88900 before the composite at draw 48 and the surface each samples, then compare that surface against the sprite the guest registered.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",

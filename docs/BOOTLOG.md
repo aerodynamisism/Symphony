@@ -13133,3 +13133,73 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 **Next measurement.** The composites read source surfaces; name the surface each of draws #8, #47..#59 samples
 (`[copy]` rows and `P2_GPU_SAMPLE_DUMP`), and find which draw fills that surface with the atlas page instead of
 the scene.
+
+## (et) The 256-sized and 1920-sized draws reconciled; the frame is two full-target copies per flip, 2026-12-11
+
+**Command.** Delivered run (default path, no toggles): `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ...
+--timeout 40`, exit **0**, 40.0 flips/s while dumping, 0 fault lines, 120 frames, 0 dropped. Probe runs:
+`P2_UV_PROBE=400 ... --timeout 12` (400 textured draws) and `P2_GPU_SAMPLE_DUMP=1 P2_GPU_COPY_TRACE=1 ...
+--timeout 12`. Build 0 warnings, `ctest` 22/22.
+
+**The contradiction, settled.** The two dumps are two different draws, not two decodings of one draw:
+- the 256-sized quad is **draw #2**, `textured 0`, `prim 6`, `nverts 4`, positions `(0,0,0,1) (256,0,0,1)
+  (0,256,0,1) (256,256,0,1)`, tint `(0,0,0,0)`. It samples no image, so its `uvslot 1` read of `(0,0)` is
+  not a texcoord at all: no texcoord was fetched for it.
+- the 1920-sized quads are the textured draws (#8, #47..#59, and all 400 probed): slot 0 positions
+  `(0,0) (1920,0) (0,1080) (1920,1080)`, slot 1 UVs `(0,0) (1,0) (0,1) (1,1)`, `dfmt 11`, `nfmt 7`,
+  `stride 32`, `base 0x1fb9f8018`, `sel 4 5 0 1`.
+
+**Measured: there are no sprite sub-quads in the textured path.** All **400** probed textured draws are
+full-target quads with UV 0..1. Not one has a sub-rect position or a sub-rect UV. So the port is not
+stretching a sprite's UVs: every textured draw is a whole-surface composite.
+
+**Measured: how the presented frame is built.** `P2_GPU_COPY_TRACE=1`:
+```
+[copy] flip 1: 2 full-target copy(ies), 16200 KB, 3 already equal
+[copy]   01f88900 -> 01f9bf80 row-tex  1x 8100 KB (last draw 48, blend 0, tint alpha 255, source fully opaque 0)
+[copy]   01f9bf80 -> 01fc7680 row-tex  1x 8100 KB (last draw 86, blend 0, tint alpha 255, source fully opaque 1)
+```
+Two 1920x1080 copies per flip: `01f88900 -> 01f9bf80` (blended, source not fully opaque) and
+`01f9bf80 -> 01fc7680` (exact). The presented surface is `01fc7680`; the content the black rectangles sit in
+is written into `01f88900` by the draws before it.
+
+**Fix shipped, and what it measured.** `src/runtime/modules/libgnmdriver.c`,
+`quad_full_target_rows_impl`: an unblended fill whose own tint alpha is zero now writes nothing instead of
+copying `(0,0,0,0)` over the row. That is the same rule the blended branch already applies per texel, and it
+is the rule the guest's own `(0,0,0,0)` PARAM0 asks for. Measured after the change: median **2,145** colours,
+**65.4 %** lit, ratio **0.634** — the frame did not move, so the black rectangles are not zero-alpha fills.
+
+**What remains blocked, by address.** The frame is two full-target copies per flip and every textured draw is
+a full-target composite, so the wrong pixels are written into `01f88900` by the draws that precede the
+composite at draw 48/128/208. The next step is to name those draws and the surface each writes, and compare
+the surface `01f88900` holds against the sprite the guest registered for it.
+
+**P2_QUAD_STRIP.** Still present and off by default; nothing in the delivered path depends on it, and the
+per-quad pass is measured to present cleared frames ((eq), (er)). It is not the deliverable.
+
+**Gate vector, still printed from `0x403000da`** (unchanged from (eo)/(ep)):
+```
+[gatesite] gate=1 module=0x...920 p1=1 p1_addr=0x...ebe p2=1 p3slot=0x40625960 p3obj=0x...aa0
+           p4=0 p5rec=0x...dd0 0x3c=1 0x30=0x...7e0 0x28=0x...dd0
+           router=0x...0a8 current=0 switch=0x...f00 ctl88=0x...cd0 ctlvt=0x40c37300 vt18=0x4033e6c0
+```
+Router base `0x...0a8`, current index **1**.
+
+**Per-gate-term writers.** Unchanged: `p1` `0x40179012`/`0x4039f82a` at `app+0x6ee`; `p2` `0x402ed00c` at
+`module+0x3c`; `p3` `0x402ed02b`/`0x402ecf9c` at `module+0x30`; `p4` `0x40176477` at `app+0xb8e`; `p5` from
+`0x402df5d0([module+0x28], 0x40c19318)`.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'alpha zero fill covers nothing'` reports NOT COVERED by all
+twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). No upstream code was copied this pass.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Name the draws that write `01f88900` before the composite at draw 48, and the surface
+each of them samples, then compare that surface against the sprite the guest registered.

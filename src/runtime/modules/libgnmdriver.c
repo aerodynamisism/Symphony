@@ -6524,7 +6524,12 @@ static void quad_full_target_rows_impl(uint8_t *dst, unsigned dw, unsigned dh, u
         if (!blend) {
             if (s) {
                 p2_copy_bytes(row, s, (size_t)dw * 4u);
-            } else {
+            } else if (col[3] != 0u) {
+                /* A fill whose own tint alpha is zero covers nothing: the guest's untextured draws
+                 * carry PARAM0 (0,0,0,0) (measured 2026-12-11 (et): draw #2's records read
+                 * `tint (0.00,0.00,0.00,0.00)`), and writing that as an opaque black rectangle is
+                 * the black box around every front-end sprite. The blended branch already skips
+                 * alpha 0 per texel; this is the same rule for the unblended fill. */
                 for (unsigned x = 0; x < dw; x++)
                     memcpy(row + (size_t)x * 4u, col, 4u);
             }
