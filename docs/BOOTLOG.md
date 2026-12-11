@@ -13935,3 +13935,80 @@ in `docs/BLOCKER-REFERENCES.md` with the NOT COVERED rows. No code was copied.
 
 **Next measurement.** Name the last writer of the presented surface after the fix: dump a post-load sprite draw's
 quad and the page draw's own, to say which of the two covers the other.
+
+## (ff) The surface copies read a count that is the next packet's header, so their UV rect was a crop, 2026-12-11
+
+**Command.** `P2_GPU_UV_DUMP=1 ./build/src/p2boot Game/CUSA00743 --timeout 45` (`out/logs/ff-uv2.log` to
+`ff-uv6.log`), `P2_GPU_UI_TRACE=1 ... --timeout 40` (`ff-ui.log`), plain runs for the draw-packet words, capture
+`P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40` (`ff-frame2.log`): all exit **0**, no fault line.
+Plain probe **59.9 flips/s**, 352 exports, 11,054 draws, **0 unresolvable**. Build 0 warnings, `ctest` **22/22**.
+
+**What differs from (fe).** The UV rect of a draw is now read from a vertex count the port can believe. One probe
+(`P2_GPU_UV_DUMP` also names the composed target, its `CB_COLOR0_SIZE`/`CB_COLOR0_INFO` and the source) and one
+bounded report of a draw packet whose count word cannot be a count join the others.
+
+**The draw packet.** Every copy that ping-pongs the two 1920x1080 surfaces carries `0xc0000000`-range garbage as
+its count. The stream at that point reads:
+```
+[drawpkt] draw #18033: op 2d n 2 at 621: c0001000 c0001000 c0001000 c0001000 [c0012d00 c0017900 00000242 00000004 c0016900 00000102 0000000a
+```
+The header `c0012d00` is a draw with one payload word, and that payload word is `c0017900` - the *next* packet's
+own header (type 3, one word, `SET_UCONFIG_REG`), whose payload is `00000242`. So the word the port read as an
+index count is 3,221,321,984, not a count.
+
+**What that did to the frame.** `compose_uv_rect_from()` scans up to 32 records from the count, so on a
+four-record window it mixed the following draws' records into the rect and returned
+`u 0..0.991947 v 0..0.610107` - 4063/4096 and 2499/4096, a crop of the source - where a 1:1 copy needs `0..1`:
+```
+[uv] draw #17893: cb 0x01f88900 1920x1080, source 0x01f9bf80 1920x1080 dfmt 10, nverts 3221321984
+[uv] draw #17893 3221321984 vert(s) at 4: rect slot 1 u 0..0.991947 v 0..0.610107
+```
+
+**The fix.** `sane_nverts()` falls back to one quad (4 records) for a count it cannot believe, and `compose_blit()`
+now passes that count to the rect scan instead of the raw one. The same draws then take the whole surface:
+```
+[uv] draw #17381 3221321984 vert(s) at 4: rect slot 1 u 0..1 v 0..1
+```
+
+**The frame moved, and it is still the sheet.** The late frames of the capture are one identical image again, but a
+different one: **41,437** distinct colours at **65.7 %** lit, where the (fe) capture read 37,374 at 48.0 % with an
+atlas crop stretched over the target. Read by eye it is still the texture sheet, now drawn at its own scale.
+```
+A out/frames: frames=117 coloured=41 best_colours=2145 median_colours=1 median_lit=0.0 %
+B out/ref-reference/frames: frames=180 coloured=173 best_colours=1449 median_colours=1361 median_lit=100.0 %
+DIFF median_colours +1360 (B-A)  colour_ratio 0.001  median_lit +100.0 pp
+```
+
+frame diff: port 41 of 117 frames coloured, best 2,145 (5-bit), median 1 at 0.0 % lit vs reference 173 of 180
+coloured, best 1,449, median 1,361 at 100.0 %, colour ratio 0.001
+(`python3 tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Corrections to (fc), (fd) and (fe).** Those entries called the presented picture "one still atlas page at 37,374
+colours and 48.0 % lit". That figure no longer describes this build: the same sheet is now drawn at 41,437 colours
+and 65.7 %, because the copies scale it 1:1 instead of stretching a crop. The sheet itself is unchanged. Those
+entries also named the 4096-atlas draws (`#18404`) as what covers the presented surface; the draws that write it
+every frame are the 1920x1080 surface copies above (`cb 0x01f9bf80` <- source `0x01f88900` and back), and the
+4096-atlas draws are not among them.
+
+**The next measured blocker.** Those copies are composed into a 1920x1080 target, but the bound colour target's own
+size register says something else:
+```
+[uv] draw #17880: cb 0x01f9bf80 1920x1080 (CB_SIZE 0ef000ef CB_INFO 00007f7f), source 0x01f88900 1920x1080 dfmt 10, nverts 3221321984
+```
+`0x0ef000ef` is 240x240 (fields `0x77F`/`0x437` would be 1920x1080), so the surface these draws copy into may not
+be the 1920x1080 one the port composes. That is the next thing to settle.
+
+**Gate vector, from `0x403000da` (unchanged):** `gate=1`, `p1=1`, `p2=1`, `p3slot=0x40625960`, router current
+index **1**.
+
+**Reference sweep.** `python3 tools/ref_search.py 'DRAW_INDEX_AUTO'`, `'draw_index_auto count'` and
+`'vgt_draw_initiator'`: the opcode is in the packet tables of GPCS4 (`Pm4Plugin.py:217`), Ryty
+(`Pm4Opcodes.hpp:30`), Kyty (`Graphics.cpp:348`) and bbport (`pm4_scan.py:12`); the initiator is a register, not a
+count (ChonkyStation4 `RegisterOffsets.hpp:6992`). The rule for a malformed count is NOT COVERED by all twenty.
+Recorded in `docs/BLOCKER-REFERENCES.md`. No code was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison is
+`tools/frame_compare.py`, quoted above.
+
+**Next measurement.** Read `CB_COLOR0_SIZE` and the resolved target for the copy that writes the presented surface,
+and say whether that draw's target is 240x240 or 1920x1080.

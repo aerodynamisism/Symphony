@@ -5632,16 +5632,25 @@ int p2_compose_should_retry_empty_atlas(int has_bytes, double now_ms, double las
  * `compose_uv_rect_from()` takes the first slot whose two leading channels stay in [0,1] and
  * differ, so a slot that holds a varying vertex colour reads exactly like a UV: this prints the
  * candidates side by side instead of leaving which one won to be inferred. */
-static void compose_dump_uv(unsigned long draw_no, unsigned nverts, int slot, float u0, float v0,
-                            float u1, float v1)
+static void compose_dump_uv_ex(unsigned long draw_no, unsigned nverts, int slot, float u0, float v0,
+                               float u1, float v1, int force)
 {
     static int on = -1;
     static unsigned shown;
+    static long want = -2;
     if (on < 0)
         on = getenv("P2_GPU_UV_DUMP") != NULL;
-    if (!on || shown >= 4u)
+    if (want == -2) {
+        const char *v = getenv("P2_GPU_UV_DRAW");
+        want = (v && v[0]) ? strtol(v, NULL, 10) : 0;
+    }
+    /* `P2_GPU_UV_DRAW=<n>`: the same slot dump for one named draw, however late it is, because the
+     * first four composed draws are the opening copies and say nothing about the page draws. */
+    const int named = (want > 0 && draw_no == (unsigned long)want) || force;
+    if (!on || (shown >= 4u && !named))
         return;
-    shown++;
+    if (!named)
+        shown++;
     const unsigned first = quad_draw_first(nverts);
     const unsigned n = nverts > 4u ? 4u : nverts;
     fprintf(stderr, "[uv] draw #%lu %u vert(s) at %u: rect slot %d u %g..%g v %g..%g\n", draw_no,
@@ -5668,6 +5677,8 @@ static void compose_dump_uv(unsigned long draw_no, unsigned nverts, int slot, fl
     }
 }
 
+static unsigned sane_nverts(unsigned nverts);
+
 /* Executes one atlas draw into its render target. Returns 1 when it wrote. */
 static int compose_blit(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned dh,
                         unsigned dpitch, const struct xf_image *im, unsigned nverts)
@@ -5675,8 +5686,27 @@ static int compose_blit(unsigned long draw_no, uint8_t *dst, unsigned dw, unsign
     static unsigned told;
     static unsigned told_slice;
     float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
-    const int slot = compose_uv_rect_from(quad_draw_first(nverts), nverts, &u0, &v0, &u1, &v1);
-    compose_dump_uv(draw_no, nverts, slot, u0, v0, u1, v1);
+    /* The UV rect is read from a count the port can believe: a garbage count made this scan 32
+     * records of a four-record window and return a rect that scaled a crop over the target. */
+    const unsigned nvs = sane_nverts(nverts);
+    const int slot = compose_uv_rect_from(quad_draw_first(nvs), nvs, &u0, &v0, &u1, &v1);
+    /* The first draw whose source is larger than the target - the atlas page - is dumped however
+     * late it lands: the first four composed draws are the opening copies and say nothing about it. */
+    {
+        static int page_shown;
+        static unsigned told;
+        const int force = !page_shown && im->width > dw;
+        if (force)
+            page_shown = 1;
+        if (getenv("P2_GPU_UV_DUMP") && (force || told++ < 6u))
+            fprintf(stderr,
+                    "[uv] draw #%lu: cb 0x%08x %ux%u (CB_SIZE %08x CB_INFO %08x), source 0x%08x"
+                    " %ux%u dfmt %u, nverts %u%s\n",
+                    draw_no, g_xf.ctx[0x318], dw, dh, g_xf.ctx[0x319], g_xf.ctx[0x31a],
+                    (unsigned)(uint32_t)im->base_field, im->width, im->height, im->dfmt, nverts,
+                    force ? " (source larger)" : "");
+        compose_dump_uv_ex(draw_no, nverts, slot, u0, v0, u1, v1, force);
+    }
     if (slot < 0) {
         if (told++ < 6u)
             fprintf(stderr,
@@ -6754,10 +6784,14 @@ static int p2_program_tint(float out[4], char *how, size_t howlen)
 /* Executes one quad into its own target: textured when the draw samples an image, a solid fill of
  * the draw's own vertex colour when it does not (the fill layer this frame starts from is exactly
  * that - draws with no T# and a vertex-colour gradient). Returns 1 when it wrote pixels. */
-/* The vertex count a draw can really carry: a packet this port misread reports 3,221,321,984. */
+/* The vertex count a draw can really carry: a packet this port misread reports 3,221,321,984
+ * (0xc0017900 - the next packet's own header word). A count that cannot be believed is one quad:
+ * that is what the window behind such a draw holds, and reading 32 records from it mixed the next
+ * draws' data into the UV rect (measured (ff): the surface copies then took the rect
+ * 0..0.991947 x 0..0.610107 instead of 0..1 and scaled a crop of the source over the target). */
 static unsigned sane_nverts(unsigned nverts)
 {
-    return nverts <= P2_BATCH_MAX_VERTICES ? nverts : P2_QUAD_MAX;
+    return nverts <= P2_BATCH_MAX_VERTICES ? nverts : 4u;
 }
 
 static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned dh,
@@ -12057,6 +12091,23 @@ static void gnm_decode_stream(const uint8_t *bytes, uint32_t len, const char *la
                  * the guest never submitted (2026-12-07, ep). The instance count is the
                  * guest's own VGT_NUM_INSTANCES (uconfig 0x243), which is 0 when the
                  * engine leaves the register alone, i.e. one instance. */
+                {
+                    /* A draw whose payload word 0 cannot be a vertex count is reported with its own
+                     * words, because the count decides how many records the quad and the UV rect are
+                     * read from (measured (ff): the surface copies carry 0xc0000000). */
+                    static unsigned bogus_told;
+                    if (n > 0u && w[at + 1] > 4096u && bogus_told < 8u) {
+                        bogus_told++;
+                        fprintf(stderr, "[drawpkt] draw #%lu: op %02x n %u at %u:",
+                                g_xf.draws + 1u, top_op, n, at);
+                        for (long k = -4; k <= 6; k++) {
+                            const long j = (long)at + k;
+                            if (j >= 0 && j < (long)dw)
+                                fprintf(stderr, " %s%08x", k == 0 ? "[" : "", w[j]);
+                        }
+                        fprintf(stderr, "\n");
+                    }
+                }
                 xform_draw(top_op, n > 0u ? w[at + 1] : 0u, n > 1u ? w[at + 2] : 0u);
                 xf_scan_draw(g_xf.draws);
                 xf_targetscan_draw(g_xf.draws);

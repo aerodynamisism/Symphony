@@ -3197,3 +3197,24 @@ the (fa)/(fb) readings, not copied from a reference.
 | A quad collapses onto one line (every corner on `x = 960`) | `quad_matrix()` copied 64 bytes at the bound window; those bytes can be the stream's own words (`00000018 00000000 00fff000 01500000`), which read as denormals, so the x scale is 0 | none | fixed (fe) | `[mat] draw #88 ... candidate at dword 13 base 07e013b4 stride 16 records 4 -> reads as a transform` |
 | The (fd) claim of two prepare sites | wrong: one site prepares one quad per draw; the draw numbers of the two logs are offset by one and the window had already been rewritten | none | corrected (fe) | `[xform] prepare q ... draw #88 first 0 nverts 6` and `[dump] draw #87 quad 0x207eca40 first 0 n 6` |
 | The picture is still the atlas page | the composite draws that write the presented surface still put the whole atlas there | which draw is the last writer | open, measured (fe) | `frame_compare`: 41 of 116 coloured, best 2,145, median 1 / 0.0 % vs 1,361 / 100.0 % |
+
+## Sweep 2026-12-11 (ff) — the vertex count of a surface-copy draw
+
+`python3 tools/ref_search.py 'DRAW_INDEX_AUTO'`, `'draw_index_auto count'` and `'vgt_draw_initiator'`.
+
+| Reference | File:line | What it says |
+| --- | --- | --- |
+| GPCS4 | `Tools/Pm4Plugin.py:217` | `0x0000002d: 'IT_DRAW_INDEX_AUTO'` |
+| Ryty | `core/libs/prx/libSceAgcDriver/Execution/include/Pm4Opcodes.hpp:30` | `{0x2D, "DRAW_INDEX_AUTO"}` |
+| Kyty | `source/emulator/src/Graphics/Graphics.cpp:348`, `:1989` | builds the packet with `KYTY_PM4(size, Pm4::IT_NOP, Pm4::R_DRAW_INDEX_AUTO)` |
+| bbport | `tools/re/pm4_scan.py:12` | `0x2d:'DRAW_INDEX_AUTO'` |
+| ChonkyStation4 | `GCN/RegisterOffsets.hpp:6992` | `mmVGT_DRAW_INITIATOR = 0xA1FC` (the initiator is a register, not a count) |
+| GPCS4 | `Tools/gc_9_2_1_sh_mask.h:17962` | `VGT_DRAW_INITIATOR__SOURCE_SELECT__SHIFT 0x0` |
+
+**NOT COVERED** by all twenty for the wording `'draw_index_auto count'` (the rule for a malformed count is in no
+checkout), so the rule below is derived from the guest's own packet words and measured.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| A surface copy takes the UV rect `0..0.991947 x 0..0.610107` instead of `0..1` | the draw's count word is the next packet's header (`0xc0017900`, i.e. 3,221,321,984), so the rect scan read 32 records of a four-record window | none | fixed (ff) | `[uv] draw #17381 ... nverts 3221321984 ... rect slot 1 u 0..1 v 0..1` after the fix |
+| The same copies are composed into 1920x1080 | `CB_COLOR0_SIZE` reads `0x0ef000ef`, i.e. 240x240, while the composed target is 1920x1080 | which size is the draw's own | open, measured (ff) | `[uv] draw #17880: cb 0x01f9bf80 1920x1080 (CB_SIZE 0ef000ef CB_INFO 00007f7f)` |

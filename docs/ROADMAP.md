@@ -12,6 +12,14 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (ff): **the surface copies read a count that is the next packet's header.**
+  The copies that ping-pong the two 1920x1080 surfaces carried 3,221,321,984 as their vertex count - the word is
+  the header of the packet that follows (`c0012d00 c0017900 00000242`). The UV rect scan read 32 records of a
+  four-record window and returned a 4063x2499 crop of the source, stretched over the target. `sane_nverts()` now
+  falls back to one quad and `compose_blit()` uses that count, so those copies take `u 0..1 v 0..1`. The presented
+  frame changed from 37,374 colours at 48.0 % lit to **41,437 at 65.7 %**, and it is still the texture sheet.
+  Next: those copies are composed into 1920x1080 while their own `CB_COLOR0_SIZE` reads 240x240. `ctest` 22/22,
+  build warning-clean, 59.9 flips/s.
 - Current stop (fe): **the constants window is followed one level down, and the corners land on the viewport.**
   The 64 bytes at the constants binding can be the submission's own command words
   (`00000018 00000000 00fff000 01500000`), which read as denormals: the x scale becomes 3.4e-44, so every
@@ -352,6 +360,10 @@ Vulkan validation errors, and a frame capture shows the expected geometry. The
 phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
+
+State (ff): the copies that carry the frame now take their whole source instead of a crop of it, and the picture
+moved (37,374 colours at 48.0 % lit -> 41,437 at 65.7 %), but it is still the texture sheet, and those copies are
+composed into a target whose own size register says 240x240.
 
 State (fe): a draw whose constants window holds the stream's own words no longer collapses - the transform is
 followed through the descriptor the window carries - but the picture that reaches the screen is unchanged: the
