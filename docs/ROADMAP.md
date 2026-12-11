@@ -12,6 +12,14 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fd): **one texture input, and the same draw prepared twice.**
+  The pixel program has exactly one `IMAGE_SAMPLE`, whose descriptor is `s4..s7`; `s12..s15` is its sampler, so
+  the composition's single texture is correct and the (fc) reading of "three inputs" was wrong. The presented
+  picture is a 1:1 copy of the composed 1920x1080 surface into a registered flip buffer (`draw #8` samples
+  `0x1f9bf80` and writes `0x01fc7680`). What is left is inside the port: `quad_prepare_from()` puts draw #87's
+  corners on `(0,0) (1920,0) (0,1080) (1920,1080)`, while the draw-dump site prints six records for the same draw
+  that all land on `x = 960` - two preparations, one of them wrong. `ctest` 22/22, build warning-clean,
+  60.1 flips/s; next: find that second preparation site and say why its matrix differs.
 - Current stop (fc): **the rect on screen is the guest's own, and the picture is the atlas page itself.**
   `P2_GPU_UV_DUMP` reads the attribute slots the guest fetches: positions `(0,0) (1920,0) (0,1080)
   (1920,1080)`, UVs `(0,0) (1,0) (0,1) (1,1)` - the full-target quad is the guest's, not the port's
@@ -336,6 +344,10 @@ Vulkan validation errors, and a frame capture shows the expected geometry. The
 phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
+
+State (fd): the pixel program reads one image plus its sampler, so the composition's single texture matches the
+guest's program, and the screen carries a 1:1 copy of the composed surface. The remaining fault is the port's own:
+the same draw is prepared at two sites, and the second one puts every corner on x = 960.
 
 State (fc): the geometry is no longer in doubt - the guest's own attributes carry the full-target quad and its
 UV rect - and the frame after the load is the atlas page because the composition applies one of the three

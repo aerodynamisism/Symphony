@@ -3153,3 +3153,22 @@ spells the binding rule out in either phrase. No code was copied.
 | The drawn rect on screen is a guess | it is not: the guest's own vertex data carries it | none | measured (fc) | `[uv] draw #87 ... slot 0 spans 0..1920 0..1080`, `slot 1 spans 0..1 0..1 (chosen)` |
 | The frame is the atlas page | the pixel program names three resource groups (`s4`, `s8`, `s12`) where the composition applies one texture | the sample list of the pixel program | open, measured (fc) | `[const] draw #18404: PS s0..s15: ... 01e61380 ... 01ffe000 ... 00007012` |
 | The sampled surface holds bytes no guest store wrote | the watch sees one store (`offsets 0x0..0x0`) and 1,377,605 non-zero words of content | none | measured (fc) | `[watch] draw #25000: write watch: 1 store(s) in the footprint ... from guest 0x671ec7` |
+
+## Sweep 2026-12-11 (fd) — where the pixel program pointer lives
+
+`python3 tools/ref_search.py 'SPI_SHADER_PGM_LO_PS'`: the pixel program's base is SH register 0x08 on
+every checkout that names it, and its address is `lo << 8` with `hi << 8 << 32`.
+
+| Reference | File:line | What it says |
+| --- | --- | --- |
+| Ryty | `core/libs/prx/libSceAgc/Shader/include/ShaderConstants.hpp:10` | `SPI_SHADER_PGM_LO_PS = 0x008u` |
+| ChonkyStation4 | `GCN/CommandProcessor.cpp:206` | `((u64)regs[mmSPI_SHADER_PGM_LO_PS] << 8) \| ((u64)regs[mmSPI_SHADER_PGM_HI_PS] << 8 << 32)` |
+| GPCS4 | `Tools/gc_9_2_1_sh_mask.h:10708` | `SPI_SHADER_PGM_LO_PS__MEM_BASE__SHIFT 0x0` |
+| Kyty | `source/emulator/src/Graphics/Graphics.cpp:1491` | binds the PS when a packet's first SH register is `SPI_SHADER_PGM_LO_PS` |
+| bbport / fpPS4 | `gpu/third_party/gcn/include/gcn/si_ci_vi_merged_offset.h:6253` | `mmSPI_SHADER_PGM_LO_PS = 0x2C08` (the context-offset form of the same register) |
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The pixel program reads more than one texture | it does not: it has exactly one `IMAGE_SAMPLE`, and the second group is its S# | none | corrected (fd) | `[sample] draw #8: ps 0x6001fcfffe00 sample 1 (1 IMAGE_SAMPLE), 1 image(s)` |
+| Two quad preparations for one draw | the draw path prepares the quad at `quad_exec_one()`, and another site prints a quad for the same draw with different positions | which of the two executes the draw | open, measured (fd) | `[xform] draw #87 ... px 0 0 / 1920 0 / 0 1080 / 1920 1080` vs `[dump] ... px (960.00,540.00) x4` |
+| The frame lands late | the guest's own loading is on its clock: the same build presents 26 of 121 coloured frames at load 4.74 and 40 of 116 at load 5.76 | host scheduling | open, measured | `out/logs/fd-frame.log`, `fb-frame.log` |

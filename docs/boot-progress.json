@@ -51,7 +51,8 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.4 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
-      "(fc) The rect the port draws is the guest's own vertex data, not an inferred one: the loading screen's composite draw fetches positions (0,0),(1920,0),(0,1080),(1920,1080) in one slot and UVs (0,0),(1,0),(0,1),(1,1) in the next, and the port picks that slot. What is still wrong is the picture: after the load edge at flip 414 the port presents one still atlas page, and the draw's pixel data names three resource groups where the composition applies one.",
+      "(fd) The pixel program samples one image, not three: `s4..s7` is the T# its `IMAGE_SAMPLE` binds and `s12..s15` is its sampler. The presented picture is a 1:1 copy of the composed surface into the flip buffer, and the port prepares the same draw twice: `quad_prepare_from()` lands #87 on 0..1920 / 0..1080, the draw-dump site on x = 960 for every corner.",
+      "(fc) The rect the port draws is the guest's own vertex data, not an inferred one: the loading screen's composite draw fetches positions (0,0),(1920,0),(0,1080),(1920,1080) in one slot and UVs (0,0),(1,0),(0,1),(1,1) in the next, and the port picks that slot. After the load edge at flip 414 the port presents one still atlas page.",
       "(fb) The vertex program's constant window is settled by the reference: SMRD's SBASE field counts two SGPRs, so the four `S_BUFFER_LOAD_DWORDX4` at `sbase = 4` read SGPR 8, which is SH 0x54, the window the guest writes and the port draws with. `xf_vs_constants()` now names that window. The page draws carry the same projection and sample the 4096 atlas, so the page is the guest's own command.",
       "(fa) The draw's constant data carries no sprite rect, measured with the new `P2_GPU_CONST_DUMP` probe: the composite draws' window holds the pixel-to-NDC 4x4, a UI draw's window holds a descriptor table whose dword 2 names the same 4x4, and no window the port reads carries a coordinate pair. Following that table was measured twice and reverted; it did not improve the frame.",
       "(dn) The heap scan now repeats and finds what a one-shot scan missed: the class behind vtable `0x40c2f000` (whose slot 273 holds the manager start `0x402f61d0`) has a live heap instance, `+8` a pointer and `+0x50` = 129. So the object exists and only its start never runs; the field that start arms is not `+0x50`.",
@@ -76,7 +77,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(fc) The rect on screen is the guest's: slot 0 spans 0..1920 0..1080, slot 1 carries UV 0..1. After the load edge at flip 414 the port presents one still atlas page (37,374 colours, 48.0 % lit), and the page draw's pixel data names three resource groups where the composition applies one. Gate=1, router current 1.",
+  "stop": "(fd) The pixel program samples one image (`IMAGE_SAMPLE` with `srsrc = 1`, so SGPRs 4..7) and `s12..s15` is its sampler; what is presented is a 1:1 copy of the composed surface into the flip buffer. The port then prepares the same draw twice: `quad_prepare_from()` puts #87's corners on 0..1920 / 0..1080, and the draw-dump site has all of them on x = 960. Gate=1, router current 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -123,8 +124,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(fc) the drawn rect is the guest's own attribute data; the page draw's pixel data names a 4096 atlas in `s4`, a second surface in `s8` and constants in `s12`",
-      "gap": "the composition applies only the first texture input, so the front end's frame after the load is one still atlas page at 48.0 % lit: best 2,332 colours against the reference's 1,361, median 1"
+      "detail": "(fd) the pixel program has one `IMAGE_SAMPLE` and one sampler; the frame is a 1:1 copy of the composed 1920x1080 surface into the flip buffer",
+      "gap": "the same draw is prepared at two places with different results (corners on x = 960 at one site, 0..1920 at the other), so the composite still lands nowhere: best 2,145 colours against the reference's 1,361, median 1"
     },
     {
       "name": "Audio, input, save, profile",
@@ -133,11 +134,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Count the pixel program's `IMAGE_SAMPLE` instructions and the T# each names (body pointer `SH 0x08`), to say how many texture inputs `#18404` combines before the composition applies the first one.",
+  "next_measurement": "Find the second place that prepares a quad for draw #87 - the one `P2_GPU_DUMP_DRAW` prints with every corner on x = 960 - and say why it lands there where `quad_prepare_from()` lands on 0..1920.",
   "verified": [
-    "(fc) the drawn rect is the guest's own: slot 0 spans 0..1920 0..1080, slot 1 UV 0..1 (chosen)",
-    "(fc) after the load the picture is one still atlas page, 37,374 colours at 48.0 % lit",
-    "(fc) frame diff: port 40/116 coloured, best 2,332, median 1 / 0.0 % vs 1,361 / 100.0 %"
+    "(fd) the pixel program has one `IMAGE_SAMPLE`; the second group is its sampler, not a texture",
+    "(fd) draw #87 prepares to px 0..1920 / 0..1080, while the draw-dump site has every corner on x = 960",
+    "(fd) frame diff: port 26/121 coloured, best 2,145, median 1 / 0.0 % vs 1,361 / 100.0 %"
   ],
   "phases": [
     {

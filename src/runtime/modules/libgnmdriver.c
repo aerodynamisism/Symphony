@@ -5984,6 +5984,40 @@ static int quad_prepare_from(unsigned first, unsigned nverts, struct p2_quad *q,
         memcpy(q->raw[i], p, sizeof(q->raw[i]));
         q->x[i] = cx * xs + xo;
         q->y[i] = cy * ys + yo;
+        /* `P2_GPU_XFORM_DUMP=1`: the arithmetic that puts a vertex where it lands, printed where it
+         * happens - the matrix element, the clip-space value, the viewport scale/offset and the
+         * result - because the same numbers read back later are read from a window the guest may
+         * have rewritten (measured (fc): the constants pools are reused between draws). */
+        {
+            static int on = -1;
+            static unsigned shown;
+            if (on < 0)
+                on = getenv("P2_GPU_XFORM_DUMP") != NULL;
+            static long want = -2;
+            if (want == -2) {
+                const char *v = getenv("P2_GPU_XFORM_DRAW");
+                want = (v && v[0]) ? strtol(v, NULL, 10) : 0;
+            }
+            /* `P2_GPU_XFORM_DRAW=<n>`: the same arithmetic for one named draw, however late it is in
+             * the stream - the first-draws bound above covers the opening copies only. */
+            const int named = want > 0 && g_xf.draws + 1u == (unsigned long)want;
+            if (on && (shown < 12u || named)) {
+                if (i == 0u)
+                    fprintf(stderr, "[xform] draw #%lu: mat %.8g %.8g %.8g %.8g / %.8g %.8g %.8g %.8g /"
+                                    " %.8g %.8g %.8g %.8g / %.8g %.8g %.8g %.8g vport xs %g xo %g ys %g"
+                                    " yo %g\n", g_xf.draws + 1u,
+                            (double)mat[0], (double)mat[1], (double)mat[2], (double)mat[3],
+                            (double)mat[4], (double)mat[5], (double)mat[6], (double)mat[7],
+                            (double)mat[8], (double)mat[9], (double)mat[10], (double)mat[11],
+                            (double)mat[12], (double)mat[13], (double)mat[14], (double)mat[15],
+                            (double)xs, (double)xo, (double)ys, (double)yo);
+                fprintf(stderr, "[xform]   v%u raw %g %g %g %g -> clip %g %g -> px %g %g\n", i,
+                        (double)p[0], (double)p[1], (double)p[2], (double)p[3], (double)cx,
+                        (double)cy, (double)q->x[i], (double)q->y[i]);
+                if (!named)
+                    shown++;
+            }
+        }
         if (q->x[i] < q->x0)
             q->x0 = q->x[i];
         if (q->x[i] > q->x1)

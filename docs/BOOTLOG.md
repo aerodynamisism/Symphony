@@ -13760,3 +13760,87 @@ tried first are NOT COVERED by all twenty. Recorded in `docs/BLOCKER-REFERENCES.
 
 **Next measurement.** Count the pixel program's `IMAGE_SAMPLE` instructions and the T# each names (body pointer
 `SH 0x08`), to say how many texture inputs `#18404` combines before the composition applies the first one.
+
+## (fd) The pixel program samples one image, the frame is a copy of a composed surface, and two sites disagree on where a draw lands, 2026-12-11
+
+**Command.** `P2_GPU_WATCH=01f9bf80 P2_GPU_SAMPLE_DEBUG=1 ... --timeout 30` (`out/logs/fd-sample.log`),
+`P2_GPU_DUMP_DRAW=87` and `=1686` (`fd-dump.log`), `P2_GPU_XFORM_DUMP=1` with `P2_GPU_XFORM_DRAW=87` and `=1686`
+(`fd-xform.log`), `P2_GPU_XFORM_DUMP=1 ... --timeout 20` (first draws), capture
+`P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`: all exit **0**, no fault line, 0 unresolvable
+draws. Plain probe **60.1 flips/s** (load 4.74 on 2 cores), 352 exports, 10,788 draws. Build 0 warnings,
+`ctest` **22/22**.
+
+**What differs from (fc).** Two probes and one run: `P2_GPU_XFORM_DUMP` prints the transform arithmetic where
+it happens (matrix element, clip-space value, viewport scale and offset, result), `P2_GPU_XFORM_DRAW=<n>` does the
+same for one named draw, and the sample debug run reads the pixel program's sample list. No composition rule
+changed.
+
+**Correction to (fc).** The page draw's pixel program does **not** read three textures. Its user data names one
+image and one sampler: `s4..s7` is the T# the `IMAGE_SAMPLE` binds (`srsrc = 1`, i.e. SGPRs 4..7) and `s12..s15` is
+its S#. The decode says so directly:
+```
+[sample] draw #8: ps 0x6001fcfffe00 sample 1 (1 IMAGE_SAMPLE), 1 image(s), note: none
+[sample] draw #8:   image 0 s1 01f9bf80 00a00000 010dc77f 94a00f2e base 0x1f9bf80 1920x1080
+```
+Every draw in the run binds the same program `0x6001fcfffe00` (SH 0x08 = `01fcfffe`, SH 0x09 = `00000060`, the
+address rule of `Ryty .../ShaderConstants.hpp:10` and `ChonkyStation4 GCN/CommandProcessor.cpp:206`), so the
+"second input" the (fc) entry named is the sampler, not a texture. The one-texture composition is right.
+
+**What is presented is a copy of a composed 1920x1080 surface.** The same run names the chain: draw #8 samples the
+sized surface and writes a registered flip buffer, and every 80th draw re-samples the other one:
+```
+[sample] draw #8 ... IMAGE_SAMPLE 0 descriptor s1 01f9bf80 ... -> base 0x1f9bf80 1920x1080 dfmt 10 nfmt 0 tile 10 (legal tiling)
+[sample] draw #8: render target CB 0x01fc7680 is a registered flip buffer (0), host 0x6001fc768000
+[sample] draw #47:   image 0 s1 01f88900 00a00000 010dc77f 94a00f2e base 0x1f88900 1920x1080
+```
+So the picture on screen is a 1:1 copy of `0x1f9bf80`/`0x1f88900`, and the atlas content in it came from the
+composite draws that write those surfaces, not from the copy.
+
+**Two sites disagree about where the same draw lands.** `quad_prepare_from()` puts draw #87's four corners exactly
+where the guest's records and matrix say:
+```
+[xform] draw #87: mat 0.0010416667 0 0 0 / 0 -0.0018518518 0 0 / 0 0 1 0 / -1 1 0 1 vport xs 960 xo 960 ys -540 yo 540
+[xform]   v0 raw 0 0 0 1 -> clip -1 1 -> px 0 0
+[xform]   v1 raw 1920 0 0 1 -> clip 1 1 -> px 1920 0
+[xform]   v2 raw 0 1080 0 1 -> clip -1 -1 -> px 0 1080
+[xform]   v3 raw 1920 1080 0 1 -> clip 1 -1 -> px 1920 1080
+```
+and `P2_GPU_DUMP_DRAW=87`, in the same run, prints a quad for that draw whose six records all land on one line:
+```
+[dump]   rec 0 raw (0,0,0,1) px (960.00,540.00)
+[dump]   rec 1 raw (1920,0,0,1) px (960.00,540.00)
+[dump]   rec 2 raw (0,1080,0,1) px (960.00,1189365.25)
+[dump]   rec 3 raw (1920,1080,0,1) px (960.00,1189365.25)
+[dump]   bbox (960.0,540.0)-(960.0,1189365.2)
+```
+The first site's quad has four records, the second six, so the two are not the same object: the draw is prepared
+once where the arithmetic is right and once where it is not. That is the port's own behaviour, not the guest's
+data, and it is where the next pass starts: which of the two paints the frame, and why the second one's matrix
+differs, are the questions to answer.
+
+**Frame, this build, host load 4.74.** The frame path is untouched by this pass; the capture still shows the
+cleared opening and then the still atlas page, with the count of coloured flips set by how far the guest's own
+loading had got when the capture stopped:
+```
+A out/frames: frames=121 coloured=26 best_colours=2145 median_colours=1 median_lit=0.0 %
+B out/ref-reference/frames: frames=180 coloured=173 best_colours=1449 median_colours=1361 median_lit=100.0 %
+DIFF median_colours +1360 (B-A)  colour_ratio 0.001  median_lit +100.0 pp
+```
+
+frame diff: port 26 of 121 frames coloured, best 2,145 (5-bit), median 1 at 0.0 % lit vs reference 173 of 180
+coloured, best 1,449, median 1,361 at 100.0 %, colour ratio 0.001
+(`python3 tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Gate vector, from `0x403000da` (unchanged):** `gate=1`, `p1=1`, `p2=1`, `p3slot=0x40625960`, router current
+index **1**.
+
+**Reference sweep.** `python3 tools/ref_search.py 'SPI_SHADER_PGM_LO_PS'`: SH 0x08 is the pixel program's low
+pointer and its address is `lo << 8` with `hi << 8 << 32` (Ryty `ShaderConstants.hpp:10`, ChonkyStation4
+`CommandProcessor.cpp:206`, GPCS4 `gc_9_2_1_sh_mask.h:10708`, Kyty `Graphics.cpp:1491`); recorded in
+`docs/BLOCKER-REFERENCES.md`. No code was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison is
+`tools/frame_compare.py`, quoted above.
+
+**Next measurement.** Find the second place that prepares a quad for draw #87 - the one `P2_GPU_DUMP_DRAW` prints
+with every corner on x = 960 - and say why it lands there where `quad_prepare_from()` lands on 0..1920.
