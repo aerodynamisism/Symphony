@@ -3129,3 +3129,27 @@ lines above and measured.
 | UI draw's window holds a descriptor table | the guest's own bytes: the window at `0x7e01464` is unchanged at the six draws after `#1686`, so the port reads what the guest submitted | none | measured (fb) | `[const] watch 0x7e01464 at draw #1687..#1692` all read `-2.0697 1.17709e-43 ...` |
 | Page draws are the guest's command | `#18380` carries the projection `0.00104167 ... -1 1 0 1` and samples the 4096 atlas T# `01e61380`, so the page blit over the whole target is what the guest asked for | none | measured (fb) | `[const] draw #18380 page (full target, larger source)` |
 | Frame grade under host load | the same build presented 40 of 116 coloured frames at load average 5.76 on 2 cores, against 62/122 and 80/122 in (ez) | host scheduling of the guest's loading threads | open, measured | `out/logs/fb-frame.log`; `frame_compare` best 2,332, median 1 |
+
+## Sweep 2026-12-11 (fc) — how many texture inputs one draw names
+
+`python3 tools/ref_search.py 'image_sample'`: every checkout that decodes the opcode treats each
+`IMAGE_SAMPLE` as naming its own T# and S# in SGPRs, so the count of samples in a pixel program is the
+count of its texture inputs.
+
+| Reference | File:line | What it says |
+| --- | --- | --- |
+| opengnm | `VULKAN_PS4_PLAN.md:227` | `VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER` → `Tsharp + Ssharp` per sample |
+| Ryty | `core/shader/recompiler/RdnaDecoder/src/RdnaImageOpDecoder.cpp:22`, `:23` | `image_sample` / `image_sample_cl` opcode table |
+| ChonkyStation4 | `GCN/Shader/ShaderDecompiler.cpp:756`, `:757` | `IMAGE_SAMPLE`, `IMAGE_SAMPLE_L` cases |
+| GPCS4 | `Tools/GCNInstructionDefs.cpp:1072`, `:1073` | the same opcodes as `VectorMemImgSmp` |
+| bbport | `gpu/gcn/isa_table.inc:1191`, `:1192` | `GCN_OP(MIMG, 32, IMAGE_SAMPLE, ...)` |
+
+**NOT COVERED** for the two wordings tried first (`'sampler descriptor binding per draw'` and
+`'image_sample srsrc ssampl'`, both NOT COVERED by all twenty): the tool matches text, and no checkout
+spells the binding rule out in either phrase. No code was copied.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The drawn rect on screen is a guess | it is not: the guest's own vertex data carries it | none | measured (fc) | `[uv] draw #87 ... slot 0 spans 0..1920 0..1080`, `slot 1 spans 0..1 0..1 (chosen)` |
+| The frame is the atlas page | the pixel program names three resource groups (`s4`, `s8`, `s12`) where the composition applies one texture | the sample list of the pixel program | open, measured (fc) | `[const] draw #18404: PS s0..s15: ... 01e61380 ... 01ffe000 ... 00007012` |
+| The sampled surface holds bytes no guest store wrote | the watch sees one store (`offsets 0x0..0x0`) and 1,377,605 non-zero words of content | none | measured (fc) | `[watch] draw #25000: write watch: 1 store(s) in the footprint ... from guest 0x671ec7` |

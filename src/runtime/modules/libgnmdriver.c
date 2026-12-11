@@ -5596,6 +5596,47 @@ int p2_compose_should_retry_empty_atlas(int has_bytes, double now_ms, double las
     return has_bytes != 0 && now_ms - last_ms >= 3000.0;
 }
 
+/* `P2_GPU_UV_DUMP=1`: every attribute slot's own values for the first vertices of the first four
+ * draws that reach the composition, and the rect each slot spans. The rect rule in
+ * `compose_uv_rect_from()` takes the first slot whose two leading channels stay in [0,1] and
+ * differ, so a slot that holds a varying vertex colour reads exactly like a UV: this prints the
+ * candidates side by side instead of leaving which one won to be inferred. */
+static void compose_dump_uv(unsigned long draw_no, unsigned nverts, int slot, float u0, float v0,
+                            float u1, float v1)
+{
+    static int on = -1;
+    static unsigned shown;
+    if (on < 0)
+        on = getenv("P2_GPU_UV_DUMP") != NULL;
+    if (!on || shown >= 4u)
+        return;
+    shown++;
+    const unsigned first = quad_draw_first(nverts);
+    const unsigned n = nverts > 4u ? 4u : nverts;
+    fprintf(stderr, "[uv] draw #%lu %u vert(s) at %u: rect slot %d u %g..%g v %g..%g\n", draw_no,
+            nverts, first, slot, u0, u1, v0, v1);
+    for (unsigned s = 0; s < 4u; s++) {
+        float lo[2] = {1.0e30f, 1.0e30f}, hi[2] = {-1.0e30f, -1.0e30f};
+        int got = 0;
+        for (unsigned v = 0; v < n; v++) {
+            float f[4];
+            if (!xf_fetch(g_xf_attr_tab, s, first + v, f))
+                continue;
+            got++;
+            fprintf(stderr, "[uv]   slot %u v%u: %g %g %g %g\n", s, v, f[0], f[1], f[2], f[3]);
+            for (unsigned c = 0; c < 2u; c++) {
+                if (f[c] < lo[c])
+                    lo[c] = f[c];
+                if (f[c] > hi[c])
+                    hi[c] = f[c];
+            }
+        }
+        if (got)
+            fprintf(stderr, "[uv]   slot %u spans %g..%g %g..%g over %d vert(s)%s\n", s, lo[0], hi[0],
+                    lo[1], hi[1], got, (int)s == slot ? " (chosen)" : "");
+    }
+}
+
 /* Executes one atlas draw into its render target. Returns 1 when it wrote. */
 static int compose_blit(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned dh,
                         unsigned dpitch, const struct xf_image *im, unsigned nverts)
@@ -5604,6 +5645,7 @@ static int compose_blit(unsigned long draw_no, uint8_t *dst, unsigned dw, unsign
     static unsigned told_slice;
     float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
     const int slot = compose_uv_rect_from(quad_draw_first(nverts), nverts, &u0, &v0, &u1, &v1);
+    compose_dump_uv(draw_no, nverts, slot, u0, v0, u1, v1);
     if (slot < 0) {
         if (told++ < 6u)
             fprintf(stderr,
@@ -6423,8 +6465,9 @@ static void quad_dump_const(unsigned long draw_no, int full_target, int page)
     if (*told >= 8u)
         return;
     (*told)++;
-    fprintf(stderr, "[const] draw #%lu %s: the draw's constant data\n", draw_no,
-            page ? "page (full target, larger source)" : (full_target ? "full-target" : "sprite"));
+    fprintf(stderr, "[const] draw #%lu %s at flip %lu: the draw's constant data\n", draw_no,
+            page ? "page (full target, larger source)" : (full_target ? "full-target" : "sprite"),
+            p2_vo_flips());
     for (unsigned k = 0; k < 3u; k++)
         quad_dump_window("VS", g_xf_windows[k], draw_no);
     /* The window the previous dumped draw named, read again now. If the same address holds the 4x4

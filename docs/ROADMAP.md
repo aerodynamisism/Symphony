@@ -12,6 +12,14 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fc): **the rect on screen is the guest's own, and the picture is the atlas page itself.**
+  `P2_GPU_UV_DUMP` reads the attribute slots the guest fetches: positions `(0,0) (1920,0) (0,1080)
+  (1920,1080)`, UVs `(0,0) (1,0) (0,1) (1,1)` - the full-target quad is the guest's, not the port's
+  inference. The load edge fires at flip 414, and every captured flip from 770 to the end is **one identical
+  image**, 37,374 colours at 48.0 % lit, which is the texture atlas laid out in atlas coordinates. The page
+  draw's pixel data names three resource groups (a 4096 atlas in `s4`, a 1920x1080 surface in `s8`, constants in
+  `s12`) where the composition applies one texture plus a tint. `ctest` 22/22, build warning-clean, 55.2 flips/s;
+  next: count the pixel program's `IMAGE_SAMPLE` instructions and the T# each names.
 - Current stop (fb): **the vertex program's constant window is settled, and it is the one the port draws with.**
   The bound program's four `S_BUFFER_LOAD_DWORDX4` carry `sbase = 4`, and the reference reads SMRD's SBASE in
   units of two SGPRs (shadPS4 `scalar_memory.cpp:60`/`:83`, orbital-qemu `gcn_parser.c:965`, Ryty
@@ -328,6 +336,10 @@ Vulkan validation errors, and a frame capture shows the expected geometry. The
 phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
+
+State (fc): the geometry is no longer in doubt - the guest's own attributes carry the full-target quad and its
+UV rect - and the frame after the load is the atlas page because the composition applies one of the three
+resource groups the page draw names.
 
 State (fb): the program's constant window is named by the reference's SBASE rule and equals the window the port
 draws with, so the matrix path and the shader agree; the page draws are the guest's own command with the right

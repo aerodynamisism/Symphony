@@ -13684,3 +13684,79 @@ NOT COVERED rows. No code was copied; the rule was implemented from those lines.
 
 **Next measurement.** Read the guest submit address (`P2_FLIP_CALLER=1`) and the app state (`P2_APP_STATE=1`) of
 the flip that presents the page draw, to say whether the page is the loading screen or the front end's own frame.
+
+## (fc) The rect on screen is the guest's own, and the frame after the load is the atlas page itself, 2026-12-11
+
+**Command.** `P2_GPU_UV_DUMP=1 ./build/src/p2boot Game/CUSA00743 --timeout 30` (`out/logs/fc-uv.log`),
+`P2_GPU_WATCH=01f9bf80 ... --timeout 30` (`out/logs/fc-watch.log`), `P2_FLIP_CALLER=1 P2_APP_STATE=1 ...
+--timeout 30` (`out/logs/fc-state.log`), `P2_GPU_CONST_DUMP=1 ... --timeout 30` (`out/logs/fc-flip.log`): all
+exit **0**, no fault line, 0 unresolvable draws. Plain probe: **55.2 flips/s** (load 4.57 on 2 cores), 352
+exports, 20,376 draws. Build 0 warnings, `ctest` **22/22**.
+
+**What differs from (fb).** Two probes: `P2_GPU_UV_DUMP` prints every attribute slot's own values for the
+first vertices of the first four composed draws, and the constant dump's header now carries the flip index. No
+composition rule changed.
+
+**The rect the port draws is the guest's own data.** For the loading screen's composite draws the attribute
+table holds positions and UVs in separate slots, and the third slot is a constant:
+```
+[uv] draw #87 6 vert(s) at 0: rect slot 1 u 0..1 v 0..1
+[uv]   slot 0 v0..v3: (0 0 0 1) (1920 0 0 1) (0 1080 0 1) (1920 1080 0 1)   spans 0..1920 0..1080
+[uv]   slot 1 v0..v3: (0 0 0 1) (1 0 0 1) (0 1 0 1) (1 1 0 1)             spans 0..1 0..1 (chosen)
+[uv]   slot 2 v0..v3: (0 0 0 1) x4                                        spans 0..0 0..0
+```
+So the full-target quad with UV (0,0)..(1,1) is what the guest fetches, not a rect this file inferred: the UV
+slot passes the rule (`compose_uv_rect_from()`) and the range check rejects the pixel-position slot. Whatever the
+picture looks like, the geometry is the guest's.
+
+**What is presented is the atlas page, one still image.** A capture gives two groups and nothing between them:
+flips 10..760 are cleared (76 of 116), and flips 770..1160 are **one identical image**, 37,374 distinct 8-bit
+colours (2,332 distinct 5-bit colours, the metric `tools/frame_compare.py` reports) at **48.0 %** lit. Read by
+eye, that image is the game's texture atlas: the "Peggle 2" logo, clouds, the rainbow ball and the character
+pieces, laid out on black in atlas coordinates. The guest's load edge fires at **flip 414** (`0x0 -> 0x101`), so
+those frames are the front end's, not the loading screen's, and every flip in the run is submitted from guest
+`0x671ec7`.
+
+**The page draw names three resource groups, the composition applies one.** `#18404` (flip-indexed header, page
+class) reads:
+```
+[const] draw #18404: PS s0..s15: 00000000 00000000 00000000 00000000 01e61380 02500000 03ffcfff 94d00fac 01ffe000 00000000 00000000 00000000 00007012 00fff000 05500000 00000000
+```
+That is a 4096x4096 atlas descriptor in `s4..s7`, a second descriptor base in `s8` (`0x01ffe000`, the 1920x1080
+surface), and a third group in `s12..s15` holding constants (`0x00007012`, `0x00fff000`, `0x05500000`). Each
+`IMAGE_SAMPLE` names its own T# and S# in SGPRs (opengnm `VULKAN_PS4_PLAN.md:227`; the opcode tables in
+`docs/BLOCKER-REFERENCES.md`), so this pixel program reads more than one texture, and the composition applies one
+image plus a tint (`[quad] draw #18404: tint from the draw's own pixel program: 4 colour multiply(ies)`). The
+atlas on screen is the first input alone.
+
+**The sampled surface's bytes were never uploaded.** The watch on the `T#` base `0x01f9bf80` resolves the
+footprint to host `0x6001f9bf8000` and reports:
+```
+[watch] draw #25000: write watch: 1 store(s) in the footprint, offsets 0x0..0x0, first store at offset 0x0, during libSceGnmDriver.sceGnmSubmitAnd from guest 0x671ec7
+[watch] draw #25000: mechanism counts: IT_WRITE_DATA in footprint 0, IT_COPY_DATA 0 (watch-named 0), IT_CP_DMA 0 (in footprint 0), IT_DMA_DATA 0 (in footprint 0), guest draw 25000
+[watch] draw #25000: footprint 0x01f9bf80 ...: 1377605 non-zero word(s) (content)
+```
+One guest store at offset 0 in the whole run, no copy, no DMA, and 1,377,605 non-zero words of image content. So
+the guest does not upload a picture into that footprint by any transfer the port models: the words are there
+without one, and this run cannot tell the pool's initial content from the composition's own writes. What it does
+say is that the surface the page draw samples holds atlas-shaped content rather than a composed screen, and that
+neither a copy nor a centre-texel upload put it there.
+
+frame diff: port 40 of 116 frames coloured, best 2,332 (5-bit; 37,374 at 8-bit) at 48.0 % lit, median 1 at
+0.0 % vs reference 173 of 180 coloured, best 1,449, median 1,361 at 100.0 %, colour ratio 0.001
+(`python3 tools/frame_compare.py out/frames --against out/ref-reference/frames`; capture from the (fb) run, the
+frame path is unchanged).
+
+**Gate vector, from `0x403000da` (unchanged):** `gate=1`, `p1=1`, `p2=1`, `p3slot=0x40625960`, router current
+index **1**.
+
+**Reference sweep.** `python3 tools/ref_search.py 'image_sample'`: five checkouts decode the opcode and treat each
+sample as naming its own T#/S# (opengnm `VULKAN_PS4_PLAN.md:227`, Ryty `RdnaImageOpDecoder.cpp:22`, ChonkyStation4
+`ShaderDecompiler.cpp:756`, GPCS4 `GCNInstructionDefs.cpp:1072`, bbport `isa_table.inc:1191`); the two wordings
+tried first are NOT COVERED by all twenty. Recorded in `docs/BLOCKER-REFERENCES.md`; no code was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison is
+`tools/frame_compare.py`, quoted above.
+
+**Next measurement.** Count the pixel program's `IMAGE_SAMPLE` instructions and the T# each names (body pointer
+`SH 0x08`), to say how many texture inputs `#18404` combines before the composition applies the first one.
