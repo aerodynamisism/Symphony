@@ -3560,3 +3560,19 @@ stays a guest-side question.
 | `sceSaveDataDirNameSearch` answered 0 with no output | unimplemented import (0 = `OK`) | none | fixed (ga) | `[hle] sceSaveDataDirNameSearch: user 1, key 0, order 1, dirNamesNum 1024 -> 0 hit(s)`; the three NIDs are gone from the unimplemented tally; `ctest savedata` |
 | The title transition delegate never runs | the drain needs `driver+0x1e4` bit `0x40`, and its only writer `0x403a03a0` has 0 hits: no save-data dialog is opened in this session | the engine's save screen | open (ga) | `P2_BREAK_GUEST=0x3a03a0,0x39ec60`: `0x39ec60` 1 hit, `0x3a03a0` 0 hits; `driver1e4=0x00` in every sample |
 | The (fw)-(fz) producer counts | taken with the app parked in its sign-in notice (no pad press) | input | corrected (ga) | with `P2_PAD_SCRIPT` the switch leaves mode 1 and the guest submits 61,259 draws in 25 s against 18,457 without a press |
+
+### 2026-12-11 (gb) - the present chain's source record and the zero tint
+
+| Pattern | Hits | NOT COVERED |
+| --- | --- | --- |
+| `budget skip present source` | none | all 18 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4) |
+
+**What the references say.** Nothing: the byte allowance and the "surface the frame is built from"
+record are this port's own accounting, not a PS4 behaviour. shadPS4 and the other recompilations
+execute every draw the guest submits, so they have no equivalent of either.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The frame's source draws are all `budget-skip` | `compose_try()` recorded the draw's target word as the present source, so `xf_present_paints()` never matched the surface the frame samples | none to identify | open (gb) | `P2_FLIP_TAIL=24`: 24 draws into `0x01f9bf80` <- `0x01f88900` all `budget-skip`, then the copy `after 00000000` |
+| Correcting that record clears the frame and halves the rate | each of those draws carries `tint (0.00 0.00 0.00 0.00)`, so the executed blit writes black; and 24 full-target blits per flip cost more than the frame budget | the tint decode | measured, reverted (gb) | 46.9 -> 15.5 flips/s (press) and 50.9 -> 34.4 (default), frames 1 colour; repeat-collapse recovered 32.7/s only; revert restores 713 flips at 50.9/s |
+| Zero tint on the frame's own blits | unread: the program's colour multiply names SGPRs that read 0 | none | open, next | tail prints `tint (0.00 0.00 0.00 0.00)` on every such draw |

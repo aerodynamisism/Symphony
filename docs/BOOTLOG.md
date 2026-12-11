@@ -15495,3 +15495,59 @@ save-data dialog that no reached code opens.
 (`0x405fe4e0` is already visible as a queued delegate; its siblings `0x405fe6b9`..`0x40601197` are the
 eight callers of `0x403a03a0`) and read which screen or condition gates it, because that dialog is
 the only remaining unarmed input to the title transition.
+
+
+## 2026-12-11 (gb) — the present chain's recorded source is the current picture's root cause, and its fix is measured not to ship alone
+
+**What was tested.** The composition's "present source" record (`src/runtime/modules/libgnmdriver.c`,
+`compose_try()`, the `if (im.base_field)` block) stored the draw's own **target** word
+(`g_xf.ctx[0x318]`, the flip buffer) where it should store the surface the draw **samples**
+(`im.base_field`), which is the tagged form `xf_present_source()` and `xf_present_learn()` use
+(`saddr = (im.base_field << 8) | xf_map_tag()`, same file). Because of that, `xf_present_paints()`
+compared a flip buffer with itself and never exempted the surface the frame is built from, so every
+draw that fills that surface stayed under the byte allowance and was skipped:
+`P2_FLIP_TAIL=24` shows 24 draws into `0x01f9bf80` (sampling `0x01f88900`, full target, blend 0) all
+with route `budget-skip`, then the present copy `#36780` into flip 1 with `after 00000000` at all
+three sampled points (`out/logs/ge_press.log`).
+
+**Measured: the corrected record makes the chain run, and the result is black.** With the word fixed,
+the same draws show route `quad` and their target reads `ff000000` (colour 0, alpha 255) at all three
+points (`out/logs/gb2.log`), and the present copy still lands `00000000`. The cause is visible in the
+same line: every one of those draws carries `tint (0.00 0.00 0.00 0.00)`, so the sampler multiplies
+the texel by zero and the composite is black whatever it reads.
+
+**Measured: the fix costs the frame rate and clears the previously coloured frame.** Press run with a
+frame capture: `46.9 flips/s` before, `15.5 flips/s` after (496 flips in 32 s); default run: `50.9
+flips/s` before, `34.4 flips/s` after, and the captured frames went from the atlas sheet to one
+colour. A repeat-collapse rule for identical consecutive full-surface blits (same target, source, UV
+and tint, with the record dropped whenever a draw names the source as a target) recovered only part of
+it: 32.7 flips/s, frame still one colour.
+
+**Reverted.** `git checkout -- src/runtime/modules/libgnmdriver.c`. After the revert the default run
+presents **713 flips at 50.9 flips/s** (was 477 at 34.4 with the change) and no source file carries a
+net change in this pass. A variant that clears the frame and halts the rate is not a variant, which is
+this file's own recorded rule from (ey)/(ez).
+
+**Gate 3 is NOT MET.** No frame captured in this pass shows the title. The wall is now named twice
+over and in order: the frame's composite is black because the draws that build it multiply by a zero
+tint, and the present-source exemption that would let those draws run costs more than the frame can
+pay until the tint and the repeats are handled.
+
+**Reference sweep.** `python3 tools/ref_search.py 'budget skip present source'`: **NOT COVERED by all
+18 checkouts consulted**. Recorded in `docs/BLOCKER-REFERENCES.md` (gb). The record is this port's own
+accounting, not a PS4 behaviour.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run on this machine
+(`docs/TOOLING.md`); `tools/frame_compare.py out/gc1 --against out/ref-reference/frames` and
+`out/gc3` were run on this pass's frames.
+
+frame diff: port 3 frames at a median of 1 colour, reference 180 frames at a median of 1,361 colours, median lit 0.0 % against 100.0 % (colour ratio 0.001, reference over port). The reference frame `out/ref-reference/frames/frame-0039.png` opened in (ga) is the title screen.
+
+**Host load.** The runs of this pass read a load average of 5-7, so the rates above are compared
+across one session and not to older passes.
+
+**Next measurement.** Read the pixel program's colour multiply for a draw that builds the composite
+(the draws the tail shows with `tint (0.00 0.00 0.00 0.00)`, sampling `0x1f88900` into `0x1f9bf80`)
+with `P2_GPU_CONST_DUMP=1`: the four SGPRs the multiply reads and the window they live in, because a
+zero tint on every one of those draws is the single thing that turns a working chain into a black
+frame.
