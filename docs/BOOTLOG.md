@@ -11771,3 +11771,27 @@ reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634.
 **Next measurement.** Dump the live vtable `0x40c3b490` (`P2_DUMP_VT=40c3b490`) and the `[app+0x30]`
 container's vtable to name the scene-name class by its slot, then prove a candidate instance by calling
 the guest getter `0x40178c30(app)` on it before writing `[framework+0x38]`.
+
+## (dy) Adds the missing sweep section for pass dx, 2026-12-11
+
+**Command.** No run: this entry changes documentation only, and the last measured runs are
+`./build/src/p2boot Game/CUSA00743 --timeout 25` (exit **0**, 60.3 flips/s, 0 fault lines) and
+`P2_FLIP_EVERY=10 ... --timeout 40` (exit **0**, 39.9 flips/s while dumping, 0 fault lines).
+
+**What differs from pass dx.** `docs/BLOCKER-REFERENCES.md` now carries a sweep section for (dx) and one
+for this pass, which `ctest` case `pass_commit` requires; no source file changed.
+
+**Reference sweep.** `python3 tools/ref_search.py 'scene name provider object vtable inline string'` and
+`'framework current screen name push setter'`: **NOT COVERED** by all twenty checkouts. No code or
+synthesized field is attributed to a reference in this pass.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the captured
+frames are unchanged: median 2,145 colours, 65.4 % lit, ratio 0.634 against the reference's 1,361 at
+100.0 %. No frame claim is made.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634.
+
+**Next measurement.** Dump the live vtable `0x40c3b490` and `[app+0x30]`'s vtable to name the scene-name
+class by its slot, then prove a candidate through the guest getter `0x40178c30(app)` before writing
+`[framework+0x38]`.

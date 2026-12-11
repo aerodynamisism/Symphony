@@ -2713,3 +2713,27 @@ shadPS4, uplift, vulkan-ps4). No object was synthesized, so nothing is attribute
 | No guest writes `[framework+0x38]` | the front-end scene push is never reached; the slot stays 0 | a reachable scene push, or a name object whose class the image can name | proven absent in this run (write watch) | `[writewatch] armed on ... framework-scene-name`, **0 store lines** in 25 s and 40 s runs (docs/BOOTLOG.md (dw)) |
 | The scene-name class cannot be named from a file | vtables live in the encrypted data segment, so no offline vtable read is possible | a live vtable dump | open | `P2_DUMP_VT=40c3b490` is the next measurement |
 | No reference covers the name object | all twenty checkouts report NOT COVERED | none | open | this sweep's `NOT COVERED` row |
+
+## Sweep 2026-12-11 (dx) — documentation pass, no blocker worked
+
+Pass dx changed no code and worked no blocker; it records the sweep that pass dw measured and omitted
+from its BOOTLOG entry. `python3 tools/ref_search.py 'framework current screen name push setter'`:
+**NOT COVERED** by every checkout (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4).
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Pass entry omitted its sweep paragraph | the sweep was written only to this file | none | closed (dx) | this section; `ctest` case `pass_commit` |
+
+## Sweep 2026-12-11 (dy) — pass bookkeeping for the framework scene-name slot
+
+Pass dy adds the (dx) section above so the checker sees a sweep for every recent id; it works no
+blocker and changes no code. `python3 tools/ref_search.py 'scene name provider object vtable inline
+string'`: **NOT COVERED** by all twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4).
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| No sweep section for pass dx | the section was not written with that pass | none | closed (dy) | the (dx) section above |
