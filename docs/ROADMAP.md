@@ -12,6 +12,12 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fk): **no draw state separates the page draw from a sprite, and 1,481 draws share one quad.**
+  Both are `IT_DRAW_INDEX_AUTO` (op 0x2d, count word 6), so there is no index buffer; both bind the same position
+  descriptor (base `0x1fa3f0000`, 65,536 records); both decode the same guest transform. The only measured difference
+  stays where (fj) found it (the sprite's window holds its own quad, the page draw's a 2x2 patch with UV 0,0), and
+  `of 4096 recorded draw(s), 1481 read the buffer head (vertex 0)` - one full-target quad with UV 0..1, read by 36 %
+  of the frame's draws. Frame diff: 28 of 122 coloured, lit-only median 65.4 % vs 100.0 %, ratio 0.001.
 - Current stop (fj): **the transform is the same for both draws; the geometry source is not.**
   Both the sprite and the page draw decode the *same* guest transform from `SH 0x54` (base `0x07a005c4`, four records,
   bytes `3a888889 ... baf2b9d6 ...`, i.e. `2/1920` and `-2/1080`), with no substitution. The sprite's base vertex
@@ -390,9 +396,9 @@ phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
 
-State (fj): the transform and the target of the covering draw are the guest's own, and the only substituted value left
-in its path is where its geometry is read - its base vertex points at another draw's records, so the decode uses the
-shared full-target head. The picture is still the page, not the title screen.
+State (fk): the frame's covering draws are not distinguishable from sprites by opcode, index buffer, binding or
+transform; 1,481 of 4,096 recorded draws read one shared full-target quad at the vertex buffer's head. The picture is
+still the page, not the title screen.
 
 State (fe): a draw whose constants window holds the stream's own words no longer collapses - the transform is
 followed through the descriptor the window carries - but the picture that reaches the screen is unchanged: the

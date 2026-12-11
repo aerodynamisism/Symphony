@@ -3302,3 +3302,23 @@ what (fj) measures.
 | --- | --- | --- | --- | --- |
 | The page draw's full-target quad is not at its own base vertex | its `VGT_INDX_OFFSET` 0x2f8 points at a 2x2 patch with UV 0,0, so the decode falls back to the buffer head, where a full-target scaffold with UV 0..1 sits | the state that tells a chain copy from this page draw | open, measured (fj) | `vertices at the guest's window 760: (750.0,997.0|0.0000,0.0000) ... (750.0,999.0|0.0000,0.0000)` while the draw reports `quad (0,0)-(1920,1080)` |
 | Reading the window whenever it has positions blacked the capture | every present-chain copy takes the same path and its window also holds a 2x2 patch | none | reverted (fj) | capture: `frames=73 coloured=0 best_colours=1 median_lit=0.0%` |
+
+## Sweep 2026-12-11 (fk) — is the page draw indexed, and who writes the head?
+
+`python3 tools/ref_search.py 'DRAW_INDEX_2'` and `'indexed draw first vertex'`.
+
+| Reference | File:line | What it says |
+| --- | --- | --- |
+| GPCS4 | `Tools/Pm4Plugin.py:213` | `0x00000027: 'IT_DRAW_INDEX_2'` — the indexed draw is a different opcode from `0x2d` |
+| GPCS4 | `Graphics/Gnm/GnmOpCode.h:9` | `sceGnmDrawIndex` is implemented with `IT_DRAW_INDEX_2` |
+| Kyty | `Graphics/Pm4.cpp:65`, `GraphicsRun.cpp:4216` | `IT_DRAW_INDEX_2` names its own handler, `cp_op_draw_index` |
+| Ryty | `libSceAgcDriver/Execution/include/Pm4Opcodes.hpp:26` | `{0x27, "DRAW_INDEX_2"}` |
+
+`'indexed draw first vertex'` is **NOT COVERED** by all twenty. The opcodes settle the first question: a draw at
+`0x2d` is `IT_DRAW_INDEX_AUTO`, so it has no index buffer and no index-typed offset to drop. (fk) therefore rules out
+"the index-buffer start was dropped" by measurement, not by argument.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The page draw's window holds a different quad from the buffer head | both the sprite and the page draw are `0x2d` with count word 6 and bind the same V# (base `0x1fa3f0000`, 65,536 records), so neither the opcode nor the binding separates them | who writes records 0..5 | open, measured (fk) | `packet op 0x2d count word 6` on both; `of 4096 recorded draw(s), 1481 read the buffer head (vertex 0)` |
+| The head is read by 1,481 draws per window of 4,096 | every head reader's own window holds a small patch with UV 0,0 while the head holds `(0,0)-(1920,1080)` with UV 0..1 | a range watch on records 0..5 | open, measured (fk) | `head reader #16386: head positions (0.0,0.0) (1920.0,1080.0), uv (0.0000,0.0000) window 0x1c` (and #16389 `0x2e`, #16391 `0x3a`, #16394 `0x4c`) |

@@ -79,7 +79,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(fj) Both the sprite and the page draw decode the same guest transform, so the cover is not a transform fault: the sprite reads its own quad at base vertex 0x232, while the page draw's base vertex 0x2f8 holds a 2x2 patch with UV 0,0 and the decode falls back to the buffer head, where a full-target scaffold with UV 0..1 sits. Removing that fallback blacked the capture and was reverted. The frame is still the page: 2,145 colours at 65.4 % lit. Gate=1, router current 1.",
+  "stop": "(fk) Neither the opcode (both IT_DRAW_INDEX_AUTO, op 0x2d, count word 6), an index buffer (there is none), the V# binding nor the transform separates the page draw from a sprite. 1,481 of 4,096 recorded draws read the buffer head, where one full-target quad with UV 0..1 sits, so 36 % of the frame is that one quad. The frame stays the page: 2,145 colours at 65.4 % lit. Gate=1, router current 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -136,11 +136,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "For one frame, record every draw that writes the presented surface with its VGT_INDX_OFFSET and the pixels its own window covers, and say how many of the 2,041 target writes read the head scaffold instead of their own window.",
+  "next_measurement": "Put a write watch on records 0..5 of the vertex buffer 0x1fa3f0000 for one frame and print the guest instruction and draw that writes them, to say whether the head is a template or per-draw data.",
   "verified": [
-    "(fj) both picks decode the same guest transform (0x3a888889 = 2/1920, 0xbaf2b9d6 = -2/1080) from SH 0x54 base 0x7a005c4",
-    "(fj) the sprite reads its own quad at VGT_INDX_OFFSET 0x232; the page draw's 0x2f8 holds a 2x2 patch with UV 0,0, so it falls back to the head scaffold",
-    "(fj) that window fix blacked the capture (73 frames, 1 colour, 0.0 % lit) and was reverted; frame diff 29 of 123 coloured, ratio 0.001"
+    "(fk) both picks are IT_DRAW_INDEX_AUTO (op 0x2d, count word 6) and bind one V# base, so no index buffer or binding separates them",
+    "(fk) 1,481 of 4,096 recorded draws read the buffer head, where one full-target quad with UV 0..1 sits, each with its own window",
+    "(fk) frame diff unchanged: 28 of 122 coloured, lit-only median 65.4 %, ratio 0.001"
   ],
   "phases": [
     {

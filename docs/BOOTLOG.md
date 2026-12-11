@@ -14341,3 +14341,83 @@ vertex'` is NOT COVERED by all twenty. Recorded in `docs/BLOCKER-REFERENCES.md`.
 the pixels its own window covers, then say how many of the 2,041 target writes read the head scaffold instead of their
 own window: the page draw reads `0x2f8` and the chain copies read a 2x2 patch, so the state that separates the two is
 what has to be found before the head fallback can be removed without blacking the frame.
+
+## (fk) The page draw is not indexed, binds the same buffer, and 1,481 draws read the shared head, 2026-12-11
+
+**Command.** `P2_SURF_TRACE=18000 ./build/src/p2boot Game/CUSA00743 --timeout 30` (`out/logs/fk-surf.log`,
+`fk-surf2.log`, exit **0**), capture `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40` (`fk-frame.log`,
+exit **0**). Build 0 warnings, `ctest` **22/22**.
+
+**What differs from (fj).** `[surf]` now names each picked draw's packet opcode and count word, and counts how many of
+the recorded draws read the buffer head instead of their own window, printing the head's own positions for four of
+them. That is the measurement the question "is the base vertex applied wrongly" needs.
+
+**The indexed-draw hypothesis is ruled out by the stream, not by argument.**
+```
+[surf] sprite draw #18005 geometry window: VGT_INDX_OFFSET (ctx 0x102) 0x235, read from vertex 565 of 6, position V# base 0x1fa3f0000 records 65536, packet op 0x2d count word 6
+[surf] sprite draw #18005 vertices at the guest's window 565: (964.2,929.3|0.8174,0.4624) (981.2,929.3|0.8257,0.4624) (964.2,964.3|0.8174,0.4795) ...
+[surf] page draw #18038 geometry window: VGT_INDX_OFFSET (ctx 0x102) 0x2fb, read from vertex 0 of 6, position V# base 0x1fa3f0000 records 65536, packet op 0x2d count word 6
+[surf] page draw #18038 vertices at the guest's window 763: (750.0,997.0|0.0000,0.0000) (750.0,997.0|0.0000,0.0000) (750.0,999.0|0.0000,0.0000) ...
+```
+`0x2d` is `IT_DRAW_INDEX_AUTO` (GPCS4 `Tools/Pm4Plugin.py:217`, Ryty `Pm4Opcodes.hpp:30`), so there is no index buffer
+and no index-typed offset to drop; `0x27` is the indexed draw (GPCS4 `Pm4Plugin.py:213`, `GnmOpCode.h:9`). Both draws
+carry the same opcode, the same count word (6) and the same position descriptor (base `0x1fa3f0000`, 65,536 records),
+so neither the opcode, nor an index buffer, nor the V# binding, nor the stride separates them. The one measured
+difference stays where (fj) found it: the sprite's window holds its own quad, the page draw's window holds a 2x2 patch
+with UV 0,0.
+
+**The head is shared, and most of the frame reads it.**
+```
+[surf] of 4096 recorded draw(s), 1481 read the buffer head (vertex 0)
+[surf] head reader #16386: head positions (0.0,0.0) (1920.0,1080.0), uv (0.0000,0.0000) window 0x1c
+[surf] head reader #16389: head positions (0.0,0.0) (1920.0,1080.0), uv (0.0000,0.0000) window 0x2e
+[surf] head reader #16391: head positions (0.0,0.0) (1920.0,1080.0), uv (0.0000,0.0000) window 0x3a
+[surf] head reader #16394: head positions (0.0,0.0) (1920.0,1080.0), uv (0.0000,0.0000) window 0x4c
+```
+1,481 of 4,096 recorded draws (36 %) read vertex 0 and see the same full-target quad, and every one of them has a
+window of its own (`0x1c`, `0x2e`, `0x3a`, `0x4c`, ...) that holds something else. So the head is not per-draw data for
+those draws: it is one shared quad that 1,481 draws are drawn from. That is what the frame shows.
+
+**No fix is shipped in this pass, and the frame is unchanged.**
+```
+A out/frames: frames=122 coloured=28 best_colours=2145 median_colours=1 median_lit=0.0% median_lit_over_lit=65.4%
+  A picture: last_colours=2145 last_lit=65.4% best_lit=65.4% lit_frames=28
+B out/ref-reference/frames: frames=180 coloured=173 best_colours=1449 median_colours=1361 median_lit=100.0% median_lit_over_lit=100.0%
+  B picture: last_colours=2 last_lit=0.0% best_lit=100.0% lit_frames=173
+DIFF median_colours +1360 (B-A)  colour_ratio 0.001  median_lit +100.0 pp
+DIFF picture: last_lit -65.4 pp  last_colours -2143 (B-A)
+both sides presented a rendered image (colours > 1)
+```
+
+frame diff: port 28 of 122 frames coloured, best 2,145 (5-bit), median 1 at 0.0 % lit, lit-only median 65.4 % vs
+reference 173 of 180 coloured, best 1,449, median 1,361 at 100.0 %, colour ratio 0.001
+(`python3 tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Which frames belong together.** The port's post-load frame is `out/frames/flip-1220.png` (2,145 five-bit / 41,437
+exact 8-bit colours, 65.7 % lit); the reference frame that stands for the title screen is
+`out/ref-reference/frames/frame-0039.png` (2,663 colours, 100 % lit). The reference's own last flip is 2 colours at
+0.0 % lit, so last-to-last pairing is wrong. The headline prints both medians, so it moves with the picture and not
+with the number of pre-load black flips.
+
+**Correction chain.** No claim is withdrawn: this pass changed no pixels. (ff)'s "48.0 % -> 65.7 %" sentence stays
+withdrawn from (fh) onward, and the corrected form is the `frame_compare` output quoted above.
+
+**The captured frame, inspected.** `/tmp/fk-last.png` (from `out/frames/flip-1220.png`): the texture atlas sheet -
+Peggle 2 logo, the numbered "2", the rainbow ball, cloud puffs and pink crescents on a black page. **Gate 3 is not
+met.**
+
+**Gate vector, from `0x403000da` (unchanged):** `gate=1`, `p1=1`, `p2=1`, `p3slot=0x40625960`, router current
+index **1**.
+
+**Reference sweep.** `python3 tools/ref_search.py 'DRAW_INDEX_2'` and `'indexed draw first vertex'`: `0x27` is the
+indexed draw (GPCS4 `Pm4Plugin.py:213`, `GnmOpCode.h:9`; Kyty `Pm4.cpp:65`, `GraphicsRun.cpp:4216`; Ryty
+`Pm4Opcodes.hpp:26`), `'indexed draw first vertex'` is NOT COVERED by all twenty. Recorded in
+`docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `scripts/reference_probe.sh` still cannot run here (`docs/TOOLING.md`); the comparison is
+`tools/frame_compare.py`, quoted above.
+
+**Next measurement.** Put a write watch on records 0..5 of the vertex buffer (`0x1fa3f0000`, 6 records of the
+position descriptor's stride) for one frame and print the guest instruction and draw that writes them: if nothing
+writes them each frame, the head is a template and the 1,481 draws that read it must be given their own geometry; if
+something writes them per draw, the head is per-draw data and the window rule is what is wrong.

@@ -8292,6 +8292,8 @@ struct surf_rec {
     unsigned mrecords, mformat; /* SH 0x54's own record count and data format */
     uint64_t mbase;      /* SH 0x54's own base */
     uint32_t indxoff;    /* VGT_INDX_OFFSET (ctx 0x102): the guest's base vertex for this draw */
+    uint8_t it;          /* the draw packet's own opcode, which says whether it is indexed */
+    uint32_t icount;     /* the count word the packet carried */
     uint64_t vbase;      /* the position descriptor's own base, the buffer the window indexes */
     unsigned vnrec;      /* its record count, so a window outside it is readable as that */
     float posw[6][4];    /* position at the guest's own window, whatever the decode chose */
@@ -8381,6 +8383,8 @@ static void surf_trace_record(unsigned long draw_no, unsigned nverts, int wrote)
     float m[16];
     memset(&q, 0, sizeof(q));
     r.indxoff = g_xf.ctx[0x102u];
+    r.it = (uint8_t)g_xf_it;
+    r.icount = g_xf_icount;
     r.wf = wf;
     {
         xf_vsharp vs0;
@@ -8456,6 +8460,29 @@ static void surf_trace_present(unsigned long present_no, uint32_t src_word, unsi
     for (unsigned i = 0; i < g_surf_used; i++)
         if (g_surf_ring[i].cb == src_word)
             writers++;
+    /* How many draws of the frame read the head (vertex 0) instead of their own window: the head is
+     * one shared full-target scaffold, so this count is how much of the frame is that scaffold. */
+    {
+        unsigned at_head = 0;
+        for (unsigned i = 0; i < g_surf_used; i++)
+            if (g_surf_ring[i].wf == 0u)
+                at_head++;
+        fprintf(stderr, "[surf] of %u recorded draw(s), %u read the buffer head (vertex 0)\n",
+                g_surf_used, at_head);
+        /* Whether the head is per-draw geometry or one shared scaffold: print the head's own first
+         * two positions for four of the draws that read it. A scaffold reads the same for all. */
+        unsigned shown_head = 0;
+        for (unsigned i = 0; i < g_surf_used && shown_head < 4u; i++) {
+            const struct surf_rec *r = &g_surf_ring[i];
+            if (r->wf != 0u)
+                continue;
+            shown_head++;
+            fprintf(stderr, "[surf] head reader #%lu: head positions (%.1f,%.1f) (%.1f,%.1f), uv"
+                            " (%.4f,%.4f) window 0x%x\n",
+                    r->draw_no, (double)r->pos[0][0], (double)r->pos[0][1], (double)r->pos[3][0],
+                    (double)r->pos[3][1], (double)r->uvw[0][0], (double)r->uvw[0][1], r->indxoff);
+        }
+    }
     if (g_surf_used) {
         const struct surf_rec *last = &g_surf_ring[g_surf_used - 1u];
         fprintf(stderr, "[surf] the draw before the present is #%lu cb 0x%08x <- 0x%08x %s\n",
@@ -8589,9 +8616,10 @@ static void surf_trace_present(unsigned long present_no, uint32_t src_word, unsi
          * decode actually used. The head of this engine's staging buffer is the same full-target
          * quad for every draw, so a draw read at the head is read at somebody else's vertices. */
         fprintf(stderr, "[surf] %s draw #%lu geometry window: VGT_INDX_OFFSET (ctx 0x102) 0x%x, read"
-                        " from vertex %u of %u, position V# base 0x%llx records %u\n",
+                        " from vertex %u of %u, position V# base 0x%llx records %u, packet op 0x%02x count"
+                        " word %u\n",
                 which == 0 ? "sprite" : "page", pick->draw_no, pick->indxoff, pick->wf,
-                pick->nverts, (unsigned long long)pick->vbase, pick->vnrec);
+                pick->nverts, (unsigned long long)pick->vbase, pick->vnrec, pick->it, pick->icount);
         fprintf(stderr, "[surf] %s draw #%lu vertices at the guest's window %u:",
                 which == 0 ? "sprite" : "page", pick->draw_no,
                 p2_vertex_window_first(pick->indxoff));
