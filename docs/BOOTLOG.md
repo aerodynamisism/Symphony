@@ -11522,3 +11522,38 @@ its own renderer, `docs/TOOLING.md`); the comparison is `tools/frame_compare.py`
 **Next measurement.** Distinguish the manager instance from the class-table entries: scan for a word
 equal to `0x40c2f000` whose `+0x80`/`+0x90` are guest pointers *and* whose `+0x50` is 0, 1 or 2, or arm
 the object write watch on the table entry to catch the object that copies the vtable out of it.
+
+## (dn) The manager's class does have a live instance — 2026-12-11
+
+**Command.** `P2_APP_STATE=1 P2_SCAN_HEAP=40c2f000 ./build/src/p2boot Game/CUSA00743 --timeout 30`, exit 0.
+
+**What changed.** The heap scan repeats instead of running once (`libvideoout.c:1395`): a one-shot scan at
+the first present missed the object that (dm) was looking for, because the object appears later. The
+scan now runs every five seconds of presenting time and prints the presenting time with the hit count.
+
+**Measured, twice, in two separate runs.** `[heapscan] 0x55f2b5726928 holds 0x40c2f000 (mapping
+0x55f2b52da000-0x55f2ba9a7000), +8=0x55f2b5d92dd0 state(0x50)=129 pending(0x80)=0x0 current(0x90)=0x0`
+and, in the earlier run, `0x55dc3d9bf928 ... +8=0x55dc3e02bdd0 state(0x50)=129`. So the class whose vtable
+at `0x40c2f000` holds the manager start `0x402f61d0` (slot 273) **does have a live heap instance**, with a
+pointer at `+8`. The premise that it is never constructed is wrong; what is missing is the *start*, not
+the object. The class-table word at `0x207eed68` is a separate, static entry and is not an instance.
+
+**Not done.** `0x402f61d0(this)` was **not** called. On the instance above `+0x50` reads `129`, not the
+0..2 the earlier probe expected for the manager state, and `+0x80`/`+0x90` are null, so which field is
+the state the type-9 install waits on is not established. Calling the start with an argument whose layout
+is still unknown would be a guess, and the frame is unchanged.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'screen manager start vtable slot'` reports **NOT
+COVERED** by all twenty checkouts; the object is this title's own class.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator binary with
+its own renderer, `docs/TOOLING.md`); the comparison is `tools/frame_compare.py` against
+`out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Read the instance's `+0x50` against the manager start's own code: disassemble
+`0x402f61d0` to see which field it writes first, then call it with that instance if the field it arms is
+`+0x50` or `+0x80`; the instance address is reproducible by `P2_SCAN_HEAP=40c2f000` every run.

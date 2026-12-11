@@ -1393,10 +1393,16 @@ static void app_state_probe(const char *tag)
      * together with the word after it, so a candidate is validated by its vtable and its class
      * instance check at the same time. Read-only, one shot (2026-12-11 (dm)). */
     {
-        static int done = 0;
-        if (!done) {
-            const char *e = getenv("P2_SCAN_HEAP");
-            if (e && *e) {
+        /* Repeated, not one-shot: the instance this looks for is constructed later than the first
+         * sample (measured (dm): a 10 s run found only class-table words, and a second run found none),
+         * so the scan runs again every five seconds until the run ends (2026-12-11 (dn)). */
+        static double next_ms;
+        const char *e = getenv("P2_SCAN_HEAP");
+        static unsigned long tick;
+        const double now_ms = (double)(++tick) * 16.7; /* the present path runs once per flip */
+        if (e && *e && now_ms >= next_ms) {
+            next_ms = now_ms + 5000.0;
+            {
                 const uint64_t want = strtoull(e, NULL, 16);
                 FILE *maps = fopen("/proc/self/maps", "r");
                 unsigned found = 0;
@@ -1442,8 +1448,8 @@ static void app_state_probe(const char *tag)
                 }
                 if (maps)
                     fclose(maps);
-                fprintf(stderr, "[heapscan] 0x%llx: %u hit(s)\n", (unsigned long long)want, found);
-                done = 1;
+                fprintf(stderr, "[heapscan] 0x%llx at %.1f s: %u hit(s)\n",
+                        (unsigned long long)want, now_ms / 1000.0, found);
             }
         }
     }

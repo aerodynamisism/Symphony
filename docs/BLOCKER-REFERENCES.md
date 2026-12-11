@@ -2650,3 +2650,13 @@ twenty checkouts; the scanner is the port's own (`p2_scan_guest_words`).
 | A vtable pointer stored in an object could not be found | `P2_SCAN_FN` covered only `0x40b00000..0x41500000`, i.e. image data; objects are elsewhere | none | **fixed (dm)** | `P2_SCAN_HEAP=40c2f000` returns live hits that `P2_SCAN_FN` never could |
 | The manager instance for vtable `0x40c2f000` | the hits are adjacent `{vtable, flag}` class-table entries (`0x207eed60`, `0x207eed68`), and `+0x50` of an entry is an address, not a state | the code that copies the vtable into the instance | open, narrowed | `[heapscan] 0x207eed68 holds 0x40c36000 ... state(0x50)=0x207eed6c pending(0x80)=0x0 current(0x90)=0x207eef68` |
 | Calling the guest's start `0x402f61d0(this)` | no `this` yet | the instance above | blocked on it | not called in this pass |
+
+## (dn) the manager's instance exists, 2026-12-11
+
+**Sweep.** `python3 tools/ref_search.py 'screen manager start vtable slot'` — **NOT COVERED** by all twenty
+checkouts.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The manager object is never constructed | false: the repeating scan finds it twice in two runs | none | **closed (dn)** | `[heapscan] 0x55f2b5726928 holds 0x40c2f000 ... +8=0x55f2b5d92dd0 state(0x50)=129` |
+| The manager start `0x402f61d0` never runs | unknown field: the start arms something other than `+0x50` | the start's own disassembly | open | instance found, start not called |

@@ -51,6 +51,7 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.2 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
+      "(dn) The heap scan now repeats and finds what a one-shot scan missed: the class behind vtable `0x40c2f000` (whose slot 273 holds the manager start `0x402f61d0`) has a live heap instance, `+8` a pointer and `+0x50` = 129. So the object exists and only its start never runs; the field that start arms is not `+0x50`.",
       "(dm) The scan that can see heap objects now exists: `P2_SCAN_HEAP=<hex>` walks the guest's own read/write mappings from `/proc/self/maps` and prints each word equal to the value with its `+8`, `+0x50` state, `+0x80` pending and `+0x90` current, so a vtable pointer stored in an object can finally be found. It shows the two hits for `0x40c2f000` and the one for `0x40c36000` are adjacent `{vtable, flag}` class-table entries, not the manager, so the guest's start still has no `this` and the frame is unchanged.",
       "(di) The page blit is the guest's own work, now shown at the instruction level: a write watch on the page quad's 4 KiB of vertex bytes reports `store 1 ... during libc.memcpy from guest 0x3a1ccd`, and every flip submits from guest `0x671ec7`. So the vertices, the packet, the window, the target, the blend state and the order are all guest decisions, and the port paints them faithfully. What is left is the guest code at those two addresses and the screen that owns them.",
       "(dh) The page pass is decoded, not assumed. The trace now names the packet: `it 0x2d IT_DRAW_INDEX_AUTO, count 6` for every UI draw, so no index buffer is ignored and no count is read from the wrong payload word. The page draw's window 0 holds the guest's own full-surface quad - `(0,0) (1920,0) (0,1080) (1920,1080)` with UV `0..1` - so the page pass is a page blit of the atlas into the composite, blended off, submitted after the sprites. The port paints what the guest asks for; the missing piece is the screen that would draw a real UI.",
@@ -72,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(dm) The manager instance is still unnamed. `P2_SCAN_HEAP=40c2f000` finds `0x207eed60 ... +8=0x1` and a heap word, `P2_SCAN_HEAP=40c36000` finds `0x207eed68 ... +8=0x0 state(0x50)=0x207eed6c`, and those two addresses are adjacent eight-byte words holding each other, i.e. class-table entries, not objects. The guest start `0x402f61d0(this)` cannot be called without a real `this`, so the frame is unchanged.",
+  "stop": "(dn) The class at vtable `0x40c2f000` does have a live instance (reproduced twice: `+8` a heap pointer, `+0x50` = 129, `+0x80`/`+0x90` null). What never runs is its start `0x402f61d0`, and the field that start arms is not `+0x50` as the old probe assumed. The frame is unchanged.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -119,8 +120,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(dm) `P2_SCAN_HEAP` reads the guest's own r/w mappings and prints each word equal to a value with `+8/+0x50/+0x80/+0x90`; 39.4 flips/s while dumping frames",
-      "gap": "the manager instance is not yet named: the two hits for vtable `0x40c2f000` and the one for `0x40c36000` are adjacent `{vtable, flag}` class-table entries, so the guest start still has no `this`: 65.4 % lit at 2,145 colours vs 100.0 % at 1,361"
+      "detail": "(dn) the heap scan repeats: vtable `0x40c2f000` does have a live heap instance (`+8` a pointer, `+0x50` = 129), so the object exists and its start is what never runs",
+      "gap": "the manager start's state field is not `+0x50` as assumed, so the start is not called yet: 65.4 % lit at 2,145 colours vs 100.0 % at 1,361"
     },
     {
       "name": "Audio, input, save, profile",
@@ -129,11 +130,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Scan for `0x40c2f000` whose `+0x80`/`+0x90` are guest pointers and whose `+0x50` is 0..2, or watch the table entry for the store that copies the vtable into the instance.",
+  "next_measurement": "Disassemble `0x402f61d0` to see which field it arms first, then call it with the `P2_SCAN_HEAP` instance if that field is `+0x50` or `+0x80`.",
   "verified": [
-    "(dm) `P2_SCAN_HEAP` scans the guest's own r/w mappings; ctest 22/22 and the build stay clean",
-    "(dm) the three live hits for the two vtables are adjacent class-table entries, not manager instances",
-    "(dm) frame diff: port 79 of 120 coloured, median 2,145 / 65.4 % vs reference 1,361 / 100.0 %"
+    "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
+    "(dn) the class-table word at `0x207eed68` is static and is not an instance",
+    "(dn) frame diff: port 79 of 120 coloured, median 2,145 / 65.4 % vs reference 1,361 / 100.0 %"
   ],
   "phases": [
     {
