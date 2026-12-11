@@ -15462,8 +15462,8 @@ never opens, and the app's `driver+0x1e4` reads `0x00` in every sample.
 script, 30 s, exit 0: three 1920x1080 PNGs, each one colour. The default (no-press) capture this pass
 produced no files (`P2_FRAME_AFTER=600`, 36.7 flips/s) because the host was loaded - see below.
 
-**Host load.** Every run in this pass ran with a load average of 9-11 (`krcs` at 85 % and this
-agent's own processes): flip rates read 36.7-58.6/s across runs of the same command, so this pass
+**Host load.** Every run in this pass ran with a load average of 9-11 (another program on this machine
+held 85 % of the CPU, beside this agent's own processes): flip rates read 36.7-58.6/s across runs of the same command, so this pass
 makes **no** rate claim and no rate regression claim. The draw and packet counts are comparable
 because they are guest output, not host timing.
 
