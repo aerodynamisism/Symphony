@@ -3404,3 +3404,17 @@ a frame built as a stack of opaque full-target quads whose last layer is an atla
 | Do the composite draws fetch no geometry? | no: the fetch is faithful (`dfmt 13` positions, `dfmt 11` UVs, stride 32, tagged base `0x6001fb9f8000`) | none | settled (fq) | `[fetch] vertex 1: pos ok (1920.000,0.000,0.000,1.000) uv ok (1.0000,0.0000)` |
 | Are the composite targets empty? | no: they hold the atlas (1,361,568 non-black, 41,437 colours) | none | corrected (fq) | `P2_TARGET_PPM` at run end: `1361568 non-black of 2073600` |
 | Which UV rect does a full-target composite draw carry? | open: the port samples the shared head quad's UV 0..1 | needs the draw's own attribute rect | open (fq) | port samples `0x01e71380` with UV 0..1 |
+
+## Sweep 2026-12-11 (fr) — which buffer holds the frame, and who writes it
+
+`python3 tools/ref_search.py 'display buffer'`. Hits: resogun-recomp `docs/development.md:150`
+(display buffers written through `runtime_game_widen`), shadPS4 vendored mesa
+`externals/mesa-kosmickrisp/.../pvr_instance.c:147` and `.../pvr_srv_bo.h:135`, vulkan-ps4
+`src/vk_ps4_swapchain.c:4` (swapchain display buffers). **NOT COVERED** by 9 of 21: EmuFive, OrbisGL,
+PopCapFramework, fpPS4, obliteration, oosdk_libraries, orbital-qemu, peggle2recomp, uplift.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Does the compose sample the draw's own T# and UV rect? | yes: both are the guest's own | none | settled (fr) | `[cend] #71238 -> cb 0x01f9bf80 (offscreen), T# 0x01f88900 1920x1080 dfmt 10, own uv yes (0.0000,0.0000)-(0.9919,0.6101)` |
+| Why is the atlas on screen? | the guest draws it full-target at UV 0..1 into `0x01f88900` (#60988) and then only copies buffers | none | measured (fr) | `[cend] the last atlas draw of the run: #60988 ... T# 0x01e61380 4096x4096 dfmt 37, own uv yes (0.0000,0.0000)-(1.0000,1.0000), covers 1` |
+| Does any UI draw happen late in the run? | no: the last sixteen textured draws are all full-target copies | none | measured (fr) | the `[cend]` ring, all `kind 2`, targets `0x01f9bf80`/`0x01f88900`/flip buffers |

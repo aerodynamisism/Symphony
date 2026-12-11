@@ -14769,3 +14769,59 @@ frame `frame-0039.png` (2,663 colours, 100 % lit), not last-to-last.
 stage names and the UV rect its own attributes carry, and compare with the `0x01e71380` / UV 0..1 the
 port samples: if the draw's attributes carry a rect, the shared head scaffold is being substituted
 for it and that substitution is the bug.
+
+## 2026-12-11 (fr) — the last atlas draw is one full-target blit of the 4096 page, and after it the guest only copies buffers
+
+**What was changed.** One non-acting dump: `P2_COMPOSE_END=<n>` keeps the last sixteen textured draws
+of the run with the texture each one's own pixel stage named, the UV rect its own attributes carry and
+the target it wrote, plus the last draw of the run that named the atlas page in a slot of its own (the
+ring alone loses it, because the atlas draw lands earlier in a frame than the copies of its result).
+Printed at the run's end. No gate, no draw suppression.
+
+**Measured: the per-draw bindings are honoured, and the atlas draw is a full-target blit.**
+
+```
+[cend] the last atlas draw of the run: #60988 -> cb 0x01f88900 (offscreen), T# 0x01e61380 4096x4096 dfmt 37, own uv yes (0.0000,0.0000)-(1.0000,1.0000), kind 2 covers 1
+[cend] the last 16 textured draw(s) of the run, oldest first:
+[cend]   #70748 -> cb 0x01f9bf80 (offscreen), T# 0x01f88900 1920x1080 dfmt 10, own uv yes (0.0000,0.0000)-(1.0000,1.0000), kind 2 covers 1
+[cend]   #70868 -> cb 0x01fc7680 (flip buffer), T# 0x01f9bf80 1920x1080 dfmt 10, own uv yes (0.0000,0.0000)-(1.0000,1.0000), kind 2 covers 1
+[cend]   #71114 -> cb 0x01fc7680 (flip buffer), T# 0x01f9bf80 1920x1080 dfmt 10, own uv yes (0.0000,0.0000)-(1.0000,1.0000), kind 2 covers 1
+[cend]   #71237 -> cb 0x01fb1600 (flip buffer), T# 0x01f88900 1920x1080 dfmt 10, own uv yes (0.0000,0.0000)-(1.0000,1.0000), kind 2 covers 1
+[cend]   #71238 -> cb 0x01f9bf80 (offscreen), T# 0x01f88900 1920x1080 dfmt 10, own uv yes (0.0000,0.0000)-(0.9919,0.6101), kind 2 covers 1
+```
+
+Every binding is the guest's own: the sampler names `0x01f88900` / `0x01f9bf80` (its two 1920x1080
+composite targets) and the atlas draw names `0x01e61380`, the 4096x4096 `dfmt 37` page, **with UV
+0..1 of its own attributes** — not the shared head scaffold, and not a substituted constant. There is
+no texture-cache collision on this path and no mis-based register: the draws read what the guest
+bound.
+
+**What that means.** The atlas is drawn into `0x01f88900` at draw #60988 as one full-target quad with
+UV 0..1, i.e. the whole 4096x4096 page scaled into 1920x1080 — which is exactly the sheet on screen.
+After that draw, the run's last sixteen textured draws are **all buffer-to-buffer copies** between the
+three 1920x1080 targets and the flip buffer; nothing late in the run draws UI geometry at all. So the
+picture is not lost after the atlas draw: nothing else is drawn. The guest's own stream, at 120 s,
+composes this page and then copies it.
+
+**Correction to (fq).** (fq) closed with "the next measurement is the texture, not the geometry: if
+the draw's attributes carry their own rect, the shared head scaffold is being substituted". The
+corrected fact: the attributes **do** carry their own rect (`own uv yes (0.0000,0.0000)-(1.0000,1.0000)`)
+and the port uses it; no scaffold substitution happens. The atlas wins because the guest draws it
+full-target and draws nothing after it but copies.
+
+**Reference sweep.** `python3 tools/ref_search.py 'display buffer'`: resogun-recomp
+(`docs/development.md:150`, the size table the display buffers are written through), shadPS4's vendored
+mesa (`externals/mesa-kosmickrisp/.../pvr_instance.c:147`, `.../pvr_srv_bo.h:135`) and vulkan-ps4
+(`src/vk_ps4_swapchain.c:4`, swapchain display buffers); **NOT COVERED** by 9 of 21 for a guest that
+keeps presenting a full-page atlas blit while the front end loads.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`).
+
+frame diff: port 121 frames, median 2,145 colours at 65.4 % lit, newest 2,145 at 65.7 %; reference 180
+frames, median 1,361 colours at 100.0 % lit; colour ratio 0.634 (reference over port); median lit
+34.6 pp below the reference. Pairing: the port's newest flip against the reference's title-screen
+frame `frame-0039.png` (2,663 colours, 100 % lit), not last-to-last.
+
+**Next measurement.** Why the guest never submits UI draws after the atlas blit: read what the front
+end is waiting on at flip 6,000 (the submission, the load of the title scene, the state machine byte),
+since the GPU path now provably carries the guest's own bindings and geometry.

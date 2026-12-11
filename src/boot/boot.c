@@ -4191,6 +4191,8 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
             write_str(eq_line);
             /* `P2_TEX_PROV` armed: whether any draw of the run rendered into the word it names. */
             p2_gnm_texprov_report();
+            /* `P2_COMPOSE_END=<n>` armed: the last textured draws, with their own T# and UV rect. */
+            p2_gnm_compose_end_report();
             {
                 /* The longest gap between two presented flips: the frame path's own stall, measured
                  * at the present, so a decode or a copy inside one frame cannot hide from it. */

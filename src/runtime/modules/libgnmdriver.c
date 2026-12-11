@@ -9008,6 +9008,90 @@ static void fetch_trace_draw(unsigned long draw_no, unsigned nverts)
             quad_draw_first(nverts), nverts);
 }
 
+/* P2_COMPOSE_END=<n>: the last `n` textured draws of the run, each with the texture its own pixel
+ * stage named, the UV rect its own attributes carry, and the target it wrote. Printed when the run
+ * ends, because the draw that decides the picture is the last one, and a trace armed by index
+ * cannot know which draw that is. Non-acting: it records and prints, nothing else. */
+struct compose_end_rec {
+    unsigned long draw;
+    uint32_t cb, tex;
+    unsigned w, h, dfmt, kind, presented;
+    int have_uv, covers;
+    float u0, v0, u1, v1;
+};
+#define COMPOSE_END_RING 16u
+static struct compose_end_rec g_ce_ring[COMPOSE_END_RING];
+static unsigned g_ce_used, g_ce_next;
+/* The last draw of the run whose own pixel stage named the atlas page. The ring above holds only the
+ * last sixteen draws, and the atlas draw lands earlier in a frame than the copies that follow it, so
+ * it gets its own slot: the question "when is the atlas drawn, and into what" needs that draw, not
+ * the copies of its result. */
+static struct compose_end_rec g_ce_atlas;
+static int g_ce_atlas_seen;
+
+static void compose_end_record(unsigned long draw_no, uint32_t cb, uint32_t tex, unsigned w, unsigned h,
+                               unsigned dfmt, float u0, float v0, float u1, float v1, int have_uv,
+                               int covers, unsigned kind, int presented)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("P2_COMPOSE_END");
+        on = e && e[0] ? 1 : 0;
+    }
+    if (!on)
+        return;
+    struct compose_end_rec *r = &g_ce_ring[g_ce_next];
+    r->draw = draw_no;
+    r->cb = cb;
+    r->tex = tex;
+    r->w = w;
+    r->h = h;
+    r->dfmt = dfmt;
+    r->u0 = u0;
+    r->v0 = v0;
+    r->u1 = u1;
+    r->v1 = v1;
+    r->have_uv = have_uv;
+    r->covers = covers;
+    r->kind = kind;
+    r->presented = presented < 0 ? 0xFFFFFFFFu : (unsigned)presented;
+    if (tex == 0x1e61380u || tex == 0x1e71380u) {
+        g_ce_atlas = *r;
+        g_ce_atlas_seen = 1;
+    }
+    g_ce_next = (g_ce_next + 1u) % COMPOSE_END_RING;
+    if (g_ce_used < COMPOSE_END_RING)
+        g_ce_used++;
+}
+
+extern void p2_gnm_compose_end_report(void);
+void p2_gnm_compose_end_report(void)
+{
+    if (!g_ce_used)
+        return;
+    if (g_ce_atlas_seen) {
+        const struct compose_end_rec *a = &g_ce_atlas;
+        fprintf(stderr,
+                "[cend] the last atlas draw of the run: #%lu -> cb 0x%08x%s, T# 0x%08x %ux%u dfmt %u,"
+                " own uv %s (%.4f,%.4f)-(%.4f,%.4f), kind %u covers %d\n",
+                a->draw, a->cb, a->presented == 0xFFFFFFFFu ? " (offscreen)" : " (flip buffer)",
+                a->tex, a->w, a->h, a->dfmt, a->have_uv ? "yes" : "MISSING", (double)a->u0,
+                (double)a->v0, (double)a->u1, (double)a->v1, a->kind, a->covers);
+    }
+    fprintf(stderr, "[cend] the last %u textured draw(s) of the run, oldest first:\n", g_ce_used);
+    for (unsigned k = 0; k < g_ce_used; k++) {
+        const unsigned at = (g_ce_next + COMPOSE_END_RING - g_ce_used + k) % COMPOSE_END_RING;
+        const struct compose_end_rec *r = &g_ce_ring[at];
+        fprintf(stderr,
+                "[cend]   #%lu -> cb 0x%08x%s, T# 0x%08x %ux%u dfmt %u, own uv %s"
+                " (%.4f,%.4f)-(%.4f,%.4f), kind %u covers %d\n",
+                r->draw, r->cb,
+                r->presented == 0xFFFFFFFFu ? " (offscreen)" : " (flip buffer)", r->tex, r->w,
+                r->h, r->dfmt, r->have_uv ? "yes" : "MISSING", (double)r->u0, (double)r->v0,
+                (double)r->u1, (double)r->v1, r->kind, r->covers);
+    }
+}
+
 static int compose_try_inner(unsigned long draw_no, unsigned nverts)
 {
     if (getenv("P2_FETCH_TRACE") && xform_scanout_of((uint64_t)g_xf.ctx[0x318]) < 0) {
@@ -10108,6 +10192,8 @@ ui_trace_done:;
                     sp ? "resolves" : "no bytes", nz);
         }
     }
+    compose_end_record(draw_no, (uint32_t)cb, (uint32_t)im.base_field, im.width, im.height, im.dfmt,
+                       qu0, qv0, qu1, qv1, have_uv, covers, kind, presented);
     if (getenv("P2_GPU_UI_TRACE") &&
         ((uint32_t)im.base_field == 0x1e61380u || (uint32_t)im.base_field == 0x1e71380u)) {
         static unsigned told;

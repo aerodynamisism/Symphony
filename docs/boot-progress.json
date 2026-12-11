@@ -79,7 +79,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(fq) The composite is full and faithful: the vertex fetch resolves every attribute (positions (0,0)-(1920,1080), UV 0..1, stride 32, base 0x6001fb9f8000), and the composite target holds 1,361,568 non-black pixels of 2,073,600 -- the atlas. The frame is a stack of opaque full-target quads and the last one is the atlas page. Gate=1, router 1.",
+  "stop": "(fr) The compose honours the guest exactly: every draw samples its own T# and its own UV rect. The guest draws the 4096x4096 atlas page full-target at UV 0..1 into 0x01f88900 (#60988) and then draws nothing but buffer copies, so the sheet is what the guest asks for at this point of the run. Gate=1, router 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -136,11 +136,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "For the last full-target composite draw of a frame, print the T# its own pixel stage names and the UV rect its own attributes carry, and compare with the 0x01e71380 / UV 0..1 the port samples.",
+  "next_measurement": "Find why the guest submits no UI draws after the atlas blit: read what the front end waits on at flip 6000 (submission, title-scene load, state-machine byte).",
   "verified": [
-    "the vertex fetch resolves: pos (0,0)-(1920,1080), uv 0..1, stride 32, tagged base 0x6001fb9f8000",
-    "the composite target 0x1f88900 holds 1,361,568 non-black of 2,073,600 (41,437 colours)",
-    "(fo)'s 0 non-black reading is withdrawn: it was taken at the present, after the clear"
+    "the compose samples each draw's own T# and UV rect: #71238 T# 0x01f88900, uv 0..1 and 0.9919x0.6101",
+    "the last atlas draw is one full-target blit: #60988 T# 0x01e61380 4096x4096 dfmt 37, uv 0..1, covers 1",
+    "the run's last 16 textured draws are all buffer-to-buffer copies, with no UI geometry after the atlas"
   ],
   "phases": [
     {

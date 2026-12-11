@@ -291,6 +291,7 @@ double p2_vo_longest_flip_gap_ms(unsigned long *at_flip);
  * measurement instead of a window (2026-12-11 (fi)). */
 void p2_gnm_texprov_note(uint32_t cb, unsigned long draw_no);
 void p2_gnm_texprov_report(void);
+void p2_gnm_compose_end_report(void);
 /* The three longest gaps between two presented flips, largest first, with the flip each one ended. */
 unsigned p2_vo_top_flip_gaps(double *ms, unsigned long *flip, unsigned max);
 
