@@ -2876,3 +2876,18 @@ shadPS4, uplift, vulkan-ps4). Router `0x40806f90`/`0x408072e0`, `router+0x78`, s
 | Direct caller of slot `0x60` | LOAD 0 has no direct call to `0x402ecf80`; it is reached through a vtable slot | naming the indirect site | open | only `0x402ecf80`'s own bytes reference the address; 145 indirect `*0x68`-family sites exist |
 | `step`/`frames` read from the wrong object | `DoUpdateFrames`'s `rdi` is `0x...dc10`, not the app `0x...17d0` | none | corrected (ei) | `P2_CODE_COUNT=4039ea30` 360 hits, `last rdi 0x...dc10` |
 | Unguarded instance-field reads | a stale instance's `+0x30`/`+0x28` became call targets | none | fixed (ei) | before: exit 139, addr `0x7f135c1d0000`; after: exit 0, 0 faults |
+
+## Sweep 2026-12-11 (ej) — the wanted-index selector and the trigger vector
+
+`python3 tools/ref_search.py 'trigger vector wanted index screen switch'`: **NOT COVERED** by every checkout
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). `0x40806f90`, `router+0x30`, the `0x44` trigger stride, `trigger+0x10`/`+0x28`, `router+0x78`
+and the `0x90` entry stride are read from the guest image.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| `p1` and `p3` never overlap | the guest sets `app+0x6ee` and hides the entry carrying `+0x30` in one update step; 60 Hz sampling shows no intermediate vector | the wanted-index trigger path | proven by measurement (ej) | three-state watch re-run with per-flip sampling |
+| Wanted index source | `0x40806f90` returns `trigger+0x10` of the first trigger whose `+0x28` callback returns non-zero | the trigger vector at `router+0x30` | disassembled (ej) | instructions quoted in `docs/BOOTLOG.md` (ej) |
+| No pending screen transition | `[ctl+0x60]` reports `pending(0x80)=0`, `state(0x50)=0`, `starter_slot=-1`, `mgr_vt=0x43800000780` (interior pointer) | naming the manager's object base | open, measured | `[gate] present screen mgr` line in `docs/BOOTLOG.md` (ej) |
+| Direct caller of slot `0x60` | no direct call to `0x402ecf80` exists in LOAD 0; it is reached through a vtable slot | naming the indirect site | open | only the function's own bytes reference the address |

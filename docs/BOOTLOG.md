@@ -12399,3 +12399,86 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 **Next measurement.** Disassemble `0x40806f90` (the wanted-index source) and the entry table at `router+0x10`,
 then name the entry that must follow the load screen and the guest message that begins its
 `InitStateController`, so `p1` and `p3` are true in the same sample.
+
+## (ej) Per-flip sampling proves `p1` and `p3` are mutually exclusive by guest ordering; the wanted-index selector is disassembled, 2026-12-11
+
+**Command.** Delivered run: capture `P2_FLIP_EVERY=10 ... --timeout 40`, exit **0**, 39.7 flips/s while
+dumping, 0 fault lines, 0 truncated frames. Sampling run: `P2_GATE_TERMS=1 ... --timeout 40`, exit **0**,
+0 fault lines, 59.4 flips/s. Screen report run: `P2_APP_STATE=1 P2_WATCH_SCREEN=1 ... --timeout 14`,
+exit **0**. Build 0 warnings, `ctest` 22/22.
+
+**Fix shipped: the gate-term watch now samples on every flip.** It used to throttle its whole body to 100 ms,
+so any interval shorter than that could not be measured. The object-graph search behind it is cached and
+rescanned at most twice a second, while `app+0x6ee`, `module+0x3c`, `module+0x30`, the interface object and
+the slot are re-read on each call (`src/runtime/modules/libgnmdriver.c`). The `p2 == 1` rule and the
+`front_mapped`-plus-image-slot guards are unchanged.
+
+**Measured result at 60 Hz sampling: no vector holds `p1=1` with `[module+0x30] != 0`.**
+```
+[frontmgr] watch: module 0x...920 p1=0 p2=0 p3=0 p4=0 p5=0 slot=0x0 ifc=0x0 gate=0 loaded=0 0x3c=0 0x30=0x0 0x28=0x0
+[frontmgr] watch: module 0x...920 p1=0 p2=1 p3=1 p4=0 p5=1 slot=0x40625960 ifc=0x...aa0 gate=0 loaded=0 0x3c=1 0x30=0x...7e0 0x28=0x...dd0
+[frontmgr] watch: module 0x...920 p1=1 p2=1 p3=0 p4=0 p5=1 slot=0x0 ifc=0x0 gate=0 loaded=1 0x3c=1 0x30=0x0 0x28=0x...dd0
+```
+The guest passes from state B to state C without an intermediate state, so the load-complete store and the
+hide of the entry that carries `+0x30` are one step in the guest's own update. The window the gate needs does
+not exist in this order, and it cannot be created by sampling more often.
+
+**The wanted-index selector `0x40806f90`, disassembled (`out/disasm/load0.txt`).**
+```
+0x40806fb2  mov 0x78(%r15),%esi / shl $0x5,%rsi / add 0x30(%r15),%rsi   ; router+0x30: trigger vector, 0x20 per slot
+0x40806fc2  call 0x408070e0                                            ; build a view of the vector
+0x40806fe0  imul $0xc4ec4ec5,%eax,%r12d                                ; element stride 0x44 for the walk below
+0x40806ffb  cmpq $0x0,-0x18(%rbx) / cmpq $0x0,-0x28(%rbx)              ; trigger+0x18 / trigger+0x28 flags
+0x4080700d  mov -0x8(%rbx),%rax / call *%rax                           ; trigger+0x28 callback, rdi = trigger base
+0x4080701b  cmpq $0x0,0x18(%rbx) / cmpq $0x0,0x8(%rbx)                 ; active flags
+0x40807029  mov 0x28(%rbx),%rax / mov %rbx,%rdi / call *%rax           ; trigger+0x28, second call site
+0x40807032  mov -0x34(%rbx),%ebx                                       ; trigger+0x10: the index to switch to
+```
+So the router's wanted index is the first trigger whose callback returns non-zero, and the index comes from
+`trigger+0x10`. If no trigger fires, control falls to `0x40807037`, which tests `router+0x60`.
+
+**The screen gate's own report, one sampled line (`P2_WATCH_SCREEN`, flips=181).**
+```
+[gate] present switch+0x80 ... vt=0x40c2ef80 b(0x3c)=1 s(0x38)=1 screen=0x...7e0 sub=0x...aa0
+       subvt=0x40c41170 Cfn=0x40625960 ... show=1 A=0(app 0x...) C=? D=0 E=1 gate=0 flips=181
+[gate] present screen mgr 0x...d50 has no transition pending (0x80=0); mgr_state(0x50)=0
+       mgr_vt=0x43800000780 (not an image vtable: ctl60 is an interior pointer) starter_slot=-1
+       current(0x90)=0x...7e0
+```
+With the controller live: `A=0` (the loaded flag), `E=1`, the screen and its sub object present, and the
+starter slot `0x402f61d0` not found in the manager's vtable (`starter_slot=-1`).
+
+**Caller of slot `0x60` (`0x402ecf80`): still unnamed, and this pass does not claim it.** LOAD 0 contains no
+direct call to that address; it is reached through a vtable slot. The hide actually observed is the router's
+`call *0x58(entry+0x30)` at `0x4080731d`, which is a per-entry function pointer, not a vtable slot of
+`InitStateController`.
+
+**What stands in front of the draw, from guest data.** Two separate facts:
+1. The gate's `p1` and `p3` are mutually exclusive in the guest's own order (above).
+2. The manager the presentation path consumes, `[ctl+0x60]`, reports `pending(0x80)=0`, `state(0x50)=0`,
+   `current(0x90)=0x...7e0`, and its vtable has no `0x402f61d0` (`starter_slot=-1`); `[ctl+0x60]` is an
+   interior pointer (`mgr_vt=0x43800000780`), not an object base. No pending transition means the starter
+   `0x402f61d0` is never invoked, so no screen is installed by that path.
+
+**Measured and recorded, not shipped:** `P2_GATE_INIT=1` together with the working load now deadlocks the run
+(0.0 flips/s over 40 s, exit 0, no gate lines): the routine it calls takes the engine lock. It stays off.
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634 — the same attract image.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'trigger vector wanted index screen switch'`
+reports NOT COVERED by all twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework,
+Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). `0x40806f90`, `router+0x30`, the `0x44` trigger
+stride, `trigger+0x10/+0x28`, `router+0x78` and the `0x90` entry stride come from the guest image.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Name the trigger whose callback should fire after the load (walk `router+0x30` at
+`0x40806f90` and print each trigger's `+0x8/+0x18` flags, `+0x28` callback and `+0x10` target index), and the
+manager behind `[ctl+0x60]` by its real object base, so a pending transition can be posted through the guest's
+own path.

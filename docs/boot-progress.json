@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(ei) The screen router hides the current entry through entry+0x58(entry+0x30) when the wanted index from 0x40806f90 differs from router+0x78, and shows the next through entry+0x28(entry). p1 turns 1 when the load completes and at that moment the controller that carried +0x30 is already hidden, so p1 and p3 never hold together. The app's update loop is alive (0x4039ea30, 360 hits in 12 s). Frame unchanged at 2,145 / 65.4 % / 0.634.",
+  "stop": "(ej) The gate-term watch now samples every flip: no sample holds p1=1 with 0x30 != 0, so the guest sets app+0x6ee and hides the screen entry in one step and the window the gate needs does not exist. The wanted-index selector 0x40806f90 walks a 0x44-stride trigger vector at router+0x30 and returns trigger+0x10. The manager at [ctl+0x60] has no pending transition (0x80=0) and no 0x402f61d0 slot (starter_slot=-1). Frame unchanged at 2,145 / 65.4 % / 0.634.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Disassemble 0x40806f90 and the entry table at router+0x10, then name the entry after the load screen and the message that begins its InitStateController.",
+  "next_measurement": "Walk router+0x30 at 0x40806f90 and print each trigger's flags, callback and target index; name the manager behind [ctl+0x60] by its real object base.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",

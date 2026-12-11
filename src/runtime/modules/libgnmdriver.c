@@ -12439,16 +12439,23 @@ static void front_gate_terms_watch(void)
     if (!on)
         return;
     const double now = (double)clock() * 1000.0 / (double)CLOCKS_PER_SEC;
-    if (now < next_ms)
-        return;
-    next_ms = now + 100.0;
+    /* The fields are read on every call (cheap plain loads); the object-graph search behind them is what
+     * costs, so the module pointer is cached and rescanned at most twice a second. The first version of this
+     * watch throttled the whole body to 100 ms and missed the interval where `p1` and `p3` can hold together
+     * (2026-12-11 (ej)). */
     const uint64_t app = *(volatile uint64_t *)(uintptr_t)P2_APP_GLOBAL;
     if (!app || !front_mapped(app + 0xb8e, 1))
         return;
     /* The first instance found is the one the gate is called on (measured in (ee) from `rdi`), and it is
      * the only one this probe touches: scanning several and calling their slots crashed the load thread
      * (2026-12-11 (ei): exit 139, address 0x7f135c1d0000, `where: p2_import_call`). */
+    static uint64_t cached;
+    static double rescan_ms;
     uint64_t module = 0;
+    if (now < rescan_ms && cached && front_mapped(cached, 0x40) &&
+        *(volatile uint64_t *)(uintptr_t)cached == 0x40c2ef80ull) {
+        module = cached;
+    } else {
     FILE *maps = fopen("/proc/self/maps", "r");
     char line[512];
     while (maps && fgets(line, sizeof(line), maps) && !module) {
@@ -12474,8 +12481,12 @@ static void front_gate_terms_watch(void)
     }
     if (maps)
         fclose(maps);
+    cached = module;
+    rescan_ms = now + 500.0;
+    }
     if (!module)
         return;
+    (void)next_ms;
     const int p1 = front_mapped(app + 0x6ee, 1)
                        ? (*(volatile unsigned char *)(uintptr_t)(app + 0x6ee) ? 1 : 0)
                        : -1;
