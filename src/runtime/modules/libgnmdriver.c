@@ -6801,6 +6801,7 @@ static int p2_program_tint(float out[4], char *how, size_t howlen)
     static int cached_ok;
     static float cached_v[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     static unsigned cached_muls;
+    static unsigned cached_replaced;
     const uint8_t *code = xform_program(0x08u, NULL);
     if (!code)
         return 0;
@@ -6808,6 +6809,7 @@ static int p2_program_tint(float out[4], char *how, size_t howlen)
         struct xf_psinfo ps;
         uint32_t sg[P2_PS_SGPRS];
         float v[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        unsigned replaced = 0;
         int ok = 0;
         xf_ps_decode(code, 0x400u, &ps);
         {
@@ -6815,26 +6817,105 @@ static int p2_program_tint(float out[4], char *how, size_t howlen)
              * coefficient is 1 by the program's own instruction list (no choose-by-us here). */
             xf_ps_scalars(code, 0x100u, sg);
             ok = 1;
+            /* Measured 2026-12-11 (gd): the programs that build the frame's composite multiply the
+             * interpolated colour by s2..s5 (`V_MUL_F32 v1, s2, v6` at program offset 0x50), and
+             * carry **no** scalar load (nsmem 0). The four SGPRs are therefore raw PS user data,
+             * which this draw writes as 00000000 00000000 <V# base> <V# size> - the register a
+             * pointer or a zero, not a coefficient. A coefficient this port can trust is one the
+             * program itself fetched (an S_LOAD* the scalar pass executed); with no such load the
+             * texel passes through unmodulated, the same rule the shade path states at (eq). */
+            const int have_scalar = ps.nsmem > 0u;
             for (unsigned c = 0; c < 4u; c++) {
-                if (c >= ps.muls || ps.mul_sgpr[c] == ~0u || ps.mul_sgpr[c] >= P2_PS_SGPRS) {
+                if (!have_scalar || c >= ps.muls || ps.mul_sgpr[c] == ~0u ||
+                    ps.mul_sgpr[c] >= P2_PS_SGPRS) {
                     v[c] = 1.0f;
                     continue;
                 }
-                memcpy(&v[c], &sg[ps.mul_sgpr[c]], 4u);
+                /* Measured (eq) above: in these programs this operand field is not an SGPR
+                 * index, so what the SGPR file holds at it is a user-data descriptor word
+                 * (-2.4e-34, 4.6e-41) or zero - not a colour scale. Composing with it wrote
+                 * ff000000 for every draw of the frame (measured (gb)). A scale is finite and
+                 * small; anything else is a misread, so the texel passes through unmodulated. */
+                float f = 0.0f;
+                memcpy(&f, &sg[ps.mul_sgpr[c]], 4u);
+                if (f == f && f >= -8.0f && f <= 8.0f) {
+                    v[c] = f;
+                } else {
+                    v[c] = 1.0f;
+                    replaced++;
+                }
+                (void)replaced;
+            }
+        }
+        if (getenv("P2_GPU_TINT_TRACE")) {
+            fprintf(stderr, "[tint] program %p: muls %u, scalar loads %u, alu %u\n", (const void *)code,
+                    ps.muls, ps.nsmem, ps.nalu);
+            for (unsigned c = 0; c < ps.muls && c < 4u; c++) {
+                const unsigned s0 = ps.mul_src0[c];
+                fprintf(stderr,
+                        "[tint]   mul %u: src0 0x%03x kind %d, sgpr %u, vsrc1 v%u -> v%u, sg %.9g\n",
+                        c, s0, (int)xf_src_kind(s0),
+                        ps.mul_sgpr[c] == ~0u ? 999u : ps.mul_sgpr[c], ps.mul_vgpr[c],
+                        ps.mul_vdst[c],
+                        ps.mul_sgpr[c] == ~0u ? 0.0 : (double)((const float *)sg)[ps.mul_sgpr[c] % 128u]);
+            }
+            for (unsigned i = 0; i < ps.nalu && i < 64u; i++)
+                fprintf(stderr, "[tint]   alu %u: op %u v%u <- 0x%03x, v%u (raw %08x)\n", i,
+                        ps.alu[i].op, ps.alu[i].vdst, ps.alu[i].src0, ps.alu[i].vsrc1,
+                        ps.alu[i].raw);
+            {
+                uint32_t len = 0;
+                memcpy(&len, code + 4u, 4u);
+                const size_t bytes = (size_t)len * 8u;
+                static unsigned dumps;
+                if (dumps < 8u) {
+                    char name[128];
+                    snprintf(name, sizeof(name), "out/shaders/tint-%04x.bin", dumps * 16u);
+                    FILE *fp = fopen(name, "wb");
+                    if (fp) {
+                        fwrite(code, 1, bytes, fp);
+                        fclose(fp);
+                    }
+                    dumps++;
+                }
+            }
+            for (unsigned i = 0; i < ps.nsmem; i++)
+                fprintf(stderr, "[tint]   smem %u: op %u s%u <- s[%u:%u] off %u (dst sg %.9g)\n", i,
+                        ps.smem[i].op, ps.smem[i].sdst, ps.smem[i].sbase,
+                        ps.smem[i].sbase + 4u, ps.smem[i].off,
+                        (double)((const float *)sg)[ps.smem[i].sdst % 128u]);
+            fprintf(stderr,
+                    "[tint]   user s0..s15 = %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x "
+                    "%08x %08x %08x %08x %08x %08x\n",
+                    g_xf.sh[0x0c], g_xf.sh[0x0d], g_xf.sh[0x0e], g_xf.sh[0x0f], g_xf.sh[0x10],
+                    g_xf.sh[0x11], g_xf.sh[0x12], g_xf.sh[0x13], g_xf.sh[0x14], g_xf.sh[0x15],
+                    g_xf.sh[0x16], g_xf.sh[0x17], g_xf.sh[0x18], g_xf.sh[0x19], g_xf.sh[0x1a],
+                    g_xf.sh[0x1b]);
+            {
+                /* Where in the shader's register window does a 1.0 live? A colour scale of 1 is
+                 * encoded as 0x3f800000, and finding one names the real base of the coefficients. */
+                unsigned found = 0;
+                fprintf(stderr, "[tint]   1.0 words:");
+                for (unsigned i = 0; i < P2_XF_SHREGS; i++)
+                    if (g_xf.sh[i] == 0x3f800000u && found < 12u) {
+                        fprintf(stderr, " sh[0x%02x]=s%d", i, (int)i - 0x0c);
+                        found++;
+                    }
+                fprintf(stderr, "\n");
             }
         }
         cached = code;
         cached_ok = ok;
         cached_muls = ps.muls;
+        cached_replaced = replaced;
         memcpy(cached_v, v, sizeof(v));
     }
     if (!cached_ok)
         return 0;
     memcpy(out, cached_v, sizeof(cached_v));
     if (how && howlen)
-        snprintf(how, howlen, "%u colour multiply(ies): s%u s%u s%u s%u -> %g %g %g %g",
-                 cached_muls, 0u, 0u, 0u, 0u, (double)out[0], (double)out[1], (double)out[2],
-                 (double)out[3]);
+        snprintf(how, howlen, "%u colour multiply(ies), %u misread -> %g %g %g %g", cached_muls,
+                 cached_replaced, (double)out[0], (double)out[1], (double)out[2], (double)out[3]);
     return 1;
 }
 
@@ -8927,8 +9008,12 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
             if (im.base_field)
                 surf_trace_present(draw_no, (uint32_t)im.base_field, im.width, im.height);
             if (im.base_field) {
+                /* The recorded word must be the surface the draw **samples**: `xf_present_paints()`
+                 * compares it with the target of each draw, so a flip buffer recorded here matched
+                 * only itself and never exempted the surface the frame is built from (measured
+                 * (gb): 24 draws into 0x01f9bf80 from 0x01f88900 all stayed `budget-skip`). */
                 g_present_src_buf[(unsigned)scanout] =
-                    ((uint64_t)g_xf.ctx[0x318] << 8) | xf_map_tag();
+                    ((uint64_t)(uint32_t)im.base_field << 8) | xf_map_tag();
                 g_present_src_w = im.width;
                 g_present_src_h = im.height;
             }
@@ -9241,6 +9326,68 @@ void p2_gnm_compose_end_report(void)
     }
 }
 
+/* A repeat of the same full-surface blit inside one flip writes the same bytes, so the second one is
+ * skipped. The guest issues the composite chain as the same (target, source, tint, UV) blit many
+ * times in a row: measured 2026-12-11 (gb) as 24 draws into 0x01f9bf80 sampling 0x01f88900 in one
+ * flip, all full-target and unblended. The record is dropped whenever a draw names the recorded
+ * source as its own target, so a repeat is only skipped while nothing has repainted the source
+ * between the two - the same contract as the row path's `P2_GPU_COPY_DEDUPE`. */
+static struct {
+    uint8_t *dst;
+    uint32_t src;
+    unsigned long flip;
+    int uv_ok;
+    float uv[4];
+    float tint[4];
+} g_blit_rep;
+static unsigned long g_blit_repeats;
+
+static int compose_blit_repeats(uint8_t *dst, const struct xf_image *im, int have_uv, float u0,
+                                float v0, float u1, float v1, const float *tint)
+{
+    if (p2_vo_flips() != g_blit_rep.flip) {
+        memset(&g_blit_rep, 0, sizeof(g_blit_rep));
+        g_blit_rep.flip = p2_vo_flips();
+        return 0;
+    }
+    if (g_blit_rep.dst != dst || g_blit_rep.src != (uint32_t)im->base_field)
+        return 0;
+    if (g_blit_rep.uv_ok != have_uv)
+        return 0;
+    if (have_uv && (g_blit_rep.uv[0] != u0 || g_blit_rep.uv[1] != v0 || g_blit_rep.uv[2] != u1 ||
+                    g_blit_rep.uv[3] != v1))
+        return 0;
+    if (tint && memcmp(g_blit_rep.tint, tint, sizeof(g_blit_rep.tint)) != 0)
+        return 0;
+    g_blit_repeats++;
+    return 1;
+}
+
+static void compose_blit_remember(uint8_t *dst, const struct xf_image *im, int have_uv, float u0,
+                                  float v0, float u1, float v1, const float *tint)
+{
+    g_blit_rep.dst = dst;
+    g_blit_rep.src = (uint32_t)im->base_field;
+    g_blit_rep.flip = p2_vo_flips();
+    g_blit_rep.uv_ok = have_uv;
+    g_blit_rep.uv[0] = u0;
+    g_blit_rep.uv[1] = v0;
+    g_blit_rep.uv[2] = u1;
+    g_blit_rep.uv[3] = v1;
+    if (tint)
+        memcpy(g_blit_rep.tint, tint, sizeof(g_blit_rep.tint));
+    else
+        memset(g_blit_rep.tint, 0, sizeof(g_blit_rep.tint));
+}
+
+/* Any draw that names the recorded source as its target may have changed those bytes, so the next
+ * repeat is executed again. */
+static void compose_blit_forget_if_source(uint32_t cb)
+{
+    if (g_blit_rep.dst && g_blit_rep.src == cb)
+        g_blit_rep.dst = NULL;
+}
+
 static int compose_try_inner(unsigned long draw_no, unsigned nverts)
 {
     if (getenv("P2_FETCH_TRACE") && xform_scanout_of((uint64_t)g_xf.ctx[0x318]) < 0) {
@@ -9263,6 +9410,7 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                     (unsigned)g_xf.sh[0x10], (unsigned)g_xf.ctx[0x318]);
     }
     const uint64_t cb = (uint64_t)g_xf.ctx[0x318];
+    compose_blit_forget_if_source((uint32_t)cb);
     /* The guest's own raster state is the first gate: a draw it clipped away covers no pixel, and
      * no composition path may substitute a rectangle for it. */
     if (compose_state_clips()) {
@@ -10366,7 +10514,17 @@ ui_trace_done:;
          * full-surface copy. The sampling blit stays as the fallback for a draw whose geometry does
          * not resolve, so no draw is silently dropped where the old code could execute it. */
         const double ct_q0 = compose_cost_on() ? xform_now_ms() : 0.0;
-        const int did_quad = kind == 2 && quad_exec(draw_no, dst, w, h, pitch, &im, nverts);
+        /* A second identical full-surface blit in the same flip writes the same bytes as the first,
+         * so it is skipped while the source is untouched. Without this the chain of 24 such blits
+         * per flip is executed 24 times: measured 2026-12-11 (gb), flips fell from 46.9/s to 15.5/s
+         * when the exemption let that chain run. */
+        const int blit_off = (g_xf.ctx[0x1E0] & 1u) == 0u;
+        const int repeat = kind == 2 && covers && blit_off && dst && im.dfmt == 10u &&
+                           compose_blit_repeats(dst, &im, have_uv, qu0, qv0, qu1, qv1, qq.c[0]);
+        const int did_quad =
+            !repeat && kind == 2 && quad_exec(draw_no, dst, w, h, pitch, &im, nverts);
+        if (did_quad)
+            compose_blit_remember(dst, &im, have_uv, qu0, qv0, qu1, qv1, qq.c[0]);
         if (compose_cost_on())
             g_ct_quad_ms += xform_now_ms() - ct_q0;
         if (did_quad) {

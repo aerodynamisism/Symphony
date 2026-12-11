@@ -15551,3 +15551,71 @@ across one session and not to older passes.
 with `P2_GPU_CONST_DUMP=1`: the four SGPRs the multiply reads and the window they live in, because a
 zero tint on every one of those draws is the single thing that turns a working chain into a black
 frame.
+
+
+## 2026-12-11 (gc) — the zero tint is raw PS user data read as a coefficient; three fixes ship, the composite is still black
+
+**Root cause of the zero tint.** `P2_GPU_TINT_TRACE` (new, gated) prints the program and the
+registers behind each colour multiply. For the draws that build the frame's composite the program is
+`out/shaders/tint-0000.bin` (120 bytes, dumped by the same switch):
+
+```
+00024  IMAGE_SAMPLE  vaddr=v2 vdata=v2 srsrc=s1 ssamp=s3 dmask=f
+00050  V_MUL_F32     v1, s2, v6
+00054  V_MUL_F32     v2, s3, v7
+00058  V_MUL_F32     v3, s4, v8
+0005c  V_MUL_F32     v0, s5, v0
+```
+
+`op 8` is `V_MUL_F32` and `src0 0x102` is `SOperand9` (`third_party/refs/shadPS4`
+`src/shader_recompiler/frontend/opcodes.h:222`), so the multiply really reads `s2..s5`. The trace
+shows the program has **`scalar loads 0`**: those four SGPRs are raw PS user data. What the draw
+writes there is `00000000 00000000 01f9bf80 00a00000` — zeros and the base/size words of the V#
+descriptor that the same program samples through `srsrc=s1` (`s4..s7`). A 1.0 appears nowhere in
+the whole 160-dword window. So the value the port was multiplying by was never a colour coefficient:
+it was the draw's own descriptor block.
+
+**Fix 1, `src/runtime/modules/libgnmdriver.c:6808` (`p2_program_tint`).** A channel is taken from
+the SGPR file only when the program itself fetched it (`ps.nsmem > 0`, an `S_LOAD*` the scalar pass
+executed). A program with no scalar load reads raw user data, so the texel passes through
+unmodulated. A loaded value is still rejected when it is not a finite small number. Measured:
+`[quad] draw #8: tint from the draw's own pixel program: 4 colour multiply(ies), 0 misread -> 1 1 1 1`.
+
+**Fix 2, `:8941` (`compose_try`, present-source record).** The record stored the draw's own target
+word; it now stores the surface the draw samples,
+`((uint64_t)(uint32_t)im.base_field << 8) | xf_map_tag()`, so `xf_present_paints()` (`:4673`) exempts
+the surface the frame is built from instead of comparing a flip buffer with itself.
+
+**Fix 3, `:9160` and `:10505` (`compose_blit_repeats` / `compose_blit_remember`).** A second blit
+with the same target, source, UV and tint inside one flip writes the same bytes, so it is skipped;
+the record is dropped whenever a draw names the recorded source as its target.
+
+**Measured cost.** With all three: press run `56.1 flips/s` (`out/logs/gd8.log`), default run with
+frame capture `31.4 flips/s` (`out/logs/gd9.log`) against `34.4` for the same capture script without
+these changes earlier in the session (`out/logs/gc2.log`), i.e. no loss beyond the frame writes
+themselves. The rate is therefore held. (Pass (gb) measured the
+exemption *alone* at 15.5 flips/s; the collapse rule is what buys the cost back.)
+
+**Gate 3 is still NOT MET: the captured frame is one colour.** The tint fix changes what the
+composite draws read (1 1 1 1), but the surface they sample is itself black. `P2_FLIP_TAIL=24` shows
+the chain pinging between two 1920x1080 surfaces:
+
+```
+#18499 -> cb 0x01f9bf80 (offscreen), T# 0x01f88900 ... kind 2 covers 1, route refused
+#18503 -> cb 0x01f9bf80 (offscreen), T# 0x01f88900 ... kind 0 covers 0 uv MISSING, route refused
+#18522 -> cb 0x01fc7680 (flip 0),   T# 0x01f9bf80 ... kind 2 covers 1, route quad, after 00000000
+```
+
+`refused` is the path's fall-through (`:10572`): the quad, the fill, the blit and the row copy all
+declined (for a collapsed repeat the quad is skipped by Fix 3, which is why the count is large).
+A timeline of the whole run confirms it is not a window: `P2_FLIP_EVERY=25` dumped 17 flips from 25
+to 425 and every one is a single colour (`out/ge2`, `out/logs/ge2.log`). So neither surface ever receives non-zero bytes, and the present copy faithfully carries
+`00000000`. The next wall is the refusal of those two draw shapes, not the tint.
+
+frame diff: port 3 frames at a median of 1 colour, reference 180 frames at a median of 1,361 colours, median lit 0.0 % against 100.0 %; the reference frame `out/ref-reference/frames/frame-0039.png` is the title screen and the capture is still one flat colour.
+
+**Host load.** 4.2-5.5 over this pass's runs.
+
+**Next measurement.** Log which of the four declines refuses `#18499` (`kind 2`, full target, blend 0)
+and why, then execute it. `refused` records only that every executor declined, so the first step is to say
+which one did and why (the quad, the fill, the blit or the row copy).

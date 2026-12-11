@@ -3576,3 +3576,23 @@ execute every draw the guest submits, so they have no equivalent of either.
 | The frame's source draws are all `budget-skip` | `compose_try()` recorded the draw's target word as the present source, so `xf_present_paints()` never matched the surface the frame samples | none to identify | open (gb) | `P2_FLIP_TAIL=24`: 24 draws into `0x01f9bf80` <- `0x01f88900` all `budget-skip`, then the copy `after 00000000` |
 | Correcting that record clears the frame and halves the rate | each of those draws carries `tint (0.00 0.00 0.00 0.00)`, so the executed blit writes black; and 24 full-target blits per flip cost more than the frame budget | the tint decode | measured, reverted (gb) | 46.9 -> 15.5 flips/s (press) and 50.9 -> 34.4 (default), frames 1 colour; repeat-collapse recovered 32.7/s only; revert restores 713 flips at 50.9/s |
 | Zero tint on the frame's own blits | unread: the program's colour multiply names SGPRs that read 0 | none | open, next | tail prints `tint (0.00 0.00 0.00 0.00)` on every such draw |
+
+### 2026-12-11 (gc) - the tint coefficient and the refused composite draws
+
+| Pattern | Hits | NOT COVERED |
+| --- | --- | --- |
+| `no scalar load colour multiply user data` | none | checkouts with a user-data model only (see below) |
+
+**What the references say.** shadPS4 keeps the register file and evaluates `V_MUL_F32` with
+`SOperand9` (`third_party/refs/shadPS4/src/shader_recompiler/frontend/opcodes.h:222`), so the
+encoding this pass decodes is confirmed there. What it cannot answer is what the guest means by a
+user-data word in that slot: shadPS4 feeds the guest's own user SGPRs straight in, and Peggle 2 writes
+zeros and a V# descriptor there. The rule shipped here - a coefficient must be one the program
+fetched with its own `S_LOAD`, not raw user data - is this port's own decision and is marked as such.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Composite written black | the colour multiply reads `s2..s5` = raw user data (zeros and the V# base/size), and no 1.0 exists in the window | none | fixed (gc), `libgnmdriver.c:6808` | `[quad] ... 0 misread -> 1 1 1 1` |
+| Frame's source draws skipped | present-source record held the draw's target | none | fixed (gc), `libgnmdriver.c:8941` | 24 draws per flip now route `quad`, not `budget-skip` |
+| 24 identical full-target blits per flip | no repeat rule | the exemption | fixed (gc), `libgnmdriver.c:9160` | press run 56.1 flips/s (`out/logs/gd8.log`) |
+| Both frame surfaces stay zero | the draws into `0x1f88900` and `0x1f9bf80` fall through to `refused` (quad, fill, blit and copy all declined) | which executor declines, and why | open, next | `P2_FLIP_TAIL=24` in `out/logs/gd8.log`: `#18499 ... route refused`, `#18522 ... after 00000000` |
