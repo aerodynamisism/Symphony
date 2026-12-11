@@ -1386,6 +1386,67 @@ static void app_state_probe(const char *tag)
      * and read as "0 live slots" / "no vtable" - measured 2026-12-10 (ci), where `P2_SCAN_FN=402f61d0`
      * alone printed no line at all while `P2_APP_STATE=1 P2_SCAN_FN=...` printed a hit. The gate is
      * applied after them now, so a scan never depends on an unrelated flag. */
+    /* P2_SCAN_HEAP=<hex>: find the live object whose first word is a class's vtable. The image
+     * scan above covers only the loaded image, and a vtable pointer lives in the *heap object*, so
+     * the manager instance (vtable 0x40c2f000) could not be found with it. This walks the guest's
+     * own read/write mappings from /proc/self/maps and scans each for the word, then prints the hit
+     * together with the word after it, so a candidate is validated by its vtable and its class
+     * instance check at the same time. Read-only, one shot (2026-12-11 (dm)). */
+    {
+        static int done = 0;
+        if (!done) {
+            const char *e = getenv("P2_SCAN_HEAP");
+            if (e && *e) {
+                const uint64_t want = strtoull(e, NULL, 16);
+                FILE *maps = fopen("/proc/self/maps", "r");
+                unsigned found = 0;
+                char line[512];
+                while (maps && fgets(line, sizeof(line), maps) && found < 16u) {
+                    unsigned long long lo = 0, hi = 0;
+                    char perms[8] = {0};
+                    if (sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) != 3)
+                        continue;
+                    if (perms[0] != 'r' || perms[1] != 'w')
+                        continue;
+                    if (hi - lo > 0x20000000ull)
+                        continue;
+                    uint64_t at[16];
+                    const unsigned n = p2_scan_guest_words((uint64_t)lo, (uint64_t)hi, want,
+                                                           scan_read_guest, NULL, at, 16);
+                    for (unsigned i = 0; i < n && found < 16u; i++) {
+                        uint64_t nxt = 0;
+                        if (p2_hle_guest_pointer(at[i] + 8, 8))
+                            memcpy(&nxt, (const void *)(uintptr_t)(at[i] + 8), sizeof(nxt));
+                        /* The manager's own fields, read with the object: `+0x50` is its state
+                         * (the type-9 install needs 1), `+0x80` the pending transition and `+0x90`
+                         * the current screen. A candidate that holds a vtable but whose `+0x80` and
+                         * `+0x90` are not guest pointers is a different class with the same vtable,
+                         * and the three words are what tells them apart. */
+                        int st = -1;
+                        uint64_t pend = 0, cur = 0;
+                        if (p2_hle_guest_pointer(at[i] + 0x50, 4))
+                            memcpy(&st, (const void *)(uintptr_t)(at[i] + 0x50), sizeof(st));
+                        if (p2_hle_guest_pointer(at[i] + 0x80, 8))
+                            memcpy(&pend, (const void *)(uintptr_t)(at[i] + 0x80), sizeof(pend));
+                        if (p2_hle_guest_pointer(at[i] + 0x90, 8))
+                            memcpy(&cur, (const void *)(uintptr_t)(at[i] + 0x90), sizeof(cur));
+                        fprintf(stderr,
+                                "[heapscan] 0x%llx holds 0x%llx (mapping 0x%llx-0x%llx), +8=0x%llx "
+                                "state(0x50)=%d pending(0x80)=0x%llx current(0x90)=0x%llx\n",
+                                (unsigned long long)at[i], (unsigned long long)want,
+                                (unsigned long long)lo, (unsigned long long)hi,
+                                (unsigned long long)nxt, st, (unsigned long long)pend,
+                                (unsigned long long)cur);
+                        found++;
+                    }
+                }
+                if (maps)
+                    fclose(maps);
+                fprintf(stderr, "[heapscan] 0x%llx: %u hit(s)\n", (unsigned long long)want, found);
+                done = 1;
+            }
+        }
+    }
     /* P2_SCAN_FN=<hex>: name every live word that holds a guest function address. The loader
      * applies RELA relocations to its copy of the image, so a pointer table can reference a
      * function that the file image never spells out — a file scan is blind to exactly the

@@ -2639,3 +2639,14 @@ checkouts. The range write watch is this harness's own (`src/boot/boot.c:1369`),
 | The port invents the page pass or reuses stale vertex data | no: the quad's bytes are written every frame by a guest `memcpy` issued from guest `0x3a1ccd` | the guest function at `0x3a1ccd` | **closed (di)** | `[writewatch] ui-page-quad: store 1 at 0x6001fb9f8000 (offset 0x0 of 0x1000) ... during libc.memcpy from guest 0x3a1ccd` |
 | Which guest code submits the frame | the engine's own submit site, one per frame | none | **closed (di)** | `[submit] flip #0 at draw 8, caller 0x671ec7` … `flip #127 ... caller 0x671ec7` |
 | The frame is the page | the guest builds and submits the page blit after its sprites | the guest screen behind `0x3a1ccd` | open, now an instruction-level target | same two lines plus `[draw-state]` window 0 and `T# 0x01e61380` |
+
+## (dm) finding a live object by its vtable, 2026-12-11
+
+**Sweep.** `python3 tools/ref_search.py 'scan guest heap for vtable pointer'` — **NOT COVERED** by all
+twenty checkouts; the scanner is the port's own (`p2_scan_guest_words`).
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| A vtable pointer stored in an object could not be found | `P2_SCAN_FN` covered only `0x40b00000..0x41500000`, i.e. image data; objects are elsewhere | none | **fixed (dm)** | `P2_SCAN_HEAP=40c2f000` returns live hits that `P2_SCAN_FN` never could |
+| The manager instance for vtable `0x40c2f000` | the hits are adjacent `{vtable, flag}` class-table entries (`0x207eed60`, `0x207eed68`), and `+0x50` of an entry is an address, not a state | the code that copies the vtable into the instance | open, narrowed | `[heapscan] 0x207eed68 holds 0x40c36000 ... state(0x50)=0x207eed6c pending(0x80)=0x0 current(0x90)=0x207eef68` |
+| Calling the guest's start `0x402f61d0(this)` | no `this` yet | the instance above | blocked on it | not called in this pass |

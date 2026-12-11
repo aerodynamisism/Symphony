@@ -11479,3 +11479,46 @@ its own renderer, `docs/TOOLING.md`); the comparison is `tools/frame_compare.py`
 **Next measurement.** Disassemble the guest code around `0x3a1ccd` and `0x671ec7` (module-relative, the
 watch and the submit print the module form), name the function that builds the page blit, and read the
 state that decides between a page blit and the screen's own sprite batch.
+
+## (dm) Where the manager instance is, and why the start still did not run — 2026-12-11
+
+**Command.** `P2_APP_STATE=1 P2_SCAN_HEAP=<hex> ./build/src/p2boot Game/CUSA00743 --timeout 10`, exit 0;
+then `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`, exit 0, 39.4 flips/s while dumping.
+
+**What was added.** `P2_SCAN_HEAP=<hex>` in `src/runtime/modules/libvideoout.c:1389` walks the guest's own
+read/write mappings from `/proc/self/maps` with `p2_scan_guest_words` and prints every word equal to the
+given value together with the candidate's `+8`, `+0x50` (state), `+0x80` (pending) and `+0x90` (current).
+The old `P2_SCAN_FN` covers only `0x40b00000..0x41500000`, so a vtable pointer stored in a heap object
+could not be found at all; this pass added the scan that can see those objects.
+
+**Measured, and it is not what the probe expected.** `P2_SCAN_HEAP=40c2f000` finds
+`0x207eed60 holds 0x40c2f000 ... +8=0x1` and `0x563ab10813b8 holds 0x40c2f000 ... +8=0x563ab16df550`, and
+`P2_SCAN_HEAP=40c36000` finds exactly one: `0x207eed68 holds 0x40c36000 ... +8=0x0 state(0x50)=0x207eed6c
+pending(0x80)=0x0 current(0x90)=0x207eef68`. The two "objects" are adjacent eight-byte words
+(`0x207eed60` and `0x207eed68`), and the second one's `+8` is the first one's address, so they are
+**entries of a class table** - `{vtable, flag}` pairs - not live instances. On a second run the
+`0x40c2f000` scan found **no** hit at all inside the 10 s window, so the pair is populated later than
+the first sample. Reading `+0x50` of a table entry gave `0x207eed6c`, an address, not a state, which is
+how the entry was identified as not an object.
+
+**Not done.** The guest's start `0x402f61d0(this)` was **not** called, because its `this` is still
+unknown: the manager instance is neither of the two candidates above, and the port cannot yet name it.
+The frame is unchanged - 79 of 120 frames coloured, median 2,145 colours at 65.4 % lit, colour ratio
+0.634 - and this pass is a tool pass, not the install pass. It is recorded as such instead of being
+counted as progress on the frame.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'scan guest heap for vtable pointer'` reports **NOT
+COVERED** by all twenty checkouts; the scan is this harness's own (`p2_scan_guest_words`, used at
+`libvideoout.c:1401`), so nothing is vendored for it.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator binary with
+its own renderer, `docs/TOOLING.md`); the comparison is `tools/frame_compare.py` against
+`out/ref-reference/frames`, quoted on the `frame diff:` line above.
+
+**Next measurement.** Distinguish the manager instance from the class-table entries: scan for a word
+equal to `0x40c2f000` whose `+0x80`/`+0x90` are guest pointers *and* whose `+0x50` is 0, 1 or 2, or arm
+the object write watch on the table entry to catch the object that copies the vtable out of it.
