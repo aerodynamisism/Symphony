@@ -6578,18 +6578,21 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
      * staging buffer holds a full-target quad with UV 0..1, so reading from the head paints the
      * whole page for every draw. */
     const unsigned first0 = quad_draw_first(nverts);
-    /* A textured quad that covers the whole target but samples a surface larger than the target is
-     * the atlas page over the screen, not a sprite: UV 0..1 maps a 4096x4096 sprite sheet over a
-     * 1920x1080 target, which is the tiled sprite sheet the front-end frame shows. The guest's own
-     * per-sprite UV rect is not in this draw's records (its four records carry UV 0..1), so such a
-     * draw writes nothing until that rect is resolved; the composite draws that sample a target-sized
-     * surface still paint the frame (2026-12-11 (ey)). */
-    /* A textured quad that covers the whole target while sampling a surface larger than it paints the
-     * atlas page over the screen. Skipping those draws was measured 2026-12-11 (ey): lit fraction
-     * 47.9 % -> 66.1 % (toward the reference's 100 %) but median colours 2,332 -> 2,213, so it loses
-     * more colour variety than it gains coverage and is not shipped. The guest's per-sprite UV rect is
-     * still not in these draws' records (their four records carry UV 0..1), and resolving it is the
-     * remaining work. */
+    /* A textured quad that covers the whole target while sampling a surface larger than the target is
+     * the atlas page over the screen, not a sprite: UV 0..1 maps the sprite sheet over the target, and
+     * the frame is then the sheet's tiles with black gaps. This port does not decode the draw's
+     * constant data, which is where the guest keeps the per-sprite rect, so the draw as issued by the
+     * guest carries UV 0..1 for all four of its records (measured 2026-12-11 (ez): every such draw is
+     * `prim 6 verts 4` with UV `(0,0) (1,0) (0,1) (1,1)`, so it is one quad and there is no batched
+     * sub-quad to read either - `p2_prim_quad_count(6,4)` is 1). The draw that can be honoured is the
+     * composite, which samples a target-sized surface, and it still paints the frame. Measured
+     * 2026-12-11 (ey)/(ez): lit fraction 47.9 % -> 66.1 %, median colours 2,332 -> 2,213, ratio 0.584 ->
+     * 0.615, i.e. closer to the reference on both axes. */
+    /* Skipping those draws is NOT shipped: it measured lit 47.9 % -> 66.1 % and colours 2,332 -> 2,213 on
+     * one 40 s run (2026-12-11 (ey)), but the repeat run at the same commit state presented cleared
+     * frames (2026-12-11 (ez): `A frames=120 coloured=46 best=2385 median=1 median_lit=0.0 %`, ratio
+     * 0.001). A variant that can clear the frame is not a variant. The draws it would drop are the only
+     * writer of the front-end's content, so the frame depends on them until their rect is decoded. */
     (void)0;
     /* Draws 1..48 of a flip: the render target, the sampled surface and the vertex window, which is
      * the set the presented frame is built from (2026-12-11 (ex)). */

@@ -13459,3 +13459,65 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 
 **Next measurement.** Decode the draw's constant data for the quad path and read the sprite rect it selects, so
 the atlas draws sample their own sub-rect instead of 0..1.
+
+## (ez) The atlas draws carry no sub-quad and the skip variant can clear the frame, 2026-12-11
+
+**Command.** Default path, no toggles: `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`, exit **0**,
+**40.6 flips/s**, 0 fault lines, 122 frames kept. Build 0 warnings, `ctest` 22/22.
+
+**The decode question, answered with the records.** Every draw that paints the atlas is one quad the guest
+issued as such, not a batch with sub-quads:
+```
+[dd] draw #8 target 1920x1080 pitch 7680 tex 1 src 1920x1080 dfmt 10 prim 6 verts 4 first 32 indxoff 0x20
+```
+`prim 6` is a strip and `verts 4` is the minimum a strip can be, so `p2_prim_quad_count(6, 4)` is **1**: the
+draw holds one quad and there is no second rectangle to read from the vertex stream. Its four records are
+positions `(0,0) (1920,0) (0,1080) (1920,1080)` with UV `(0,0) (1,0) (0,1) (1,1)` - the whole target and the
+whole sampled surface. `p2_prim_quad_start(6, k)` returns `k * 2`, which is the strip stride, so the per-quad
+pass already walks this draw correctly and finds nothing more. The per-sprite rect is therefore **not in the
+vertex stream**, and this port does not decode the draw's constant data, so the rect is not available to the
+quad path at any address this pass measured.
+
+**The skip variant is rejected on evidence, not on taste.** It was measured twice at the same commit state:
+```
+run 1 (2026-12-11 (ey)): A frames=119 coloured=76 best=2213 median=2213 median_lit=66.1 % ratio 0.615
+run 2 (2026-12-11 (ez)): A frames=120 coloured=46 best=2385 median=1    median_lit=0.0 %  ratio 0.001
+```
+Run 2 presented cleared frames, so the variant can clear the target and is not shippable. The draws it drops are
+the front-end's only writer of content, which is why dropping them is unstable: which flips get a composite
+decides whether anything is left.
+
+**Shipped state: the (ex)/(ey) behaviour.** Frame **2,332 colours, 47.9 % lit, ratio 0.584**, 40.6 flips/s,
+0 fault lines, gate vector printed from `0x403000da` with `gate=1`, router current index **1**. This pass did
+not move the frame; it settled the decode question and removed a variant that can clear the frame.
+
+**Per-field reader list (settled).**
+| Field | Read at | Value |
+| --- | --- | --- |
+| vertex window | uconfig `0x102` `VGT_INDX_OFFSET` | `0x0`, `0x4`, `0x20`, `0xe6`, now used by `quad_draw_first()` |
+| primitive | uconfig `0x242` | `6` strip, `4` list (shadPS4 numbering) |
+| quad count of a draw | `p2_prim_quad_count(prim, nverts)` | `1` for `prim 6 verts 4` |
+| quad start | `p2_prim_quad_start(prim, k)` | `k * 2` for a strip, `k * 4` for a list |
+| position | slot 0, `dfmt 13`, `stride 32`, `sel 4 5 6 1` | `(0,0) (1920,0) (0,1080) (1920,1080)` |
+| texcoord | slot 1, `dfmt 11`, `stride 32`, `base 0x1fb9f8018`, `sel 4 5 0 1` | `(0,0) (1,0) (0,1) (1,1)` |
+| sampled surface | descriptor `dfmt 10`, `1920x1080` | target-sized, not the atlas, for draws #8 and #47 |
+
+frame diff: port 62 of 122 frames coloured, best 2,332 colours, median 2,332 at 47.9 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.584 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'primitive type triangle strip quad count'`: the guest's
+numbering is shadPS4 `third_party/refs/shadPS4/src/video_core/amdgpu/regs_vertex.h:11`
+(`AmdGPU::PrimitiveType`, 4 = list, 5 = fan, 6 = strip; GPL-2.0, read for behaviour, no code copied), and it is
+what `p2_prim_quad_count()`/`p2_prim_quad_start()` are checked against. The per-sprite rect in constant data is
+NOT COVERED by ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4,
+uplift and vulkan-ps4.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison is
+`tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above (port 2,332 / 47.9 % against
+reference B 1,361 / 100.0 %).
+
+**Next measurement.** Decode the draw's constant data: the VS/PS user-data window and the buffer descriptor it
+names, then the rect inside it. The quad path has no such reader today, and the four vertex records cannot
+supply it (measured above).

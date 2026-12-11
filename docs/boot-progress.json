@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(ey) The frame is still the sprite sheet: logo, clouds, ball and loading bar tiled with black gaps, because the draws that paint it cover the whole target while sampling a larger surface, and their four records carry UV 0..1. Skipping those draws was measured: lit 47.9 % -> 66.1 % but median colours 2,332 -> 2,213, so it is reverted as a trade, not an improvement. The (et) zero-alpha fill rule was measured to change nothing and is removed. Frame: 2,332 colours, 47.9 % lit, ratio 0.584, 40.2 flips/s.",
+  "stop": "(ez) Settled with the records: every atlas draw is `prim 6 verts 4` (one quad) with UV 0..1, so there is no sub-quad and the per-sprite rect is not in the vertex stream; the port decodes no constant data, so the rect is unavailable to the quad path. The skip-atlas variant is rejected: it gave 2,213 colours / 66.1 % lit on one run and cleared frames on the repeat (median 1, lit 0.0 %). Frame unchanged: 2,332 colours, 47.9 % lit, ratio 0.584, 40.6 flips/s, gate=1, router current 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Decode the draw's constant data for the quad path and read the sprite rect it selects, so the atlas draws sample their own sub-rect instead of 0..1.",
+  "next_measurement": "Decode the draw's constant data (VS/PS user-data window and the buffer descriptor it names) and read the sprite rect there; add the reader to the quad path.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",

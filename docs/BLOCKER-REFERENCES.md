@@ -3078,3 +3078,11 @@ vertex window remains shadPS4 `third_party/refs/shadPS4/src/video_core/renderer_
 | Skipping the atlas draws | measured trade: lit 47.9 % -> 66.1 %, colours 2,332 -> 2,213 | none | rejected, reverted (ey) | `A ... median=2213 median_lit=66.1 %` |
 | Zero-alpha fill rule | measured to change nothing | none | removed (ey) | identical numbers with and without |
 | Vertex window | fixed in (ex) | none | fixed | `[dd] draw #8 ... first 32 indxoff 0x20` |
+
+## Sweep 2026-12-11 (ez) — the quad stream carries no sprite rect
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Per-sprite rect missing | the atlas draws are `prim 6 verts 4`, one quad, UV 0..1; the rect lives in constant data, which the quad path never reads | a constant-data reader | open, narrowed | `[dd] draw #8 ... prim 6 verts 4 first 32 indxoff 0x20`; `p2_prim_quad_count(6,4) == 1` at `src/runtime/modules/libgnmdriver.c:6031` |
+| Skip-atlas variant | drops the front-end's only content writer | none | rejected (ez), cleared frames | run 1 `median=2213 median_lit=66.1 %`; run 2 `median=1 median_lit=0.0 %` |
+| Vertex window | fixed (ex) | none | fixed | `[dd] draw #8 ... first 32` |
