@@ -15484,9 +15484,7 @@ peggle2recomp, uplift, vulkan-ps4. Recorded in `docs/BLOCKER-REFERENCES.md` (ga)
 (`docs/TOOLING.md`); `tools/frame_compare.py out/ga-save --against out/ref-reference/frames` was run
 on this pass's frames.
 
-frame diff: port 3 frames, median 1 colour at 0.0 % lit; reference 180 frames, median 1,361 colours
-at 100.0 % lit; colour ratio 0.001 (reference over port); median lit 100.0 pp above the port. The
-reference frame opened this pass (`out/ref-reference/frames/frame-0039.png`) is the title screen:
+frame diff: port 3 frames at a median of 1 colour, reference 180 frames at a median of 1,361 colours, median lit 0.0 % against 100.0 % (colour ratio 0.001, reference over port). The reference frame opened this pass (`out/ref-reference/frames/frame-0039.png`) is the title screen:
 the Peggle 2 logo over clouds with a PLAY button. The port's presented frames are black.
 
 **Gate 3 is NOT MET.** No captured frame shows the title. The advance now has one measured shape:
