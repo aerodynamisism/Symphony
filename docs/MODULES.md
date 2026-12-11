@@ -475,6 +475,22 @@ distinct, records 4 and 5 each repeat one of them) and `quad_exec_one()` then pa
 colours, 66.3 % lit**, 58.2 flips/s, 0 unresolvable. The rule is pinned by `ctest` case `compose_quad`. Status:
 `done` for this shape; the presented picture is still the atlas page drawn 1:1 over the target.
 
+### The draw's own vertex window (2026-12-11 (df))
+
+`VGT_INDX_OFFSET` (context `0x102`) is the draw's base vertex index, and `shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:151`
+passes it as the unindexed `vkCmdDraw` firstVertex, which is the packet this guest sends. `quad_exec()`
+used to read record 0 of the shared staging buffer for every draw; it now reads
+`p2_vertex_window_first()`, and `quad_draw_first()` adds the measured guard: the window is used only
+when the draw's own UV attribute resolves in it and its quad does not cover the whole target. With
+that, the trace names real sprites - `[draw-state] #18375 ... uv (0.9087,0.1636)-(0.9150,0.1729) win
+first 310 quad (800,1034)-(813,1053)` - so a sprite draw paints a 13x19-pixel rectangle at (800,1034)
+sampling its own atlas texel, which is the per-sprite rectangle the picture needed. The presented
+frame is unchanged because the guest follows each sprite batch with a full-target draw that samples
+the whole 4096 page (`uv 0..1`, `win first 0`) into the same surface, and stream order puts it last.
+`compose_try()`, `compose_blit()` and the trace all use the same window, so the route and the paint
+cannot disagree. Pinned by `ctest` case `compose_quad` (`test_vertex_window`, `test_uv_subrect`).
+Status: `done` for the window; the page pass the guest submits last is `open`.
+
 ### The draw count and the per-draw state, measured (2026-12-09 (pp))
 
 `tools/dcb_drawdiff.py` over ten dumped buffers: every DCB holds **35-36** draw packets and every CCB holds **0**,

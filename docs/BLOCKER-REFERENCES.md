@@ -2580,3 +2580,23 @@ rasterises the draw itself; the rule is stated with its measurement in `quad_exe
 | --- | --- | --- | --- | --- |
 | More than half of every composite draw left black | a six-record triangle list naming four positions was painted as `(0,1,2)` and `(3,4,5)`; `(3,4,5)` mixes quad A's BR with quad B's TL/TR at z 0.5 | the draw's own records | **fixed (de)** | `[draw-state] #17958 attr 0: ... (0,0,0,0.5) (1920,0,0,0.5)`; frame colours 28,700 -> 42,642, median lit 0.0 % -> 66.3 % |
 | The bottom-right half is stale content | it is not stale and not a copy defect: it was never painted | none | **closed (de)** | same run: the diagonal follows the `(3,4,5)` triangle exactly |
+
+## (df) the per-draw vertex window, 2026-12-11
+
+**Sweep 1.** `python3 tools/ref_search.py 'VGT_INDX_OFFSET index_offset vertex offset'`
+- **NOT COVERED** by all twenty checkouts (the tool's patterns did not match).
+
+**Sweep 2.** `python3 tools/ref_search.py 'DrawIndexAuto index_offset'`
+- **NOT COVERED** by all twenty checkouts.
+
+**Read directly, because the sweep's patterns miss it.** `shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:151`
+(`u32 vertex_offset = regs.index_offset;`) and `:230` (`cmdbuf.draw(regs.num_indices, ..., vertex_offset, instance_offset)`)
+apply the register to an unindexed draw; `shadPS4/src/video_core/amdgpu/liverpool.cpp:496-510` shows which
+packets set it. That is the behaviour this pass copied, and the port's `p2_vertex_window_first()` is its
+adaptation.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Sprites are drawn as the whole atlas | the draw path read record 0 of the shared staging buffer for every draw | the draw's own `VGT_INDX_OFFSET` window | **fixed for the windowed draws (df)** | `#18375` 13x19 px at (800,1034), UV (0.9087,0.1636)-(0.9150,0.1729); ctest `compose_quad` |
+| The presented frame is still the page | the guest submits a full-target, UV 0..1 atlas draw into the same surface after each sprite batch, with `win first 0` | why the guest asks for that pass, and which surface it names | open, named by draw trace | `[draw-state] #18396 ... uv (0.0000,0.0000)-(1.0000,1.0000) win first 0 quad (0,0)-(1920,1080)` |
+| Moving the whole chain to the window | the composite/present draws' window carries no UV attribute and no quad | the difference between a windowed sprite draw and a chain draw | **refused by measurement** | 22.6 flips/s, flips 430-600 black, median frame 1 colour |

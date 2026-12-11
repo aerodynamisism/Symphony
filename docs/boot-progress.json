@@ -51,6 +51,7 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.2 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
+      "(df) The draw path reads every draw's own `VGT_INDX_OFFSET` vertex window, as shadPS4's `vk_rasterizer.cpp:151` does, so the sprite draws found there are painted at their own rectangle with their own UV rectangle: `[draw-state] #18375` is 13x19 px at (800,1034) through UV (0.9087,0.1636)-(0.9150,0.1729). The frame is unchanged at 42,642 colours and 66.3 % lit because the guest then submits a full-target draw of the whole atlas page, UV 0..1, from its own window record 0 into the same surface, and in stream order that draw is last.",
       "(de) Every composite draw painted only the top-left half of its own quad: a six-record triangle list names four corner positions, and the list's second triangle mixed quad A's bottom-right corner with quad B's first two at z = 0.5. The four distinct positions are painted now - the black diagonal that covered more than half of every presented frame from flip 430 on is gone, and the frame is 42,642 colours at 66.3 % lit (was 28,700 at 0.0 %).",
       "(cy) The front-end batch draws were refused by a viewport test that compared two different register windows: it asked whether `0x10F` was written and judged values it had read from `0x210F`. Every draw whose `0x10F` words are a buffer descriptor (`0xC0016900`) was dropped. Refusals are now 0 (was 6+ in 20 s) and 140 of 221 dumped frames carry colour.",
       "(cx) The draws that build the surface the flip reads were being dropped by the composition's byte budget: the exemption exists, but `xf_present_source()` is learned from draws that *sample* a surface and never held the surface the presenter *reads*. Measured `presented -1 present_source 0 budget 0` on the atlas draws; `xf_present_paints()` now matches the presenter's recorded source, and 14 atlas draws reach `quad_exec()` in a 20 s run where 0 did.",
@@ -67,7 +68,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop":       "(de) Every composite draw left more than half of its own quad black: a six-record triangle list names four corner positions, and the list's second triangle mixed quad A's bottom-right corner with quad B's first two corners at z = 0.5. The four distinct positions are painted now, so the black diagonal is gone and the frame is 42,642 colours at 66.3 % lit.",
+  "stop": "(df) The draw path paints each sprite at its own rectangle now - a 13x19-pixel sprite at (800,1034) sampling (0.9087,0.1636) of its atlas - but the guest follows every sprite batch with a full-target draw that samples the whole 4096 atlas page, UV 0..1, from its own window record 0, into the same surface. In stream order that draw is last, so it covers the sprites and the frame is the page.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,8 +115,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(de) 58.2 flips/s, 0 unresolvable, 26,242 draws; a six-record triangle list that names four positions is painted as the quad it declares, so the black diagonal over more than half of every composite draw is gone (frame 28,700 -> 42,642 colours)",
-      "gap": "the presented frame is the 4096x4096 BC3 atlas page drawn 1:1 over the target, not the title screen: 66.3 % lit at 42,642 colours against the reference's 100.0 % at 1,361 (frame_compare median 2,211 vs 1,361, ratio 0.616); the next question is the per-sprite UV rect"
+      "detail": "(df) each draw paints from its own `VGT_INDX_OFFSET` window, so a sprite lands at its own rect with its own UV rect (13x19 px at (800,1034)); 58.2 flips/s, 35,191 draws",
+      "gap": "the guest then draws the whole 4096 atlas page, UV 0..1, over the target after the sprites, so the frame is still the page: 66.3 % lit at 42,642 colours vs the reference's 100.0 % at 1,361"
     },
     {
       "name": "Audio, input, save, profile",
@@ -124,11 +125,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Read the UV rectangle the atlas draw names from out/atlas-01e61380-4096x4096.rgba: an intact UI sheet means the next fix is the per-sprite UV rect, a mangled page means the dfmt 37 decode.",
+  "next_measurement": "Print the page draw's target and the previous draw's target: the same surface means the guest blits the page on purpose and the blocker is the state that asks for it, another surface means CB_COLOR0_BASE is resolved wrongly for that draw.",
   "verified": [
-    "(de) a six-record list of four positions paints one quad; ctest compose_quad pins the rule",
-    "(de) the black diagonal is gone: 28,700 -> 42,642 colours, median lit 0.0 % -> 66.3 %",
-    "(de) frame diff: port 90 of 132 coloured, median 2,211 / 66.3 % vs reference 1,361 / 100.0 %"
+    "(df) sprites paint at their own rect with their own UV rect; ctest compose_quad pins both rules",
+    "(df) 58.2 flips/s, 35,191 draws, 0 unresolvable, rc 0",
+    "(df) frame diff: port 78 of 120 coloured, median 2,211 / 66.3 % vs reference 1,361 / 100.0 %"
   ],
   "phases": [
     {

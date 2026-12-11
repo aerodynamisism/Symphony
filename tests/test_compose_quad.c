@@ -34,6 +34,7 @@ int p2_compose_quad_covers(const float *x, const float *y, unsigned n, unsigned 
 unsigned p2_prim_quad_count(unsigned prim, unsigned nverts);
 unsigned p2_prim_quad_start(unsigned prim, unsigned k);
 int p2_prim_quad_from_six(const float *x, const float *y, unsigned n);
+unsigned p2_vertex_window_first(uint32_t indx_offset);
 
 #define CHECK(c)                                                                   \
     do {                                                                           \
@@ -93,6 +94,44 @@ static int test_quad_from_six(void)
     /* only four records, or none, are not this shape */
     CHECK(p2_prim_quad_from_six(quad_x, quad_y, 4u) == 0);
     CHECK(p2_prim_quad_from_six(NULL, quad_y, 6u) == 0);
+    return 0;
+}
+
+/* The draw's own vertex window (2026-12-11 (df)). `VGT_INDX_OFFSET` is the base vertex index, so a
+ * sane value is the window and a word this port misread is the buffer head. `shadPS4`
+ * `src/video_core/renderer_vulkan/vk_rasterizer.cpp:151` passes it as the unindexed draw's
+ * firstVertex, which is why the draw path and the route classification must both use it. */
+static int test_vertex_window(void)
+{
+    CHECK(p2_vertex_window_first(0u) == 0u);
+    CHECK(p2_vertex_window_first(328u) == 328u);
+    CHECK(p2_vertex_window_first(333u) == 333u);
+    /* a word that is not an index is not a window: the head is read instead */
+    CHECK(p2_vertex_window_first(0xFFFFFFF0u) == 0u);
+    CHECK(p2_vertex_window_first(4096u) == 0u);
+    return 0;
+}
+
+/* The UV sub-rectangle mapping (2026-12-11 (df)). A sprite draw names its own UV rectangle inside
+ * the atlas; only a quad that covers the target AND samples the whole page 0..1 is a copy of the
+ * page. Pinning both sides keeps the classification that decides "copy or quad" from drifting back
+ * to "the source is as large as the target, so it must be a copy". */
+static int test_uv_subrect(void)
+{
+    const uint32_t atlas = 0x01e61380u, cb = 0x01f9bf80u;
+    /* a sprite: its own rect inside the page, so it is a textured quad even when its quad happens
+     * to cover the target */
+    CHECK(p2_compose_copy_kind(0, 1, 0.2084f, 0.3226f, 0.3730f, 0.4224f) == QUAD);
+    CHECK(p2_compose_copy_kind(1, 1, 0.2084f, 0.3226f, 0.3730f, 0.4224f) == QUAD);
+    CHECK(p2_compose_route(atlas, cb, 0, 1, 0.2084f, 0.3226f, 0.3730f, 0.4224f) == QUAD);
+    CHECK(p2_compose_route(atlas, cb, 1, 1, 0.2084f, 0.3226f, 0.3730f, 0.4224f) == QUAD);
+    /* the whole page over the whole target is the copy shape */
+    CHECK(p2_compose_copy_kind(1, 1, 0.0f, 0.0f, 1.0f, 1.0f) == IDENTITY);
+    /* and the route sends it through the sampler unless it samples its own target */
+    CHECK(p2_compose_route(atlas, cb, 1, 1, 0.0f, 0.0f, 1.0f, 1.0f) == QUAD);
+    CHECK(p2_compose_route(cb, cb, 1, 1, 0.0f, 0.0f, 1.0f, 1.0f) == IDENTITY);
+    /* no UVs and no covered target is neither */
+    CHECK(p2_compose_copy_kind(0, 0, 0.0f, 0.0f, 0.0f, 0.0f) == NONE);
     return 0;
 }
 
@@ -297,6 +336,10 @@ int main(void)
     if (test_prim_quad_split() != 0)
         return 1;
     if (test_quad_from_six() != 0)
+        return 1;
+    if (test_uv_subrect() != 0)
+        return 1;
+    if (test_vertex_window() != 0)
         return 1;
 
     printf("compose_quad: all checks passed\n");

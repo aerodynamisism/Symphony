@@ -5570,6 +5570,11 @@ static int compose_uv_rect(unsigned nverts, float *u0, float *v0, float *u1, flo
     return compose_uv_rect_from(0u, nverts, u0, v0, u1, v1);
 }
 
+/* The first vertex the current draw fetches, and the window its attributes really resolve at;
+ * defined beside `quad_exec()` (2026-12-11 (df)). */
+static unsigned quad_first_vertex(void);
+static unsigned quad_draw_first(unsigned nverts);
+
 
 /* The rule that decides whether a cached empty atlas is worth decoding again: the guest uploads
  * textures by writing GPU memory, so an atlas that was empty when first decoded can fill in later,
@@ -5588,7 +5593,7 @@ static int compose_blit(unsigned long draw_no, uint8_t *dst, unsigned dw, unsign
     static unsigned told;
     static unsigned told_slice;
     float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
-    const int slot = compose_uv_rect(nverts, &u0, &v0, &u1, &v1);
+    const int slot = compose_uv_rect_from(quad_draw_first(nverts), nverts, &u0, &v0, &u1, &v1);
     if (slot < 0) {
         if (told++ < 6u)
             fprintf(stderr,
@@ -6070,10 +6075,62 @@ int p2_prim_quad_from_six(const float *x, const float *y, unsigned n)
  * scaffold with UV 0..1. Reading from record 0 draws that scaffold, which is the whole atlas page
  * painted over the screen (the (cw) frame). A value outside the sane range is treated as "not
  * written" and the buffer head is read, which is what every draw did before this rule. */
+unsigned p2_vertex_window_first(uint32_t indx_offset);
+
+/* The rule that turns the guest's `VGT_INDX_OFFSET` word into a vertex index. It is a separate
+ * function so ctest pins it without a GPU (`tests/test_compose_quad.c`, `test_vertex_window`), and
+ * because the draw path and the route classification below must agree on it: if one reads the
+ * draw's own window and the other reads the buffer head, a sprite draw is classified as a
+ * whole-surface copy and the page is stretched over the target again (2026-12-11 (df)).
+ * `shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:151` reads `regs.index_offset` into
+ * `vertex_offset` and passes it as the unindexed `vkCmdDraw` firstVertex, so this is the reference
+ * behaviour for an auto-index draw, not a heuristic. */
+unsigned p2_vertex_window_first(uint32_t indx_offset)
+{
+    return indx_offset < P2_BATCH_MAX_VERTICES ? indx_offset : 0u;
+}
+
 static unsigned quad_first_vertex(void)
 {
-    const uint32_t off = g_xf.ctx[0x102u];
-    return off < P2_BATCH_MAX_VERTICES ? off : 0u;
+    return p2_vertex_window_first(g_xf.ctx[0x102u]);
+}
+
+/* The window this draw's geometry really lives at, decided from the draw's own attributes. The
+ * guest's `VGT_INDX_OFFSET` is the base vertex index (see `p2_vertex_window_first()`), and for the
+ * front-end batch it names the draw's own sprite quad. But this guest does not reset it for the
+ * draws that bind a vertex buffer already offset - the present-chain draws - so their window holds
+ * no UV attribute at all and reading them there painted every flip with the draw's vertex colour:
+ * measured 2026-12-11 (df), 22.6 flips/s and a frame of 255 colours (the (de) frame that reads the
+ * head has 42,642). A window is therefore used only when the draw's own UV attribute resolves in it;
+ * otherwise the head is, which is what the guest left for a draw whose buffer already carries the
+ * offset. Both the route classification and `quad_exec()` call this, so they cannot disagree. */
+static unsigned quad_draw_first(unsigned nverts);
+
+static unsigned quad_draw_first(unsigned nverts)
+{
+    const unsigned w = quad_first_vertex();
+    if (!w || nverts < 3u)
+        return 0u;
+    float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
+    if (compose_uv_rect_from(w, nverts, &u0, &v0, &u1, &v1) < 0)
+        return 0u;
+    /* A window whose quad covers the whole target is the composite/present chain, and there the
+     * guest already means the head: those draws copy or stretch a surface over the target, and
+     * reading them at the window replaced them with full-screen zooms of the sub-rect while the
+     * chain's own copies stopped (measured 2026-12-11 (df): every flip from 430 to 600 black, the
+     * median frame 1 colour). The draws whose window places a sprite somewhere on the target are
+     * the ones this rule is for - `#17765` is 13x19 px at (800,1034) with UV
+     * (0.9087,0.1636)-(0.9150,0.1729) - so a window that still covers the target leaves the draw on
+     * the head, which is where the guest left it. */
+    unsigned tw = 0, th = 0, tp = 0;
+    struct p2_quad wq;
+    float wm[16];
+    memset(&wq, 0, sizeof(wq));
+    if (p2_vo_surface(&tw, &th, &tp) == 0 && tw && th &&
+        quad_prepare_from(w, nverts, &wq, wm, tw, th) &&
+        p2_compose_quad_covers(wq.x, wq.y, wq.n, tw, th))
+        return 0u;
+    return w;
 }
 
 /* Samples one texel of the decoded atlas at normalised (u,v), nearest, clamped. */
@@ -6482,7 +6539,10 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
      * diagonal across the lower half). `p2_prim_quad_count()` stays pinned by ctest for the pass that
      * works out the order from the vertices themselves. */
     (void)P2_BATCH_MAX_VERTICES;
-    return quad_exec_one(draw_no, dst, dw, dh, dpitch, im, 0u, nverts);
+    /* The draw's own window, from its `VGT_INDX_OFFSET` (2026-12-11 (df)): record 0 of the shared
+     * staging buffer holds a full-target quad with UV 0..1, so reading from the head paints the
+     * whole page for every draw. */
+    return quad_exec_one(draw_no, dst, dw, dh, dpitch, im, quad_draw_first(nverts), nverts);
 }
 
 static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned dh,
@@ -6495,7 +6555,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
     const int textured = im != NULL;
     /* The UV attribute slot is a property of the draw's attribute table, not of the vertex range, so
      * it is read once and used for every quad of the strip. */
-    const int slot = compose_uv_rect(4u, &uv0, &uv0, &uv0, &uv0);
+    const int slot = compose_uv_rect_from(first, 4u, &uv0, &uv0, &uv0, &uv0);
     /* A dropped draw has to be visible: the port refuses a draw whose own vertex window does not
      * resolve, and a silent refusal reads as a black frame with no explanation (2026-12-10 (cx)). */
     const int dbg_trace = getenv("P2_GPU_UI_TRACE") != NULL;
@@ -7724,14 +7784,26 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
             last_t = ts;
             if (told_state++ < 200u && change) {
                 float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
-                const int uslot = compose_uv_rect(nverts, &u0, &v0, &u1, &v1);
+                const unsigned wf = quad_draw_first(nverts);
+                const int uslot = compose_uv_rect_from(wf, nverts, &u0, &v0, &u1, &v1);
+                /* The window's own pixel rectangle, so a sprite's placement and its UV rect can
+                 * be read side by side (2026-12-11 (df)). */
+                struct p2_quad wq;
+                float wm[16];
+                unsigned sw = 0, sh = 0, sp = 0;
+                memset(&wq, 0, sizeof(wq));
+                const int wq_ok = p2_vo_surface(&sw, &sh, &sp) == 0 && sw && sh &&
+                                  quad_prepare_from(wf, nverts, &wq, wm, sw, sh);
                 fprintf(stderr,
                         "[draw-state] #%lu cb 0x%08x T# 0x%08x verts %u prim 0x%x uvslot %d "
-                        "uv (%.4f,%.4f)-(%.4f,%.4f) vport %g %g %g %g\n",
+                        "uv (%.4f,%.4f)-(%.4f,%.4f) win first %u quad %s(%.0f,%.0f)-(%.0f,%.0f) "
+                        "vport %g %g %g %g\n",
                         draw_no, (uint32_t)cb, ts, nverts, g_xf.uc[0x242], uslot, (double)u0,
-                        (double)v0, (double)u1, (double)v1, (double)xf_ctx_float(0x10Fu),
-                        (double)xf_ctx_float(0x110u), (double)xf_ctx_float(0x111u),
-                        (double)xf_ctx_float(0x112u));
+                        (double)v0, (double)u1, (double)v1, wf, wq_ok ? "" : "MISSING ",
+                        wq_ok ? (double)wq.x0 : 0.0, wq_ok ? (double)wq.y0 : 0.0,
+                        wq_ok ? (double)wq.x1 : 0.0, wq_ok ? (double)wq.y1 : 0.0,
+                        (double)xf_ctx_float(0x10Fu), (double)xf_ctx_float(0x110u),
+                        (double)xf_ctx_float(0x111u), (double)xf_ctx_float(0x112u));
                 for (unsigned a = 0; a < 3u; a++) {
                     xf_vsharp vsx;
                     if (xf_vsharp_at(g_xf_attr_tab, a, &vsx))
@@ -8385,7 +8457,9 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
     /* The draw's own window, not the buffer head: the `covers` test below decides between an identity
      * copy and a textured quad, and record 0 holds an earlier full-target scaffold that made every
      * draw look like a full-surface copy (2026-12-09 (mq)'s "38 whole-surface memcpys"). */
-    int have_uv = compose_uv_rect(nverts, &qu0, &qv0, &qu1, &qv1) >= 0;
+    /* The window is the draw's own, so the UV rectangle is the sprite's and not the page's. */
+    const unsigned vfirst = quad_draw_first(nverts);
+    int have_uv = compose_uv_rect_from(vfirst, nverts, &qu0, &qv0, &qu1, &qv1) >= 0;
     int covers = 0;
     struct p2_quad qq;
     memset(&qq, 0, sizeof(qq));
@@ -8394,7 +8468,7 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
          * that used to follow it here was repeated inside `quad_exec_one()` and cost part of the
          * "before the decision" time of every draw (measured (br): 0.57-1.16 ms per flip). */
         float mm[16];
-        if (quad_prepare_from(0u, nverts, &qq, mm, w, h))
+        if (quad_prepare_from(vfirst, nverts, &qq, mm, w, h))
             covers = p2_compose_quad_covers(qq.x, qq.y, qq.n, w, h);
     }
     const int kind = p2_compose_route((uint32_t)im.base_field, (uint32_t)cb, covers, have_uv, qu0,

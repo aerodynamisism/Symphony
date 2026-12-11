@@ -11281,3 +11281,63 @@ with its own renderer, `docs/TOOLING.md`); the comparison is
 UVs name: if the atlas page is the intact UI sheet, the defect left is that the guest's pass is drawn
 1:1 over the whole target instead of each sprite at its own rectangle, and the next fix is the
 per-sprite UV rect; if the page is not the sheet, the `dfmt 37` decode is what paints it.
+
+## 2026-12-11 (df) — the draw path reads each draw's own vertex window, and the page draw the guest submits last is what still covers the frame
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`:
+- new `p2_vertex_window_first(uint32_t indx_offset)` (the rule that turns `VGT_INDX_OFFSET` into a
+  vertex index) and `quad_draw_first(nverts)` (the window this draw's attributes really resolve at).
+- `quad_exec()` now paints from that window instead of record 0; `compose_try()` classifies the draw
+  (copy or textured quad) with the same window, so the route and the paint cannot disagree;
+  `compose_blit()` and the `[draw-state]` probe read the same window.
+- `src/runtime/modules/libgnmdriver.c` `[draw-state]` now prints the window number and its own pixel
+  rectangle beside the UV rectangle.
+- `tests/test_compose_quad.c`: new `test_vertex_window` and `test_uv_subrect`.
+
+**Where the per-draw UV corners come from, measured.** `VGT_INDX_OFFSET` (context `0x102`) is the
+draw's base vertex: `shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:151` reads it into
+`vertex_offset` and passes it as the unindexed `vkCmdDraw` firstVertex, which is the same packet this
+guest sends (`IT_DRAW_INDEX_AUTO`). With that window read, the draw stream carries real sprites:
+
+```
+[draw-state] #18375 cb 0x01f9bf80 T# 0x01e71380 verts 6 prim 0x4 uvslot 1 uv (0.9087,0.1636)-(0.9150,0.1729) win first 310 quad (800,1034)-(813,1053) vport 960 960 -540 540
+[draw-state] #18505 cb 0x01f88900 T# 0x01e71380 verts 6 prim 0x4 uvslot 1 uv (0.0791,0.5713)-(0.0869,0.5898) win first 481 quad (939,930)-(955,968) vport 960 960 -540 540
+```
+
+A 13x19-pixel rectangle at `(800,1034)` sampling `(0.9087,0.1636)` of its atlas page is a score or
+button sprite at its own place, not the whole page: the per-sprite rectangle and the per-sprite UV
+rectangle are both in the guest's own vertex window, and the port reads them now. The rule is pinned
+by ctest, and the window is used only when the draw's own UV attribute resolves in it and its quad
+does not cover the whole target: a window that still covers the target is the composite/present
+chain, where the guest means the head (measured: every flip from 430 to 600 black and the median
+frame 1 colour when the whole chain was moved to the window).
+
+**What the frame does, measured.** It is **unchanged** from (de): `42,642` colours at `66.3 %` lit,
+78 of the 79 captured flips from flip 430 on coloured. `python3 tools/frame_compare.py` reports the
+same figures as the previous pass. The reason is in the same trace: after every sprite batch the
+guest submits a draw whose own window is record 0, that samples the 4096x4096 atlas with UV 0..1 and
+whose quad is the whole target (`[draw-state] #18396 ... uv (0.0000,0.0000)-(1.0000,1.0000) win
+first 0 quad (0,0)-(1920,1080)`) into the surface the sprites were just drawn into. In stream order
+that page pass is last, so it covers them. The port paints it because that is what the guest's own
+registers say; nothing in the port turns it into the page.
+
+**Frame rate.** 20 s headless probe (`scripts/headless_probe.sh --seconds 20`): rc 0,
+**58.2 flips/s**, 35,191 draws, 0 unresolvable, 352 exports.
+frame diff: port 78 of 120 frames coloured, best 2,211 colours, median 2,211 at 66.3 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.616.
+
+**Reference sweep.** `python3 tools/ref_search.py 'VGT_INDX_OFFSET index_offset vertex offset'` and
+the second wording `python3 tools/ref_search.py 'DrawIndexAuto index_offset'` both report **NOT
+COVERED** by all twenty checkouts. That tool's patterns miss the code: a direct read of the checkout
+finds the behaviour at `shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:151-167` and
+`liverpool.cpp:496-510`, and it is recorded in `docs/BLOCKER-REFERENCES.md` (df) with that path.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator binary
+with its own renderer, `docs/TOOLING.md`); the comparison is
+`python3 tools/frame_compare.py out/frames --against out/ref-reference/frames`.
+
+**Next measurement.** Take the page draw's own number (`[draw-state]` after a sprite batch, the one
+with `uv 0..1 win first 0`) and print its target resolution and the previous draw's target: if the
+page pass writes the same surface the sprites just wrote, the guest is blitting its atlas page on
+purpose and the blocker is not the draw path but the state that asks for it; if it writes another
+surface, the port's `CB_COLOR0_BASE` resolution for that draw is what needs fixing.
