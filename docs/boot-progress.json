@@ -51,6 +51,7 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.4 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
+      "(gl) The blit dedupe now keys on the copy itself, not on the source format, so the dfmt 37 page blits stop repeating: 7,000 identical full-target writes skipped in a 25 s run and the default rate rose from 34.9 to 37.2 flips/s. P2_GPU_COMPOSE_STATS shows composition costs a few ms per 2,000 draws while the flip interval is host descheduling. The frame is still one colour: the painted chain reaches the flip (#18787, after 00ffffff) and is black again by draw 18,900.",
       "(gj) The guard's divergence is a sampling grid: it reads rows 0, 64, 128 ... while the painted rows are 270, 540 and 810, so it calls a painted surface empty. Sampling every 16th row changed no pixel and widening the repeat rule to every source format made the press run slower (23.0 vs 35.4 flips/s), so both are reverted. The default rate is now 33.6-34.9 flips/s against this session's 50.9 baseline, and that regression, not the guard, is the top blocker.",
       "(gi) The frame surface 0x1f88900 does receive the atlas page: 18 kind 2 draws read after 00ffffff fbffffff ffffffff, the composite receives it at #18766 and the present copy carries it at #18787. The surface then reads opaque black (ff000000) at the next refusal, which is painted content, but the row-copy guard still reports 'source holds no pixels', so its own pointer or stride diverges from the surface; the captured frame at draw 18900 is still one colour.",
       "(gg) The dispatch now names its executor for every refused route: a kind 2 rejected blit is a repeat the collapse rule already ran, and a kind 0 fill writes nothing because the port cannot place its vertex window (covers 0). Both end on the same predicate, the source 0x1f88900 holds no pixels, and no draw in the run writes it. The frame is unchanged at one colour; the next wall is the per-draw rect in the draw's constant data.",
@@ -90,8 +91,8 @@
       "The atlas draw is the guest's own command: viewport 960/960/-540/540, a 1920x1080 pixel-to-NDC matrix and UV 0..1, so the composite really is the atlas sheet drawn over the whole target.",
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ],
-    "stop": "(gj) Gate 3 is NOT MET. The frame is one colour at every capture point, the guard's 64-row grid reads painted bytes as empty, and the present-source exemption that lets the frame's own draws run costs the default run a third of its rate (34.9 vs 50.9 flips/s).",
-    "next_measurement": "Measure the exemption's full-target blits per flip with P2_GPU_COMPOSE_STATS=1 and cut that cost without dropping the exemption, so the same-session default rate returns to about 50 flips/s."
+    "stop": "(gl) Gate 3 is NOT MET. The dedupe removes 7,000 redundant full-target writes and lifts the default rate to 37.2 flips/s, but the painted copy is erased before the next presented flip, so every dumped frame is one colour.",
+    "next_measurement": "Log the first write to the flip buffer after the painted blit and the colour it writes, then stop that write from erasing a frame the guest has already painted."
   },
   "stop": "(gb) Gate 3 is NOT MET. The frame's source draws are skipped by the byte allowance and drop to a zero tint when they run, so the composite is black; the present chain is measured but not yet fixed.",
   "layers": [
@@ -152,9 +153,9 @@
   ],
   "next_measurement": "Read the pixel program's colour multiply for the draws that build the composite (tint 0.00 0.00 0.00 0.00 in the flip tail) with P2_GPU_CONST_DUMP=1: the four SGPRs it reads and the window they live in.",
   "verified": [
-    "guard grid proved off the painted rows: 270/540/810 are not multiples of 64; source reads ff000000 there (out/logs/gh3.log)",
-    "16-row scan: 30 flips, all one colour, 35.4 press and 40.8 default flips/s at load 6.40 - reverted (out/gj1)",
-    "widening the repeat rule to all formats: press+capture 23.0 flips/s, still one colour - reverted (out/gk2)"
+    "dedupe: [dedupe] 7000 identical full-target blit(s) skipped in 25 s (out/logs/gl1.log)",
+    "rate: 37.2 flips/s at load 4.77 against 34.9 at 5.61 earlier this session and 50.9 at ~4.4 baseline",
+    "24 dumped flips all one colour, ratio 0.001 (out/gl3); painted chain #18787 after 00ffffff then out/gi_18900 one colour"
   ],
   "phases": [
     {

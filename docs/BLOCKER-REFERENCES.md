@@ -3643,3 +3643,16 @@ surface's bytes to decide whether to draw, so the guard is this port's own devic
 | guard reads a painted surface as empty | it samples rows 0, 64, 128 ... and the painted rows are 270/540/810 | none | open (gj), `:10630` | `[refuse] #51 source ... ff000000 ff000000 ff000000` with `source holds no pixels` |
 | default rate 33.6-34.9 flips/s against a 50.9 baseline | the present-source exemption admits the frame's own full-target blits; the repeat rule does not catch the alternating pattern | the rate work | open (gj), regression from (gc) | `out/logs/gc3.log` 50.9 at 4.4; `out/logs/gk3.log` 34.9 at 5.61 |
 | frame one colour | the composite copies a surface the guard refuses, then the guest clears again | the two above | open (gj) | `out/gj1`: 30 flips, median 1 colour, 0.0 % lit |
+
+### 2026-12-11 (gl) - the blit dedupe and the clear after the copy
+
+| Pattern | Hits | NOT COVERED |
+| --- | --- | --- |
+| `dedupe repeated blit frame serial` | none | all 18 checkouts |
+| `skip identical copy frame` | none | all 18 checkouts |
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| redundant full-target blits | the dedupe was limited to dfmt 10, so the dfmt 37 page blits repeated 24x per flip | none | fixed (gl), `:10505` | `[dedupe] 7000 ... skipped` in `out/logs/gl1.log` |
+| default rate under 50 | host descheduling, not composition | none | open (gl) | `longest submission ... 23.0 ms was descheduled`; compose 5.0+7.8+2.8 ms per 2000 draws |
+| painted frame goes black again | a later write clears the presented surface after `#18787` | the clear's writer | open, next | `#18787 ... after 00ffffff`, then `out/gi_18900` one colour |

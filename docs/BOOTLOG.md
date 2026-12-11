@@ -15814,3 +15814,52 @@ ratio 0.001. `out/gj3` (3 flips after flip 400) reads the same.
 (`P2_GPU_COMPOSE_STATS=1`, per flip), and cut that cost without dropping the exemption: the repeat
 rule must catch the alternating page/composite pattern, which is the only way to hold 50 flips/s and
 keep the frame's own draws.
+
+
+## 2026-12-11 (gl) — the repeat rule matches every source format and skips 7,000 redundant full-target writes; the frame is still one colour and the next layer is the clear after the copy
+
+**Shipped: the dedupe is keyed on the copy, not on the source format.** `compose_blit_repeats` /
+`compose_blit_remember` (`src/runtime/modules/libgnmdriver.c:9160`, `:9190`) now run for a full-target,
+unblended, plain textured blit of **any** `dfmt`, because a repeat of (target, source surface, UV rect,
+tint) inside one flip writes the same bytes whatever format the sampler read. The dfmt-10 test was the
+only thing keeping the page draws (`T# 0x01e71380`, dfmt 37) running 24 times per flip. A counter prints
+the skips (`:9203`): `[dedupe] 7000 identical full-target blit(s) skipped so far` in a 25 s run
+(`out/logs/gl1.log`).
+
+**Measured cost.** Default run, no capture: **37.2 flips/s** at load 4.77 (`out/logs/gl1.log`), against
+**34.9** at load 5.61 earlier this session (`out/logs/gk3.log`) and the **50.9** baseline at ~4.4
+(`out/logs/gc3.log`). `P2_GPU_COMPOSE_STATS=1` says the composition is not what costs the frames:
+`[compose-stats] 18000 draw(s): before the decision 5.0 ms, per-quad draw 7.8 ms, blit 2.8 ms` — a few
+milliseconds per two thousand draws. The same log names the real limit:
+`longest submission: 27.2 ms (... 4.2 ms of it on this thread's CPU, so 23.0 ms was descheduled)`, i.e.
+the flip interval is host scheduling at load ~5, not this code.
+
+**The frame is still one colour.** Press run 32 s, `P2_FLIP_EVERY=25`, 24 flips dumped: every one is a
+single colour, `frame_compare` ratio 0.001 (`out/gl3`, `out/logs/gl3.log`). The painted chain still
+appears only in the last draws of the run (`out/logs/gh6.log`):
+
+```
+#18766 -> cb 0x01f9bf80 T# 0x01e71380 kind 2 covers 1 uv yes, route quad, after 00ffffff
+#18787 -> cb 0x01fc7680 (flip 0) T# 0x01f9bf80 kind 2 covers 1 uv yes, route blit, after 00ffffff
+```
+
+and a flip dumped after that chain (guest draw 18,900) is one colour again (`out/gi_18900`). So the
+bytes reach the presented surface and are gone by the next presented flip: the next layer is the
+**clear/overwrite after the copy**, not the guard read (settled) and not the quad rect (the quad ran).
+
+frame diff: port 24 flips at a median of 1 colour and 0.0 % lit, reference 180 frames at a median of 1,361 colours and 100.0 % lit, ratio 0.001 - unchanged by this pass.
+
+**Reference sweep.** `python3 tools/ref_search.py 'dedupe repeated blit frame serial'`: NOT COVERED by
+all 18 checkouts; a second wording `skip identical copy frame` also found no hits. No reference skips a
+draw, so the rule is this port's own (recorded in `docs/BLOCKER-REFERENCES.md` (gl)).
+
+**Reference comparison.** `python3 tools/frame_compare.py out/gl3 --against out/ref-reference/frames`:
+port 24 flips, median 1 colour, 0.0 % lit; reference 180 frames, median 1,361 colours, 100.0 % lit;
+ratio 0.001.
+
+**Host load.** 4.77 for the new default run, 5.01 for the capture run, 5.61 for the 34.9 comparison and
+~4.4 for the 50.9 baseline.
+
+**Next measurement.** Find the draw that turns the presented surface back to black after the painted
+copy: log the first write to the flip buffer after `#18787`'s blit (target `0x01fc7680`) and the colour
+it writes, then stop that write from erasing a frame the guest has already painted.

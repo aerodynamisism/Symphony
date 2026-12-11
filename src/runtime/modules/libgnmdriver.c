@@ -9366,6 +9366,9 @@ static int compose_blit_repeats(uint8_t *dst, const struct xf_image *im, int hav
     if (tint && memcmp(g_blit_rep.tint, tint, sizeof(g_blit_rep.tint)) != 0)
         return 0;
     g_blit_repeats++;
+    if (g_blit_repeats % 500u == 0u)
+        fprintf(stderr, "[dedupe] %lu identical full-target blit(s) skipped so far\n",
+                g_blit_repeats);
     return 1;
 }
 
@@ -10525,7 +10528,11 @@ ui_trace_done:;
          * per flip is executed 24 times: measured 2026-12-11 (gb), flips fell from 46.9/s to 15.5/s
          * when the exemption let that chain run. */
         const int blit_off = (g_xf.ctx[0x1E0] & 1u) == 0u;
-        const int repeat = kind == 2 && covers && blit_off && dst && im.dfmt == 10u &&
+        /* Any source format: the rule matches on the target, the source surface, the UV rect and the
+         * tint, and a repeat of those four writes the same bytes whatever dfmt the sampler read.
+         * Limiting it to dfmt 10 left the page draws (T# 0x01e71380, dfmt 37) running 24 times per
+         * flip, which is the cost the exemption pays (measured 2026-12-11 (gk)). */
+        const int repeat = kind == 2 && covers && blit_off && dst &&
                            compose_blit_repeats(dst, &im, have_uv, qu0, qv0, qu1, qv1, qq.c[0]);
         const int did_quad =
             !repeat && kind == 2 && quad_exec(draw_no, dst, w, h, pitch, &im, nverts);
