@@ -6076,6 +6076,18 @@ int p2_prim_quad_from_six(const float *x, const float *y, unsigned n)
  * painted over the screen (the (cw) frame). A value outside the sane range is treated as "not
  * written" and the buffer head is read, which is what every draw did before this rule. */
 unsigned p2_vertex_window_first(uint32_t indx_offset);
+int p2_texel_writes(int textured, int blend, float texel_alpha);
+
+/* Whether a draw writes the pixel whose texel this is, from the draw's own state: a blend is the
+ * guest asking for the whole texel including its alpha, so it always writes; an unblended textured
+ * draw writes only what the texture marks as covered. Kept as a function of its inputs so ctest
+ * pins it without a GPU (`tests/test_compose_quad.c`, `test_texel_alpha`). */
+int p2_texel_writes(int textured, int blend, float texel_alpha)
+{
+    if (!textured || blend)
+        return 1;
+    return texel_alpha > 0.0f;
+}
 
 /* The rule that turns the guest's `VGT_INDX_OFFSET` word into a vertex index. It is a separate
  * function so ctest pins it without a GPU (`tests/test_compose_quad.c`, `test_vertex_window`), and
@@ -7318,6 +7330,12 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                 float cint[4];
                 for (unsigned k = 0; k < 4u; k++)
                     cint[k] = w0 * q.c[ia][k] + w1 * q.c[ib][k] + w2 * q.c[ic][k];
+                /* An unblended textured draw does not paint a texel the guest's own texture says
+                 * is transparent: the UI draws sample a BC3 page whose alpha is their coverage
+                 * (33.5 % of the page is alpha 0), and writing those texels as opaque is what
+                 * turned the page's empty area into the frame's white band (2026-12-11 (dg)). */
+                if (!p2_texel_writes(textured, blend, tex[3]))
+                    continue;
                 float combined[4];
                 p2_tint_times_sample(combined, tex, cint);
                 float r = combined[0], g = combined[1], b = combined[2], a = combined[3];
@@ -7794,6 +7812,30 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                 memset(&wq, 0, sizeof(wq));
                 const int wq_ok = p2_vo_surface(&sw, &sh, &sp) == 0 && sw && sh &&
                                   quad_prepare_from(wf, nverts, &wq, wm, sw, sh);
+                /* Which surface this draw writes, resolved, beside the draw before it: the page
+                 * draw that follows a sprite batch either names the same surface (the guest blits
+                 * its page on purpose) or another one (the base is resolved wrongly), and this line
+                 * is what decides it (2026-12-11 (dg)). */
+                {
+                    static unsigned long prev_draw;
+                    static uint32_t prev_cb;
+                    static int prev_pres = -1;
+                    const int pres = xform_scanout_of((uint64_t)cb);
+                    const uint32_t info = g_xf.ctx[0x31Cu];
+                    const uint64_t taddr = p2_compose_target_addr((uint32_t)cb, xf_map_tag(), 0);
+                    uint64_t preg = 0;
+                    const int pres_ok =
+                        pres >= 0 && p2_vo_buffer_address(pres, &preg) == 0 && preg;
+                    fprintf(stderr,
+                            "[target] #%lu cb 0x%08x -> 0x%llx pres %d%s addr 0x%llx surface %ux%u "
+                            "pitch %u dfmt %u; previous #%lu cb 0x%08x pres %d\n",
+                            draw_no, (uint32_t)cb, (unsigned long long)taddr, pres,
+                            pres_ok ? " (flip)" : "", (unsigned long long)preg, sw, sh, sp,
+                            (unsigned)((info >> 2) & 0x1Fu), prev_draw, prev_cb, prev_pres);
+                    prev_draw = draw_no;
+                    prev_cb = (uint32_t)cb;
+                    prev_pres = pres;
+                }
                 fprintf(stderr,
                         "[draw-state] #%lu cb 0x%08x T# 0x%08x verts %u prim 0x%x uvslot %d "
                         "uv (%.4f,%.4f)-(%.4f,%.4f) win first %u quad %s(%.0f,%.0f)-(%.0f,%.0f) "

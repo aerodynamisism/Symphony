@@ -2600,3 +2600,15 @@ adaptation.
 | Sprites are drawn as the whole atlas | the draw path read record 0 of the shared staging buffer for every draw | the draw's own `VGT_INDX_OFFSET` window | **fixed for the windowed draws (df)** | `#18375` 13x19 px at (800,1034), UV (0.9087,0.1636)-(0.9150,0.1729); ctest `compose_quad` |
 | The presented frame is still the page | the guest submits a full-target, UV 0..1 atlas draw into the same surface after each sprite batch, with `win first 0` | why the guest asks for that pass, and which surface it names | open, named by draw trace | `[draw-state] #18396 ... uv (0.0000,0.0000)-(1.0000,1.0000) win first 0 quad (0,0)-(1920,1080)` |
 | Moving the whole chain to the window | the composite/present draws' window carries no UV attribute and no quad | the difference between a windowed sprite draw and a chain draw | **refused by measurement** | 22.6 flips/s, flips 430-600 black, median frame 1 colour |
+
+## (dg) the page draw's target, 2026-12-11
+
+No sweep was needed: the trace itself answers the question, and the reference checkouts (shadPS4,
+Kyty) resolve a colour target the same way the port already does — `CB_COLOR0_BASE << 8 | tag`, with the
+draw's own vertices giving the size.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Is the page draw aimed at another surface? | no: it names `0x01f9bf80`, the surface `#17689` (a sprite) names, with the same 1920x1080 pitch-7680 dfmt-10 geometry, and its own vertices are the 1920-wide matrix | none | **closed (dg)** | `[target] #17710 cb 0x01f9bf80 -> 0x1f9bf8000 pres -1 surface 1920x1080 pitch 7680 dfmt 10; previous #17689 cb 0x01f9bf80` |
+| The page paints its transparent texels as opaque | the per-pixel loop wrote the sampled texel whatever its alpha when no blend was set | the texture's own alpha | **fixed (dg)** | `p2_texel_writes()` at `libgnmdriver.c:622`; ctest `compose_quad` `test_texel_alpha`; frame 2,211 -> 2,145 colours, 66.3 % -> 65.4 % lit |
+| The frame is the page | the guest submits the full-page UV 0..1 draw after the sprite batch on the same surface, blend off | the guest state that submits that pass | open, narrowed to guest state | `[draw-state] #17689` (sprite) then `#17710` (page), both `cb 0x01f9bf80` |

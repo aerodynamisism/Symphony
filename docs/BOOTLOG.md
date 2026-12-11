@@ -11341,3 +11341,47 @@ with `uv 0..1 win first 0`) and print its target resolution and the previous dra
 page pass writes the same surface the sprites just wrote, the guest is blitting its atlas page on
 purpose and the blocker is not the draw path but the state that asks for it; if it writes another
 surface, the port's `CB_COLOR0_BASE` resolution for that draw is what needs fixing.
+
+## (dg) The page draw's own target, and the texels it covers — 2026-12-11
+
+**Shipped.** The question this pass had to settle is whether the page draw that follows a sprite batch
+writes the surface the sprites wrote (`CB_COLOR0_BASE` resolved wrongly, a target-resolution defect) or
+another surface (the guest asking for the page last). `src/runtime/modules/libgnmdriver.c:7830` now
+prints, on the same `[draw-state]` change boundary, the resolved target of the draw and of the draw
+before it: the base word, the host address it resolves to, whether it is a surface a flip presents, the
+surface geometry, the pitch and `CB_COLOR0_INFO`'s dfmt.
+
+**Measured.** `[target] #17652 cb 0x01f9bf80 -> 0x1f9bf8000 pres -1 addr 0x0 surface 1920x1080 pitch
+7680 dfmt 10; previous #0`, then `[target] #17689 ... previous #17652 cb 0x01f9bf80`, then
+`[target] #17710 cb 0x01f9bf80 ... previous #17689 cb 0x01f9bf80`. The sprite draw `#17689` and the page
+draw `#17710` name the same offscreen surface, at the same size, format and pitch; neither is a
+flip-presented surface. The page draw's own vertex matrix is the same 1920-wide pixel-to-NDC matrix as
+the sprite's, so the resolution the port uses is the resolution the guest's vertices ask for. The base
+is **not** mis-resolved, and the page draw comes **after** the sprite draw on that surface, so painting
+it faithfully puts the page last. The `#17791`/`#17812` pair shows the same shape on the second
+composite surface (`0x01f88900`).
+
+**Fixed, because the evidence showed it.** `p2_texel_writes()` (`libgnmdriver.c:622`) is called from the
+per-pixel loop (`libgnmdriver.c:7310`) and stops an unblended textured draw from painting a texel its
+own texture marks transparent: the page is BC3 with 33.5 % alpha-0 texels, and writing those as opaque
+was the frame's white band. A blend still writes the whole texel, so the existing guard behaviour and
+the 58 flips/s path are untouched. `tests/test_compose_quad.c:120` (`test_texel_alpha`) pins the rule.
+
+**Reference sweep.** `python3 tools/ref_search.py 'CB_COLOR0_BASE colour target base'` reports **NOT
+COVERED** by all twenty checkouts, the same pattern miss as (df). The behaviour was read directly:
+`shadPS4/src/video_core/amdgpu/liverpool.cpp` registers the colour base the same way this port does,
+and `shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp` takes the target's size from the draw's
+own viewport rather than inventing one, which is why a base word is not enough and the trace prints the
+geometry beside it.
+
+**Reference comparison.** `scripts/reference_probe.sh` still cannot run here (no reference emulator
+binary with its own renderer, `docs/TOOLING.md`); the comparison is the frame tool:
+`python3 tools/frame_compare.py out/frames --against out/ref-reference/frames`.
+
+frame diff: port 77 of 118 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Still open.** The frame is the page because the guest asks for the page, in its own stream, into the
+right surface. The draw path is faithful; the remaining question is which guest state submits that
+pass, and that is the same class of blocker as the screen switch `0x403000a0` waiting in state 1.

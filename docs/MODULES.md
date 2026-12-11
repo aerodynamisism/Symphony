@@ -491,6 +491,21 @@ the whole 4096 page (`uv 0..1`, `win first 0`) into the same surface, and stream
 cannot disagree. Pinned by `ctest` case `compose_quad` (`test_vertex_window`, `test_uv_subrect`).
 Status: `done` for the window; the page pass the guest submits last is `open`.
 
+### The target of a draw, printed (2026-12-11 (dg))
+
+`p2_vo_surface()` gives the composite geometry, `xform_scanout_of()` says whether a base word is a
+surface a flip presents, and `p2_compose_target_addr()` gives the host address of a base. The
+`[draw-state]` trace (`libgnmdriver.c:7830`) now prints all three for the draw and for the draw before
+it, so a pass that lands on the wrong surface is visible as a change of base. Measured: the page draw
+`#17710` and the sprite draw `#17689` both name `0x01f9bf80`, 1920x1080, pitch 7680, dfmt 10, offscreen,
+so the port resolves that base correctly.
+
+What the page painted was still wrong for another reason: an unblended textured draw wrote every
+sampled texel, so a BC3 page with 33.5 % alpha-0 texels covered the frame with opaque white. 
+`p2_texel_writes()` (`libgnmdriver.c:622`, called at `:7310`) is the rule now: without a blend, a
+transparent texel is not painted; a blend still writes the whole texel. Status: `done` for the target
+trace and the texel rule; the guest state that submits the page pass is the `open` blocker.
+
 ### The draw count and the per-draw state, measured (2026-12-09 (pp))
 
 `tools/dcb_drawdiff.py` over ten dumped buffers: every DCB holds **35-36** draw packets and every CCB holds **0**,

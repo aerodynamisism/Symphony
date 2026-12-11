@@ -35,6 +35,7 @@ unsigned p2_prim_quad_count(unsigned prim, unsigned nverts);
 unsigned p2_prim_quad_start(unsigned prim, unsigned k);
 int p2_prim_quad_from_six(const float *x, const float *y, unsigned n);
 unsigned p2_vertex_window_first(uint32_t indx_offset);
+int p2_texel_writes(int textured, int blend, float texel_alpha);
 
 #define CHECK(c)                                                                   \
     do {                                                                           \
@@ -132,6 +133,24 @@ static int test_uv_subrect(void)
     CHECK(p2_compose_route(cb, cb, 1, 1, 0.0f, 0.0f, 1.0f, 1.0f) == IDENTITY);
     /* no UVs and no covered target is neither */
     CHECK(p2_compose_copy_kind(0, 0, 0.0f, 0.0f, 0.0f, 0.0f) == NONE);
+    return 0;
+}
+
+/* Texel coverage (2026-12-11 (dg)). An unblended textured draw covers only the texels its own
+ * texture marks as covered; a blend writes the whole texel, alpha included. Without this the page's
+ * 33.5 % alpha-0 texels are painted as opaque, which is the frame's white band. */
+static int test_texel_alpha(void)
+{
+    /* an alpha-0 texel of an unblended textured draw is not painted */
+    CHECK(p2_texel_writes(1, 0, 0.0f) == 0);
+    /* any covered texel is */
+    CHECK(p2_texel_writes(1, 0, 1.0f / 255.0f) == 1);
+    CHECK(p2_texel_writes(1, 0, 1.0f) == 1);
+    /* a blend writes the whole texel, its alpha is the blend factor */
+    CHECK(p2_texel_writes(1, 1, 0.0f) == 1);
+    /* an untextured draw has no texel to test */
+    CHECK(p2_texel_writes(0, 0, 0.0f) == 1);
+    CHECK(p2_texel_writes(0, 1, 0.0f) == 1);
     return 0;
 }
 
@@ -338,6 +357,8 @@ int main(void)
     if (test_quad_from_six() != 0)
         return 1;
     if (test_uv_subrect() != 0)
+        return 1;
+    if (test_texel_alpha() != 0)
         return 1;
     if (test_vertex_window() != 0)
         return 1;
