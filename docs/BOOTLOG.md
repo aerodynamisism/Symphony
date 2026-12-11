@@ -11600,3 +11600,54 @@ its own renderer, `docs/TOOLING.md`); the comparison is `tools/frame_compare.py`
 **Next measurement.** Return to the screen path: the class-`0x40c2f000` manager is never constructed, so
 the next step is a thread-aware trace of the app boot (which thread calls `0x403000a0`, whether the
 front-end start slot is entered from any thread).
+
+## (du) The manager instance is built and the guest's own start is entered — it defers on a scene name the app never sets, 2026-12-11
+
+**Command.** `./build/src/p2boot Game/CUSA00743 --timeout 12`, exit **0**, 60.1 flips/s; capture run
+`P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`, exit **0**, 40.0 flips/s while dumping, no
+fault in either run.
+
+**What changed.** This pass is the first that builds the class-`0x40c2f000` manager and enters the
+guest's own code on it. `front_manager_start()` (`src/runtime/modules/libgnmdriver.c:12327`) runs once
+from `h_gnm_submit_and_flip` before the submission is retired, so it has the guest thread's own stack
+and FS base:
+
+1. `app = [0x40ca8330]` — the guest's own app global.
+2. The realm is found by predicate, not guessed: scan the guest's read/write mappings for a live object
+   whose vtable is `0x40c37300` (the app controller `[gate] present ctl` prints) and take `+0x10`.
+   Measured: `realm=0x562d3461cdd0`.
+3. The instance is a guest-heap block (`p2_heap_alloc`, the same heap `operator new` uses) with `+0x00`
+   = the class vtable `0x40c2f000`, `+0x10` = that realm, all other words zero — the state
+   `0x402f61d0` itself writes first.
+4. `0x402df5d0(realm, 0x40c3cfb8)` is entered with the guest's own arguments and answers the scene
+   record (`lookup(scene)=0x562d3403f690`).
+5. `0x40178c30(app)` is entered to ask for the front-end scene name. While it answers NULL the start is
+   **deferred** and retried on the next flip.
+
+**Why it defers, measured.** `0x40178c30` calls `[app+0x900]`'s vtable slot `0x70` = `0x40448030`,
+which reads the app singleton `0x40d1d5a8`, then `[singleton+0x40]` (the framework object, vtable
+`0x40c3b490`), then its slot `0x70` = `0x403afda0`, which is `mov 0x38(%rdi),%rax; ret`. So the scene
+name is `[framework+0x38]` and that field is 0 for the whole run: the guest never pushes a front-end
+scene. Entering `0x402f61d0` with the NULL name faults at `0x402f6244` (`mov (%rbx),%rax` with
+`rbx = 0`), which is how this was found; the deferral removed that fault, and the delivered run has
+none.
+
+**What did not happen.** `0x402f61d0` was not entered on the instance in the delivered run (its name
+precondition is not met), `[app+0x40]+0x38` is still 0, and the frame is unchanged: 79 of 120 captured
+frames coloured, median 2,145 colours at 65.4 % lit, ratio 0.634 — the same as (dn).
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'front-end scene name getter current scene'`
+reports **NOT COVERED** by all twenty checkouts, so no reference was copied and no field was derived
+from one: every field in the synthesized instance comes from the guest's own start prologue
+(`0x402f61d0` at `0x402f61e1`-`0x402f61f4`) and from live guest memory, not from a reference.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the
+comparison is `tools/frame_compare.py` against `out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Find the guest writer of `[framework+0x38]` (the front-end scene name) and the
+scene push it belongs to: the class-`0x40c2f000` start cannot be entered until that field holds a name
+object, and no reference implements the scene push.

@@ -12341,6 +12341,130 @@ static uint64_t h_gnm_submit_command_buffers(uint64_t count, uint64_t dcbs, uint
     return 0;
 }
 
+/* The screen manager of class `0x40c2f000`. The guest never constructs it: the vtable address
+ * appears in no byte of the decrypted image, so no constructor is reachable by a static reference,
+ * and `[gate] present` shows `mgr_state(0x50)=0` for the whole run - the start `0x402f61d0` that
+ * arms it is never entered on a valid instance. The port therefore builds the instance the original
+ * build holds at this point and lets the guest's own start arm it. Fields are exactly the ones the
+ * start's prologue reads: `+0x00` the class vtable, `+0x10` the app's realm (the object whose
+ * `0x402df5d0` lookup resolves a scene type), and the rest zero, which is the state `0x402f61d0`
+ * writes before it arms the instance (2026-12-11 (du)).
+ *
+ * The realm is found, not guessed: `0x402df5d0(realm, type)` needs a realm that resolves a scene
+ * type, and only the object holding it answers. The app's own controller (vtable `0x40c37300`,
+ * printed by `[gate] present ctl`) keeps it at `+0x10`, so the scan matches that live object by its
+ * vtable and reads the field - the same registry-predicate rule the port uses elsewhere. */
+#define P2_APP_GLOBAL 0x40ca8330ull
+#define P2_APP_CTL_VT 0x40c37300ull
+#define P2_CLASS_VT 0x40c2f000ull
+#define P2_SCENE_TYPE 0x40c3cfb8ull
+#define P2_MANAGER_START 0x402f61d0ull
+
+static uint64_t front_manager_realm(void)
+{
+    uint64_t realm = 0;
+    FILE *maps = fopen("/proc/self/maps", "r");
+    if (!maps)
+        return 0;
+    char line[512];
+    while (fgets(line, sizeof(line), maps) && !realm) {
+        unsigned long long lo = 0, hi = 0;
+        char perms[8] = {0};
+        if (sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) != 3)
+            continue;
+        if (perms[0] != 'r' || perms[1] != 'w')
+            continue;
+        if (hi <= 0x10000ull)
+            continue;
+        for (unsigned long long a = lo; a + 16 <= hi; a += 8) {
+            const uint64_t vt = *(volatile uint64_t *)(uintptr_t)a;
+            if (vt != P2_APP_CTL_VT)
+                continue;
+            const uint64_t cand = *(volatile uint64_t *)(uintptr_t)(a + 0x10);
+            if (cand && cand >= 0x10000ull) {
+                realm = cand;
+                break;
+            }
+        }
+    }
+    fclose(maps);
+    return realm;
+}
+
+/* Builds the manager instance and enters the guest's own start on it. Called once, from the guest's
+ * own submission thread (the flip import runs on the guest thread with its own stack), never from
+ * inside the retired submission, so the call has the guest thread's context. */
+static void front_manager_start(void)
+{
+    static int done;
+    if (done)
+        return;
+    const uint64_t app = *(volatile uint64_t *)(uintptr_t)P2_APP_GLOBAL;
+    if (!app)
+        return;
+    const uint64_t realm = front_manager_realm();
+    if (!realm)
+        return;
+    done = 1;
+    uint64_t *obj = (uint64_t *)p2_heap_alloc(0x100, 16);
+    if (!obj) {
+        fprintf(stderr, "[frontmgr] no guest heap for the manager instance\n");
+        return;
+    }
+    memset(obj, 0, 0x100);
+    obj[0] = P2_CLASS_VT;
+    *(uint64_t *)((uintptr_t)obj + 0x10) = realm;
+    const uint64_t found = p2_hle_call_guest(0x402df5d0ull, realm, P2_SCENE_TYPE);
+    fprintf(stderr, "[frontmgr] app=0x%llx realm=0x%llx instance=0x%llx lookup(scene)=0x%llx\n",
+            (unsigned long long)app, (unsigned long long)realm, (unsigned long long)(uintptr_t)obj,
+            (unsigned long long)found);
+    if (!found)
+        return; /* the realm does not resolve the scene type: the start would return early */
+    /* Why the start's name lookup can fail: it asks `[app+0x900]`'s vtable slot 0x70 for the front-end
+     * scene name and falls back to `[app+0xaf0]`. Print the chain so a NULL is named, not guessed. */
+    {
+        const uint64_t svc = *(volatile uint64_t *)(uintptr_t)(app + 0x900);
+        const uint64_t vt = svc ? *(volatile uint64_t *)(uintptr_t)svc : 0;
+        const uint64_t slot70 = vt ? *(volatile uint64_t *)(uintptr_t)(vt + 0x70) : 0;
+        fprintf(stderr,
+                "[frontmgr] name chain: [app+0x900]=0x%llx vt=0x%llx slot70=0x%llx [app+0xaf0]=0x%llx "
+                "[app+0x30]=0x%llx [app+0x920]=0x%llx\n",
+                (unsigned long long)svc, (unsigned long long)vt, (unsigned long long)slot70,
+                (unsigned long long)*(volatile uint64_t *)(uintptr_t)(app + 0xaf0),
+                (unsigned long long)*(volatile uint64_t *)(uintptr_t)(app + 0x30),
+                (unsigned long long)*(volatile uint64_t *)(uintptr_t)(app + 0x920));
+    }
+    /* The start reads the front-end scene name through the guest's own `0x40178c30(app)` and
+     * dereferences it at 0x402f6244. The app fills that name in as its boot proceeds, so the guest
+     * function itself decides when the start can be entered: while it answers NULL the call is
+     * deferred, which is what the original order does too (2026-12-11 (du)). */
+    const uint64_t name = p2_hle_call_guest(0x40178c30ull, app, 0);
+    if (!name) {
+        static int deferred;
+        if (deferred++ < 3) {
+            /* `0x40448030` reads the app singleton `0x40d1d5a8`, then `[singleton+0x40]`, then that
+             * object's vtable slot 0x70, which answers NULL for the whole run: the front-end scene
+             * is never pushed. Print the chain so the missing writer is named. */
+            const uint64_t single = *(volatile uint64_t *)(uintptr_t)0x40d1d5a8ull;
+            const uint64_t cur = single ? *(volatile uint64_t *)(uintptr_t)(single + 0x40) : 0;
+            const uint64_t cvt = cur ? *(volatile uint64_t *)(uintptr_t)cur : 0;
+            const uint64_t cvt70 = cvt ? *(volatile uint64_t *)(uintptr_t)(cvt + 0x70) : 0;
+            fprintf(stderr,
+                    "[frontmgr] start deferred: app has no scene name yet (singleton=0x%llx "
+                    "[+0x40]=0x%llx vt=0x%llx slot70=0x%llx)\n",
+                    (unsigned long long)single, (unsigned long long)cur, (unsigned long long)cvt,
+                    (unsigned long long)cvt70);
+        }
+        done = 0;
+        return;
+    }
+    fprintf(stderr, "[frontmgr] scene name object 0x%llx\n", (unsigned long long)name);
+    p2_hle_call_guest(P2_MANAGER_START, (uint64_t)(uintptr_t)obj, 0);
+    fprintf(stderr, "[frontmgr] start 0x%llx on 0x%llx -> armed(+0x50)=0, seconds(0x18)=%d\n",
+            (unsigned long long)P2_MANAGER_START, (unsigned long long)(uintptr_t)obj,
+            *(volatile int *)((uintptr_t)obj + 0x50));
+}
+
 /* sceGnmSubmitAndFlipCommandBuffers(uint32_t count, uint32_t *dcbAddr, uint32_t *dcbSize,
  *   uint32_t *ccbAddr, uint32_t *ccbSize, uint32_t videoOutHandle, uint32_t bufferIndex,
  *   uint32_t flipMode, int64_t flipArg)
@@ -12354,6 +12478,7 @@ static uint64_t h_gnm_submit_command_buffers(uint64_t count, uint64_t dcbs, uint
 static uint64_t h_gnm_submit_and_flip(uint64_t count, uint64_t dcbs, uint64_t dcb_sizes,
                                       uint64_t ccbs, uint64_t ccb_sizes, uint64_t vo_handle)
 {
+    front_manager_start();
     p2_guest_call_lock(1);
     const int retired_flip = gnm_retire(count, dcbs, dcb_sizes, ccbs, ccb_sizes);
     p2_guest_call_lock(0);

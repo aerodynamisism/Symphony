@@ -2674,3 +2674,17 @@ vulkan-ps4). The guard is this harness's own invariant, so nothing was vendored.
 | --- | --- | --- | --- | --- |
 | Teardown SIGSEGV inside `p2_import_call` (`rsp 0x207eed60`) | the faulting run used a binary that still held the reverted present-path `p2_hle_call_guest` experiment; every dump carried `rax 0x40c2f000` | none | **closed (dt)** | 14 runs of the current tree, 12-30 s, exit 0, no fault line; 30 s run 59.1 flips/s (docs/BOOTLOG.md (dt)) |
 | A guest function entered from inside a GNM submission crashes the port | it runs without the guest thread's own stack and FS base | none | implemented + guest-verified: `p2_guest_call_lock()` refuses and logs | `src/boot/boot.c:1074`; lock set at `src/runtime/modules/libgnmdriver.c:12336`/`:12358` |
+
+## Sweep 2026-12-11 (du) — front-end scene name / manager construction
+
+`python3 tools/ref_search.py 'front-end scene name getter current scene'`: **NOT COVERED** by every
+checkout (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). Nothing was vendored, and no synthesized field is derived from a
+reference: each one comes from the guest's own start prologue and from live guest memory.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The screen manager of class `0x40c2f000` is never constructed | the vtable address appears in no byte of the decrypted image, so no constructor is reachable by a static reference | a valid instance is now built by the port | implemented + guest-verified (instance built, guest lookup answers) | `[frontmgr] app=... realm=... instance=... lookup(scene)=0x...` in the (du) run |
+| The start `0x402f61d0` is never entered | its first step needs the front-end scene name `[[0x40d1d5a8]+0x40]+0x38`; that field is 0 for the whole run | the guest must push a front-end scene | open, with the deferral that keeps the run clean | entering it anyway faults at `0x402f6244` with `rbx = 0` (measured (du)); delivered run has no fault |
+| Deviation: host-built manager instance | the original constructor is unreachable from the image | none | implemented, documented (this row) | fields `+0x00` vtable, `+0x10` realm, rest zero, taken from `0x402f61d0` at `0x402f61e1`-`0x402f61f4`; `[frontmgr]` line names them per run |
