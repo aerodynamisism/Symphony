@@ -11434,3 +11434,48 @@ its own renderer, `docs/TOOLING.md`); the comparison is `tools/frame_compare.py`
 **Next measurement.** Read the guest caller of the submission that carries a page pass
 (`p2_guest_active_caller()` at the `sceGnmSubmitAndFlipCommandBuffers` HLE entry, which the run already
 prints) and name the screen code that issues it; the draw path is not the lever any more.
+
+## (di) Who writes the page quad, and who submits the flip — 2026-12-11
+
+**Command.** `P2_GPU_UI_TRACE=1 P2_UI_WATCH=1 ./build/src/p2boot Game/CUSA00743 --timeout 20`, exit 0;
+then `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`, exit 0, 40.0 flips/s while dumping.
+
+**What was added.** Two traces that name guest code instead of describing pixels:
+- `libgnmdriver.c:12326` prints `[submit] flip #N at draw D, caller 0xX, stack 4..8` for every
+  `sceGnmSubmitAndFlipCommandBuffers`, so the submission's own guest caller is visible.
+- `libgnmdriver.c:7859` arms the range write watch (`p2_watch_write_range`, `src/boot/boot.c:1369`) on
+  the page quad's own 4 KiB of vertex bytes when `P2_UI_WATCH` is set and a full-target UV-0..1 draw is
+  seen, so the store that writes that quad names its guest instruction and its caller.
+
+**Measured.** Every flip of the run comes from one guest site: `[submit] flip #0 at draw 8, caller
+0x671ec7` through `flip #127 ... caller 0x671ec7`. The page quad's bytes are written by guest code, not
+left over: `[writewatch] ui-page-quad: store 1 at 0x6001fb9f8000 (offset 0x0 of 0x1000), at outside the
+image, caller outside the image, during libc.memcpy from guest 0x3a1ccd`. So the page blit is
+guest-authored data, copied into the vertex buffer each frame by a guest `memcpy` issued from guest
+`0x3a1ccd`, and submitted by the code at `0x671ec7`.
+
+**Conclusion, and it is a fact rather than a hypothesis.** The whole-page pass is not an artifact of the
+port: its vertices are guest-written, its packet is `IT_DRAW_INDEX_AUTO` count 6, its window is 0, its
+target is the composite the sprites write, its blend is the guest's disabled state, and its order is
+after the sprites in the guest's own stream. Nothing in the draw path can remove it without ignoring
+guest state, and this pass does not do that.
+
+**Not done.** The frame is still the page (79 of 120 frames coloured, median 2,145 colours at 65.4 % lit).
+The goal of this pass is not met. The next lever is the guest code at `0x3a1ccd` and the screen that
+owns it, which is the same screen blocker the app machine `0x403000a0` has carried since (bi).
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'write watch guest store caller'` reports **NOT
+COVERED** by all twenty checkouts; the watch is this harness's own facility (`src/boot/boot.c:1369`), so
+there is nothing to vendor for it.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator binary with
+its own renderer, `docs/TOOLING.md`); the comparison is `tools/frame_compare.py` against
+`out/ref-reference/frames`, quoted on the `frame diff:` line above.
+
+**Next measurement.** Disassemble the guest code around `0x3a1ccd` and `0x671ec7` (module-relative, the
+watch and the submit print the module form), name the function that builds the page blit, and read the
+state that decides between a page blit and the screen's own sprite batch.

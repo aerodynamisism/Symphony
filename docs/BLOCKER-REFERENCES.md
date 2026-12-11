@@ -2628,3 +2628,14 @@ so the packet is not where the defect is.
 | The page draw is a mis-decoded count or an ignored index buffer | no: every UI draw is `it 0x2d IT_DRAW_INDEX_AUTO, count 6`, and the port reads the count from payload word 0, which is where the packet puts it | none | **closed (dh)** | `[draw-state] #17311 ... verts 6 it 0x2d IT_DRAW_INDEX_AUTO count 6` |
 | The page draw's geometry is invented by the port | no: window 0 of the guest's buffer holds `(0,0) (1920,0) (0,1080) (1920,1080)` and UV `0..1` | none | **closed (dh)** | `[draw-state] #17311 attr 0/attr 1`, base `0x1fa3f0000` stride 32 |
 | The frame is the page | the guest submits a page blit of the atlas into the composite after the sprites, blend off | the screen that would draw a real UI (state `0x403000a0` mode 1, no screen installed) | open, moved out of the draw path | `[draw-state] #17311` page then `#17348` sprite, same surface `0x01f88900` |
+
+## (di) who writes the page quad, 2026-12-11
+
+**Sweep.** `python3 tools/ref_search.py 'write watch guest store caller'` — **NOT COVERED** by all twenty
+checkouts. The range write watch is this harness's own (`src/boot/boot.c:1369`), so nothing is vendored.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The port invents the page pass or reuses stale vertex data | no: the quad's bytes are written every frame by a guest `memcpy` issued from guest `0x3a1ccd` | the guest function at `0x3a1ccd` | **closed (di)** | `[writewatch] ui-page-quad: store 1 at 0x6001fb9f8000 (offset 0x0 of 0x1000) ... during libc.memcpy from guest 0x3a1ccd` |
+| Which guest code submits the frame | the engine's own submit site, one per frame | none | **closed (di)** | `[submit] flip #0 at draw 8, caller 0x671ec7` … `flip #127 ... caller 0x671ec7` |
+| The frame is the page | the guest builds and submits the page blit after its sprites | the guest screen behind `0x3a1ccd` | open, now an instruction-level target | same two lines plus `[draw-state]` window 0 and `T# 0x01e61380` |

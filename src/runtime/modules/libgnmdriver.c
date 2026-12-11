@@ -6081,6 +6081,7 @@ int p2_prim_quad_from_six(const float *x, const float *y, unsigned n)
  * written" and the buffer head is read, which is what every draw did before this rule. */
 unsigned p2_vertex_window_first(uint32_t indx_offset);
 int p2_texel_writes(int textured, int blend, float texel_alpha);
+unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag);
 
 /* Whether a draw writes the pixel whose texel this is, from the draw's own state: a blend is the
  * guest asking for the whole texel including its alpha, so it always writes; an unblended textured
@@ -7836,6 +7837,19 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                             draw_no, (uint32_t)cb, (unsigned long long)taddr, pres,
                             pres_ok ? " (flip)" : "", (unsigned long long)preg, sw, sh, sp,
                             (unsigned)((info >> 2) & 0x1Fu), prev_draw, prev_cb, prev_pres);
+                    /* P2_UI_WATCH arms the range write watch on the page quad's own vertex bytes, so
+                     * the store that writes a full-target page quad names its guest instruction and
+                     * caller: that is the code that asks for the page (2026-12-11 (di)). */
+                    if (getenv("P2_UI_WATCH") && wf == 0u && uslot >= 0 && u0 == 0.0f &&
+                        v0 == 0.0f && u1 == 1.0f && v1 == 1.0f) {
+                        static int armed;
+                        xf_vsharp vsx;
+                        if (!armed && xf_vsharp_at(g_xf_attr_tab, 0, &vsx) && vsx.base) {
+                            const uint8_t *hp = xf_resolve(vsx.base, 4096u);
+                            if (hp && p2_watch_write_range((uintptr_t)hp, 4096u, "ui-page-quad"))
+                                armed = 1;
+                        }
+                    }
                     prev_draw = draw_no;
                     prev_cb = (uint32_t)cb;
                     prev_pres = pres;
@@ -12351,6 +12365,21 @@ static uint64_t h_gnm_submit_and_flip(uint64_t count, uint64_t dcbs, uint64_t dc
     mode = (uint32_t)mode;
     int rc = p2_vo_present_flip(vo_handle, (uint32_t)buf, (int64_t)arg);
     passes_flush();
+    if (getenv("P2_GPU_UI_TRACE")) {
+        /* Which guest frame this submission belongs to: the flip's own draw count, the draws the
+         * submission retired, and the caller words the guest stack holds. `p2_guest_active_caller()`
+         * answers 0x671 for this call because the import arrives through a call thunk, so the words
+         * are printed raw instead of guessed as an address (2026-12-11 (di)). */
+        static unsigned long submits;
+        fprintf(stderr, "[submit] flip #%u at draw %lu, caller 0x%llx, stack 4..8",
+                (unsigned)submits++, g_xf.draws, (unsigned long long)p2_guest_active_caller());
+        for (unsigned k = 4u; k < 9u; k++) {
+            uint64_t v = 0;
+            fprintf(stderr, "%s%llx", p2_guest_stack_word(k, &v) ? " " : " -",
+                    (unsigned long long)v);
+        }
+        fprintf(stderr, "\n");
+    }
     if (gnm_log()) {
         uint64_t w0 = 0, w1 = 0, w2 = 0, w3 = 0;
         p2_guest_stack_word(0, &w0);

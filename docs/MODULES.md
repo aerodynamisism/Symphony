@@ -3135,3 +3135,13 @@ side of the scene frame. Status `done`, guest-verified by a 30 s run: 24.1 % of 
 pixels changed, the band is gone, 58.1 flips/s, rc 0. The full-target replay (`q.n >= 3`) must keep
 covering six-vertex copies, or the biggest copies fall back to the per-pixel loop and the flip rate
 drops to 49.5/s.
+
+### Who writes what the draw path paints (2026-12-11 (di))
+
+`h_gnm_submit_and_flip` (`libgnmdriver.c:12326`) prints `[submit] flip #N at draw D, caller 0xX` for
+every submission, and the draw trace arms the harness range write watch (`p2_watch_write_range`,
+`src/boot/boot.c:1369`) on a full-target draw's own vertex bytes under `P2_UI_WATCH`
+(`libgnmdriver.c:7859`). Measured: every flip of a run submits from guest `0x671ec7`, and the page
+quad's bytes are written by a guest `memcpy` whose caller is `0x3a1ccd`. That makes "the guest draws
+the page" a measured fact: the vertex data, the packet, the window, the target and the blend state are
+all the guest's. Status: `done` for the trace; `unknown` for the guest function at `0x3a1ccd`.
