@@ -2562,3 +2562,21 @@ measure refused the empty-rectangle reading (the atlas then painted more of the 
 | --- | --- | --- | --- | --- |
 | White triangle, bottom-left | draw `#18300`-class is a full-screen, unblended, white-tint pass over the whole `4096x4096` BC3 atlas (UV 0..1); that page is white where its bottom-left corner samples | why the engine submits a full-screen atlas pass; the atlas's own pixels | open, decoded | `[corner]` dump: target 1920x1080, `dfmt 37 4096x4096 base 0x01e61380`, records are the full-target quad in pixels |
 | The empty-scissor rule | - | - | **refused by measurement (dd)** | corner gone but frame brighter: colours 28,700 -> 37,323, bottom-right luma 0 -> 250 |
+
+## (de) the six-record quad, 2026-12-11
+
+**Sweep 1.** `python3 tools/ref_search.py 'triangle list six vertices quad four corners'`
+- **NOT COVERED** by all twenty checkouts.
+
+**Sweep 2.** `python3 tools/ref_search.py 'triangle strip restart degenerate'`
+- **NOT COVERED** by all twenty checkouts.
+
+**What the sweep means.** Every reference forwards `VGT_PRIMITIVE_TYPE` and the vertex count to a GPU
+and lets the hardware cut the triangles, so none of them has a rule for a list whose records 4 and 5
+repeat corners of records 0..3 with a different z. That shape is this port's problem only because it
+rasterises the draw itself; the rule is stated with its measurement in `quad_exec_one()`.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| More than half of every composite draw left black | a six-record triangle list naming four positions was painted as `(0,1,2)` and `(3,4,5)`; `(3,4,5)` mixes quad A's BR with quad B's TL/TR at z 0.5 | the draw's own records | **fixed (de)** | `[draw-state] #17958 attr 0: ... (0,0,0,0.5) (1920,0,0,0.5)`; frame colours 28,700 -> 42,642, median lit 0.0 % -> 66.3 % |
+| The bottom-right half is stale content | it is not stale and not a copy defect: it was never painted | none | **closed (de)** | same run: the diagonal follows the `(3,4,5)` triangle exactly |

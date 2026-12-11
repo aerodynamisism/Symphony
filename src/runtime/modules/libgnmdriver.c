@@ -6029,6 +6029,38 @@ unsigned p2_prim_quad_start(unsigned prim, unsigned k)
     return prim == 2u ? k * 4u : k * 2u;
 }
 
+/* A six-record triangle list that names only four positions is one quad, and the guest's
+ * front-end composite writes it that way: records 0..3 are the corners (TL, TR, BL, BR) at
+ * z = 0, and records 4 and 5 are the first two corners of the next quad at z = 0.5 (measured
+ * 2026-12-11 (de): draw #17958 of a 20 s run, `[draw-state] attr 0: (0,0,0,1) (1920,0,0,1)
+ * (0,1080,0,1) (1920,1080,0,1) (0,0,0.50,1) (1920,0,0.50,1)`). Painted as a plain list the
+ * second triangle is (3,4,5), which mixes quad A's bottom-right corner with quad B's first
+ * two, so every such draw left a black diagonal over more than half of the target
+ * (frame `out/frames/flip-0500.png`). The four distinct positions are the quad the guest
+ * declared, so the caller paints (0,1,2) and (1,3,2) instead. Kept as a function of its
+ * inputs so the rule is testable without a GPU (tests/test_compose_quad.c). */
+int p2_prim_quad_from_six(const float *x, const float *y, unsigned n)
+{
+    if (!x || !y || n != 6u)
+        return 0;
+    for (unsigned i = 0; i < 4u; i++)
+        for (unsigned k = 0; k < i; k++)
+            if (x[k] == x[i] && y[k] == y[i])
+                return 0; /* records 0..3 are not four distinct corners */
+    for (unsigned i = 4u; i < 6u; i++) {
+        int seen = 0;
+        for (unsigned k = 0; k < 4u; k++)
+            if (x[k] == x[i] && y[k] == y[i])
+                seen = 1;
+        if (!seen)
+            return 0; /* records 4,5 are not a repeat of a corner */
+        for (unsigned k = 4u; k < i; k++)
+            if (x[k] == x[i] && y[k] == y[i])
+                return 0; /* the two repeats name the same corner */
+    }
+    return 1;
+}
+
 /* The first vertex a draw fetches. GCN's `VGT_INDX_OFFSET` (context register 0x102) is the base vertex
  * index the draw adds to every vertex ID of the draw, so a draw's own records are
  * `[voff, voff + nverts)`. Measured (cx): the word advances by exactly one draw's vertex count (6 for
@@ -7065,9 +7097,18 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
      * (cz)). A strip's odd triangle winds the other way, and the edge test below divides by the
      * triangle's own signed area, so `(i, i+1, i+2)` covers the same pixels whichever way it winds. */
     const unsigned prim = g_xf.uc[0x242u];
+    /* A six-record list that names four positions is one quad; see `p2_prim_quad_from_six()`. */
+    const int quad_from_six = prim == 4u && p2_prim_quad_from_six(q.x, q.y, q.n);
     for (unsigned tri = 0;; tri++) {
         unsigned ia, ib, ic;
-        if (prim == 4u) { /* triangle list: three vertices per triangle */
+        if (quad_from_six) { /* the quad's own four corners, as two triangles */
+            static const unsigned quad_tri[2][3] = {{0u, 1u, 2u}, {1u, 3u, 2u}};
+            if (tri >= 2u)
+                break;
+            ia = quad_tri[tri][0];
+            ib = quad_tri[tri][1];
+            ic = quad_tri[tri][2];
+        } else if (prim == 4u) { /* triangle list: three vertices per triangle */
             ia = tri * 3u;
             ib = ia + 1u;
             ic = ia + 2u;

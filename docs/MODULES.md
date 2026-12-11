@@ -461,6 +461,20 @@ offset; `shadPS4/src/shader_recompiler/frontend/fetch_shader.cpp:80`, `Ryty/.../
 and fetched vertex 0 for every draw; pointing the fetch at it, however, measured **185 colours and 1.4 % lit**
 against 1,745 and 51.7 %, because the 700 records it selects hold full-target quads and six-vertex groups that are
 zero pixels wide (`P2_GPU_VB_DUMP`). Reverted, so the port still draws what it drew: one full-target quad per draw.
+
+### A six-record list that names four positions is one quad (2026-12-11 (de))
+
+Observed with `P2_GPU_UI_TRACE=1` in a 20 s run, at the draw that samples the 4096x4096 BC3 atlas
+(`[draw-state] #17958`): six vertices, `prim 0x4` (triangle list), and the position attribute reads
+`(0,0,0,1) (1920,0,0,1) (0,1080,0,1) (1920,1080,0,1) (0,0,0.50,1) (1920,0,0.50,1)`. Records 0..3 are the
+quad's four corners at z = 0 and records 4, 5 are the first two corners of the next quad at z = 0.5, so the
+list's second triangle `(3,4,5)` mixes two layers. Painted as a plain list it covered only the top-left half
+of the quad and left a black diagonal over more than half of every presented frame from flip 430 on (28,700
+colours, 0.0 % lit). `p2_prim_quad_from_six()` recognises the shape from the positions alone (records 0..3
+distinct, records 4 and 5 each repeat one of them) and `quad_exec_one()` then paints `(0,1,2)` and `(1,3,2)`: **42,642
+colours, 66.3 % lit**, 58.2 flips/s, 0 unresolvable. The rule is pinned by `ctest` case `compose_quad`. Status:
+`done` for this shape; the presented picture is still the atlas page drawn 1:1 over the target.
+
 ### The draw count and the per-draw state, measured (2026-12-09 (pp))
 
 `tools/dcb_drawdiff.py` over ten dumped buffers: every DCB holds **35-36** draw packets and every CCB holds **0**,

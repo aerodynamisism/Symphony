@@ -1,7 +1,7 @@
 {
   "title": "Symphony — Peggle 2 for PC",
   "subtitle": "CUSA00743 . measured on this dump, not estimated",
-  "updated": "2026-12-10",
+  "updated": "2026-12-11",
   "overall": {
     "label": "layer coverage",
     "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -49,8 +49,9 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.1 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.2 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
+      "(de) Every composite draw painted only the top-left half of its own quad: a six-record triangle list names four corner positions, and the list's second triangle mixed quad A's bottom-right corner with quad B's first two at z = 0.5. The four distinct positions are painted now - the black diagonal that covered more than half of every presented frame from flip 430 on is gone, and the frame is 42,642 colours at 66.3 % lit (was 28,700 at 0.0 %).",
       "(cy) The front-end batch draws were refused by a viewport test that compared two different register windows: it asked whether `0x10F` was written and judged values it had read from `0x210F`. Every draw whose `0x10F` words are a buffer descriptor (`0xC0016900`) was dropped. Refusals are now 0 (was 6+ in 20 s) and 140 of 221 dumped frames carry colour.",
       "(cx) The draws that build the surface the flip reads were being dropped by the composition's byte budget: the exemption exists, but `xf_present_source()` is learned from draws that *sample* a surface and never held the surface the presenter *reads*. Measured `presented -1 present_source 0 budget 0` on the atlas draws; `xf_present_paints()` now matches the presenter's recorded source, and 14 atlas draws reach `quad_exec()` in a 20 s run where 0 did.",
       "(cx) Those draws now stop at the guest's own viewport: `[quad] draw #50: no quad from own window [0,4) (verts 6, target 1920x1080)`, because `PA_CL_VPORT_*` is zero for them and a zeroed written viewport covers no pixel.",
@@ -61,13 +62,12 @@
       "(cj) Gate term `D = (app+0xb8e == 0)` cannot be 1: the only writer of `+0xb8e` in the image is the `App` constructor at `0x40176477`, so the gate `A && B && ((C|D) & E)` reduces to `A && B && C && E`, and after the load the closed term is `C` with no current screen (`module+0x30 = 0`).",
       "(cg) The `+0x98` object is the `StoreStateController` (vtable `0x40c36920`), not the loading subsystem, so starting it would not open the front end; the gate is the TitleStateController phase, whose only raiser is never dispatched and whose type-1 message is refused by a countdown that the class only ever writes `-1` to.",
       "(bu) turned the recorded sample's per-pixel tint multiply into a 256-byte table per recorded tint: the 1920x1080 replay is 5.0 ms, from 13.7 ms, and `P2_GPU_FT_CHECK=1` reports 0 differing bytes in 6.2 M checked.",
-      "The flip-520 capture is unchanged by this pass: 41,037 colours and 1,375,820 non-black, before and after, captured the same way.",
-      "The reference emulator (shadPS4, lavapipe) presents 180 frames with a median of 1,358 colours and 100 % lit; the port's median captured frame is still 1 colour.",
+      "The reference emulator (shadPS4, lavapipe) presents 173 of 180 frames with a median of 1,361 colours at 100.0 % lit; the port now presents 90 of 132 captured frames at a median of 2,211 colours and 66.3 % lit, so 33 of them are still black and the picture is still the atlas page.",
       "The atlas draw is the guest's own command: viewport 960/960/-540/540, a 1920x1080 pixel-to-NDC matrix and UV 0..1, so the composite really is the atlas sheet drawn over the whole target.",
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(da) The scene's draws paint their own triangles now and the white band across the bottom and the right is gone; one white triangle in the bottom-left corner is still painted by a draw that has not been identified.",
+  "stop":       "(de) Every composite draw left more than half of its own quad black: a six-record triangle list names four corner positions, and the list's second triangle mixed quad A's bottom-right corner with quad B's first two corners at z = 0.5. The four distinct positions are painted now, so the black diagonal is gone and the frame is 42,642 colours at 66.3 % lit.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,8 +114,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(da) 58.1 flips/s, 0 unresolvable; each draw now paints its own vertices with the primitive type the guest declared, so the six-vertex triangle lists are two real triangles instead of a fan over four records",
-      "gap": "the white band that covered the bottom third and the right side is gone (24.1 % of the scene frame's pixels changed), one white triangle in the bottom-left corner is left; the reference's median frame is 1,361 colours at 100.0 % lit against the port's 1 at 0.0 %"
+      "detail": "(de) 58.2 flips/s, 0 unresolvable, 26,242 draws; a six-record triangle list that names four positions is painted as the quad it declares, so the black diagonal over more than half of every composite draw is gone (frame 28,700 -> 42,642 colours)",
+      "gap": "the presented frame is the 4096x4096 BC3 atlas page drawn 1:1 over the target, not the title screen: 66.3 % lit at 42,642 colours against the reference's 100.0 % at 1,361 (frame_compare median 2,211 vs 1,361, ratio 0.616); the next question is the per-sprite UV rect"
     },
     {
       "name": "Audio, input, save, profile",
@@ -124,11 +124,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Name the draw that paints the bottom-left white triangle: print every draw into the flip target with a white tint, its primitive type and its six records, then paint it as the guest declared.",
+  "next_measurement": "Read the UV rectangle the atlas draw names from out/atlas-01e61380-4096x4096.rgba: an intact UI sheet means the next fix is the per-sprite UV rect, a mangled page means the dfmt 37 decode.",
   "verified": [
-    "(da) six-vertex triangle lists paint triangles (0,1,2)+(3,4,5); 24.1 % of scene pixels changed",
-    "(da) the white band across the bottom and the right is gone; headless 58.1 flips/s, rc 0",
-    "(da) frame diff: port 43 of 124 coloured, best 1,674, median 1 / 0.0 % vs reference 1,361 / 100.0 %"
+    "(de) a six-record list of four positions paints one quad; ctest compose_quad pins the rule",
+    "(de) the black diagonal is gone: 28,700 -> 42,642 colours, median lit 0.0 % -> 66.3 %",
+    "(de) frame diff: port 90 of 132 coloured, median 2,211 / 66.3 % vs reference 1,361 / 100.0 %"
   ],
   "phases": [
     {

@@ -11235,3 +11235,49 @@ comparison is `tools/frame_compare.py out/frames --against out/ref-reference/fra
 already written by `P2_GPU_SAMPLE_DUMP`) and compare it with the guest's UV rectangle for this draw:
 if the band is white, the draw is right and the defect is that the engine's atlas pass exists at all;
 if the band is not white, the decode of `dfmt 37` is what puts white there.
+
+## 2026-12-11 (de) — a six-record draw is one quad: painting it as a list left more than half of every composite draw black
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`:
+- new `p2_prim_quad_from_six(x, y, n)`: true when a six-record triangle list names exactly four
+  positions (records 0..3 distinct, records 4 and 5 each repeat one of them). Pinned by
+  `tests/test_compose_quad.c` (`test_quad_from_six`).
+- `quad_exec_one()`: when that holds, paint the quad the four corners describe, as triangles
+  `(0,1,2)` and `(1,3,2)`, instead of the list's `(0,1,2)` and `(3,4,5)`.
+
+**Root cause, measured.** A 20 s run with `P2_GPU_UI_TRACE=1` printed the draw whose source is the
+4096x4096 BC3 atlas (`[draw-state] #17958`): six vertices, `prim 0x4`, and
+`attr 0: (0,0,0,1) (1920,0,0,1) (0,1080,0,1) (1920,1080,0,1) (0,0,0.50,1) (1920,0,0.50,1)`.
+Records 0..3 are the quad's four corners at z = 0; records 4 and 5 are the first two corners of the
+next quad at **z = 0.5**, i.e. a different layer. Read as a triangle list the second triangle is
+`(3,4,5)` = BR of quad A with TL and TR of quad B, so the composite painted only the top-left half of
+its own quad and left a black diagonal across the rest (`out/frames/flip-0500.png` at 70f10e1, and the
+same shape in every presented frame from flip 430 on). The four distinct positions are the geometry the
+guest declared, so they are what is painted now. This supersedes the reading of (db)/(dc)/(dd) that the
+frame's bottom-right half was stale content or a copy-chain defect: it was one triangle that mixed two
+layers.
+
+**Frame, measured.** `P2_FLIP_EVERY=10` over a 45 s run: **42,642 distinct colours** in the presented
+frame (was 28,700), and the black diagonal is gone — the frame's lit share is 66.3 %, up from 0.0 %.
+The bottom third of the quad is now the atlas page's own white band, which is the area the old
+triangle never reached. 20 s headless probe (`scripts/headless_probe.sh --seconds 20`): rc 0,
+**58.2 flips/s**, 26,242 draws, 0 unresolvable — inside the recorded 56.8-59.4 band, so the extra
+pixels cost nothing measurable.
+frame diff: port 90 of 132 frames coloured, best 2,211 colours, median 2,211 at 66.3 % lit vs reference
+173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.616.
+
+**Reference sweep.** `python3 tools/ref_search.py 'triangle list six vertices quad four corners'` and
+the second wording `python3 tools/ref_search.py 'triangle strip restart degenerate'`: **NOT COVERED**
+by all twenty checkouts. No reference has a rule for a list whose records repeat positions, because
+each one forwards the primitive to a GPU; the rule is this port's own and is stated in the comment.
+Recorded in `docs/BLOCKER-REFERENCES.md` (de).
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator binary
+with its own renderer, `docs/TOOLING.md`); the comparison is
+`python3 tools/frame_compare.py out/frames --against out/ref-reference/frames`.
+
+**Next measurement.** Dump the 4096x4096 BC3 atlas (already written to
+`out/atlas-01e61380-4096x4096.rgba` by `P2_GPU_SURFACE_DUMP`) and read the texel rectangle the draw's
+UVs name: if the atlas page is the intact UI sheet, the defect left is that the guest's pass is drawn
+1:1 over the whole target instead of each sprite at its own rectangle, and the next fix is the
+per-sprite UV rect; if the page is not the sheet, the `dfmt 37` decode is what paints it.

@@ -33,6 +33,7 @@ void p2_target_note(const void *p);
 int p2_compose_quad_covers(const float *x, const float *y, unsigned n, unsigned w, unsigned h);
 unsigned p2_prim_quad_count(unsigned prim, unsigned nverts);
 unsigned p2_prim_quad_start(unsigned prim, unsigned k);
+int p2_prim_quad_from_six(const float *x, const float *y, unsigned n);
 
 #define CHECK(c)                                                                   \
     do {                                                                           \
@@ -66,6 +67,32 @@ static int test_prim_quad_split(void)
     /* fewer than four vertices is no quad at all */
     CHECK(p2_prim_quad_count(3u, 3u) == 0u);
     CHECK(p2_prim_quad_count(2u, 3u) == 0u);
+    return 0;
+}
+
+/* A six-record triangle list whose records name only four positions is one quad, not two
+ * triangles: records 4 and 5 begin the next quad and belong to another layer (2026-12-11 (de)).
+ * The guest's front-end composite writes exactly this, and painting it as a list left the
+ * bottom-right half of every composite draw black. */
+static int test_quad_from_six(void)
+{
+    const float quad_x[6] = {0.0f, 1920.0f, 0.0f, 1920.0f, 0.0f, 1920.0f};
+    const float quad_y[6] = {0.0f, 0.0f, 1080.0f, 1080.0f, 0.0f, 0.0f};
+    CHECK(p2_prim_quad_from_six(quad_x, quad_y, 6u) == 1);
+    /* the same corners in another order are still one quad */
+    const float ord_x[6] = {1920.0f, 0.0f, 1920.0f, 0.0f, 0.0f, 1920.0f};
+    const float ord_y[6] = {1080.0f, 1080.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    CHECK(p2_prim_quad_from_six(ord_x, ord_y, 6u) == 1);
+    /* six records naming six positions are a real triangle list, not a quad */
+    const float six_x[6] = {0.0f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f};
+    const float six_y[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    CHECK(p2_prim_quad_from_six(six_x, six_y, 6u) == 0);
+    /* five distinct corners plus one repeat is not a quad either */
+    const float five_x[6] = {0.0f, 1920.0f, 0.0f, 1920.0f, 10.0f, 0.0f};
+    CHECK(p2_prim_quad_from_six(five_x, quad_y, 6u) == 0);
+    /* only four records, or none, are not this shape */
+    CHECK(p2_prim_quad_from_six(quad_x, quad_y, 4u) == 0);
+    CHECK(p2_prim_quad_from_six(NULL, quad_y, 6u) == 0);
     return 0;
 }
 
@@ -268,6 +295,8 @@ int main(void)
     }
 
     if (test_prim_quad_split() != 0)
+        return 1;
+    if (test_quad_from_six() != 0)
         return 1;
 
     printf("compose_quad: all checks passed\n");
