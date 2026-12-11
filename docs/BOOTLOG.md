@@ -11795,3 +11795,48 @@ reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634.
 **Next measurement.** Dump the live vtable `0x40c3b490` and `[app+0x30]`'s vtable to name the scene-name
 class by its slot, then prove a candidate through the guest getter `0x40178c30(app)` before writing
 `[framework+0x38]`.
+
+## (dz) Host-written name object measured: the start bails *before* the name, at the resolve-by-name step, 2026-12-11
+
+**Command.** Five runs with `P2_NAME_VT=0..4`, `--timeout 15`, then a clean run after the revert:
+`--timeout 15`, exit **0**, 59.2 flips/s, 0 fault lines. Build 0 warnings.
+
+**What was built.** A name object in the guest heap (`p2_heap_alloc`, the same allocator as the manager
+instance) with `+0x00` = the vtable read back from the manager instance's own guest memory, the text
+`"FrontEnd"` at `+0x8`, `+0x18` = 8, `+0x20` = 0x10, written into `[framework+0x38]`. Five candidate
+vtables were tried, each a real in-image pointer read from a live guest object:
+
+| # | vtable | slot `0x28` | start result |
+| --- | --- | --- | --- |
+| 0 | `0x40c2f000` (manager instance) | `0x0` | `armed(+0x50)=0`, then fault |
+| 1 | `0x40c40670` (`[app+0x30]` container) | `0x405f1510` | `armed(+0x50)=0`, then fault |
+| 2 | `0x40c3cf20` (scene service) | `0x40447f50` | `armed(+0x50)=0`, then fault |
+| 3 | `0x40c3b490` (framework) | `0x403afc60` | `armed(+0x50)=0`, then fault |
+| 4 | `0x40c40210` (`[app+0x920]` resolver) | `0x408b5ed0` | `armed(+0x50)=0`, then fault |
+
+**The measurement that matters.** In every case `0x402f61d0` was **entered and returned** — the
+`armed(+0x50)=0` line prints after the call returns — and in every case it returned through
+`0x402f623f` → `0x402f62aa`, the `r12 == 0` early exit. `0x402f6244`, the `name->vt[0x28]` call that
+faulted in (du), was **never reached**: the step before it, the resolve-by-name
+`(*[app+0x30]->vt[0x28])([app+0x30], name)`, answers 0, and its retry on `[app+0x920]` answers 0 too.
+So the name object is not the first thing in the way after all — the resolve is, and the name is only
+read once a scene object has been found.
+
+**Why the write was reverted.** With a non-null `[framework+0x38]`, every one of the five runs faulted
+later in the run (exit 139), which means the app's own code below the start consumes that field as a
+different class and the synthesized object is not faithful. The tree is back at pass dy and the
+delivered run above has 0 fault lines.
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634 — the same static attract image.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'resolve object by name container vtable'`:
+**NOT COVERED** by all twenty checkouts. Nothing was synthesized in the delivered tree, so nothing is
+attributed.
+
+**Next measurement.** `[app+0x30]`'s object with vtable `0x40c40670` is the container the resolve runs
+on (slot `0x28` = `0x405f1510`); dump that object's fields and disassemble `0x405f1510` to see which
+name it expects to find a scene, instead of guessing strings.
