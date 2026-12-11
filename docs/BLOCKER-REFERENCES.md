@@ -2905,3 +2905,16 @@ opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, up
 | p1/p3 exclusion | the load thread sets `0x6ee` and the router clears `0x30` within one sample | the slot `0x60` caller | measured wall (ek) | three samples with `n=1/2/392`, quoted in `docs/BOOTLOG.md` (ek) |
 | `[ctl+0x60]` labelled a manager vtable | `[ctl60]` is `0x43800000780`, data, not a vtable; `ctl60` is a heap pointer | the write site of `ctl+0x60` | corrected (ek) | `[gate] present screen mgr` line in `docs/BOOTLOG.md` (ek) |
 | Post-load guest fault | `[0x40c53270]+0x28` passes a null test but cannot be dereferenced | the owner of `0x40c53270` | open, intermittent | `exit 139`, `rip 0x40018317`, `address 0x0`; next run exit 0 |
+
+## Sweep 2026-12-11 (el) — the [ctl+0x60] base and the reverted router walk
+
+`python3 tools/ref_search.py 'realm record 0x43800000780 field'`: **NOT COVERED** by every checkout
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). Every value is a plain guest read; nothing is synthesized.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| `[ctl+0x60]` "truncated vtable" | the field holds the realm record `R` for `0x40c19318`; `[R+0x0]` is data and `[R+0xd0]` is the module host | none | resolved (el) | `[route] R=0x... [0x0]=0x43800000780 [0xd0]=0x...` and `0x30=0x...` in the same run |
+| Router trigger table | a memory reverse-scan for the router stalls and faults (2 of 3 runs) | a cheaper way to reach the router | attempted, removed (el) | `SIGSEGV` in `p2_import_call`, guest `rsp 0x207eef60`, addr `0x7fc5859d2000` |
+| `p1`/`p3` exclusion | unchanged from (ek) | the slot `0x60` caller | measured wall | three samples `n=1/2/399` in `docs/BOOTLOG.md` (el) |

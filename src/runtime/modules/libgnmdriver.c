@@ -12533,6 +12533,39 @@ static void front_gate_terms_watch(void)
                 p5 = p2_hle_call_guest(0x402ac130ull, rec5, 0) ? 1 : 0;
         }
     }
+    /* `P2_ROUTER_WALK=1`: name the object the gate's p5 lookup returns and its fields. This is the same
+     * value the screen report prints as `[ctl+0x60]` (`ctl60 == R` in one `[gate] present switch+0x80` line),
+     * so it answers what the base of that field really is without any memory scan. A full reverse scan for
+     * the router was tried and reverted: it stalls the run and two of three attempts ended in
+     * `SIGSEGV` inside `p2_import_call` (2026-12-11 (el)). */
+    {
+        static int rw = -1;
+        static unsigned walks;
+        if (rw < 0) {
+            const char *e = getenv("P2_ROUTER_WALK");
+            rw = e && *e && *e != '0';
+        }
+        if (rw && walks < 3u && p2 == 1) {
+            walks++;
+            const uint64_t mod28 = front_mapped(module + 0x28, 8)
+                                       ? *(volatile uint64_t *)(uintptr_t)(module + 0x28)
+                                       : 0;
+            const uint64_t r5 = (mod28 && front_mapped(mod28, 8))
+                                    ? p2_hle_call_guest(0x402df5d0ull, mod28, 0x40c19318ull)
+                                    : 0;
+            fprintf(stderr,
+                    "[route] R=0x%llx [0x0]=0x%llx +0x88=%d +0xd0=0x%llx (lookup of [module+0x28] for "
+                    "0x40c19318; the screen report prints this same address as [ctl+0x60])\n",
+                    (unsigned long long)r5,
+                    (unsigned long long)(r5 ? *(volatile uint64_t *)(uintptr_t)r5 : 0),
+                    (r5 && front_mapped(r5 + 0x88, 1))
+                        ? (int)*(volatile unsigned char *)(uintptr_t)(r5 + 0x88)
+                        : -1,
+                    (unsigned long long)(r5 && front_mapped(r5 + 0xd0, 8)
+                                             ? *(volatile uint64_t *)(uintptr_t)(r5 + 0xd0)
+                                             : 0));
+        }
+    }
     const int v = p1 | (p2 << 5) | (p3 << 10) | (p4 << 15) | (p5 << 20);
     if (v == last)
         return;

@@ -12553,3 +12553,62 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 **Next measurement.** Name the writer of `0x40c53270+0x28` and of `[ctl+0x60]`, and decide whether the
 `0x40018317` fault is the same missing engine object that keeps the screen manager without a pending
 transition.
+
+## (el) `[ctl+0x60]` is the realm record itself, not a manager: `0x43800000780` is data, not a truncated pointer, 2026-12-11
+
+**Command.** Delivered run: capture `P2_FLIP_EVERY=10 ... --timeout 40`, exit **0**, 39.9 flips/s while
+dumping, 0 fault lines, 0 truncated frames. Probe run: `P2_GATE_TERMS=1 P2_ROUTER_WALK=1 ... --timeout 40`,
+exit **0**, 0 fault lines, 59.4 flips/s. Build 0 warnings, `ctest` 22/22.
+
+**`[ctl+0x60]` resolved by measurement.** The probe prints the record the gate's own p5 lookup returns and
+its fields:
+```
+[route] R=0x55f96afb2d50 [0x0]=0x43800000780 +0x88=0 +0xd0=0x55f96b5917e0
+        (lookup of [module+0x28] for 0x40c19318; the screen report prints this same address as [ctl+0x60])
+```
+Three measured equalities:
+- `R` is the same address the screen report calls `[ctl+0x60]` (both `0x...2d50` in the same run family; the
+  report's line in (ej) printed `ctl60=0x...1d50` and `R=0x...1d50` for one run).
+- `[R+0x0] = 0x43800000780` is the record's **first data word**, not a vtable. Nothing about it is truncated:
+  it is data, so no indirect dispatch from `R` can land on `0x402ecf80`, and the earlier "`mgr_vt`" reading
+  was a misnomer.
+- `[R+0xd0] = 0x55f96b5917e0` is exactly the `[module+0x30]` value reported in the same run's state B
+  (`0x30=0x55f96b5917e0`), which is the transfer `0x402ed024 mov 0xd0(%rax),%rax; 0x402ed02b mov
+  %rax,0x30(%rbx)` seen from the other side.
+
+So the field does not need repair: it holds the realm record for type `0x40c19318`, and the presentation path
+consumes it as that record (`+0x88` is the byte p5 reads through `0x402ac130`, `+0xd0` is the host object).
+
+**The router walk: attempted, measured, reverted.** A probe that located the router by scanning guest memory
+for the entry address (`module - 0x30 - i*0x90` at `some+0x10`) and then read `[router+0x30]`,
+`[router+0x78]` and the `0x44`-stride trigger array was added and run. Two of three attempts ended in
+`SIGSEGV` inside `p2_import_call` (guest `rsp 0x207eef60`, address `0x7fc5859d2000`, unmapped) and the runs
+that survived printed no trigger line, so the scan both stalls the run and is unreliable. It is removed; the
+cheap single-lookup probe above is kept behind the same variable. The trigger-walk question stays open and is
+recorded as such rather than guessed.
+
+**Wall, reproduced with the same three samples.**
+```
+n=1    p1=0 p2=0 p3=0 p5=0 slot=0x0        p1_addr=0x...ebe app_6ee=0 0x3c=0 0x30=0x0
+n=2    p1=0 p2=1 p3=1 p5=1 slot=0x40625960 p1_addr=0x...ebe app_6ee=0 0x3c=1 0x30=0x...7e0
+n=399  p1=1 p2=1 p3=0 p5=1 slot=0x0        p1_addr=0x...ebe app_6ee=1 0x3c=1 0x30=0x0
+```
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634 — the same attract image.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'realm record 0x43800000780 field'` reports NOT COVERED by
+all twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). `0x43800000780` is a value read from guest memory at `R+0x0`; no field or slot
+here is synthesized.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Name the writer of `R` into `[ctl+0x60]` (the registration of the `0x40c19318` record
+for this realm) and the guest call site that invokes `0x402ecf80`, then decide whether the load thread's
+`0x6ee` store can be observed by the gate before the router clears `0x30`.

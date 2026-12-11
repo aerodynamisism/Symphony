@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(ek) The gate's p1 reads the address the watch now prints (p1_addr == app+0x6ee, constant), so the mutual exclusion is real: the loading screen is live for ~390 samples with p3=1 and app+0x6ee=0, and at the one sample where 0x6ee becomes 1 the module's 0x30 is already cleared. [ctl+0x60] points at a heap object whose first word is not a vtable. After the load one capture run faulted at guest rip 0x40018317 (address 0x0), the next was clean. Frame unchanged at 2,145 / 65.4 % / 0.634.",
+  "stop": "(el) [ctl+0x60] holds the realm record R for type 0x40c19318 (same address as the gate's p5 lookup); [R+0x0]=0x43800000780 is data, not a vtable, and [R+0xd0] equals [module+0x30]. The field needs no repair and no dispatch from it reaches 0x402ecf80. A full router walk was measured as unstable (2 of 3 runs faulted in p2_import_call) and removed. The p1/p3 wall reproduces (n=1/2/399). Frame unchanged at 2,145 / 65.4 % / 0.634.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Name the writer of 0x40c53270+0x28 and of [ctl+0x60], and decide whether the 0x40018317 fault is the same missing engine object.",
+  "next_measurement": "Name the writer of [ctl+0x60] and the guest site that calls 0x402ecf80, then test whether the gate can see 0x6ee before the router clears 0x30.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",
