@@ -11988,3 +11988,59 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 **Next measurement.** Find what sets `+0x6ee` on the record for type `0x40c1f090` and what
 `[module+0x3c]` means: disassemble the record's class and the writers of `+0x6ee`, then make the guest
 populate it (the module's own update path) rather than writing the byte from the port.
+
+## (ed) The gate's first two terms are now satisfied by the guest's own routines; `p3` has a null vtable slot, 2026-12-11
+
+**Command.** Delivered run: capture `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`, exit
+**0**, 39.7 flips/s while dumping, 0 fault lines, 1 truncated frame dropped. The opt-in run
+`P2_GATE_INIT=1 ... --timeout 20` also exits **0** with 0 fault lines; its 40 s variant exits **139** (see
+below), which is why the two guest calls are opt-in.
+
+**Who writes the gate's fields (from the readable text).**
+
+| Field | Writer | Instruction |
+| --- | --- | --- |
+| `record+0x6ee` (=1) | init | `0x40179012: movw $0x101,0x6ee(%rax)` (also clears `+0xb8d`) |
+| `record+0x6ee` (=1) | the routine `0x4039f810` | calls `[this+0x8]->vt[0x98]()` then `0x4039f82a: movb $0x1,0x6ee(%rax)` with `rax = [this+0x8]` |
+| `module+0x3c` (=1) | the module's begin `0x402ecff0` | `0x402ed00c: movb $0x1,0x3c(%rbx)`, then `[module+0x28] = [module+0x10]`, `[module+0x30] = lookup([module+0x10], 0x40c19318)->[0xd0]` |
+| `app+0xb8e` (=1) | the App constructor `0x40176477` | `movb $0x1,0xb8e(%rbx)` — the only write in the whole image |
+
+**Measured with the two guest routines run (`P2_GATE_INIT=1`).**
+
+```
+[frontmgr] record 0x...77d0 owner 0x207eff40: ran 0x4039f810, +0x6ee 0 -> 1
+[frontmgr] after 0x402ecff0: p2=1 p3=-1 gate=0 | p3 chain m30=0x...c7e0 sub=0x...baa0 svt=0x40c41170 f40=0x0
+```
+
+So `p1` 0 → 1 and `p2` 0 → 1 by the guest's own code, and the gate is evaluated for real
+(`gate 0x402ece70 -> 0`). What still stops it: `p3 = [[module+0x30]+8]->vt[0x40]()` and the vtable of that
+sub object (`0x40c41170`) has a **null slot at `+0x40`** (`f40=0x0`), so `p3` cannot be called; `p4` needs
+`app->[0xb8e] == 0`, and the only writer of that byte in the image stores 1, so `p4` cannot be true either.
+The module this probe picks by predicate therefore cannot satisfy `(p3 || p4)`; the game's real module
+must be an instance whose sub object implements slot `0x40`.
+
+**A run that crashed, and what was done about it.** With `P2_GATE_INIT=1` a 40 s capture faulted:
+`SIGSEGV: address 0xa8 (outside the image, unmapped)`, `rip 0x407a018a (guest, LOAD 0 rx)`, `rsp 0x207ef430`,
+and the capture held cleared frames only. Running those two guest routines leaves the app inconsistent
+later in the run, so they are gated behind `P2_GATE_INIT` and are off in the delivered run, which has 0
+fault lines and a normal capture.
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634 — the same attract image.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'module begin start screen tree'` and
+`'gate check manager state screen module'`: **NOT COVERED** by all twenty checkouts (ChonkyStation4,
+EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). Every field touched is guest memory or set by a guest routine named above.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the
+comparison is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Find the module instance the guest's own `0x403000a0` passes to `0x402ece70` (not a
+predicate match): a code watch on `0x402ece70` or a `[switch+0x80]` read from the switch the app itself
+calls, then check whether that module's `[+0x30]+8` object implements vtable slot `0x40`, which is what
+`p3` needs.

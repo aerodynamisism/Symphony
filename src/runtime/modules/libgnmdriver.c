@@ -12578,6 +12578,10 @@ static void front_manager_start(void)
      * gate read `mgr_vt=0x40c2f000` / `mgr_state=1`, but the next 40 s run crashes (exit 139) and the
      * capture holds cleared frames only - the word the app keeps there is also what its presenter uses,
      * so overwriting it is not faithful. The instance is left armed and the gate untouched. */
+    fprintf(stderr, "[frontmgr] start 0x%llx on 0x%llx -> armed(+0x50)=%d, name at +0x20=0x%llx\n",
+            (unsigned long long)P2_MANAGER_START, (unsigned long long)(uintptr_t)obj,
+            *(volatile int *)((uintptr_t)obj + 0x50),
+            (unsigned long long)*(volatile uint64_t *)((uintptr_t)obj + 0x20));
     /* What the gate `0x402ece70` actually asks (disassembled 2026-12-11 (ec)): with r14 = its argument
      * (`[switch+0x80]`, the module, vtable 0x40c2ef80) it computes
      *   p1 = 0x40178c60(lookup([r14+0x10], type 0x40c1f090))   (a byte at +0x6ee)
@@ -12634,12 +12638,89 @@ static void front_manager_start(void)
             fprintf(stderr,
                     "[frontmgr] gate terms: module 0x%llx p1=%d p2=%d p3=%d p4=%d p5=%d\n",
                     (unsigned long long)module, p1, p2, p3, p4, p5);
+            /* `+0x6ee` is written by the guest's own routine `0x4039f810`: it calls `record->vt[0x98]()`
+             * and then stores 1 at `record+0x6ee` (disassembled). Its argument is the owner whose `+0x8`
+             * is that record, so find the owner by predicate and run the guest routine instead of
+             * writing the byte (2026-12-11 (ed)). */
+            const char *gi = getenv("P2_GATE_INIT");
+            const int gate_init = gi && *gi && *gi != '0';
+            if (gate_init && rec && p1 == 0 && front_mapped(rec + 0x6ee, 2)) {
+                uint64_t owner = 0;
+                FILE *m2 = fopen("/proc/self/maps", "r");
+                char l2[512];
+                while (m2 && fgets(l2, sizeof(l2), m2) && !owner) {
+                    unsigned long long lo = 0, hi = 0;
+                    char perms[8] = {0};
+                    if (sscanf(l2, "%llx-%llx %7s", &lo, &hi, perms) != 3)
+                        continue;
+                    if (perms[0] != 'r' || perms[1] != 'w')
+                        continue;
+                    for (unsigned long long a = lo; a + 0x10 <= hi; a += 8) {
+                        if (!front_mapped(a, 0x10))
+                            continue;
+                        if (*(volatile uint64_t *)(uintptr_t)(a + 8) != rec)
+                            continue;
+                        const uint64_t ovt = *(volatile uint64_t *)(uintptr_t)a;
+                        if (ovt < 0x40c04000ull || ovt >= 0x40c49000ull)
+                            continue;
+                        owner = a;
+                        break;
+                    }
+                }
+                if (m2)
+                    fclose(m2);
+                if (owner) {
+                    p2_hle_call_guest(0x4039f810ull, owner, 0);
+                    const int after = (int)*(volatile unsigned char *)(uintptr_t)(rec + 0x6ee);
+                    fprintf(stderr,
+                            "[frontmgr] record 0x%llx owner 0x%llx: ran 0x4039f810, +0x6ee %d -> %d\n",
+                            (unsigned long long)rec, (unsigned long long)owner, p1, after);
+                } else {
+                    fprintf(stderr, "[frontmgr] record 0x%llx: no owner with +0x8 = record\n",
+                            (unsigned long long)rec);
+                }
+            }
+            /* `0x402ecff0(module)` is the module's own begin routine (disassembled): it returns early
+             * when `[module+0x3c]` is already set, otherwise bumps `[module+0x38]`, stores 1 at
+             * `[module+0x3c]`, sets `[module+0x28] = [module+0x10]`, resolves type `0x40c19318` and
+             * copies the record's `+0xd0` into `[module+0x30]` - which is exactly what the gate's terms
+             * p2 and p3 read. Run it instead of writing those fields (2026-12-11 (ed)). */
+            if (gate_init && front_mapped(module + 0x40, 1) &&
+                *(volatile unsigned char *)(uintptr_t)(module + 0x3c) == 0) {
+                const uint64_t o10m = *(volatile uint64_t *)(uintptr_t)(module + 0x10);
+                if (o10m && front_mapped(o10m, 8)) {
+                    p2_hle_call_guest(0x402ecff0ull, module, 0);
+                    const int a2 = (int)*(volatile unsigned char *)(uintptr_t)(module + 0x3c);
+                    const uint64_t o30n = *(volatile uint64_t *)(uintptr_t)(module + 0x30);
+                    int a3 = -1;
+                    if (o30n && front_mapped(o30n + 8, 8)) {
+                        const uint64_t sub = *(volatile uint64_t *)(uintptr_t)(o30n + 8);
+                        if (sub && front_mapped(sub, 8)) {
+                            const uint64_t svt = *(volatile uint64_t *)(uintptr_t)sub;
+                            if (svt >= 0x40000000ull && svt < 0x40c04000ull) {
+                                const uint64_t f40 = *(volatile uint64_t *)(uintptr_t)(svt + 0x40);
+                                if (f40 >= 0x40000000ull && f40 < 0x40c04000ull)
+                                    a3 = (int)p2_hle_call_guest(f40, sub, 0) & 0xff;
+                            }
+                        }
+                    }
+                    const uint64_t o30p = *(volatile uint64_t *)(uintptr_t)(module + 0x30);
+                    const uint64_t subp = (o30p && front_mapped(o30p + 8, 8))
+                                              ? *(volatile uint64_t *)(uintptr_t)(o30p + 8) : 0;
+                    const uint64_t svtp = (subp && front_mapped(subp, 8))
+                                              ? *(volatile uint64_t *)(uintptr_t)subp : 0;
+                    const uint64_t f40p = (svtp >= 0x40000000ull && svtp < 0x40c04000ull)
+                                              ? *(volatile uint64_t *)(uintptr_t)(svtp + 0x40) : 0;
+                    const int gate = (int)p2_hle_call_guest(0x402ece70ull, module, 0) & 0xff;
+                    fprintf(stderr,
+                            "[frontmgr] after 0x402ecff0: p2=%d p3=%d gate=%d | p3 chain m30=0x%llx sub=0x%llx "
+                            "svt=0x%llx f40=0x%llx\n",
+                            a2, a3, gate, (unsigned long long)o30p, (unsigned long long)subp,
+                            (unsigned long long)svtp, (unsigned long long)f40p);
+                }
+            }
         }
     }
-    fprintf(stderr, "[frontmgr] start 0x%llx on 0x%llx -> armed(+0x50)=%d, name at +0x20=0x%llx\n",
-            (unsigned long long)P2_MANAGER_START, (unsigned long long)(uintptr_t)obj,
-            *(volatile int *)((uintptr_t)obj + 0x50),
-            (unsigned long long)*(volatile uint64_t *)((uintptr_t)obj + 0x20));
 }
 
 /* sceGnmSubmitAndFlipCommandBuffers(uint32_t count, uint32_t *dcbAddr, uint32_t *dcbSize,

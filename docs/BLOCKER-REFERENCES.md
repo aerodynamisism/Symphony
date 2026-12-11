@@ -2788,3 +2788,18 @@ or slot is attributed to a reference.
 | The gate returns 0 | its first term `p1` is `0x40178c60(record for type 0x40c1f090)` and that record's `+0x6ee` byte is 0 | the module's own update path | open, located | `[frontmgr] gate terms: module 0x... p1=0 p2=0 p3=-1 p4=0 p5=-1` (docs/BOOTLOG.md (ec)) |
 | Superseded: "the gate needs a manager at `[ctl+0x60]`" | the gate never reads that word; it takes `[switch+0x80]` and reads five terms | none | corrected (ec) | full disassembly of `0x402ece70` in the (ec) entry; arming `+0x50` leaves `gate=0` |
 | `p3` / `p5` unmeasured | they call guest slots whose arguments are not proven, and calling them blind crashed | a proven argument set | open | `p3=-1 p5=-1` reported instead of called; crashed probe line `0x7fa74e1d3000` recorded |
+
+## Sweep 2026-12-11 (ed) — module begin and the gate's remaining terms
+
+`python3 tools/ref_search.py 'module begin start screen tree'`: **NOT COVERED** by every checkout
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). Fields come from guest memory and the guest routines named in the (ed) entry.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| `p1` false | `+0x6ee` on the record for type `0x40c1f090` was 0 | the guest routine `0x4039f810` (writes it at `0x4039f82a`) | fixed in the guest's own code | `record ...: ran 0x4039f810, +0x6ee 0 -> 1` (docs/BOOTLOG.md (ed)) |
+| `p2` false | `[module+0x3c]` was 0 | the module begin `0x402ecff0` (writes it at `0x402ed00c`) | fixed in the guest's own code | `after 0x402ecff0: p2=1` |
+| `p3` cannot be called | the sub object's vtable `0x40c41170` has a null slot at `+0x40` | the real module instance | open | `p3 chain ... svt=0x40c41170 f40=0x0` |
+| `p4` cannot be true | `app->[0xb8e]` is 1 and its only writer is the App constructor `0x40176477` storing 1 | none | open (read-only fact) | static scan of `0xb8e` stores in `out/disasm/load0.txt` |
+| The two guest routines are unsafe over a long run | with them on, a 40 s capture faults at guest `0x407a018a` (address `0xa8`) | correct call order/context | gated behind `P2_GATE_INIT`, off by default | delivered run exit 0, 0 fault lines |
