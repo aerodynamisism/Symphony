@@ -2983,3 +2983,18 @@ vulkan-ps4). The primitive rule is the port's own `p2_prim_quad_count`/`p2_prim_
 | Sprites paint black rectangles; lower half white | the port draws one quad spanning the union of a batched strip's rectangles and UVs, so the atlas page is painted instead of the scene | the batch's record order | open, measured | `out/frames/flip-*.png` vs `out/ref-reference/frames/frame-*.png` |
 | Per-quad strip pass | the four-record sub-quads do not carry the sprite's own UVs | the record order | tried, reverted to opt-in (eq) | `frame_compare`: "A presented only cleared frames", 121 frames |
 | Screen-1 begin | resolved in (ep): `0x40350c50` runs with `[ctl+0x10]` non-null | none | resolved | `[ctlsite] hit=5 ... begin58=0x40350c50` |
+
+## Sweep 2026-12-11 (er) — the primitive numbering and the record-to-quad mapping
+
+`python3 tools/ref_search.py 'primitive type triangle list strip quad decode'`: **NOT COVERED** by every
+checkout (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4,
+uplift, vulkan-ps4). The primitive numbering is read from
+`third_party/refs/shadPS4/src/video_core/amdgpu/regs_vertex.h:11` (`AmdGpu::PrimitiveType`, GPL-2.0, read for
+behaviour, no code copied).
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Primitive numbering mismatch | uconfig `0x242` is shadPS4's numbering (4/5/6); `p2_prim_quad_count`/`p2_prim_quad_start` use 2/3 | none | found, measured (er) | `[dump] ... prim 6 verts 4 nv 4`; strip rule `(n-2)/2` applied to a list |
+| Triangle-list draw with `nverts >= 8` | no known record-to-quad mapping: strip rule and list rule both paint black | the draw's own records | open, measured | `frame_compare`: "A presented only cleared frames", ratio 0.001, 15.1 flips/s |
+| Sprites paint black rectangles | union quad paints the atlas page | the record mapping | open | `out/frames/flip-*.png` vs `out/ref-reference/frames/frame-*.png` |

@@ -12994,3 +12994,77 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 
 **Next measurement.** `P2_GPU_DUMP_DRAW=<n>` on a draw with `nverts >= 8` from the front-end batch: read its
 records' positions and UVs and take the quad order from them, then enable `P2_QUAD_STRIP=1` and compare.
+
+## (er) The primitive numbering mismatch is found and measured; the multi-quad pass still presents cleared frames, 2026-12-11
+
+**Command.** Delivered run (baseline path, no toggles): `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ...
+--timeout 40`, exit **0**, 40.0 flips/s while dumping, 0 fault lines. Experiment run with the per-quad pass
+on: exit **0**, 0 fault lines, **15.1 flips/s**. Build 0 warnings, `ctest` 22/22.
+
+**The bug found, by address and by value.** `quad_exec` reads `VGT_PRIMITIVE_TYPE` from uconfig `0x242` and
+that register uses shadPS4's numbering — `third_party/refs/shadPS4/src/video_core/amdgpu/regs_vertex.h:11`,
+`AmdGpu::PrimitiveType`: **4 triangle list, 5 triangle fan, 6 triangle strip** — while
+`p2_prim_quad_count`/`p2_prim_quad_start` (`src/runtime/modules/libgnmdriver.c:6027`) speak the other
+numbering (**2 list, 3 strip/fan**). The (eq) pass passed the raw register to those helpers, so a triangle
+list took the strip rule `(n-2)/2` and drew overlapping four-record groups.
+
+Measured draw, from `P2_GPU_DUMP_DRAW=2`:
+```
+[dump] draw #2 target 1920x1080 pitch 7680 textured 0 dfmt 0 0x0
+[dump]   vport 0x10F 128 128 -128 128 written 1111  scissor 0x190 00000000 0x191 00000000
+          blend 40000504  prim 6 verts 4 nv 4 uvslot 1
+[dump]   rec 0 raw (0,0,0,1) px (0.00,0.00) uv (0.0000,0.0000)
+[dump]   rec 1 raw (256,0,0,1) px (256.00,0.00) uv (0.0000,0.0000)
+[dump]   rec 2 raw (0,256,0,1) px (0.00,256.00) uv (0.0000,0.0000)
+[dump]   rec 3 raw (256,256,0,1) px (256.00,256.00) uv (0.0000,0.0000)
+[dump]   bbox (0.0,0.0)-(256.0,256.0)
+```
+So the front-end's first quad draw is `prim 6` (triangle strip) with four records, and `p2_prim_quad_count(3, 4)
+= 1` — one quad, unaffected by the pass. The draws the pass changes are the triangle lists (`prim 4`) with
+`nverts >= 8`.
+
+**What the corrected translation measured.** With `quad_prim = (prim == 4) ? 2 : 3` and the per-quad loop on
+by default, `frame_compare` reported **"A presented only cleared frames: the first side did not render"**
+(median colours +1,360 against the port's own baseline, ratio 0.001) and the flip rate fell from 40.0 to
+**15.1 flips/s**. The extra four-record groups of a list draw do not carry that draw's own sprite: drawn with
+its texture they paint black over the target.
+
+**Decision.** The regressing path is reverted; `src/runtime/modules/libgnmdriver.c` is back at `dab0cff` and
+the delivered behaviour is the union quad. Measured after the revert: median **2,145** colours, **65.4 %**
+lit, ratio **0.634** — the baseline, unchanged.
+
+**What remains blocked, stated as measured fact.** A triangle-list draw with `nverts >= 8` has no known
+record-to-quad mapping: the strip rule `(n-2)/2` at stride 2 overlaps groups and paints black, and the list
+rule `n/4` at stride 4 also paints black (both measured above). The union quad is the only mapping that
+paints, and it paints the atlas page. The next step is to read one such draw's records with
+`P2_GPU_DUMP_DRAW=<n>` — its `prim`, `verts`, and every record's raw position and UV — and take the mapping
+from those numbers, not from a rule.
+
+**Gate vector, still printed from `0x403000da`** (unchanged from (eo)/(ep)):
+```
+[gatesite] gate=1 module=0x...920 p1=1 p1_addr=0x...ebe p2=1 p3slot=0x40625960 p3obj=0x...aa0
+           p4=0 p5rec=0x...dd0 0x3c=1 0x30=0x...7e0 0x28=0x...dd0
+           router=0x...0a8 current=0 switch=0x...f00 ctl88=0x...cd0 ctlvt=0x40c37300 vt18=0x4033e6c0
+```
+Router base `0x...0a8`, current index **1**. Screen 1's begin `0x40350c50` runs.
+
+**Per-gate-term writers.** Unchanged: `p1` `0x40179012`/`0x4039f82a` at `app+0x6ee`; `p2` `0x402ed00c` at
+`module+0x3c`; `p3` `0x402ed02b`/`0x402ecf9c` at `module+0x30`; `p4` `0x40176477` at `app+0xb8e`; `p5` from
+`0x402df5d0([module+0x28], 0x40c19318)`.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'primitive type triangle list strip quad decode'` reports NOT
+COVERED by all twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4) for this decode; the primitive numbering itself is taken from
+`third_party/refs/shadPS4/src/video_core/amdgpu/regs_vertex.h:11` (GPL-2.0, read for behaviour, no code
+copied).
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** `P2_GPU_DUMP_DRAW=<n>` on a triangle-list draw with `nverts >= 8`: print `prim`,
+`verts` and every record's raw position and UV, and take the record-to-quad mapping from those numbers.

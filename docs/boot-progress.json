@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(eq) The port's frame is the title screen's own content (logo, clouds, ball, loading bar) with black rectangles around every sprite and a white lower half, not an empty attract image. Drawing a batched strip quad by quad with the guest's own primitive rule presents cleared frames (measured: 121 frames, 'A presented only cleared frames'), so the batch record order is still unknown and the union quad stays; the pass is kept behind P2_QUAD_STRIP=1, off by default. Frame unchanged at 2,145 / 65.4 % / 0.634.",
+  "stop": "(er) Found the primitive-numbering mismatch: uconfig 0x242 uses shadPS4's AmdGpu::PrimitiveType (4 list, 5 fan, 6 strip) while p2_prim_quad_count/p2_prim_quad_start use 2/3, so the (eq) per-quad pass drew overlapping groups. With the translation corrected the per-quad pass still presents cleared frames (ratio 0.001, 15.1 flips/s), so it is reverted; the union quad stays and the frame is unchanged at 2,145 / 65.4 % / 0.634. A triangle-list draw with nverts >= 8 has no known record-to-quad mapping.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "P2_GPU_DUMP_DRAW=<n> on a front-end draw with nverts >= 8: read its records' positions and UVs, take the quad order from them, then enable P2_QUAD_STRIP=1 and compare.",
+  "next_measurement": "P2_GPU_DUMP_DRAW=<n> on a triangle-list draw with nverts >= 8: print prim, verts and every record's raw position and UV, and take the record-to-quad mapping from those numbers.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",
