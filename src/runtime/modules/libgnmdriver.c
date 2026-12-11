@@ -5823,7 +5823,10 @@ struct p2_quad {
 };
 
 /* The guest's constant matrix for the current draw: the first 64 bytes at the base of the V#
- * written to SH 0x54. Read, never assumed; a draw whose descriptor does not resolve reports it. */
+ * written to SH 0x54. Read, never assumed; a draw whose descriptor does not resolve reports it.
+ * (fa) measured that some UI draws' window holds a descriptor table instead of a 4x4 and that the
+ * table's own dword 2 names the same projection, but following it was not shipped: the frame did
+ * not improve (see docs/BOOTLOG.md (fa)). */
 static int quad_matrix(float mat[16])
 {
     xf_sharp c = xf_read_sharp(&g_xf.sh[0x54]);
@@ -6325,6 +6328,145 @@ static void quad_dump_attrs(unsigned long draw_no)
                 rec ? rec[2] : 0u, rec ? rec[3] : 0u, rec ? rec[4] : 0u, rec ? rec[5] : 0u,
                 rec ? rec[6] : 0u, rec ? rec[7] : 0u, got ? "resolves" : "no record",
                 (double)f[0], (double)f[1], (double)f[2], (double)f[3]);
+    }
+}
+
+/* `P2_GPU_CONST_DUMP=1`: the draw's own constant data, read rather than assumed. The three VS
+ * user-data windows this engine writes (`g_xf_windows`, SH 0x4c/0x50/0x54) are GCN buffer
+ * resources, and the pixel program's user data (s0..s15 at SH 0x0c..0x1b) can name one too. For
+ * the draws the frame is built from, each descriptor is printed with its base, its record count,
+ * its format and its first records as dwords and as floats, so a per-sprite rectangle is looked
+ * for in the bytes the guest wrote rather than in a constant the port invents. Bounded: eight
+ * full-target draws and eight sprite draws per run (2026-12-11 (fa)). */
+static void quad_dump_window(const char *who, unsigned w0, unsigned long draw_no)
+{
+    xf_sharp s = xf_read_sharp(&g_xf.sh[w0]);
+    fprintf(stderr, "[const] draw #%lu: %s %02x {%08x %08x %08x %08x}: base 0x%llx rec %u fmt %08x\n",
+            draw_no, who, w0, g_xf.sh[w0], g_xf.sh[w0 + 1u], g_xf.sh[w0 + 2u],
+            g_xf.sh[w0 + 3u], (unsigned long long)s.base, s.num_records, s.format);
+    if (!s.base)
+        return;
+    unsigned n = s.num_records ? s.num_records : 4u;
+    if (n > 8u)
+        n = 8u;
+    const uint8_t *p = xf_resolve(s.base, (uint64_t)n * 16u);
+    if (!p) {
+        fprintf(stderr, "[const]   does not resolve in guest memory\n");
+        return;
+    }
+    for (unsigned r = 0; r < n; r++) {
+        const uint8_t *rec = p + (size_t)r * 16u;
+        uint32_t d[4];
+        float f[4];
+        memcpy(d, rec, sizeof d);
+        memcpy(f, rec, sizeof f);
+        fprintf(stderr, "[const]   rec %u dwords %08x %08x %08x %08x floats %g %g %g %g\n", r,
+                d[0], d[1], d[2], d[3], (double)f[0], (double)f[1], (double)f[2],
+                (double)f[3]);
+    }
+    /* A window whose records are not data but a descriptor table is read one level deeper: a
+     * 16-byte group whose stride and record count look like a buffer resource names a buffer the
+     * engine keeps in guest memory, and that buffer is dumped the same way. Measured (fa): draw
+     * #1686's window base holds a table of descriptors and no matrix, while the composite draws'
+     * window base holds the 4x4 matrix itself. */
+    {
+        uint32_t all[16];
+        const uint8_t *q = xf_resolve(s.base, 64u);
+        unsigned shown = 0;
+        if (q)
+            memcpy(all, q, sizeof all);
+        for (unsigned o = 0; q && o + 3u < 16u && shown < 4u; o++) {
+            const unsigned stride = (all[o + 1u] >> 16) & 0x3FFFu;
+            const unsigned recs = all[o + 2u];
+            if (stride < 8u || stride > 64u || recs < 1u || recs > 64u)
+                continue;
+            if (all[o] == s.base)
+                continue; /* the window itself */
+            const uint8_t *inner = xf_resolve(all[o], 64u);
+            if (!inner)
+                continue;
+            float f[16];
+            uint32_t d[16];
+            memcpy(f, inner, sizeof f);
+            memcpy(d, inner, sizeof d);
+            shown++;
+            fprintf(stderr,
+                    "[const]     nested at dword %u: base 0x%08x stride %u rec %u fmt %08x\n", o,
+                    all[o], stride, recs, all[o + 3u]);
+            fprintf(stderr, "[const]       floats %g %g %g %g %g %g %g %g %g %g %g %g %g %g %g "
+                            "%g\n",
+                    (double)f[0], (double)f[1], (double)f[2], (double)f[3], (double)f[4],
+                    (double)f[5], (double)f[6], (double)f[7], (double)f[8], (double)f[9],
+                    (double)f[10], (double)f[11], (double)f[12], (double)f[13],
+                    (double)f[14], (double)f[15]);
+            (void)d;
+        }
+    }
+}
+
+static void quad_dump_const(unsigned long draw_no, int full_target)
+{
+    static unsigned told_full, told_sprite;
+    unsigned *told = full_target ? &told_full : &told_sprite;
+    if (*told >= 8u)
+        return;
+    (*told)++;
+    fprintf(stderr, "[const] draw #%lu %s: the draw's constant data\n", draw_no,
+            full_target ? "full-target" : "sprite");
+    for (unsigned k = 0; k < 3u; k++)
+        quad_dump_window("VS", g_xf_windows[k], draw_no);
+    /* The buffer the draw's own vertex program names, read through the program's own SMRD loads
+     * (`xf_vs_constants`): that is the address the shader takes its constants from, so it is where
+     * a per-sprite constant has to be if one exists at all. */
+    {
+        uint64_t body = 0, caddr = 0;
+        unsigned cbase = 0, coff = 0;
+        char what[96];
+        fprintf(stderr, "[const]   attr table 0x%llx\n", (unsigned long long)g_xf_attr_tab_addr);
+        if (xf_vs_constants(&body, &cbase, &coff, what, sizeof(what), &caddr)) {
+            fprintf(stderr, "[const]   program constants: %s, dword %u -> 0x%llx (body 0x%llx)\n",
+                    what, coff, (unsigned long long)caddr, (unsigned long long)body);
+            const uint8_t *p = caddr ? xf_resolve(caddr & 0xffffffffu, 64u) : NULL;
+            if (!p && caddr)
+                p = xf_resolve(caddr, 64u);
+            if (p) {
+                uint32_t d[16];
+                float f[16];
+                memcpy(d, p, sizeof d);
+                memcpy(f, p, sizeof f);
+                fprintf(stderr, "[const]     dwords %08x %08x %08x %08x %08x %08x %08x %08x "
+                                "%08x %08x %08x %08x %08x %08x %08x %08x\n",
+                        d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10],
+                        d[11], d[12], d[13], d[14], d[15]);
+                fprintf(stderr, "[const]     floats %g %g %g %g %g %g %g %g %g %g %g %g %g %g %g "
+                                "%g\n",
+                        (double)f[0], (double)f[1], (double)f[2], (double)f[3], (double)f[4],
+                        (double)f[5], (double)f[6], (double)f[7], (double)f[8], (double)f[9],
+                        (double)f[10], (double)f[11], (double)f[12], (double)f[13],
+                        (double)f[14], (double)f[15]);
+            } else {
+                fprintf(stderr, "[const]     does not resolve\n");
+            }
+        } else {
+            fprintf(stderr, "[const]   the program names no constant load\n");
+        }
+    }
+    fprintf(stderr, "[const]   PS s0..s15:");
+    for (unsigned r = 0x0cu; r < 0x1cu; r++)
+        fprintf(stderr, " %08x", g_xf.sh[r]);
+    fprintf(stderr, "\n");
+    fprintf(stderr, "[const]   SH non-zero:");
+    for (unsigned r = 0; r < 0x80u; r++)
+        if (g_xf.sh[r])
+            fprintf(stderr, " %02x=%08x", r, g_xf.sh[r]);
+    fprintf(stderr, "\n");
+    for (unsigned r = 0x0cu; r + 3u < 0x2cu; r += 4u) {
+        xf_sharp s = xf_read_sharp(&g_xf.sh[r]);
+        if (!s.base || !s.num_records || s.num_records > 64u)
+            continue;
+        if (!xf_resolve(s.base, (uint64_t)s.num_records * 16u))
+            continue;
+        quad_dump_window("PS", r, draw_no);
     }
 }
 
@@ -6952,6 +7094,13 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
      * the composite chain issues several of these per frame (measured (nf): the presented frame at
      * 9.3 flips/s with the decode and the loop on every copy). */
     const int full_target = bx0 == 0 && by0 == 0 && bx1 == (int)dw && by1 == (int)dh;
+    if (textured) {
+        static int dump_const = -1;
+        if (dump_const < 0)
+            dump_const = getenv("P2_GPU_CONST_DUMP") != NULL;
+        if (dump_const)
+            quad_dump_const(draw_no, full_target);
+    }
     if (full_target) {
         /* A constant tint is what makes the row path exact: the interpolated tint is then the
          * same float on every pixel of the quad. The solid fill's colour is its tint, so it takes

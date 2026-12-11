@@ -13,7 +13,7 @@
     "of": 3,
     "list": [
       "entry runs the game's own code (met)",
-      "present path: every 20 s sample is at or above 50.0 flips/s (58.1, was 55.7-56.0) at the unchanged 8 MB allowance, and the draws that build the presented surface are no longer refused by a mixed register-window test",
+      "present path: every 20 s sample is at or above 50.0 flips/s (58.4, measured (fa)) at the unchanged 8 MB allowance, and the draws that build the presented surface are no longer refused by a mixed register-window test",
       "plays a level at 1:1 (not met)"
     ]
   },
@@ -49,8 +49,9 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.2 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.4 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
+      "(fa) The draw's constant data carries no sprite rect, measured with the new `P2_GPU_CONST_DUMP` probe: the composite draws' window holds the pixel-to-NDC 4x4, a UI draw's window holds a descriptor table whose dword 2 names the same 4x4, and no window the port reads carries a coordinate pair. Following that table was measured twice and reverted; it did not improve the frame.",
       "(dn) The heap scan now repeats and finds what a one-shot scan missed: the class behind vtable `0x40c2f000` (whose slot 273 holds the manager start `0x402f61d0`) has a live heap instance, `+8` a pointer and `+0x50` = 129. So the object exists and only its start never runs; the field that start arms is not `+0x50`.",
       "(dm) The scan that can see heap objects now exists: `P2_SCAN_HEAP=<hex>` walks the guest's own read/write mappings from `/proc/self/maps` and prints each word equal to the value with its `+8`, `+0x50` state, `+0x80` pending and `+0x90` current, so a vtable pointer stored in an object can finally be found. It shows the two hits for `0x40c2f000` and the one for `0x40c36000` are adjacent `{vtable, flag}` class-table entries, not the manager, so the guest's start still has no `this` and the frame is unchanged.",
       "(di) The page blit is the guest's own work, now shown at the instruction level: a write watch on the page quad's 4 KiB of vertex bytes reports `store 1 ... during libc.memcpy from guest 0x3a1ccd`, and every flip submits from guest `0x671ec7`. So the vertices, the packet, the window, the target, the blend state and the order are all guest decisions, and the port paints them faithfully. What is left is the guest code at those two addresses and the screen that owns them.",
@@ -73,7 +74,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(ez) Settled with the records: every atlas draw is `prim 6 verts 4` (one quad) with UV 0..1, so there is no sub-quad and the per-sprite rect is not in the vertex stream; the port decodes no constant data, so the rect is unavailable to the quad path. The skip-atlas variant is rejected: it gave 2,213 colours / 66.1 % lit on one run and cleared frames on the repeat (median 1, lit 0.0 %). Frame unchanged: 2,332 colours, 47.9 % lit, ratio 0.584, 40.6 flips/s, gate=1, router current 1.",
+  "stop": "(fa) The draw's constant data carries no sprite rect: the composite draws' window holds the pixel-to-NDC 4x4, a UI draw's window at `0x7e01464` holds a descriptor table whose dword 2 names the same 4x4, and every coordinate the probe read is a matrix element. Following that table was measured twice and reverted, because it did not improve the frame (best 2,332, median 1 in one run and 2,145 in another). The delivered frame is the (ez) one; this pass's own captures were black under host load (2.98-3.0 on 2 cores). Gate=1, router current 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -120,8 +121,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(dn) the heap scan repeats: vtable `0x40c2f000` does have a live heap instance (`+8` a pointer, `+0x50` = 129), so the object exists and its start is what never runs",
-      "gap": "the manager start's state field is not `+0x50` as assumed, so the start is not called yet: 65.4 % lit at 2,145 colours vs 100.0 % at 1,361"
+      "detail": "(fa) the constant-data probe reads the draw's own windows: the composite draw's window is the pixel-to-NDC 4x4, a UI draw's window is a descriptor table that names the same 4x4 one level down",
+      "gap": "no window carries a sprite rect, and the UI draws are transformed by a table read as a matrix, so they cover no pixel: 28 of 121 frames coloured under host load, best 2,332 vs the reference's 1,361"
     },
     {
       "name": "Audio, input, save, profile",
@@ -130,11 +131,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Decode the draw's constant data (VS/PS user-data window and the buffer descriptor it names) and read the sprite rect there; add the reader to the quad path.",
+  "next_measurement": "Read the SGPR window the vertex body at `0x6000007ffff88` loads its constants from (the port reports `s4`, the window is written at `s8`), fix the UI draw's transform from it, and grade the frame at a pinned flip.",
   "verified": [
-    "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
-    "(dn) the class-table word at `0x207eed68` is static and is not an instance",
-    "(dn) frame diff: port 79 of 120 coloured, median 2,145 / 65.4 % vs reference 1,361 / 100.0 %"
+    "(fa) the composite window holds the pixel-to-NDC 4x4 (`0.00104167 ... -1 1 0 1`)",
+    "(fa) a UI draw's window is a descriptor table naming that same 4x4; no window carries a sprite rect",
+    "(fa) frame diff: port 28/121 coloured, best 2,332, median 1 / 0.0 % vs 1,361 / 100.0 %"
   ],
   "phases": [
     {

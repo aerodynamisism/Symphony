@@ -12,6 +12,16 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fa): **the draw's constant data carries no sprite rect, and a UI draw's window is a
+  descriptor table, not a matrix.** `P2_GPU_CONST_DUMP` reads the four VS user-data windows of a draw:
+  `SH 0x4c/0x4d` is the vertex body pointer, `SH 0x4e/0x4f` the attribute table pointer, `SH 0x50..0x53`
+  zero, and `SH 0x54..0x57` a 4-record, 16-byte-stride buffer. For the composite draws that buffer holds
+  the pixel-to-NDC 4x4 (`0.00104167 ... -0.00185185 ... -1 1 0 1`); for draw #1686 it holds a table of
+  descriptors whose dword 2 names the same 4x4 at `0x07e01388`, so the port reads a table as a matrix, the
+  quad becomes `(-3813915,540)-(960,1080.3)` and it covers no pixel. No window carries a coordinate pair.
+  Following the nested 4x4 was measured twice and reverted (best 2,332, medians 1 and 2,145). `ctest` 22/22,
+  build warning-clean, 58.4 flips/s; next: read the SGPR window the vertex body at `0x6000007ffff88` loads
+  its constants from.
 - Current stop (cj): **the load finishes, and the gate's only closed term is the missing screen.**
   `FinishLoadThreadProc` (`0x40178dc0`) runs on a `std::thread` (its return address is the trampoline
   `0x404b9a6f`) and its tail `0x40179012` writes `0x101` into the app's loading pair; the transition is
@@ -309,6 +319,12 @@ Vulkan validation errors, and a frame capture shows the expected geometry. The
 phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
+
+State (fa): the draw's constant data is read, not guessed, and it holds no sprite rectangle. The composite
+window is the pixel-to-NDC 4x4; a UI draw's window of the same descriptor shape is a table that names the same
+4x4 one level down, which is why the port transforms those draws by the wrong bytes and they write no pixel.
+Following that table was measured and reverted, and the frame could not be graded this pass because the host
+was loaded (28 of 121 frames coloured, best 2,332, median 1). 58.4 flips/s.
 
 State (cy): the draws that build the composite are executed instead of refused: the zero-viewport test compared the
 "0x10F was written" flag against values read from the 0x210F window, so every draw whose 0x10F words are a buffer

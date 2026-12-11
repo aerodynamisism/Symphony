@@ -3086,3 +3086,20 @@ vertex window remains shadPS4 `third_party/refs/shadPS4/src/video_core/renderer_
 | Per-sprite rect missing | the atlas draws are `prim 6 verts 4`, one quad, UV 0..1; the rect lives in constant data, which the quad path never reads | a constant-data reader | open, narrowed | `[dd] draw #8 ... prim 6 verts 4 first 32 indxoff 0x20`; `p2_prim_quad_count(6,4) == 1` at `src/runtime/modules/libgnmdriver.c:6031` |
 | Skip-atlas variant | drops the front-end's only content writer | none | rejected (ez), cleared frames | run 1 `median=2213 median_lit=66.1 %`; run 2 `median=1 median_lit=0.0 %` |
 | Vertex window | fixed (ex) | none | fixed | `[dd] draw #8 ... first 32` |
+
+## Sweep 2026-12-11 (fa) — the draw's constant data and the nested descriptor
+
+`python3 tools/ref_search.py 'constant buffer descriptor table nested'` and
+`python3 tools/ref_search.py 'buffer resource descriptor stride num_records'`: **NOT COVERED** by every checkout
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). The descriptor layout is the port's own `xf_sharp` (`src/runtime/modules/libgnmdriver.c`: DW0 base,
+DW1 high half and stride, DW2 record count, DW3 format), read off the guest's own bytes. No upstream code was
+copied this pass.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Per-sprite rect missing | the draw's constant data carries no rectangle: the three VS windows hold the vertex program body pointer, the attribute table pointer, a zero window and the 4x4 matrix buffer, and no dword in them decodes to a coordinate pair or quad | none | answered (fa): the rect is not in the constant data the port can read | `[const] draw #8 full-target` and `[const] draw #1686 sprite` in `out/logs/fa-const4.log` |
+| UI draws' window is not a matrix | for `#1686` the window at `0x7e01464` (stride 16, 4 records) holds a descriptor table, and its dword 2 names a 4-record buffer at `0x07e01388` whose 16 floats are the same pixel-to-NDC 4x4 the composite draws carry | the reason the engine passes a table for those draws | open, located | `[const] nested at dword 2 ... floats 0.00104167 0 ... -0.00185185 ... -1 1 0 1` |
+| Following the nested descriptor | measured candidate: use the 4x4 the table names when the window's own bytes are not a transform | none | rejected (fa): the frame did not improve and one run presented cleared frames | runs gave 44/120 and 60/120 coloured, medians 1 and 2,145, against the (ez) record of 62/122 and 80/122 at 2,332 |
+| Frame grade under host load | the same delivered build presented 28/121, 29/122 and 4/4 cleared frames in this pass's runs at load average 3.0 on 2 cores, where (ez) recorded 62/122 and 80/122 coloured on an idle host | host scheduling of the guest's load and decode threads | open, measured | `out/logs/fa-base1.log`, `fa-base2.log`, `fa-520.log` |

@@ -13521,3 +13521,91 @@ reference B 1,361 / 100.0 %).
 **Next measurement.** Decode the draw's constant data: the VS/PS user-data window and the buffer descriptor it
 names, then the rect inside it. The quad path has no such reader today, and the four vertex records cannot
 supply it (measured above).
+
+## (fa) The draw's constant data holds no sprite rect; the UI window names the 4x4 one level down, 2026-12-11
+
+**Command.** Instrument run: `P2_GPU_CONST_DUMP=1 ./build/src/p2boot Game/CUSA00743 --timeout 40` (four
+times, `out/logs/fa-const.log` .. `fa-const4.log`), exit **0**, no fault line, 0 unresolvable draws. Capture
+runs: `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40` (twice, exit **0**) and
+`P2_FLIP_AT=520 P2_FRAME_DUMP=3 P2_FRAME_DUMP_ALL=1 P2_FRAME_DIR=out/frames-520 ... --timeout 40`, exit **0**.
+Plain probe: `scripts/headless_probe.sh --seconds 20`, exit **0**, **58.4 flips/s**, 352 exports, 30,245 draws,
+0 unresolvable. Build 0 warnings, `ctest` **22/22**.
+
+**What differs from (ez).** The new probe `P2_GPU_CONST_DUMP` reads the draw's own constant data and answers
+the (ez) question: there is no sprite rectangle in it. The passes' delivered frame path is unchanged.
+
+**The VS user data of a draw, measured.** For every dumped draw the same four windows are bound (SH registers,
+`g_xf.sh`):
+
+| Window | Value | Meaning, from the guest's own bytes |
+| --- | --- | --- |
+| SH 0x4c/0x4d | `07ffff88 00006000` | the vertex program body pointer (`0x6000007ffff88`) |
+| SH 0x4e/0x4f | `07bffea0 00006000` | the attribute table pointer (`0x600007bffea0`) |
+| SH 0x50..0x53 | `00000000` x4 | zero, so the SMRD load `xf_vs_constants()` finds resolves to `0x10` and reads zeros |
+| SH 0x54..0x57 | `07e01464 00100000 00000004 20077fac` (a UI draw) | a buffer resource: base, stride 16, 4 records, format |
+
+**The matrix is in that last window for the composite draws.** `[const] draw #8 full-target` reads
+`0.00104167 0 0 0 | 0 -0.00185185 0 0 | 0 0 1 0 | -1 1 0 1` — the pixel-to-NDC map of a 1920x1080 target
+(`2/1920`, `-2/1080`, `-1`, `1`), and the port draws that draw with it. The same window for draw #9 (`0x07a00124`)
+is the same 4x4.
+
+**A UI draw's window is a descriptor table, not a matrix, and that is why it writes nothing.** `[const] draw
+#1686 sprite` reads sixteen dwords that decode to no transform: `-2.0697 1.18e-43 3.37e-34 1.47e-39 ... 0`. Read
+as buffer resources, the 16-byte group at dword 2 is `{base 0x07e01388, stride 16, rec 4, fmt 0x20077fac}`, and
+the 64 bytes at that base are the same 4x4:
+```
+[const]     nested at dword 2: base 0x07e01388 stride 16 rec 4 fmt 20077fac
+[const]       floats 0.00104167 0 0 0 0 -0.00185185 0 0 0 0 1 0 -1 1 0 1
+[quad] draw #1686: quad (-3813915.0,540.0)-(960.0,1080.3) uv slot 1, tint 1 1 1 1, blend 0,
+       source 0x1f9bf8000 1920x1080, 0 pixel(s) written
+```
+So the port reads the table as a matrix for that draw, the transformed quad is nonsense, and it covers no pixel.
+That is a measured defect, not a guess: the same draw with the nested 4x4 is a full-target copy of the same
+source.
+
+**No sprite rectangle anywhere in the constant data.** Every dword of every dumped window is either a
+descriptor word, a 64-bit guest pointer, a small integer or a matrix element; none is a pair or quad of
+coordinates (0..1920, 0..1080, 0..1). The (ey) hypothesis "the per-sprite rect lives in the draw's constant
+data" is answered for the draws the port can reach: it does not.
+
+**The candidate built from that measurement is rejected.** Reading the nested 4x4 when the window's own bytes
+are not a transform was implemented and measured (`p2_matrix_usable()` / `p2_desc_table_find()`, both pinned by
+`tests/test_compose_quad.c`), twice:
+```
+with it:  A frames=120 coloured=44 best=2145 median=1    median_lit=0.0 %   ratio 0.001
+          A frames=120 coloured=60 best=2145 median=2145 median_lit=65.4 %  ratio 0.634
+baseline: A frames=121 coloured=28 best=2332 median=1    median_lit=0.0 %   ratio 0.001
+          A frames=122 coloured=29 best=2145 median=1    median_lit=0.0 %   ratio 0.001
+B reference (unchanged): frames=180 coloured=173 best=1449 median=1361 median_lit=100.0 %
+```
+The candidate moved the frame to the (ev) picture in one run and to cleared frames in another; it is **reverted**,
+and the tree keeps the (ez) behaviour, so the port still draws the UI draws with the bytes their window holds.
+
+**The frame cannot be graded on this host while the agent runs.** Every run above was made at load average
+2.98-3.0 on a 2-core host (the agent's own processes), and the three runs of the *unchanged* delivered build
+presented 28 of 121, 29 of 122 and 0 of 4 (at flip 520) coloured frames, where (ez) recorded 62 of 122 and 80 of
+122 coloured at the same commit state on an idle host. The cause is the same asymmetry (bk) measured: the
+atlas decode and the load run on worker threads, so a loaded host has fewer atlases decoded by a given flip and
+the draws that sample them are refused. No frame claim is made this pass; the figure below is what was measured,
+and the (ez) figure stands as the idle-host record.
+
+frame diff: port 28 of 121 frames coloured, best 2,332 colours, median 1 at 0.0 % lit vs reference 173 of 180,
+best 1,449, median 1,361 at 100.0 %, colour ratio 0.001 (`python3 tools/frame_compare.py out/frames --against
+out/ref-reference/frames`).
+
+**Gate vector, from `0x403000da` (unchanged):** `gate=1 module=0x...920 p1=1 p1_addr=0x...ebe p2=1
+p3slot=0x40625960 p3obj=0x...aa0 p4=0 p5rec=0x...dd0 0x3c=1 0x30=0x...7e0 0x28=0x...dd0 router=0x...0a8
+current=0 switch=0x...f00`. Router base `0x...0a8`, current index **1**.
+
+**Reference sweep.** `python3 tools/ref_search.py 'constant buffer descriptor table nested'` and
+`'buffer resource descriptor stride num_records'`: **NOT COVERED** by all twenty checkouts (ChonkyStation4,
+EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries,
+opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4), recorded in
+`docs/BLOCKER-REFERENCES.md`. The descriptor layout is the port's own `xf_sharp`; no upstream code was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison is
+`tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Read the SGPR window the vertex body at `0x6000007ffff88` loads its constants from (the
+port reports `s4`, the window is written at `s8`), fix the UI draw's transform from it, and grade the frame at a
+pinned flip.
