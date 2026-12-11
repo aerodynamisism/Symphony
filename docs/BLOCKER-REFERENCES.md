@@ -3237,3 +3237,25 @@ The (ff) BOOTLOG sentence that read it as 240x240 is withdrawn in (fg). No code 
 | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- |
 | The (ff) record named a 240x240 target | `0x319` was read as two pixel sizes instead of a pitch in eight-pixel tiles | none | fixed (fg) | `(0x0ef + 1) << 3 = 1920`, matching `regs_targets.h:145` |
+
+## Sweep 2026-12-11 (fh) — is the atlas page drawn onto the presented surface?
+
+`python3 tools/ref_search.py 'DRAW_INDEX_AUTO'` (reused), `'CB_COLOR0_VIEW'`, `'SLICE_START'`.
+
+| Reference | File:line | What it says |
+| --- | --- | --- |
+| ChonkyStation4 | `GCN/RegisterOffsets.hpp:443` | `mmCB_COLOR0_VIEW = 0xA31B`, so `0x31b` is the view register |
+| GPCS4 | `Tools/gc_9_2_1_sh_mask.h:19357` | `CB_COLOR0_VIEW__SLICE_START__SHIFT 0x0` |
+| Kyty | `Graphics/GraphicsRun.cpp:1935` | `view.base_array_slice_index = KYTY_PM4_GET(buffer[3], CB_COLOR0_VIEW, SLICE_START)` |
+| bbport | `gpu/render/raster_targets.cpp:231` | a colour buffer's `view.slice_start` selects which slice a target write lands in |
+| GPCS4 | `Graphics/Gnm/GnmRenderTarget.h:524` | the slice register carries `TILE_MAX`, i.e. a height |
+
+So the register that decides which slice of a target a draw writes is defined and decoded by four checkouts, and the
+port reads none of it. **NOT COVERED** by all twenty for `'ATLAS_PAGE'`: no checkout documents a rule for a
+full-screen opaque draw that samples a texture nothing in the same frame writes; the (fh) BOOTLOG entry records
+that as a measurement, not a rule.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The atlas page covers the sprite batch | the page draw comes last in stream order, samples `u 0..1` of a 2048x2048 texture, has blend 0 and a full-screen quad, so it replaces every earlier pixel | whether that draw writes the presented slice | open, measured (fh) | `[surf] targets in this frame: 0x01f88900 x2012 0x01fb1600 x50 0x01f9bf80 x1985 0x01fc7680 x49` — the sampled `0x01e71380` is written by nothing in the frame |
+| `frame_compare` medians did not move with the picture | `median_lit` is the median over all captured flips, most of which are pre-load black, so it cannot move when the post-load frame improves | none | fixed (fh) | `[surf]`-side capture: `A picture: last_colours=2145 last_lit=65.4% best_lit=65.4% lit_frames=25 median_lit_over_lit=65.4%` |

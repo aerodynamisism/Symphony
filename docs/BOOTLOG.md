@@ -14051,3 +14051,93 @@ field is tiles-minus-one, so `0x0ef` is 1920 pixels. Recorded in `docs/BLOCKER-R
 
 **Next measurement.** Print, for one frame after the load, every draw that writes the presented surface in stream
 order with its source and its UV rect, so the writer that lands last is named instead of inferred.
+
+## (fh) The last writer of the presented surface is the page draw, and the medians were measuring other flips, 2026-12-11
+
+**Command.** `P2_SURF_TRACE=18000 ./build/src/p2boot Game/CUSA00743 --timeout 30` (`out/logs/fh-surf3.log` to
+`fh-surf9.log`, exit **0**), capture `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`
+(`out/logs/fh-frame.log`, exit **0**). Build 0 warnings, `ctest` **22/22**.
+
+**What differs from (fg).** One new probe, `P2_SURF_TRACE=<draw>`, and two fixes in `tools/frame_compare.py`. The
+probe answers the question (fg) named as the next measurement.
+
+**The probe.** For the first present after the given draw index, `[surf]` prints, in stream order, every draw whose
+`CB_COLOR0_BASE` names the surface that present copies: index, target, source (colour / surface / texture with the
+word), UV rect, quad in surface pixels, the guest's blend enable bit, the draw's scissor and viewport, its pixel
+stage descriptor words, its submission, and whether this runtime composed it or skipped it. It also prints the last
+small-quad texture draw and the last whole-source texture draw of the same frame, with the same fields, and every
+target the frame names.
+
+**The last writer, measured.**
+```
+[surf] frame: present draw #18025 copies 0x01f88900 (1920x1080) into a flip buffer; 2012 draw(s) in this frame write 0x01f88900, in stream order:
+[surf] targets in this frame: 0x01f88900 x2012 0x01fb1600 x50 0x01f9bf80 x1985 0x01fc7680 x49
+[surf] sprite draw #17989: cb 0x01f88900 <- texture 0x01e71380 uv (0.8174,0.4624)-(0.8257,0.4795) quad (964,929)-(981,964) blend 0 nverts 6 (writes the presented surface)
+[surf] sprite draw #17989 scissor 00000000 00000000 viewport 960 960 -540 540 CB_INFO 00028828 texture 2048x2048 dfmt 37 base 0x01e71380
+[surf] page draw #18024: cb 0x01f88900 <- texture 0x01e71380 uv (0.0000,0.0000)-(1.0000,1.0000) quad (0,0)-(1920,1080) blend 0 nverts 6 (writes the presented surface)
+[surf] page draw #18024 scissor 00000000 00000000 viewport 960 960 -540 540 CB_INFO 00028828 texture 2048x2048 dfmt 37 base 0x01e71380
+```
+The covering relationship is settled by those numbers, not inferred: the sprite's quad is 17x35 pixels at
+(964,929); the page draw that follows it in the same submission covers (0,0)-(1920,1080) with `u 0..1` of the same
+texture, and its blend enable bit is **0**, so it replaces every earlier pixel instead of mixing. Both draws carry
+the same target word, the same scissor (`00000000 00000000`), the same viewport (`960 960 -540 540`, i.e.
+0..1920 and 0..1080) and the same attribute-0 quad — the full screen — so neither a transform nor a bind failure
+explains the cover: the page draw is simply the last writer, and it is opaque.
+
+**Why the sprite reaches zero pixels.** Not because it is clipped or mis-transformed (it composes, and its quad is
+inside the viewport), but because the opaque page blit that follows it in the same frame replaces the whole frame.
+
+**The number that says what to fix next.** The page draw samples `0x01e71380`, and **no draw in that frame writes
+`0x01e71380`** — the only targets are `0x01f88900`, `0x01f9bf80`, `0x01fb1600` and `0x01fc7680`. So the last draw of
+the frame blits a static 2048x2048 page over the finished frame, and the frame shows that page.
+
+**The measurement contradiction, resolved.** Both figures were right and one label was wrong. My 41,437 / 65.7 %
+figures are the **last** captured frame at 8-bit colour depth; `frame_compare`'s `median_lit` is the median over
+**every** captured flip, and 93 of the 118 flips of a boot are the pre-load black ones, so that median is 0.0 % for
+any post-load picture. Measured on the same capture with the fixed tool:
+```
+A out/frames: frames=118 coloured=25 best_colours=2145 median_colours=1 median_lit=0.0%
+  A picture: last_colours=2145 last_lit=65.4% best_lit=65.4% lit_frames=25 median_lit_over_lit=65.4%
+B out/ref-reference/frames: frames=180 coloured=173 best_colours=1449 median_colours=1361 median_lit=100.0%
+  B picture: last_colours=2 last_lit=0.0% best_lit=100.0% lit_frames=173 median_lit_over_lit=100.0%
+DIFF median_colours +1360 (B-A)  colour_ratio 0.001  median_lit +100.0 pp
+DIFF picture: last_lit -65.4 pp  last_colours -2143 (B-A)
+skipping unreadable frame out/frames/flip-1190.png: image file is truncated
+```
+The same last frame in the tool's 5-bit measure is **2,145 colours at 65.4 % lit**, and in exact 8-bit colours
+**41,437 at 65.7 %**. **Withdrawn from (ff):** the sentence "the presented picture moved from 37,374 colours at
+48.0 % lit to 41,437 at 65.7 %" compares two last-frame figures but was written beside a `median_lit` of 0.0 %, so it
+read as a claim about the capture as a whole. Corrected: the last frame moved from 37,374 colours / 48.0 % lit in
+(fe) to 41,437 / 65.7 % in (ff); the capture median stayed 1 colour / 0.0 % both times, because most flips are
+pre-load black. The score also never moved in the same direction as the picture, because the number that moved was
+not the one being reported.
+
+**Tool fixes.** `tools/frame_compare.py` now prints `last_colours`, `last_lit`, `best_lit`, `lit_frames` and
+`median_lit_over_lit` for both sides, so a post-load picture is visible beside the all-flip median, and it skips a
+frame that the capture ended mid-write instead of crashing on it (`OSError: image file is truncated` did exactly
+that on the first run of this pass).
+
+frame diff: port 25 of 118 frames coloured, best 2,145 (5-bit), median 1 at 0.0 % lit, last frame 2,145 at 65.4 %,
+median over lit frames 65.4 % vs reference 173 of 180 coloured, best 1,449, median 1,361 at 100.0 %, median over lit
+frames 100.0 %, colour ratio 0.001 (`python3 tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**The captured frame, inspected.** `/tmp/fh-last.png` (from `out/frames/flip-1180.png`): still the texture atlas
+sheet — the Peggle 2 logo, the numbered "2", the rainbow ball, cloud puffs and the pink crescent sprites, laid out
+on a black page. **Gate 3 is not met.**
+
+**Gate vector, from `0x403000da` (unchanged):** `gate=1`, `p1=1`, `p2=1`, `p3slot=0x40625960`, router current
+index **1**.
+
+**Reference sweep.** `python3 tools/ref_search.py 'CB_COLOR0_VIEW'` and `'SLICE_START'`: `0x31b` is the view
+register (ChonkyStation4 `GCN/RegisterOffsets.hpp:443`), its `SLICE_START` field is defined by GPCS4
+(`gc_9_2_1_sh_mask.h:19357`) and decoded by Kyty (`GraphicsRun.cpp:1935`), and bbport uses a colour buffer's
+`view.slice_start` to select the slice a write lands in (`gpu/render/raster_targets.cpp:231`). The port reads none of
+it. `'ATLAS_PAGE'` is NOT COVERED by all twenty. Recorded in `docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `scripts/reference_probe.sh` still cannot run here (`docs/TOOLING.md`); the comparison is
+`tools/frame_compare.py`, quoted above.
+
+**Next measurement.** For the page draw of one frame, print `CB_COLOR0_VIEW` (`0x31b`, `SLICE_START`) and the
+colour-buffer info for its target, and say whether that draw writes the presented slice at all: the frame writes
+`0x1f88900` 2,012 times and `0x01e71380` zero times, so the slice is the last candidate before the draw itself is
+declared the guest's own opaque page blit.

@@ -67,11 +67,22 @@ def measure(path: Path) -> dict:
 
 
 def summarise(rows: list[dict]) -> dict:
+    """One frame set in the measures the port's investigation uses.
+
+    `median_lit` is the median over *all* captured flips, and for the port it is 0.0 % by
+    construction: most flips of a boot are the pre-load black ones, so a median taken over them
+    cannot move when the post-load picture improves. That is why this summary also reports the
+    picture the capture actually ends on (`last_*`), the best lit flip (`best_lit`) and the median
+    over the flips that carry an image (`median_lit_lit`). A frame claim is read from those, and
+    the median keeps its old meaning for the reference capture, whose every flip is lit.
+    """
     if not rows:
         return {"frames": 0, "best_colours": 0, "median_colours": 0, "median_lit": 0.0,
-                "coloured_frames": 0}
+                "coloured_frames": 0, "best_lit": 0.0, "last_colours": 0, "last_lit": 0.0,
+                "median_lit_lit": 0.0, "lit_frames": 0}
     colours = sorted(r["colours"] for r in rows)
     lits = sorted(r["lit"] for r in rows)
+    lit_rows = sorted(r["lit"] for r in rows if r["colours"] > 1)
     mid = len(colours) // 2
     return {
         "frames": len(rows),
@@ -79,6 +90,11 @@ def summarise(rows: list[dict]) -> dict:
         "median_colours": colours[mid],
         "median_lit": lits[mid],
         "coloured_frames": sum(1 for r in rows if r["colours"] > 1),
+        "best_lit": lits[-1],
+        "last_colours": rows[-1]["colours"],
+        "last_lit": rows[-1]["lit"],
+        "lit_frames": len(lit_rows),
+        "median_lit_lit": lit_rows[len(lit_rows) // 2] if lit_rows else 0.0,
     }
 
 
@@ -88,7 +104,16 @@ def load(pattern_or_dir: str) -> list[dict]:
         files = sorted(glob.glob(str(p / "*.png")) + glob.glob(str(p / "*.ppm")))
     else:
         files = sorted(glob.glob(pattern_or_dir))
-    return [measure(Path(f)) for f in files]
+    rows = []
+    for f in files:
+        try:
+            rows.append(measure(Path(f)))
+        except OSError as exc:
+            # A capture can end mid-write: the last PNG of a run that hit its timeout is often
+            # truncated. Skipping it is not a weakened measure - it is one frame fewer - but a
+            # crash here would hide the whole capture, so the skip is reported.
+            print(f"skipping unreadable frame {f}: {exc}", file=sys.stderr)
+    return rows
 
 
 def compare(a: str, b: str) -> int:
@@ -97,9 +122,15 @@ def compare(a: str, b: str) -> int:
     print(f"A {a}: frames={sa['frames']} coloured={sa['coloured_frames']} "
           f"best_colours={sa['best_colours']} median_colours={sa['median_colours']} "
           f"median_lit={sa['median_lit']:.1f}%")
+    print(f"  A picture: last_colours={sa['last_colours']} last_lit={sa['last_lit']:.1f}% "
+          f"best_lit={sa['best_lit']:.1f}% lit_frames={sa['lit_frames']} "
+          f"median_lit_over_lit={sa['median_lit_lit']:.1f}%")
     print(f"B {b}: frames={sb['frames']} coloured={sb['coloured_frames']} "
           f"best_colours={sb['best_colours']} median_colours={sb['median_colours']} "
           f"median_lit={sb['median_lit']:.1f}%")
+    print(f"  B picture: last_colours={sb['last_colours']} last_lit={sb['last_lit']:.1f}% "
+          f"best_lit={sb['best_lit']:.1f}% lit_frames={sb['lit_frames']} "
+          f"median_lit_over_lit={sb['median_lit_lit']:.1f}%")
 
     if not rows_a or not rows_b:
         missing = "A" if not rows_a else "B"
@@ -114,6 +145,8 @@ def compare(a: str, b: str) -> int:
     ratio = (min(sa["median_colours"], sb["median_colours"]) / hi) if hi else 0.0
     print(f"DIFF median_colours {d_colours:+d} (B-A)  colour_ratio {ratio:.3f}  "
           f"median_lit {d_lit:+.1f} pp")
+    print(f"DIFF picture: last_lit {sb['last_lit'] - sa['last_lit']:+.1f} pp  "
+          f"last_colours {sb['last_colours'] - sa['last_colours']:+d} (B-A)")
     if sa["coloured_frames"] and sb["coloured_frames"]:
         print("both sides presented a rendered image (colours > 1)")
     elif not sa["coloured_frames"] and not sb["coloured_frames"]:

@@ -12,6 +12,13 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fh): **the presented surface's last writer is an opaque full-screen page blit.**
+  `P2_SURF_TRACE=18000` records, in stream order, every draw that names the surface the present copies. The sprite
+  draw is `#17989`: quad (964,929)-(981,964), uv (0.8174,0.4624)-(0.8257,0.4795) of the 2048x2048 page, blend 0.
+  The last writer is `#18024`, drawn after it in the same submission: quad (0,0)-(1920,1080), uv 0..1 of the same
+  page, blend 0, same scissor and viewport. It replaces the sprite. Nothing in the frame writes the page it samples.
+  The frame is therefore still the sheet. `frame_compare`'s medians were measuring the pre-load black flips; the
+  last frame reads 2,145 colours at 65.4 % lit (5-bit) or 41,437 at 65.7 % (8-bit).
 - Current stop (fg): **the size register reads 1920, and the (ff) `240x240` reading is withdrawn.**
   `0x0ef000ef` is `CB_COLOR0_SIZE` register `0x319`, and the port's own decode is
   `Pitch() = (tile_max + 1) << 3 = (0x0ef + 1) * 8 = 1920`: the target is 1920 pixels wide, as the port composes.
@@ -368,9 +375,9 @@ phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
 
-State (ff): the copies that carry the frame now take their whole source instead of a crop of it, and the picture
-moved (37,374 colours at 48.0 % lit -> 41,437 at 65.7 %), but it is still the texture sheet, and those copies are
-composed into a target whose own size register says 240x240.
+State (fh): the draws that write the presented surface are now listed in stream order, and the last one is an
+opaque full-screen blit of a 2048x2048 page that no draw in the frame writes. The post-load picture is measurable
+(2,145 colours, 65.4 % lit) but it is the page, not the title screen.
 
 State (fe): a draw whose constants window holds the stream's own words no longer collapses - the transform is
 followed through the descriptor the window carries - but the picture that reaches the screen is unchanged: the

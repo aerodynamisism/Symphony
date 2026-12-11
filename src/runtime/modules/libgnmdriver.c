@@ -8201,6 +8201,220 @@ int p2_compose_pair_new(uint32_t *pairs, unsigned *count, unsigned cap, uint32_t
     return 1;
 }
 
+/* `P2_SURF_TRACE=<ms>`: the stream-order record of one presented frame's writers.
+ *
+ * The question this answers is which draw writes the surface the present samples, and in what
+ * order, so a covering relationship is read from the guest's own stream instead of inferred from a
+ * handful of probe lines. Every draw this runtime composes is recorded (its index, target, source,
+ * UV rect, quad in surface pixels and the guest's blend enable bit); when the draw that copies into
+ * a flip buffer runs, the recorded draws that name *its source word* are printed in stream order,
+ * beside the last texture draw and the last whole-source draw of the same frame. Nothing here
+ * assumes a surface address, a draw index or a layer: the writer set is whatever the present copy's
+ * own T# word names (2026-12-11 (fh)). */
+struct surf_rec {
+    unsigned long draw_no;
+    uint32_t cb;
+    uint32_t ts;
+    unsigned nverts;
+    int wrote; /* 0 when the runtime did not compose this draw, which is itself a writer question */
+    uint32_t blend;
+    int have_uv;
+    float u0, v0, u1, v1;
+    int have_quad;
+    float x0, y0, x1, y1;
+    uint32_t ps[16]; /* the pixel stage's SGPR window, s0..s15, as the draw saw it */
+    unsigned long submit; /* which submission the draw was decoded in, so a frame's order is visible */
+    float pos[6][4];     /* the first six vertex positions, as the guest's attribute table holds them */
+    int npos;
+    uint32_t sc[2];  /* the guest's scissor words, as xform_scanout_of()/compose_state_clips() read them */
+    float vp[4];     /* the guest's viewport, the same four registers */
+};
+#define SURF_RING 4096u
+static struct surf_rec g_surf_ring[SURF_RING];
+static unsigned g_surf_used;
+static unsigned g_surf_next;
+static int g_surf_printed;
+
+static void surf_trace_record(unsigned long draw_no, unsigned nverts, int wrote)
+{
+    if (!getenv("P2_SURF_TRACE") || g_surf_printed)
+        return;
+    struct surf_rec r;
+    memset(&r, 0, sizeof(r));
+    r.draw_no = draw_no;
+    r.wrote = wrote;
+    r.submit = g_submit_done_calls;
+    r.cb = (uint32_t)g_xf.ctx[0x318];
+    r.ts = (uint32_t)g_xf.sh[0x10];
+    r.nverts = sane_nverts(nverts);
+    r.blend = g_xf.ctx[0x1E0] & 1u; /* CB_BLEND0_CONTROL.enable, the bit the fill path reads */
+    for (unsigned i = 0; i < 16u; i++)
+        r.ps[i] = g_xf.sh[0x0c + i];
+    for (unsigned v = 0; v < 6u; v++)
+        if (xf_fetch(g_xf_attr_tab, 0, v, r.pos[v]))
+            r.npos = (int)v + 1;
+    r.sc[0] = g_xf.ctx[0x190u];
+    r.sc[1] = g_xf.ctx[0x191u];
+    r.vp[0] = xf_ctx_float(0x10Fu);
+    r.vp[1] = xf_ctx_float(0x110u);
+    r.vp[2] = xf_ctx_float(0x111u);
+    r.vp[3] = xf_ctx_float(0x112u);
+    const unsigned wf = quad_draw_first(nverts);
+    r.have_uv = compose_uv_rect_from(wf, nverts, &r.u0, &r.v0, &r.u1, &r.v1) >= 0;
+    unsigned sw = 0, sh = 0, sp = 0;
+    struct p2_quad q;
+    float m[16];
+    memset(&q, 0, sizeof(q));
+    if (p2_vo_surface(&sw, &sh, &sp) == 0 && sw && sh && quad_prepare_from(wf, nverts, &q, m, sw, sh)) {
+        r.have_quad = 1;
+        r.x0 = q.x0; r.y0 = q.y0; r.x1 = q.x1; r.y1 = q.y1;
+    }
+    g_surf_ring[g_surf_next] = r;
+    g_surf_next = (g_surf_next + 1u) % SURF_RING;
+    if (g_surf_used < SURF_RING)
+        g_surf_used++;
+}
+
+static int surf_rec_is_surface(const struct surf_rec *r)
+{
+    for (unsigned i = 0; i < g_surf_used; i++)
+        if (g_surf_ring[i].cb == r->ts)
+            return 1;
+    return 0;
+}
+
+static void surf_trace_present(unsigned long present_no, uint32_t src_word, unsigned src_w,
+                               unsigned src_h)
+{
+    const char *env = getenv("P2_SURF_TRACE");
+    if (!env || g_surf_printed)
+        return;
+    /* Armed by draw index, not by a clock: the host clock and the guest's own loading pace are not
+     * the same thing, and a time arm printed the frame the guest had at 6 s, not the one after the
+     * load (measured (fh): `P2_SURF_TRACE=6000` answered for draw #8, still pre-load). */
+    const double arm = env[0] ? strtod(env, NULL) : 1000.0;
+    if ((double)present_no < arm || !g_surf_used)
+        return;
+    g_surf_printed = 1;
+    unsigned writers = 0;
+    for (unsigned i = 0; i < g_surf_used; i++)
+        if (g_surf_ring[i].cb == src_word)
+            writers++;
+    if (g_surf_used) {
+        const struct surf_rec *last = &g_surf_ring[g_surf_used - 1u];
+        fprintf(stderr, "[surf] the draw before the present is #%lu cb 0x%08x <- 0x%08x %s\n",
+                last->draw_no, last->cb, last->ts, last->wrote ? "composed" : "SKIPPED");
+    }
+    fprintf(stderr,
+            "[surf] frame: present draw #%lu copies 0x%08x (%ux%u) into a flip buffer; %u draw(s) in"
+            " this frame write 0x%08x, in stream order:\n",
+            present_no, src_word, src_w, src_h, writers, src_word);
+    /* Every target in the frame, with how many draws name it: the page draw's own texture has to
+     * appear here if this frame rendered it, and its absence is a measurement, not a guess. */
+    {
+        uint32_t cbw[16];
+        unsigned cbn[16], ncb = 0;
+        for (unsigned i = 0; i < g_surf_used; i++) {
+            unsigned k = 0;
+            for (; k < ncb; k++)
+                if (cbw[k] == g_surf_ring[i].cb)
+                    break;
+            if (k == ncb && ncb < 16u) {
+                cbw[ncb] = g_surf_ring[i].cb;
+                cbn[ncb] = 0;
+                ncb++;
+            }
+            if (k < 16u && k < ncb)
+                cbn[k]++;
+        }
+        fprintf(stderr, "[surf] targets in this frame:");
+        for (unsigned k = 0; k < ncb; k++)
+            fprintf(stderr, " 0x%08x x%u", cbw[k], cbn[k]);
+        fprintf(stderr, "\n");
+    }
+    /* The last writers are the ones that decide the picture, so the record shows those in stream
+     * order (up to twelve), not the first twelve. */
+    unsigned idx[12], nidx = 0;
+    for (unsigned i = 0; i < g_surf_used; i++)
+        if (g_surf_ring[i].cb == src_word) {
+            if (nidx < 12u)
+                idx[nidx++] = i;
+            else {
+                for (unsigned k = 1; k < 12u; k++)
+                    idx[k - 1u] = idx[k];
+                idx[11] = i;
+            }
+        }
+    for (unsigned j = 0; j < nidx; j++) {
+        const unsigned i = idx[j];
+        const struct surf_rec *r = &g_surf_ring[i];
+        fprintf(stderr,
+                "[surf] #%lu cb 0x%08x <- %s 0x%08x uv %s(%.4f,%.4f)-(%.4f,%.4f) quad %s(%.0f,%.0f)-"
+                "(%.0f,%.0f) blend %u nverts %u it 0x%02x %s\n",
+                r->draw_no, r->cb,
+                r->ts == 0u ? "colour" : (surf_rec_is_surface(r) ? "surface" : "texture"), r->ts,
+                r->have_uv ? "" : "MISSING ", (double)r->u0, (double)r->v0, (double)r->u1,
+                (double)r->v1, r->have_quad ? "" : "MISSING ", r->have_quad ? (double)r->x0 : 0.0,
+                r->have_quad ? (double)r->y0 : 0.0, r->have_quad ? (double)r->x1 : 0.0,
+                r->have_quad ? (double)r->y1 : 0.0, r->blend, r->nverts, g_xf_it,
+                r->wrote ? "composed" : "SKIPPED");
+        fprintf(stderr, "[surf] #%lu submission %lu\n", r->draw_no, r->submit);
+        fprintf(stderr, "[surf] #%lu scissor %08x %08x viewport %g %g %g %g\n", r->draw_no, r->sc[0],
+                r->sc[1], (double)r->vp[0], (double)r->vp[1], (double)r->vp[2], (double)r->vp[3]);
+    }
+    /* The two comparisons the record has to carry: the last draw that samples a texture with a quad
+     * smaller than the surface (a sprite), and the last draw that takes the whole source (the page
+     * quad). Printed whatever their target is, so a sprite that never reaches the presented surface
+     * is visible as such. */
+    for (int which = 0; which < 2; which++) {
+        const struct surf_rec *pick = NULL;
+        for (unsigned i = 0; i < g_surf_used; i++) {
+            const struct surf_rec *r = &g_surf_ring[i];
+            if (!r->have_uv || !r->have_quad || !r->ts || surf_rec_is_surface(r))
+                continue;
+            const int whole = r->u0 == 0.0f && r->v0 == 0.0f && r->u1 >= 0.999f && r->v1 >= 0.999f;
+            const int small = (r->x1 - r->x0) < 1900.0f && (r->y1 - r->y0) < 1060.0f;
+            if ((which == 0 && small) || (which == 1 && whole))
+                pick = r;
+        }
+        if (!pick)
+            continue;
+        fprintf(stderr,
+                "[surf] %s draw #%lu: cb 0x%08x <- texture 0x%08x uv (%.4f,%.4f)-(%.4f,%.4f) quad"
+                " (%.0f,%.0f)-(%.0f,%.0f) blend %u nverts %u%s\n",
+                which == 0 ? "sprite" : "page", pick->draw_no, pick->cb, pick->ts, (double)pick->u0,
+                (double)pick->v0, (double)pick->u1, (double)pick->v1, (double)pick->x0,
+                (double)pick->y0, (double)pick->x1, (double)pick->y1, pick->blend, pick->nverts,
+                pick->cb == src_word ? " (writes the presented surface)" : " (writes another surface)");
+        fprintf(stderr,
+                "[surf] %s draw #%lu PS descriptors: s0..s3 {%08x %08x %08x %08x} s4..s7 {%08x %08x"
+                " %08x %08x} s8..s11 {%08x %08x %08x %08x} s12..s15 {%08x %08x %08x %08x}\n",
+                which == 0 ? "sprite" : "page", pick->draw_no, pick->ps[0], pick->ps[1], pick->ps[2],
+                pick->ps[3], pick->ps[4], pick->ps[5], pick->ps[6], pick->ps[7], pick->ps[8],
+                pick->ps[9], pick->ps[10], pick->ps[11], pick->ps[12], pick->ps[13], pick->ps[14],
+                pick->ps[15]);
+        /* The state that decides whether the pixels survive: the guest's own scissor and viewport,
+         * the target's format word, and the size the runtime reads for the sampled texture. */
+        struct xf_image tx;
+        memset(&tx, 0, sizeof(tx));
+        tx = xf_image_decode(&pick->ps[4]);
+        fprintf(stderr,
+                "[surf] %s draw #%lu scissor %08x %08x viewport %g %g %g %g CB_INFO %08x texture %ux%u"
+                " dfmt %u base 0x%08x\n",
+                which == 0 ? "sprite" : "page", pick->draw_no, pick->sc[0], pick->sc[1],
+                (double)pick->vp[0], (double)pick->vp[1], (double)pick->vp[2], (double)pick->vp[3],
+                g_xf.ctx[0x31C], tx.width, tx.height, tx.dfmt, (unsigned)tx.base_field);
+        /* The positions the guest's own attribute table holds, before any transform this runtime
+         * applies: a full-screen quad and a 17-pixel sprite are told apart here or not at all. */
+        fprintf(stderr, "[surf] %s draw #%lu attr0:", which == 0 ? "sprite" : "page",
+                pick->draw_no);
+        for (int v = 0; v < pick->npos; v++)
+            fprintf(stderr, " (%.1f,%.1f,%.3f)", (double)pick->pos[v][0], (double)pick->pos[v][1],
+                    (double)pick->pos[v][2]);
+        fprintf(stderr, "\n");
+    }
+}
+
 /* Executes one draw of the guest's own copy chain. Returns 1 when it copied or blitted. The time
  * is credited to the submission in flight on this thread, so a frame's cost is attributed to the
  * part of it that spends it (#bk next measurement). */
@@ -8212,6 +8426,11 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
     const double composed_ms = xform_now_ms() - t0;
     t_retire_compose_ms += composed_ms;
     g_all_compose_ms += composed_ms;
+    /* Every draw, composed or not: a draw this runtime skipped is still a draw the guest issued to
+     * that surface, and leaving it out of the record hid the writers that come after the last one
+     * we composed (measured (fh): the first record named #17890 as last, with 2000 unlisted draws
+     * of the same surface around it). */
+    surf_trace_record(draw_no, nverts, rc);
     if (scanout >= 0) {
         g_present_draws++;
         if ((unsigned)scanout < 8u)
@@ -8225,6 +8444,8 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
             struct xf_image im;
             memset(&im, 0, sizeof(im));
             im = xf_image_decode(&g_xf.sh[0x10]);
+            if (im.base_field)
+                surf_trace_present(draw_no, (uint32_t)im.base_field, im.width, im.height);
             if (im.base_field) {
                 g_present_src_buf[(unsigned)scanout] =
                     ((uint64_t)g_xf.ctx[0x318] << 8) | xf_map_tag();
