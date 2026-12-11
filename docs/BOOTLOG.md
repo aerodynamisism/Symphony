@@ -11179,3 +11179,59 @@ comparison is `tools/frame_compare.py out/frames --against out/ref-reference/fra
 **Next measurement.** Dump draw `#18300`'s own six records and its UV attribute at the moment it
 paints (`P2_GPU_PROBE_REGION=18300` plus the vertex-buffer dump), and decide from them whether its
 corner triangle is the guest's own geometry or a UV/record misread.
+
+## 2026-12-10 (dd) — draw #18300 decoded: it paints the whole 4096 atlas page, and the scissor is not the answer
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`, instruments only:
+`P2_GPU_DUMP_DRAW=<n>` (new, in `quad_exec_one()` after the attribute fetch) prints one draw's target,
+source, viewport and scissor registers with their written flags, blend word, primitive type, vertex
+count, UV slot, the matrix, and every record as raw `(x,y,z,w)`, target pixels, UV and tint. The
+`P2_GPU_PROBE_REGION` corner event now prints the same record list for the draw it names.
+
+**The draw, decoded** (`[corner] draw #18260`, same class as #18300; the number moves between runs):
+- target `1920x1080`, textured, source **`dfmt 37, 4096x4096`, base `0x01e61380`** - the BC3 atlas;
+- `VGT_PRIMITIVE_TYPE` 4 (triangle list), 6 vertices, UV slot 1, blend `0x40000504` (enable bit clear,
+  so no blend), viewport `960 960 -540 540` written;
+- `PA_SC_GENERIC_SCISSOR_TL` = 0 **written**, `BR` **not written**; screen scissor `0x00/0x01` not
+  written;
+- matrix `x = 0.00104167*x - 1`, `y = -0.00185185*y + 1`: pixels to NDC, so the records are already
+  the target's pixels;
+- records: `(0,0,0,1) uv(0,0)`, `(1920,0,0,1) uv(1,0)`, `(0,1080,0,1) uv(0,1)`,
+  `(1920,1080,0,1) uv(1,1)`, `(0,0,0.5,1) uv(0,0)`, `(1920,0,0.5,1) uv(0,0)`, all tint `1 1 1 1`.
+
+So the draw is a **full-screen quad over the whole 4096 BC3 atlas page**, UV 0..1, no blend, no tint.
+Its triangle `(0,0) (1920,0) (0,1080)` covers the bottom-left corner and samples the atlas at
+`uv (0..0.33, 0.9..1.0)`, which is white in that page. That is the white triangle: the atlas's own
+content, drawn over the frame by the guest's own full-screen pass.
+
+**The scissor hypothesis, tested and refused.** The guest wrote TL = 0 and left BR unwritten. Reading
+that as the empty rectangle (0,0)-(0,0), which clips the draw to nothing, is the obvious fix, and it
+was built and run: the white corner went away, but the atlas then painted **more** of the frame, not
+less - bottom-right mean luma `0 -> 250`, whole-frame mean luma `54 -> 145`, scene colours
+`28,700 -> 37,323`, coloured frames `48 -> 35`. The arm is reverted; the fallback to the screen
+scissor when both words read zero is the reading the picture supports.
+
+**Frame, measured.** **Unchanged**: 28,700 colours, `0.00 %` of pixels differ from pass (dc)'s frame.
+20 s headless probe: rc 0, 58.2 flips/s, 28,172 draws, 0 unresolvable.
+frame diff: port 48 of 129 frames coloured, best 1,674 colours, median 1 at 0.0 % lit vs reference
+173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.001.
+
+**What this settles.** The corner is not a misplacement, a stride, a record count, a transform or a
+scissor: the guest issues a full-screen draw of the atlas page and the port paints exactly that. The
+remaining question is the *draw itself* - why this engine submits a full-screen atlas pass - and the
+two candidates are the image it names (`0x01e61380`, decoded 173,784 non-black samples) and the six
+records' last two entries (`z = 0.5`, `uv (0,0)`), which look like the start of a second quad.
+
+**Reference sweep.** `python3 tools/ref_search.py 'PA_SC_GENERIC_SCISSOR_TL scissor rectangle empty'`
+- **NOT COVERED** by all twenty checkouts. Second wording
+`python3 tools/ref_search.py 'generic_scissor'` - **NOT COVERED** by all twenty. No reference carries
+a "was this scissor register written" distinction: every one applies the two registers as a rectangle
+and none has to decide what an unwritten partner means. Recorded in `docs/BLOCKER-REFERENCES.md` (dd).
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the
+comparison is `tools/frame_compare.py out/frames --against out/ref-reference/frames`.
+
+**Next measurement.** Dump the atlas page's bottom-left band (`out/atlas-01e61380-4096x4096.rgba`,
+already written by `P2_GPU_SAMPLE_DUMP`) and compare it with the guest's UV rectangle for this draw:
+if the band is white, the draw is right and the defect is that the engine's atlas pass exists at all;
+if the band is not white, the decode of `dfmt 37` is what puts white there.

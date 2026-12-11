@@ -6512,6 +6512,38 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                     draw_no, first, first + q.n, slot);
         return 0;
     }
+    /* `P2_GPU_DUMP_DRAW=<n>`: every byte that decides where this one draw lands - its records before
+     * and after the transform, their UVs and tints, the viewport and scissor it is drawn with, its
+     * blend bit, its target and its source. Added 2026-12-10 (dd) to settle draw #18300. */
+    {
+        static long dump_draw = -1;
+        if (dump_draw < 0) {
+            const char *v = getenv("P2_GPU_DUMP_DRAW");
+            dump_draw = v ? strtol(v, NULL, 10) : 0;
+        }
+        if (dump_draw > 0 && draw_no == (unsigned long)dump_draw) {
+            fprintf(stderr, "[dump] draw #%lu target %ux%u pitch %u textured %d dfmt %u %ux%u\n",
+                    draw_no, dw, dh, dpitch, textured, im ? im->dfmt : 0u, im ? im->width : 0u,
+                    im ? im->height : 0u);
+            fprintf(stderr, "[dump]   vport 0x10F %g %g %g %g written %d%d%d%d  scissor 0x190 %08x"
+                            " 0x191 %08x  blend %08x  prim %u verts %u nv %u uvslot %d\n",
+                    (double)xf_ctx_float(0x10Fu), (double)xf_ctx_float(0x110u),
+                    (double)xf_ctx_float(0x111u), (double)xf_ctx_float(0x112u),
+                    xf_ctx_written(0x10Fu), xf_ctx_written(0x110u), xf_ctx_written(0x111u),
+                    xf_ctx_written(0x112u), g_xf.ctx[0x190u], g_xf.ctx[0x191u], g_xf.ctx[0x1E0u],
+                    g_xf.uc[0x242u], nverts, nv, slot);
+            for (unsigned i = 0; i < q.n; i++)
+                fprintf(stderr,
+                        "[dump]   rec %u raw (%g,%g,%g,%g) px (%.2f,%.2f) uv (%.4f,%.4f) tint"
+                        " (%.2f,%.2f,%.2f,%.2f)\n",
+                        i, (double)q.raw[i][0], (double)q.raw[i][1], (double)q.raw[i][2],
+                        (double)q.raw[i][3], (double)q.x[i], (double)q.y[i], (double)q.u[i],
+                        (double)q.v[i], (double)q.c[i][0], (double)q.c[i][1], (double)q.c[i][2],
+                        (double)q.c[i][3]);
+            fprintf(stderr, "[dump]   bbox (%.1f,%.1f)-(%.1f,%.1f)\n", (double)q.x0, (double)q.y0,
+                    (double)q.x1, (double)q.y1);
+        }
+    }
     if (dbg_trace && im && im->dfmt == 37u) {
         static unsigned told_win;
         if (told_win++ < 8u)
@@ -6686,6 +6718,11 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
     {
         unsigned tl = g_xf.ctx[0x190u], br = g_xf.ctx[0x191u];
         int scissor_written = xf_ctx_written(0x190u) || xf_ctx_written(0x191u);
+        /* A zero pair falls back to the screen scissor. Tested the other way in (dd) - use the
+         * generic pair whenever either register was written - and the measure refused it: the atlas
+         * page then painted MORE of the frame instead of less (bottom-right mean luma 0 -> 250,
+         * scene colours 28,700 -> 37,323). So a TL written as 0 with BR unwritten is not the empty
+         * rectangle here; the guest means "no generic scissor" and the fallback is right. */
         if (!(tl | br)) {
             tl = g_xf.ctx[0x00u];
             br = g_xf.ctx[0x01u];
@@ -7237,11 +7274,29 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
     if (corner_before == 0ul) {
         static unsigned firsts;
         const unsigned long now = p2_corner_probe(dst, dw, dh, dpitch);
-        if (now != 0ul && firsts++ < 8u)
+        if (now != 0ul && firsts++ < 8u) {
             fprintf(stderr,
                     "[corner] draw #%lu paints it: corner 0 -> %lu of 128 (target %ux%u, textured %d,"
                     " prim %u, verts %u)\n",
                     draw_no, now, dw, dh, textured, g_xf.uc[0x242u], nv);
+            fprintf(stderr, "[corner]   dfmt %u %ux%u base 0x%08x  vport %g %g %g %g  scissor %08x"
+                            " %08x (written %d%d) screen %08x %08x (written %d%d) blend %08x  uvslot %d\n",
+                    im ? im->dfmt : 0u, im ? im->width : 0u, im ? im->height : 0u,
+                    im ? (unsigned)(uint32_t)im->base_field : 0u, (double)xf_ctx_float(0x10Fu),
+                    (double)xf_ctx_float(0x110u), (double)xf_ctx_float(0x111u),
+                    (double)xf_ctx_float(0x112u), g_xf.ctx[0x190u], g_xf.ctx[0x191u],
+                    xf_ctx_written(0x190u), xf_ctx_written(0x191u), g_xf.ctx[0x00u],
+                    g_xf.ctx[0x01u], xf_ctx_written(0x00u), xf_ctx_written(0x01u),
+                    g_xf.ctx[0x1E0u], slot);
+            for (unsigned i = 0; i < q.n; i++)
+                fprintf(stderr,
+                        "[corner]   rec %u raw (%g,%g,%g,%g) px (%.2f,%.2f) uv (%.4f,%.4f) tint"
+                        " (%.2f,%.2f,%.2f,%.2f)\n",
+                        i, (double)q.raw[i][0], (double)q.raw[i][1], (double)q.raw[i][2],
+                        (double)q.raw[i][3], (double)q.x[i], (double)q.y[i], (double)q.u[i],
+                        (double)q.v[i], (double)q.c[i][0], (double)q.c[i][1], (double)q.c[i][2],
+                        (double)q.c[i][3]);
+        }
     }
     g_compose_ms_in_sec += xform_now_ms() - t0;
     if (getenv("P2_GPU_UI_TRACE") && (uint32_t)g_xf.ctx[0x318] == 0x01fc7680u) {

@@ -2544,3 +2544,21 @@ The white is in the source surface.
 | Blocker | Root cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- |
 | White triangle, bottom-left of the scene frame | draw `#18300` (textured, triangle list, 6 vertices) is the first writer of that corner on a 1920x1080 target; full-target copies (`#17727`) then carry it forward with correct UVs | `#18300`'s own records and UV attribute | open, narrowed to one draw | `[corner] draw #18300 paints it: corner 0 -> 59 of 128`; `[rowpath] draw #17727 copy ... 0 -> 59` |
+
+## (dd) the atlas pass and the scissor, 2026-12-10
+
+**Sweep 1.** `python3 tools/ref_search.py 'PA_SC_GENERIC_SCISSOR_TL scissor rectangle empty'`
+- **NOT COVERED** by all twenty checkouts.
+
+**Sweep 2.** `python3 tools/ref_search.py 'generic_scissor'`
+- **NOT COVERED** by all twenty checkouts.
+
+**What the sweep means.** No reference distinguishes "this scissor register was written" from "it holds
+zero"; all of them apply the two registers as a rectangle. The rule is this port's own, and the
+measure refused the empty-rectangle reading (the atlas then painted more of the frame: scene colours
+28,700 -> 37,323).
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| White triangle, bottom-left | draw `#18300`-class is a full-screen, unblended, white-tint pass over the whole `4096x4096` BC3 atlas (UV 0..1); that page is white where its bottom-left corner samples | why the engine submits a full-screen atlas pass; the atlas's own pixels | open, decoded | `[corner]` dump: target 1920x1080, `dfmt 37 4096x4096 base 0x01e61380`, records are the full-target quad in pixels |
+| The empty-scissor rule | - | - | **refused by measurement (dd)** | corner gone but frame brighter: colours 28,700 -> 37,323, bottom-right luma 0 -> 250 |
