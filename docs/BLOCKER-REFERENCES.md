@@ -2918,3 +2918,16 @@ vulkan-ps4). Every value is a plain guest read; nothing is synthesized.
 | `[ctl+0x60]` "truncated vtable" | the field holds the realm record `R` for `0x40c19318`; `[R+0x0]` is data and `[R+0xd0]` is the module host | none | resolved (el) | `[route] R=0x... [0x0]=0x43800000780 [0xd0]=0x...` and `0x30=0x...` in the same run |
 | Router trigger table | a memory reverse-scan for the router stalls and faults (2 of 3 runs) | a cheaper way to reach the router | attempted, removed (el) | `SIGSEGV` in `p2_import_call`, guest `rsp 0x207eef60`, addr `0x7fc5859d2000` |
 | `p1`/`p3` exclusion | unchanged from (ek) | the slot `0x60` caller | measured wall | three samples `n=1/2/399` in `docs/BOOTLOG.md` (el) |
+
+## Sweep 2026-12-11 (em) — the router transition table measured inside the guest
+
+`python3 tools/ref_search.py 'screen transition list registration vector'`: **NOT COVERED** by every checkout
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). The router fields and the empty rows come from guest memory at `0x40806fc7`.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| No screen ever follows the loading screen | the router's transition table has no registered rows: `[0..7] 0..0` | the guest registration entry | measured wall (em) | `[chooser] table rows:` line; `candidates=0` on every sample |
+| `p1`/`p3` exclusion | consequence of the above: only the loading controller carries `+0x30`, and it is torn down as `app+0x6ee` is set | a second controller | explained (em) | three-sample vector in (el) plus the empty table here |
+| `[ctl+0x60]` | realm record `R` for `0x40c19318`; `[R+0]` is data | none | resolved (el) | `[route]` line in `docs/BOOTLOG.md` (el) |

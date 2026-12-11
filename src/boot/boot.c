@@ -2610,6 +2610,21 @@ static void p2_chooser_dump(ucontext_t *uc)
              (unsigned long long)chs_qword(table + (uint64_t)cur * 0x20 + 0x10),
              (unsigned long long)chs_qword(table + (uint64_t)cur * 0x20 + 0x18));
     write_str(line);
+    /* Every screen's list, not only the current one: an empty list at the current index is the
+     * measurement that no transition was registered, and the other rows say whether the table
+     * holds any list at all (2026-12-11 (em)). */
+    if (p2_hle_guest_pointer(table, 0x20 * 8)) {
+        char row[200];
+        size_t used = (size_t)snprintf(row, sizeof(row), "[chooser] table rows:");
+        for (unsigned i = 0; i < 8u && used + 40u < sizeof(row); i++) {
+            const uint64_t b = chs_qword(table + (uint64_t)i * 0x20 + 8);
+            const uint64_t e = chs_qword(table + (uint64_t)i * 0x20 + 0x10);
+            used += (size_t)snprintf(row + used, sizeof(row) - used, " [%u]%llx..%llx", i,
+                                     (unsigned long long)b, (unsigned long long)e);
+        }
+        snprintf(row + used, sizeof(row) - used, "\n");
+        write_str(row);
+    }
     if (!begin || end <= begin || !p2_hle_guest_pointer(begin, 0x68))
         return;
     unsigned count = (unsigned)((end - begin) / 0x68);

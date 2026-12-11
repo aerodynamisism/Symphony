@@ -12612,3 +12612,70 @@ is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quote
 **Next measurement.** Name the writer of `R` into `[ctl+0x60]` (the registration of the `0x40c19318` record
 for this realm) and the guest call site that invokes `0x402ecf80`, then decide whether the load thread's
 `0x6ee` store can be observed by the gate before the router clears `0x30`.
+
+## (em) The router's transition table is empty for every screen: measured inside the guest's own chooser, 2026-12-11
+
+**Command.** Delivered run: capture `P2_FLIP_EVERY=10 ... --timeout 40`, exit **0**, 39.8 flips/s while
+dumping, 0 fault lines, 0 truncated frames. Chooser run: `P2_CHOOSER=1 ... --timeout 40`, exit **0**,
+0 fault lines, 59.3 flips/s. Build 0 warnings, `ctest` 22/22.
+
+**The walk now runs inside the guest, at the guest's own call site.** The existing chooser probe arms one INT3
+at `0x40806fc7`, the instruction right after `call 0x408070e0` inside `0x40806f90`, so every value below comes
+from the guest's registers and the guest's own vector, not from a host scan. This pass extends it to print the
+whole table instead of only the current row (`src/boot/boot.c`, `p2_chooser_dump`).
+
+**Measured, first sample and identical for the next eight:**
+```
+[chooser] sample 0 candidates=0
+[chooser] router=0x...0a8 current=0 table=0x...ec0 begin=0x0 end=0x0
+          policy g50=0x403000a0 g60=0x...f00 fn70=0x4080b8a0
+[chooser] list @table+0*0x20: begin=0x0 end=0x0 cap=0x0
+[chooser] table rows: [0]0..0 [1]0..0 [2]0..0 [3]0..0 [4]0..0 [5]0..0 [6]0..0 [7]0..0
+```
+So, at the moment the chooser decides which screen to move to:
+- `router+0x30` holds the table `0x...ec0`, `router+0x78` (current index) is **0**;
+- every one of the eight `0x20`-byte rows has `begin = 0` and `end = 0`: **no transition is registered for any
+  screen**;
+- the chooser's candidate count is **0** on every sample, so the walk body never runs and no entry can be
+  printed: there is no per-trigger table to print, because there are no triggers;
+- `router+0x50` is `0x403000a0` (the switch update) and `router+0x70` is `0x4080b8a0`.
+
+**What that fixes, and what it does not.** The trigger walk is not mis-wired: it has nothing to walk. The
+router therefore never leaves index 0, `0x4080731d` (`call *0x58(entry+0x30)`) is never reached for a second
+screen, and no new `InitStateController` is ever created or begun. That is why `p1` and `p3` are mutually
+exclusive: the only controller that ever carries `+0x30` is the loading screen's, and it is torn down in the
+same update that sets `app+0x6ee`. Naming a caller of `0x402ecf80` is not possible from this data: the hide
+call the router performs is `entry+0x58(entry+0x30)`, a per-entry function pointer, and it is never reached
+because no row has a successor.
+
+**Per-gate-term writers, as they now stand.**
+| Term | Address read | Writer (guest instruction) |
+| --- | --- | --- |
+| p1 | `0x402df5d0([module+0x10], 0x40c1f090) + 0x6ee` | `0x40179012 movw $0x101,0x6ee(%rax)` in `0x40178dc0` (load thread); `0x4039f82a movb $0x1,0x6ee(%rax)` in `0x4039f810` |
+| p2 | `module+0x3c` | `0x402ed00c movb $0x1,0x3c(%rbx)` in `0x402ecff0` |
+| p3 | `[[module+0x30]+8]->vt[0x40]()` | `0x402ed02b mov %rax,0x30(%rbx)` from `0xd0(%rax)` at `0x402ed024`; cleared by `0x402ecf9c` |
+| p4 | `app+0xb8e` | `0x40176477 movb $0x1,0xb8e(%rbx)`, the only writer |
+| p5 | `0x402ac130(record)` = `record+0x88` | record from `0x402df5d0([module+0x28], 0x40c19318)` |
+
+**`[ctl+0x60]`:** resolved in (el) — it is the realm record `R` for `0x40c19318`, `[R+0]=0x43800000780` is
+data, `[R+0xd0]` is the module host. Nothing dispatches from it to `0x402ecf80`.
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634 — the same attract image.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'screen transition list registration vector'` reports NOT
+COVERED by all twenty checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). The router fields and the empty rows are read from guest memory.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Wall, stated plainly.** The screen router has no registered transitions for any screen
+(`table rows: [0..7] 0..0`, `candidates=0` at every sample of `0x40806f90`), so it never changes screen. Until
+the guest registers a transition row, no second `InitStateController` can exist, and the gate's `p1` and `p3`
+cannot be true together. The next step is to find the registration entry that fills those rows, not to sample
+again.
