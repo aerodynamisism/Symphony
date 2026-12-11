@@ -12,6 +12,13 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
+- Current stop (fg): **the size register reads 1920, and the (ff) `240x240` reading is withdrawn.**
+  `0x0ef000ef` is `CB_COLOR0_SIZE` register `0x319`, and the port's own decode is
+  `Pitch() = (tile_max + 1) << 3 = (0x0ef + 1) * 8 = 1920`: the target is 1920 pixels wide, as the port composes.
+  The (ff) claim that it reads 240x240 was a misread of the eight-pixel tile fields and is withdrawn in the (fg)
+  BOOTLOG entry. What stands: the copies' count fix, `u 0..1 v 0..1`, and the picture at 41,437 colours / 65.7 %
+  lit, still the texture sheet. Next: print every draw that writes the presented surface in one frame, to name the
+  writer that lands last.
 - Current stop (ff): **the surface copies read a count that is the next packet's header.**
   The copies that ping-pong the two 1920x1080 surfaces carried 3,221,321,984 as their vertex count - the word is
   the header of the packet that follows (`c0012d00 c0017900 00000242`). The UV rect scan read 32 records of a

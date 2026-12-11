@@ -79,7 +79,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(ff) The 1920x1080 surface copies read their vertex count from the next packet's header (3,221,321,984), so their UV rect was a 4063x2499 crop of the source; the count is now believed only up to one quad, and they take 0..1. The presented frame moved to 41,437 colours at 65.7 % lit and is still the texture sheet; their `CB_COLOR0_SIZE` reads 240x240 while the port composes 1920x1080. Gate=1, router current 1.",
+  "stop": "(ff) The 1920x1080 surface copies read their vertex count from the next packet's header (3,221,321,984), so their UV rect was a 4063x2499 crop of the source; the count is now believed only up to one quad, and they take 0..1. The frame moved to 41,437 colours at 65.7 % lit and is still the texture sheet. (fg) withdrew the (ff) claim that their size register says 240x240: `0x319` decodes to a 1920-pixel pitch. Gate=1, router current 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -127,7 +127,7 @@
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
       "detail": "(ff) a draw's count is believed only up to one quad, so the 1920x1080 surface copies take their whole source instead of a crop of it",
-      "gap": "the screen still shows the texture sheet, and those copies are composed into a 1920x1080 target while their own `CB_COLOR0_SIZE` reads 240x240: best 2,145 colours against the reference's 1,361, median 1"
+      "gap": "the screen still shows the texture sheet; the next step is to name which draw writes the presented surface last in a frame: best 2,145 colours against the reference's 1,361, median 1"
     },
     {
       "name": "Audio, input, save, profile",
@@ -136,7 +136,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Read `CB_COLOR0_SIZE` and the resolved target for the copy that writes the presented surface, and say whether that draw's target is 240x240 or 1920x1080.",
+  "next_measurement": "Print, for one frame after the load, every draw that writes the presented surface in stream order with its source and its UV rect, so the writer that lands last is named instead of inferred.",
   "verified": [
     "(ff) the surface copies read 3,221,321,984 as their count; they now take the rect 0..1 instead of a 0.99 x 0.61 crop",
     "(ff) the presented frame moved to 41,437 colours at 65.7 % lit, still the texture sheet",

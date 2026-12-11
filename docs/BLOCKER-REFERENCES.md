@@ -3218,3 +3218,22 @@ checkout), so the rule below is derived from the guest's own packet words and me
 | --- | --- | --- | --- | --- |
 | A surface copy takes the UV rect `0..0.991947 x 0..0.610107` instead of `0..1` | the draw's count word is the next packet's header (`0xc0017900`, i.e. 3,221,321,984), so the rect scan read 32 records of a four-record window | none | fixed (ff) | `[uv] draw #17381 ... nverts 3221321984 ... rect slot 1 u 0..1 v 0..1` after the fix |
 | The same copies are composed into 1920x1080 | `CB_COLOR0_SIZE` reads `0x0ef000ef`, i.e. 240x240, while the composed target is 1920x1080 | which size is the draw's own | open, measured (ff) | `[uv] draw #17880: cb 0x01f9bf80 1920x1080 (CB_SIZE 0ef000ef CB_INFO 00007f7f)` |
+
+## Sweep 2026-12-11 (fg) — the colour-target pitch register
+
+`python3 tools/ref_search.py 'tile_max'`, from the port's own decode note.
+
+| Reference | File:line | What it says |
+| --- | --- | --- |
+| ChonkyStation4 | `GCN/Detiler/surface.c:574` | `PITCH_TILE_MAX is in unit of 8 pixels` |
+| bbport | `gpu/gcn/regs_targets.h:145` | `u32 tile_max : 11; ///< pitch / 8 - 1` |
+| GPCS4 | `Graphics/Gnm/GnmRenderTarget.h:415` | pitch comes from `CB_COLOR0_PITCH.TILE_MAX` |
+| GPCS4 | `Graphics/Gnm/GnmRenderTarget.h:524` | height comes from `CB_COLOR0_SLICE.TILE_MAX` |
+| Kyty | `Graphics/GraphicsRun.cpp:1707` | `pitch_div8_minus1` / `height_div8_minus1` naming of the same fields |
+
+These four agree that the field is in eight-pixel tiles, minus one, so `0x0ef` is 1920 pixels of pitch and not 240.
+The (ff) BOOTLOG sentence that read it as 240x240 is withdrawn in (fg). No code was copied.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The (ff) record named a 240x240 target | `0x319` was read as two pixel sizes instead of a pitch in eight-pixel tiles | none | fixed (fg) | `(0x0ef + 1) << 3 = 1920`, matching `regs_targets.h:145` |

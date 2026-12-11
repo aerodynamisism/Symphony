@@ -14012,3 +14012,42 @@ Recorded in `docs/BLOCKER-REFERENCES.md`. No code was copied.
 
 **Next measurement.** Read `CB_COLOR0_SIZE` and the resolved target for the copy that writes the presented surface,
 and say whether that draw's target is 240x240 or 1920x1080.
+
+## (fg) The size register reads 1920 pixels wide, and the earlier 240 reading is withdrawn, 2026-12-11
+
+**Command.** No new run: the evidence is `P2_GPU_UV_DUMP=1 ./build/src/p2boot Game/CUSA00743 --timeout 45`, whose
+`[uv]` line printed `g_xf.ctx[0x319]` and `g_xf.ctx[0x31a]`, and the port's own decoder of those two registers
+(`xf_ps_raster_params()`, beside the note that cites `third_party/refs/shadPS4/src/video_core/amdgpu/regs_color.h`).
+Exit **0**, build 0 warnings, `ctest` **22/22**.
+
+**What this supersedes.** The (ff) entry's last paragraph says the copies' bound colour target "reads 240x240".
+**That is wrong** and it is withdrawn here. The word I printed, `0x0ef000ef`, is the pitch register `0x319`, and the
+port's own decode of it is `Pitch() = (tile_max + 1) << 3` with `tile_max = sz & 0x7FF`:
+`(0x0ef + 1) << 3 = 1920`. So the register says the target is **1920 pixels wide**, which is what the port composes
+into. My `240x240` came from reading the two fields as pixel sizes instead of eight-pixel tiles, and from printing
+`0x319` under the label `CB_SIZE`. Nothing in that draw says 240.
+
+**What stands.** Everything else in (ff) is unchanged and measured: the copies read 3,221,321,984 as their vertex
+count (the next packet's header), `sane_nverts()` now falls back to one quad, `compose_blit()` uses that count, the
+copies take `u 0..1 v 0..1`, and the presented picture moved from 37,374 colours at 48.0 % lit to 41,437 at 65.7 %
+while remaining the texture sheet.
+
+frame diff: port 41 of 117 frames coloured, best 2,145 (5-bit), median 1 at 0.0 % lit vs reference 173 of 180
+coloured, best 1,449, median 1,361 at 100.0 %, colour ratio 0.001
+(`python3 tools/frame_compare.py out/frames --against out/ref-reference/frames`, the (ff) capture; no frame path
+changed in this pass).
+
+**Gate vector, from `0x403000da` (unchanged):** `gate=1`, `p1=1`, `p2=1`, `p3slot=0x40625960`, router current
+index **1**.
+
+**Reference sweep.** `python3 tools/ref_search.py 'tile_max'`: ChonkyStation4 `GCN/Detiler/surface.c:574` ("`PITCH_TILE_MAX`
+is in unit of 8 pixels"), bbport `gpu/gcn/regs_targets.h:145` (`u32 tile_max : 11; ///< pitch / 8 - 1`), GPCS4
+`Graphics/Gnm/GnmRenderTarget.h:415` and `:524` (pitch from `CB_COLOR0_PITCH.TILE_MAX`, height from
+`CB_COLOR0_SLICE.TILE_MAX`), Kyty `Graphics/GraphicsRun.cpp:1707` (`pitch_div8_minus1`). Those four agree that the
+field is tiles-minus-one, so `0x0ef` is 1920 pixels. Recorded in `docs/BLOCKER-REFERENCES.md`. No code was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` still cannot run here (`docs/TOOLING.md`); the comparison is
+`tools/frame_compare.py`, quoted above.
+
+**Next measurement.** Print, for one frame after the load, every draw that writes the presented surface in stream
+order with its source and its UV rect, so the writer that lands last is named instead of inferred.
