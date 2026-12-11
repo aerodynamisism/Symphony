@@ -506,6 +506,17 @@ sampled texel, so a BC3 page with 33.5 % alpha-0 texels covered the frame with o
 transparent texel is not painted; a blend still writes the whole texel. Status: `done` for the target
 trace and the texel rule; the guest state that submits the page pass is the `open` blocker.
 
+### The packet behind a draw (2026-12-11 (dh))
+
+`xform_draw()` keeps the opcode and payload count of the draw it is retiring (`libgnmdriver.c:604`), and
+the `[draw-state]` line prints them (`libgnmdriver.c:7838`). Measured: every UI draw is
+`it 0x2d IT_DRAW_INDEX_AUTO, count 6`, and the port reads the count from payload word 0, where
+`shadPS4/src/video_core/amdgpu/liverpool.cpp` also takes it, so no index buffer is ignored and no count
+is read from the wrong word. Together with the window data (`attr 0` `(0,0) (1920,0) (0,1080)
+(1920,1080)`, `attr 1` UV `0..1`) this shows the page pass is the guest's own full-surface quad pointed
+at the atlas: a page blit, not a decode defect. Status: `done` for the packet trace; `unknown` for the
+guest screen that issues the blit.
+
 ### The draw count and the per-draw state, measured (2026-12-09 (pp))
 
 `tools/dcb_drawdiff.py` over ten dumped buffers: every DCB holds **35-36** draw packets and every CCB holds **0**,

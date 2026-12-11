@@ -11385,3 +11385,52 @@ tools/frame_compare.py out/frames --against out/ref-reference/frames`).
 **Still open.** The frame is the page because the guest asks for the page, in its own stream, into the
 right surface. The draw path is faithful; the remaining question is which guest state submits that
 pass, and that is the same class of blocker as the screen switch `0x403000a0` waiting in state 1.
+
+## (dh) The page pass's own packet shape, read from the guest's data — 2026-12-11
+
+**Command.** `P2_GPU_UI_TRACE=1 P2_GPU_UI_TRACE_AFTER=17000 ./build/src/p2boot Game/CUSA00743 --timeout 20`,
+exit 0, 56.7 flips/s in the plain probe, then `P2_FLIP_EVERY=10 P2_FRAME_DIR=out/frames ... --timeout 40`,
+exit 0, 40.0 flips/s while dumping (dumping costs the presenting path).
+
+**What was added.** The draw trace now names the packet that produced each draw, so a mis-decoded
+primitive or count would be visible instead of assumed: `libgnmdriver.c:604` records the opcode and the
+payload count of the draw being retired, and `libgnmdriver.c:7838` prints them as `it 0x%02x %s count %u`.
+
+**Measured, and it closes the decode question.** Every UI draw of this guest is the same packet shape:
+`#17311 cb 0x01f88900 T# 0x01e61380 verts 6 it 0x2d IT_DRAW_INDEX_AUTO count 6 prim 0x4`, and
+`#17348 cb 0x01f88900 T# 0x01e71380 verts 6 it 0x2d IT_DRAW_INDEX_AUTO count 6 prim 0x4`. No
+`IT_DRAW_INDEX_2`, no `IT_DRAW_INDEX_OFFSET_2`, so no index buffer is being ignored and no count is being
+read out of the wrong payload word: the opcode takes its count from payload word 0 and the port reads
+payload word 0. The two draws differ only in their texture, their `VGT_INDX_OFFSET` window (0 against
+310) and therefore their UV rect.
+
+**The guest's own vertex data.** `[draw-state] #17311 v#0 base 0x1fa3f0000 stride 32` then
+`attr 0: (0,0,0,1) (1920,0,0,1) (0,1080,0,1) (1920,1080,0,1) (0,0,0.5,1) (1920,0,0.5,1)` and `attr 1:
+(0,0,0,1) (1,0,0,1) (0,1,0,1) (1,1,0,1) (0,0,0,1) (0,0,0,1)`. The page draw's window 0 holds the
+guest's canonical full-surface quad: 1920 wide, 1080 tall, UV 0..1, with the two z=0.5 records of the
+six-record shape. So the page pass is a **page blit**: the same copy quad the guest uses for surface
+copies, pointed at the atlas page instead of a surface, blended off, on the surface the sprite draws
+use, submitted after them. The port paints exactly that. There is no remaining defect in the draw
+path for this shape.
+
+**Not done.** The frame is still the page. This pass did not reach the goal: with the packet shape,
+count, window, target, order and blend state all confirmed as the guest's own, the only remaining lever
+is the guest state, i.e. the screen that would draw a real UI instead of blitting its page.
+
+frame diff: port 78 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'IT_DRAW_INDEX_AUTO index_count initiator'` reports
+**NOT COVERED** by all twenty checkouts. Read directly instead: `shadPS4/src/video_core/amdgpu/liverpool.cpp`
+decodes `IT_DRAW_INDEX_AUTO` with its count in payload word 0 and the initiator in word 1, which is the
+reading this port uses, and `shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:151` passes the
+window as firstVertex.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator binary with
+its own renderer, `docs/TOOLING.md`); the comparison is `tools/frame_compare.py` against
+`out/ref-reference/frames`, quoted on the `frame diff:` line above.
+
+**Next measurement.** Read the guest caller of the submission that carries a page pass
+(`p2_guest_active_caller()` at the `sceGnmSubmitAndFlipCommandBuffers` HLE entry, which the run already
+prints) and name the screen code that issues it; the draw path is not the lever any more.

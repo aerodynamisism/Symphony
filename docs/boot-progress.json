@@ -51,6 +51,7 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents at **58.2 flips/s**, every 20 s sample at or above 50, and below the 60 fps floor.",
     "points": [
+      "(dh) The page pass is decoded, not assumed. The trace now names the packet: `it 0x2d IT_DRAW_INDEX_AUTO, count 6` for every UI draw, so no index buffer is ignored and no count is read from the wrong payload word. The page draw's window 0 holds the guest's own full-surface quad - `(0,0) (1920,0) (0,1080) (1920,1080)` with UV `0..1` - so the page pass is a page blit of the atlas into the composite, blended off, submitted after the sprites. The port paints what the guest asks for; the missing piece is the screen that would draw a real UI.",
       "(dg) The page draw's target is resolved, not guessed: the trace now prints the base word, the host address, whether it is a flip surface, the geometry and the format, for the draw and the one before it. `#17710` (the page) and `#17689` (a sprite) both name `0x01f9bf80`, offscreen, 1920x1080, pitch 7680, dfmt 10, so the base was right and the guest asks for the page last. What was wrong is what the page painted: an unblended textured draw now skips the texels its own texture marks transparent, so the page's 33.5 % alpha-0 texels no longer become the white band.",
       "(df) The draw path reads every draw's own `VGT_INDX_OFFSET` vertex window, as shadPS4's `vk_rasterizer.cpp:151` does, so the sprite draws found there are painted at their own rectangle with their own UV rectangle: `[draw-state] #18375` is 13x19 px at (800,1034) through UV (0.9087,0.1636)-(0.9150,0.1729). The frame is unchanged at 42,642 colours and 66.3 % lit because the guest then submits a full-target draw of the whole atlas page, UV 0..1, from its own window record 0 into the same surface, and in stream order that draw is last.",
       "(de) Every composite draw painted only the top-left half of its own quad: a six-record triangle list names four corner positions, and the list's second triangle mixed quad A's bottom-right corner with quad B's first two at z = 0.5. The four distinct positions are painted now - the black diagonal that covered more than half of every presented frame from flip 430 on is gone, and the frame is 42,642 colours at 66.3 % lit (was 28,700 at 0.0 %).",
@@ -69,7 +70,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(dg) The page draw is not mis-resolved. `[target] #17710 cb 0x01f9bf80 pres -1 surface 1920x1080 pitch 7680 dfmt 10; previous #17689 cb 0x01f9bf80` names the surface the sprite draw just wrote, at the same size and format, and its own vertices are the 1920-wide matrix. The guest asks for the page last on that surface with blend off, so the frame is the page.",
+  "stop": "(dh) The page pass is the guest's own page blit: `it 0x2d IT_DRAW_INDEX_AUTO count 6`, window 0, and record 0 of its vertex buffer holds a 1920x1080 quad with UV 0..1 - the same copy quad the guest uses for surface copies, pointed at the atlas with blending off. Decode, count, window, target and order are all the guest's. The frame is the page because the guest asks for it.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -116,8 +117,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(dg) every draw's target is resolved and printed: the page draw and the sprite draws name the same offscreen 1920x1080 pitch-7680 dfmt-10 surface, so the base is right; 56.6-59.0 flips/s",
-      "gap": "the guest itself submits the full-page UV 0..1 draw into that surface after a sprite batch, so paint it faithfully and the frame is the page: 65.4 % lit at 2,145 colours vs the reference's 100.0 % at 1,361"
+      "detail": "(dh) every UI draw is the same packet: `it 0x2d IT_DRAW_INDEX_AUTO`, count 6, no index buffer; 56.7 flips/s plain, 40.0 while dumping frames",
+      "gap": "the page pass reads window 0, and record 0 is the guest's own full-surface quad (1920x1080, UV 0..1), so it is a page blit the guest submits after the sprites: 65.4 % lit at 2,145 colours vs the reference's 100.0 % at 1,361"
     },
     {
       "name": "Audio, input, save, profile",
@@ -126,11 +127,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Name the guest caller of the page pass: it is submitted after the sprite batch, on the same surface, blend off. Trace the HLE submit back to the guest module, not the draw path.",
+  "next_measurement": "Name the guest caller of the submission that carries a page pass, from the caller the flip HLE already prints; the draw path is faithful.",
   "verified": [
-    "(dg) the page draw writes the same surface as the sprite draws; ctest pins the texel-coverage rule",
-    "(dg) 56.6-59.0 flips/s over three probes of 15-20 s, 0 unresolvable draws",
-    "(dg) frame diff: port 77 of 118 coloured, median 2,145 / 65.4 % vs reference 1,361 / 100.0 %"
+    "(dh) every UI draw is IT_DRAW_INDEX_AUTO with count 6, so no index buffer or count is misread",
+    "(dh) the page draw's window 0 holds the guest's full-surface quad; the port paints it as written",
+    "(dh) frame diff: port 78 of 120 coloured, median 2,145 / 65.4 % vs reference 1,361 / 100.0 %"
   ],
   "phases": [
     {

@@ -2612,3 +2612,19 @@ draw's own vertices giving the size.
 | Is the page draw aimed at another surface? | no: it names `0x01f9bf80`, the surface `#17689` (a sprite) names, with the same 1920x1080 pitch-7680 dfmt-10 geometry, and its own vertices are the 1920-wide matrix | none | **closed (dg)** | `[target] #17710 cb 0x01f9bf80 -> 0x1f9bf8000 pres -1 surface 1920x1080 pitch 7680 dfmt 10; previous #17689 cb 0x01f9bf80` |
 | The page paints its transparent texels as opaque | the per-pixel loop wrote the sampled texel whatever its alpha when no blend was set | the texture's own alpha | **fixed (dg)** | `p2_texel_writes()` at `libgnmdriver.c:622`; ctest `compose_quad` `test_texel_alpha`; frame 2,211 -> 2,145 colours, 66.3 % -> 65.4 % lit |
 | The frame is the page | the guest submits the full-page UV 0..1 draw after the sprite batch on the same surface, blend off | the guest state that submits that pass | open, narrowed to guest state | `[draw-state] #17689` (sprite) then `#17710` (page), both `cb 0x01f9bf80` |
+
+## (dh) the page pass's packet shape, 2026-12-11
+
+**Sweep.** `python3 tools/ref_search.py 'IT_DRAW_INDEX_AUTO index_count initiator'`
+- **NOT COVERED** by all twenty checkouts (the tool's patterns miss the packet tables again).
+
+**Read directly instead.** `shadPS4/src/video_core/amdgpu/liverpool.cpp` decodes `IT_DRAW_INDEX_AUTO`
+(`0x2D`) with the count in payload word 0 and the initiator in word 1; `shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:151`
+passes `index_offset` as the unindexed firstVertex. Both readings are the ones this port already uses,
+so the packet is not where the defect is.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| The page draw is a mis-decoded count or an ignored index buffer | no: every UI draw is `it 0x2d IT_DRAW_INDEX_AUTO, count 6`, and the port reads the count from payload word 0, which is where the packet puts it | none | **closed (dh)** | `[draw-state] #17311 ... verts 6 it 0x2d IT_DRAW_INDEX_AUTO count 6` |
+| The page draw's geometry is invented by the port | no: window 0 of the guest's buffer holds `(0,0) (1920,0) (0,1080) (1920,1080)` and UV `0..1` | none | **closed (dh)** | `[draw-state] #17311 attr 0/attr 1`, base `0x1fa3f0000` stride 32 |
+| The frame is the page | the guest submits a page blit of the atlas into the composite after the sprites, blend off | the screen that would draw a real UI (state `0x403000a0` mode 1, no screen installed) | open, moved out of the draw path | `[draw-state] #17311` page then `#17348` sprite, same surface `0x01f88900` |

@@ -1186,6 +1186,10 @@ static void gpu_dump_cb(const uint8_t *bytes, uint32_t len, const char *label);
 static const char *gpu_dump_dir(const char *fallback);
 static void xform_track(unsigned op, const uint32_t *payload, uint32_t payload_words);
 static void xform_draw(unsigned op, uint32_t index_count, uint32_t instance_count);
+/* The opcode and count of the draw being retired, so the draw trace names the packet shape instead
+ * of assuming every draw is an unindexed AUTO draw (2026-12-11 (dh)). */
+static unsigned g_xf_it;
+static uint32_t g_xf_icount;
 const char *p2_gnm_opcode_name(unsigned op);
 
 /* ---- P2_GPU_XFORM: the first draw's vertices and the guest VS over them ----- *
@@ -7837,10 +7841,12 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                     prev_pres = pres;
                 }
                 fprintf(stderr,
-                        "[draw-state] #%lu cb 0x%08x T# 0x%08x verts %u prim 0x%x uvslot %d "
+                        "[draw-state] #%lu cb 0x%08x T# 0x%08x verts %u it 0x%02x %s count %u "
+                        "prim 0x%x uvslot %d "
                         "uv (%.4f,%.4f)-(%.4f,%.4f) win first %u quad %s(%.0f,%.0f)-(%.0f,%.0f) "
                         "vport %g %g %g %g\n",
-                        draw_no, (uint32_t)cb, ts, nverts, g_xf.uc[0x242], uslot, (double)u0,
+                        draw_no, (uint32_t)cb, ts, nverts, g_xf_it, gnm_it_name(g_xf_it),
+                        g_xf_icount, g_xf.uc[0x242], uslot, (double)u0,
                         (double)v0, (double)u1, (double)v1, wf, wq_ok ? "" : "MISSING ",
                         wq_ok ? (double)wq.x0 : 0.0, wq_ok ? (double)wq.y0 : 0.0,
                         wq_ok ? (double)wq.x1 : 0.0, wq_ok ? (double)wq.y1 : 0.0,
@@ -10696,6 +10702,8 @@ static void xform_draw(unsigned op, uint32_t index_count, uint32_t draw_initiato
     uint32_t instance_count = g_xf.uc[0x243];
     if (instance_count == 0u)
         instance_count = 1u;
+    g_xf_it = op;
+    g_xf_icount = index_count;
     g_xf.draws++;
     xf_watch_footprint(g_xf.draws);
     passes_draw(index_count, instance_count);
