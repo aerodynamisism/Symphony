@@ -6310,8 +6310,57 @@ static void p2_copy_bytes(uint8_t *dst, const uint8_t *src, size_t n)
     memcpy(dst, src, n);
 }
 
+/* The draw the row path is writing for, so its lines name a draw and not only a pointer. Set by
+ * `compose_try_inner()` and `quad_exec_one()` before the call (2026-12-10 (dc)). */
+static unsigned long g_row_draw_no;
+
+/* Probe pixels of the bottom-left corner of a target, used to name what makes that corner white:
+ * whether a full-target fill/copy writes it, the triangle loop never did (2026-12-10 (dc)). */
+static unsigned long p2_corner_probe(const uint8_t *dst, unsigned dw, unsigned dh, unsigned dpitch)
+{
+    (void)dw;
+    unsigned long n = 0;
+    for (int yy = 760; yy < (int)dh; yy += 40) {
+        const uint8_t *row = dst + (size_t)yy * dpitch;
+        for (int xx = 40; xx < 640 && xx < (int)dw; xx += 40)
+            if (row[(size_t)xx * 4u] | row[(size_t)xx * 4u + 1u] | row[(size_t)xx * 4u + 2u])
+                n++;
+    }
+    return n;
+}
+
+static void quad_full_target_rows_impl(uint8_t *dst, unsigned dw, unsigned dh, unsigned dpitch,
+                                       const uint8_t *src, const float tint[4], int blend);
+
 static void quad_full_target_rows(uint8_t *dst, unsigned dw, unsigned dh, unsigned dpitch,
                                   const uint8_t *src, const float tint[4], int blend)
+{
+    /* `P2_GPU_PROBE_REGION=<first draw>`: name the full-target row write that makes the bottom-left
+     * corner of its target white, and the state of that corner before and after it. Reported only
+     * when the write is the first to leave the corner non-black, so a run prints the one draw that
+     * matters instead of every copy (2026-12-10 (dc)). */
+    static long probe_from = -1;
+    if (probe_from < 0) {
+        const char *v = getenv("P2_GPU_PROBE_REGION");
+        probe_from = v ? strtol(v, NULL, 10) : 0;
+    }
+    if (probe_from <= 0 || g_row_draw_no < (unsigned long)probe_from) {
+        quad_full_target_rows_impl(dst, dw, dh, dpitch, src, tint, blend);
+        return;
+    }
+    const unsigned long before = p2_corner_probe(dst, dw, dh, dpitch);
+    quad_full_target_rows_impl(dst, dw, dh, dpitch, src, tint, blend);
+    const unsigned long after = p2_corner_probe(dst, dw, dh, dpitch);
+    static unsigned told;
+    if (before == 0 && after != 0 && told++ < 8u)
+        fprintf(stderr,
+                "[rowpath] draw #%lu %s tint %.2f %.2f %.2f %.2f blend %d: corner 0 -> %lu of 128\n",
+                g_row_draw_no, src ? "copy" : "fill", (double)tint[0], (double)tint[1],
+                (double)tint[2], (double)tint[3], blend, after);
+}
+
+static void quad_full_target_rows_impl(uint8_t *dst, unsigned dw, unsigned dh, unsigned dpitch,
+                                       const uint8_t *src, const float tint[4], int blend)
 {
     uint8_t col[4] = {(uint8_t)(tint[0] * 255.0f), (uint8_t)(tint[1] * 255.0f),
                       (uint8_t)(tint[2] * 255.0f), (uint8_t)(tint[3] * 255.0f)};
@@ -6662,6 +6711,17 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
     }
     if (bx1 <= bx0 || by1 <= by0)
         return 0;
+    /* `P2_GPU_PROBE_REGION=<first draw>`: name the draw whose own triangles take the bottom-left
+     * corner of its target from black to painted, i.e. the first writer of what every later copy
+     * carries forward (2026-12-10 (dc)). */
+    long probe_min = -1;
+    if (probe_min < 0) {
+        const char *v = getenv("P2_GPU_PROBE_REGION");
+        probe_min = v ? strtol(v, NULL, 10) : 0;
+    }
+    const unsigned long corner_before =
+        (probe_min > 0 && draw_no >= (unsigned long)probe_min) ? p2_corner_probe(dst, dw, dh, dpitch)
+                                                              : 1ul;
     const int blend = (int)(g_xf.ctx[0x1E0] & 1u); /* CB_BLEND0_CONTROL.enable */
     /* A quad that covers the whole target and samples a same-size surface at UV 0..1 without blend
      * is that surface: copy the rows. The barycentric loop costs about 20 ms for 2,073,600 pixels and
@@ -6776,6 +6836,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                 return 1;
             }
             const double t0c = xform_now_ms();
+            g_row_draw_no = draw_no;
             quad_full_target_rows(dst, dw, dh, dpitch, textured ? atlas : NULL, q.c[0], blend);
             /* `P2_GPU_TARGET_SCAN=1`: what this copy just left in the target it wrote, counted through the
              * very pointer the copy used. A zero count here means the rasterizer produced nothing (a
@@ -7010,6 +7071,19 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             tminx < 700.0f && tmaxy > 700.0f && tminy < 1082.0f) {
             static unsigned probed;
             if (probed++ < 24u) {
+                /* The target's own corner, before and after this triangle: if the corner is already
+                 * white before the first triangle that covers it paints, the white is stale content
+                 * of a reused surface, not anything a draw wrote this frame. */
+                unsigned long long nz0 = 0, nz1 = 0;
+                for (int yy = 760; yy < 1080; yy += 40) {
+                    const uint8_t *row = dst + (size_t)yy * dpitch;
+                    for (int xx = 40; xx < 640; xx += 40)
+                        if (row[(size_t)xx * 4u] | row[(size_t)xx * 4u + 1u] | row[(size_t)xx * 4u + 2u])
+                            nz0++;
+                }
+                (void)nz1;
+                fprintf(stderr, "[corner] before draw #%lu: %llu of 128 probe pixel(s) non-black\n",
+                        draw_no, nz0);
                 fprintf(stderr,
                         "[area] draw #%lu tri %u prim %u verts %u textured %d tint %.2f %.2f %.2f"
                         " %.2f tri (%.0f,%.0f) (%.0f,%.0f) (%.0f,%.0f) bbox (%.0f,%.0f)-(%.0f,%.0f)\n",
@@ -7159,6 +7233,15 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                         draw_no, bx1 - bx0, by1 - by0, textured, blend, written, msq, aw, ah,
                         dbg_u[0], dbg_u[1], dbg_v[0], dbg_v[1], dbg_same_uv);
         }
+    }
+    if (corner_before == 0ul) {
+        static unsigned firsts;
+        const unsigned long now = p2_corner_probe(dst, dw, dh, dpitch);
+        if (now != 0ul && firsts++ < 8u)
+            fprintf(stderr,
+                    "[corner] draw #%lu paints it: corner 0 -> %lu of 128 (target %ux%u, textured %d,"
+                    " prim %u, verts %u)\n",
+                    draw_no, now, dw, dh, textured, g_xf.uc[0x242u], nv);
     }
     g_compose_ms_in_sec += xform_now_ms() - t0;
     if (getenv("P2_GPU_UI_TRACE") && (uint32_t)g_xf.ctx[0x318] == 0x01fc7680u) {

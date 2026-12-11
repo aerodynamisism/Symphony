@@ -11131,3 +11131,51 @@ with its own renderer, `docs/TOOLING.md`); the comparison is `tools/frame_compar
 
 **Next measurement.** Dump the source surface of draw `#17919` (its T# at the moment of the draw) and
 find the draw that writes white into its bottom-left corner, or show that the guest never clears it.
+
+## 2026-12-10 (dc) — the white corner's writer is named: `#18300` paints it first, then the copy chain carries it
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`, instruments only:
+- `p2_corner_probe()` (new, before `quad_full_target_rows()`): counts non-black pixels over 128 probe
+  points of a target's bottom-left corner (x 40..640, y 760..1080).
+- `quad_full_target_rows()` split into a probe wrapper and `quad_full_target_rows_impl()`: with
+  `P2_GPU_PROBE_REGION=<first draw>` it reports the first full-target row write that takes a target's
+  corner from 0 to painted, with the draw number, fill or copy, and the tint.
+- `quad_exec_one()`: the same env var reports the draw whose own triangles take the corner from 0 to
+  painted, with its target size, primitive type and vertex count.
+
+**What the instruments named, in order.** Measured over 30 s runs:
+1. `[corner] draw #18300 paints it: corner 0 -> 59 of 128 (target 1920x1080, textured 1, prim 4,
+   verts 6)` - the **first** writer of the corner on a 1920x1080 surface, a six-vertex textured
+   triangle list.
+2. `[rowpath] draw #17727 copy tint 1.00 1.00 1.00 1.00 blend 0: corner 0 -> 59 of 128` - a
+   full-target row copy that takes the corner into the next surface unchanged.
+3. `[area] draw #17919 ... tri (0,0) (1920,0) (0,1080)` - the copy that puts it in the presented
+   buffer, with UVs `(0,0) (1,0) (0,1)` for that triangle, i.e. correct sampling.
+
+So the corner originates at one draw (`#18300`) and is then propagated, unchanged, by full-target
+copies whose sampling is right. The copies are not the defect; the first writer is.
+
+**Arms tried and reverted.** (a) restricting the full-target row copy to single-quad draws
+(`q.n <= 4`): the composite went to **1 colour** - the six-vertex copies are the chain and cannot be
+withdrawn; (b) re-placing a garbage-matrix draw's vertices as pixels; (c) rejecting the V# block when
+it is not a matrix; (d) skipping triangles far outside the target. All four were measured, none is in
+the diff.
+
+**Frame, measured.** **Unchanged**: 28,700 colours, and `0.00 %` of pixels differ from pass (db)'s
+frames over all 124 common flips. 20 s headless probe: rc 0, 58.5 flips/s, 29,209 draws, 0
+unresolvable.
+frame diff: port 48 of 129 frames coloured, best 1,674 colours, median 1 at 0.0 % lit vs reference
+173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.001.
+
+**Reference sweep.** `python3 tools/ref_search.py 'triangle list adjacent triangle quad second
+triangle winding'` - **NOT COVERED** by all twenty checkouts. Second wording
+`python3 tools/ref_search.py 'TRIANGLELIST = 4'` - `shadPS4: src/video_core/amdgpu/regs_vertex.h:16`,
+`bbport: gpu/gcn/regs_geometry.h:19`, `resogun-recomp: gpu/shadps4/video_core/amdgpu/regs_vertex.h:15`;
+NOT COVERED by the other seventeen. Recorded in `docs/BLOCKER-REFERENCES.md` (dc).
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the
+comparison is `tools/frame_compare.py out/frames --against out/ref-reference/frames`.
+
+**Next measurement.** Dump draw `#18300`'s own six records and its UV attribute at the moment it
+paints (`P2_GPU_PROBE_REGION=18300` plus the vertex-buffer dump), and decide from them whether its
+corner triangle is the guest's own geometry or a UV/record misread.

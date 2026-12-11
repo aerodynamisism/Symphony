@@ -2529,3 +2529,18 @@ The white is in the source surface.
 | --- | --- | --- | --- | --- |
 | White triangle, bottom-left of the scene frame | the only draw that covers it is a full-target copy (`#17919`) sampling a source surface that already holds white there; the copy is right, the source is not | the draw that writes white into that source, or a missing clear | open, narrowed | `[area]` probe: 2 triangles, both `#17919`, UVs correct, matrix = pixels to NDC |
 | The primitive decode | - | - | **closed (db)** | `opengnm: include/pm4/amdgfxregs.h:7395` matches the enum the port uses |
+
+## (dc) the white corner's writer, 2026-12-10
+
+**Sweep 1.** `python3 tools/ref_search.py 'triangle list adjacent triangle quad second triangle winding'`
+- **NOT COVERED** by all twenty checkouts.
+
+**Sweep 2.** `python3 tools/ref_search.py 'TRIANGLELIST = 4'`
+- `shadPS4`: `src/video_core/amdgpu/regs_vertex.h:16`
+- `bbport`: `gpu/gcn/regs_geometry.h:19`
+- `resogun-recomp`: `gpu/shadps4/video_core/amdgpu/regs_vertex.h:15`
+- **NOT COVERED** by the other seventeen.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| White triangle, bottom-left of the scene frame | draw `#18300` (textured, triangle list, 6 vertices) is the first writer of that corner on a 1920x1080 target; full-target copies (`#17727`) then carry it forward with correct UVs | `#18300`'s own records and UV attribute | open, narrowed to one draw | `[corner] draw #18300 paints it: corner 0 -> 59 of 128`; `[rowpath] draw #17727 copy ... 0 -> 59` |
