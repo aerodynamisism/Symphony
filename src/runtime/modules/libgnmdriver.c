@@ -12595,7 +12595,19 @@ static void front_manager_start(void)
         /* The gate's argument is the module `[switch+0x80]`, and the switch is the object with vtable
          * 0x40c2fd70 whose mode at +0x220 is one of 0..7 (the values `0x403000a0`'s jump table covers).
          * The module must then carry vtable 0x40c2ef80, which is the class `[gate] present` prints. */
+        /* The real module is the argument the guest itself passes to the gate: `P2_CODE_COUNT=402ece70`
+         * records rdi at that address in the fault handler (`p2_code_count_last()`), so prefer it over a
+         * predicate match and fall back only when it is not a module (2026-12-11 (ee)). */
+        extern uintptr_t p2_code_count_last(void);
         uint64_t module = 0;
+        {
+            const uint64_t lr = (uint64_t)p2_code_count_last();
+            if (lr && front_mapped(lr, 0x40) &&
+                *(volatile uint64_t *)(uintptr_t)lr == 0x40c2ef80ull)
+                module = lr;
+        }
+        if (module)
+            fprintf(stderr, "[frontmgr] module from gate rdi: 0x%llx\n", (unsigned long long)module);
         FILE *maps = fopen("/proc/self/maps", "r");
         char line[512];
         while (maps && fgets(line, sizeof(line), maps) && !module) {

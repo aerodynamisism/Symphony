@@ -2803,3 +2803,16 @@ shadPS4, uplift, vulkan-ps4). Fields come from guest memory and the guest routin
 | `p3` cannot be called | the sub object's vtable `0x40c41170` has a null slot at `+0x40` | the real module instance | open | `p3 chain ... svt=0x40c41170 f40=0x0` |
 | `p4` cannot be true | `app->[0xb8e]` is 1 and its only writer is the App constructor `0x40176477` storing 1 | none | open (read-only fact) | static scan of `0xb8e` stores in `out/disasm/load0.txt` |
 | The two guest routines are unsafe over a long run | with them on, a 40 s capture faults at guest `0x407a018a` (address `0xa8`) | correct call order/context | gated behind `P2_GATE_INIT`, off by default | delivered run exit 0, 0 fault lines |
+
+## Sweep 2026-12-11 (ee) — the gate's real module and the record's +0xd0
+
+`python3 tools/ref_search.py 'realm record sub object vtable slot 0x40'`: **NOT COVERED** by every
+checkout (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). The module pointer is the guest's own rdi at `0x402ece70`.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Gate's module identity | earlier versions used a predicate match | the guest's own argument | **settled (ee)**: they are the same object | `[frontmgr] module from gate rdi: 0x...920` equals `gate terms: module 0x...920` |
+| `(p3 || p4)` unreachable | `[[module+0x30]+8]`'s vtable `0x40c41170` has a null slot at `+0x40`, and `app->[0xb8e]` is 1 with a single writer | the record's `+0xd0` object | open, located | `p3 chain ... svt=0x40c41170 f40=0x0`; `p4=0` |
+| Module init (`0x402ecff0`) is unsafe over a long run | with it on, a 40 s capture faults at guest `0x407a018a` (address `0xa8`) | correct call order | gated behind `P2_GATE_INIT` | delivered run exit 0, 0 fault lines |

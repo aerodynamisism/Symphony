@@ -73,7 +73,7 @@
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ]
   },
-  "stop": "(ed) The gate's first two terms are satisfied by the guest's own code: `0x4039f810` sets the record's `+0x6ee` 0 to 1 and the module begin `0x402ecff0` sets `[module+0x3c]=1` and `[module+0x30]`. The gate still returns 0 because `p3`'s sub object (vtable `0x40c41170`) has a null slot at `+0x40`, and `p4` needs `app->[0xb8e]==0` while the only writer of that byte stores 1. Those calls are opt-in (`P2_GATE_INIT`) because a 40 s run with them faults at guest `0x407a018a`. Frame unchanged at 2,145 / 65.4 % / 0.634.",
+  "stop": "(ee) The gate's module is confirmed as the guest's own argument (`P2_CODE_COUNT=402ece70` rdi) and it is the object the predicate matched. With `p1`/`p2` set by guest routines, the block is `(p3 || p4)`: the record's `+0xd0` object (vtable `0x40c41170`) has a null slot at `+0x40`, and `app->[0xb8e]` is 1 with only one writer. Frame unchanged at 2,145 / 65.4 % / 0.634.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -130,7 +130,7 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Find the module 0x403000a0 actually passes to 0x402ece70, then check whether its [+0x30]+8 object implements vtable slot 0x40.",
+  "next_measurement": "Disassemble the writer of record+0xd0 for type 0x40c19318 and run it so +0xd0 holds an object whose vtable implements slot 0x40.",
   "verified": [
     "(dn) the manager class has a live heap instance, reproduced in two runs by the repeated scan",
     "(dn) the class-table word at `0x207eed68` is static and is not an instance",

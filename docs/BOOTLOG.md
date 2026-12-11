@@ -12044,3 +12044,50 @@ comparison is `tools/frame_compare.py out/frames --against out/ref-reference/fra
 predicate match): a code watch on `0x402ece70` or a `[switch+0x80]` read from the switch the app itself
 calls, then check whether that module's `[+0x30]+8` object implements vtable slot `0x40`, which is what
 `p3` needs.
+
+## (ee) The gate's real module is confirmed by its own rdi; the block is the realm record's `+0xd0`, 2026-12-11
+
+**Command.** Delivered run: capture `P2_FLIP_EVERY=10 ... --timeout 40`, exit **0**, 40.0 flips/s while
+dumping, 0 fault lines, 0 truncated frames. Instrumented run:
+`P2_APP_STATE=1 P2_CODE_COUNT=402ece70 ... --timeout 20`, exit **0**, 0 fault lines. Build 0 warnings,
+`ctest` 22/22.
+
+**The module is the guest's own argument, not a predicate guess.** `P2_CODE_COUNT=402ece70` makes the
+fault handler record `rdi` at the gate entry (`g_code_count_last_rdi`, `src/boot/boot.c:3357`), and the
+port now reads it back through `p2_code_count_last()` and uses it when it is a mapped object with vtable
+`0x40c2ef80`:
+
+```
+[frontmgr] module from gate rdi: 0x55ca31ec0920
+[frontmgr] gate terms: module 0x55ca31ec0920 p1=0 p2=0 p3=-1 p4=0 p5=-1
+```
+
+The same object the earlier predicate matched, so that part was right: the gate really is called on a
+module whose `[+0x3c]` is 0 and whose record's `+0x6ee` is 0 at gate time.
+
+**What that rules out.** Running the two guest routines (`P2_GATE_INIT=1`) makes `p1` and `p2` true on that
+same object, and then `p3` reads `[module+0x30]` (set by `0x402ecff0` to
+`lookup([module+0x10], 0x40c19318)->[0xd0]`) whose `+0x8` object carries vtable `0x40c41170` with a **null
+slot at `+0x40`** (`f40=0x0`). `p4` needs `app->[0xb8e] == 0` and the only image-wide writer
+(`0x40176477`) stores 1. So with the realm record this port has, `(p3 || p4)` is unreachable: the missing
+piece is the record's `+0xd0` object — the one that implements slot `0x40` — not the gate, not the module
+init, and not `+0x6ee`.
+
+**Frame: unchanged.** Median 2,145 colours, 65.4 % lit, ratio 0.634 — the same attract image.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'realm record sub object vtable slot 0x40'` and
+`'module begin start screen tree'`: **NOT COVERED** by all twenty checkouts (ChonkyStation4, EmuFive,
+GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries,
+opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The
+module pointer comes from the guest's own rdi; no field is synthesized.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the comparison
+is `tools/frame_compare.py out/frames --against out/ref-reference/frames`, quoted above.
+
+**Next measurement.** Disassemble the writer of `record+0xd0` for type `0x40c19318` (the record the module
+begin resolves) and run that guest routine so `+0xd0` holds the object whose vtable implements slot
+`0x40`; then `p3` becomes callable and the gate can be evaluated true.
