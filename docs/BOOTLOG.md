@@ -11699,3 +11699,45 @@ comparison is `tools/frame_compare.py` against `out/ref-reference/frames`.
 `0x38(%rXX)` in the readable LOAD 0 text (`out/disasm/load0.txt` lists 40+ candidates); narrow them by
 which one is reached from the app's own screen push, using a thread-aware trace of `0x403000a0`'s
 caller rather than by trying addresses.
+
+## (dw) A write watch proves the guest never writes `[framework+0x38]`; the name class has no reference shape, 2026-12-11
+
+**Command.** Plain run, 25 s: exit **0**, 0 fault lines. Capture run `P2_FLIP_EVERY=10
+P2_FRAME_DIR=out/frames ... --timeout 40`: exit **0**, 39.9 flips/s while dumping, 0 fault lines, 0
+`framework-scene-name: store` lines.
+
+**Dynamic route: done, and it answers.**
+`p2_watch_write_range((uintptr_t)fw + 0x38 & ~7, 8, "framework-scene-name")` is armed from
+`front_manager_start` as soon as the framework object is known
+(`src/runtime/modules/libgnmdriver.c:12440`-`:12456`). Measured: `armed on 0x56143c22ef68..0x56143c22ef70
+(8 byte(s), 1 page(s)): framework-scene-name`, and **no store to that slot in 25 s and in the 40 s
+capture run**. So no guest thread writes the front-end scene name in this run, and the deferral is not
+a timing problem.
+
+**Static route: done, and it also answers.** Every store to a `0x38(%rXX)` displacement in the readable
+LOAD 0 text was collected (`out/disasm/load0.txt`, 40+ sites). The two in the class's own region are
+neither a name setter: `0x403a143a` stores the immediate pair `0x1000000200000` into a block it has just
+allocated, and `0x403a173d` is a destructor that zeroes `+0x18`..`+0x60` one field at a time. The
+framework class (`0x40c3b490`) getter chain is `|+0x38| → 0x403afda0` (`mov 0x38(%rdi),%rax; ret`) and
+`+0x110`/`+0x138` hold the integers `0x9` and `0xc1`, so they are counters, not names.
+
+**Why this pass did not host-write it.** A host write needs a name object whose class vtable lives in
+the image, whose slot `0x28` returns the text, because `0x402f6244` calls `name->vt[0x28]()`. The data
+segment that holds vtables is encrypted on disk, so the class cannot be read offline; the live scan I
+tried in (dv) faulted and was reverted. `python3 tools/ref_search.py 'framework current screen name push
+setter'` reports **NOT COVERED** by all twenty checkouts, so there is no reference to cite for the
+object's shape, and constructing one would be an invented vtable — which the accuracy rule forbids.
+
+**Frame: unchanged.** 79 of 120 captured frames coloured, median 2,145 colours at 65.4 % lit — the same
+static attract image, so nothing about the picture is claimed.
+
+frame diff: port 79 of 120 frames coloured, best 2,145 colours, median 2,145 at 65.4 % lit vs
+reference 173 of 180, best 1,449, median 1,361 at 100.0 %, colour ratio 0.634 (`python3
+tools/frame_compare.py out/frames --against out/ref-reference/frames`).
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (`docs/TOOLING.md`); the
+comparison is `tools/frame_compare.py` against `out/ref-reference/frames`.
+
+**Next measurement.** Dump the framework class vtable (`0x40c3b490`, live memory, `P2_DUMP_VT`) and the
+`[app+0x30]` container's vtable, so the name class can be named by the slot that is *not* `0x70` and
+proved by calling the guest getter on a candidate instance before it is written.

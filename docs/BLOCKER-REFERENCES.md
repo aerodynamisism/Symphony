@@ -2700,3 +2700,16 @@ shadPS4, uplift, vulkan-ps4). No object was synthesized in this pass, so no fiel
 | --- | --- | --- | --- | --- |
 | `[framework+0x38]` stays 0, so `0x402f61d0` is never entered | the guest never pushes a front-end scene; the field is a plain store to `0x38(%rXX)` that no reached path performs | the app's own screen push | open | `[frontmgr] start deferred` in every run; `[gate] present` shows `mgr_state(0x50)=0` |
 | The hook retried every frame and leaked an instance per attempt | the deferral cleared `done` after allocating | none | fixed + guest-verified | `static uint64_t cached_app, cached_realm, cached_obj`, 600-attempt bound; 5 log lines per run, 60.3 flips/s (docs/BOOTLOG.md (dv)) |
+
+## Sweep 2026-12-11 (dw) — framework screen-name setter
+
+`python3 tools/ref_search.py 'framework current screen name push setter'`: **NOT COVERED** by every
+checkout (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). No object was synthesized, so nothing is attributed to a reference.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| No guest writes `[framework+0x38]` | the front-end scene push is never reached; the slot stays 0 | a reachable scene push, or a name object whose class the image can name | proven absent in this run (write watch) | `[writewatch] armed on ... framework-scene-name`, **0 store lines** in 25 s and 40 s runs (docs/BOOTLOG.md (dw)) |
+| The scene-name class cannot be named from a file | vtables live in the encrypted data segment, so no offline vtable read is possible | a live vtable dump | open | `P2_DUMP_VT=40c3b490` is the next measurement |
+| No reference covers the name object | all twenty checkouts report NOT COVERED | none | open | this sweep's `NOT COVERED` row |

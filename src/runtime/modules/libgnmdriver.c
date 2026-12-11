@@ -12437,6 +12437,20 @@ static void front_manager_start(void)
     const uint64_t found = p2_hle_call_guest(0x402df5d0ull, realm, P2_SCENE_TYPE);
     if (!found)
         return; /* the realm does not resolve the scene type: the start would return early */
+    /* The framework's `+0x38` is the front-end scene name and it stays 0, so the start is deferred. Arm
+     * the range write watch on that slot: any guest store to it is then reported with the storing guest
+     * address and the import it happened in, which names the writer or proves there is none
+     * (2026-12-11 (dw), read-only). */
+    {
+        const uint64_t single0 = *(volatile uint64_t *)(uintptr_t)0x40d1d5a8ull;
+        const uint64_t fw0 = single0 ? *(volatile uint64_t *)(uintptr_t)(single0 + 0x40) : 0;
+        static int armed;
+        if (fw0 && !armed) {
+            const uintptr_t slot = (uintptr_t)fw0 + 0x38;
+            if (p2_watch_write_range(slot & ~(uintptr_t)7, 8, "framework-scene-name"))
+                armed = 1;
+        }
+    }
     /* Why the start's name lookup can fail: it asks `[app+0x900]`'s vtable slot 0x70 for the front-end
      * scene name and falls back to `[app+0xaf0]`. Print the chain once so a NULL is named, not guessed. */
     static int chain_told;
