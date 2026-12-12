@@ -3907,3 +3907,26 @@ measurement.
 | --- | --- | --- | --- | --- |
 | the port clipped by registers the guest never writes | `PA_SC_GENERIC_SCISSOR` read at 0x190/0x191 and `PA_SC_SCREEN_SCISSOR` at 0x00/0x01; the map puts them at 0x090/0x091 and 0x00C/0x00D | none | **fixed (ik)**, `p2_clip_fold()` `libgnmdriver.c:9573`, `p2_draw_clip()` `:9613`, callers `:7945` and `:9615` | `[place] draw #15560 ... screen scissor 0x00000000 0x04380780`; `tests/test_clip_rect.c`, ctest `clip_rect`; no pixel change, as the guest's rect is the whole surface |
 | the pale duplicate logo, the ray bands and the over-large title | five texture draws per flip cover the whole target with a **cropped** UV rect and magnify one cell of the 4096 page up to 6x (`#11995 uv (0.4890,0.5926)-(0.5680,0.6546)` = 324x254 texels over 1920x1080); the guest writes no scissor for them and the vertex program's only constant is the projection | the draw's real rectangle | **open, measured (ik)**; a probe that skipped the class removed the logo entirely, so the class is the title's content source | `P2_GPU_RECT_TRACE=400,100,1900,700 P2_GPU_RECT_DFMT=37 P2_GPU_RECT_TRACE_FROM=3000`; A/B `out/ikA` (title) against `out/ikB` (clouds, black holes, no letterform) |
+
+### (il) The capture window, and the page draw measured through the guest's own program
+
+Regexes swept with `python3 tools/ref_search.py` and recorded as **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4): `'swapchain present cleared buffer double buffer flip'` and
+`'atlas page blit whole target sprite rect uniform scale'`. Neither the presentation window nor the
+page-class mapping is decided by any reference in the tree; both are decided by the port's own
+measurements, which is why the window fix below is verified by the files a run writes and not by a source.
+
+`P2_GPU_VS_AT=<draw>[-<draw>]` (`libgnmdriver.c:10561`) runs the guest's vertex program over the guest's
+own resource descriptors and prints its exports next to the port's fixed attribute fetch. Over draws
+19660-19740 every draw prints `mask 2` (parameter 0 exported, **no POS0**) and slot 0 vertex 0 reads
+`(0,0,0,1)` from record `0x6001fb9f8000`. That is the guest's own full-target page quad, so the page draw's
+target rect is faithful and (ik)'s attribution of the pale art to that class's mapping is superseded.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| a capture mixes two guest phases | `P2_FLIP_EVERY`'s `flip-NNNN.png` dump ignored `P2_FRAME_AFTER` while `dump_frame()` honoured it; both write into one directory | none | **fixed (il)**, `libvideoout.c:4233` | `P2_FLIP_EVERY=50 P2_FRAME_AFTER=350` writes `flip-0350.png` and `flip-0400.png` only (`out/il10`, exit 0); before the fix it wrote flips 0008-0400 |
+| "most dumped flips are cleared buffers" | not a port defect: the mixed window above averaged the guest's black loading stretch over the title; every dumped flip from 350 on carries 2,073,600 non-black pixels | the window fix | **retracted (il)**, measured | `out/il8`: 10 of 10 frames from flips 600-650 at 100.0 % lit, 44,250-52,060 colours, median 1,742 against the reference's 1,361 |
+| the whole-target cropped-UV class is "the logo magnified 6x" | wrong: that class is the backdrop. Alone (`P2_GPU_ONLY_BAND=1`) it paints nothing, and suppressing it (`P2_GPU_SKIP_FULLPAGE=1`) blacks out every dumped flip | none | **superseded (il)** | `out/il5-skip`, `out/il7`: 1 colour, 0 non-black; `[rect]` shows tint `0,0,0,0` for the class |
+| the pale oversized echo glyphs and the skewed PLAY pill | a quad the guest submits and the port maps faithfully (slot 0 is the guest's own V# base); the open question is which record window those draws select | the draw's own record window | **open, measured (il)** | `out/il8/frame-0005.png` (flip 620) against `out/ref-reference/frames`; `P2_GPU_VS_AT=19660-19740` |

@@ -4215,6 +4215,20 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
          * own schedule, so a run can ask for the coverage without asking for PNGs. */
         if (getenv("P2_GPU_COVER_MAP"))
             p2_gnm_cover_present(g_flips_total);
+        /* `P2_FRAME_AFTER=<flips>` is the window, and it applies to **this** dump path too. The two
+         * dump paths - this one (`P2_FLIP_EVERY`, `flip-NNNN.png`) and `dump_frame()` (`P2_FRAME_DUMP`,
+         * `frame-NNNN.png`) - write into the same directory, and only the second honoured the window.
+         * A run asked for flips 356+ therefore still wrote flips 8, 16, 24 ... into `out/`, and
+         * `tools/frame_compare.py` scores the whole directory: the mixed window is how the 2026-12-12
+         * passes read "4 of 113 flips lit" from a capture whose late flips were all lit, and how two
+         * frames of different guest times were compared as if they were an A/B (measured (il)). A
+         * window that means nothing is worse than no window. */
+        {
+            const char *after_env = getenv("P2_FRAME_AFTER");
+            const unsigned long after = after_env && after_env[0] ? strtoul(after_env, NULL, 0) : 0ul;
+            if (g_flips_total < after)
+                take = 0;
+        }
         if (take) {
             uint32_t pitch = p->pitch ? p->pitch : p->width * 4u;
             const uint8_t *buf = (const uint8_t *)(uintptr_t)p->buffers[buffer_index];

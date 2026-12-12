@@ -3426,3 +3426,22 @@ registers; the context census (`P2_GPU_CTXREGS=1`) shows this guest writes only 
 frame: none - the guest's rectangle is the whole surface - and the run prints the guest's own value
 (`[place] draw #15560 ... screen scissor 0x00000000 0x04380780`). Pinned by `tests/test_clip_rect.c` (ctest
 case `clip_rect`). **Status `done`, guest-verified as read; no pixel change on this guest.**
+
+### The video-out capture window is one rule (il)
+
+`libvideoout.c` writes PNGs from two places and they used to disagree about `P2_FRAME_AFTER`:
+`dump_frame()` (`:4150`, `P2_FRAME_DUMP` -> `frame-NNNN.png`) honoured it, and the per-flip block
+(`:4200`, `P2_FLIP_EVERY` -> `flip-NNNN.png`) did not. Both write into `P2_FRAME_DIR`, and
+`tools/frame_compare.py` scores the directory as a whole, so a run that asked for "flips 350 and later"
+also wrote flips 8, 16, 24 ... and every metric became an average over the loading stretch and the title.
+`libvideoout.c:4233` now resolves the window once and clears `take` below it, so both paths present the
+same window. Measured: `P2_FLIP_EVERY=50 P2_FRAME_AFTER=350` writes `flip-0350.png` and `flip-0400.png`
+only (`out/il10`, exit 0, 0 fault lines). With the window honest, 10 of 10 frames dumped from flips 600-650
+carry the composite at 100.0 % lit (`out/il8`), median 1,742 colours against the reference's 1,361.
+**Status `done`, guest-verified as a window rule; the frame content itself is unchanged.**
+
+`P2_GPU_ONLY_BAND=1` (`libgnmdriver.c`, beside `P2_GPU_SKIP_FULLPAGE`) paints *only* whole-target draws
+whose UV rect is a crop, to answer whether that class is a spurious layer. It is not: alone it paints
+nothing (its tint is `(0,0,0,0)`), and `P2_GPU_SKIP_FULLPAGE=1` turns every dumped flip black
+(`out/il5-skip`, `out/il7`). The class is the frame's backdrop; the `[rect]` trace now prints the full
+`CB_BLEND0_CONTROL` word (`blend0 0x40000504`) rather than one bit of it.

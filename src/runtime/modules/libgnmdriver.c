@@ -10996,11 +10996,11 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
             if (inside && told_rect++ < 400u)
                 fprintf(stderr,
                         "[rect] flip %lu #%lu: cb 0x%08x T# 0x%08x %ux%u dfmt %u kind %d covers %d "
-                        "quad (%.1f,%.1f)-(%.1f,%.1f) uv (%.4f,%.4f)-(%.4f,%.4f) blend %d\n",
+                        "quad (%.1f,%.1f)-(%.1f,%.1f) uv (%.4f,%.4f)-(%.4f,%.4f) blend0 %08x\n",
                         p2_vo_flips(), draw_no, (unsigned)(uint32_t)cb,
                         (unsigned)(uint32_t)im.base_field, im.width, im.height, im.dfmt, kind,
                         covers, (double)qq.x0, (double)qq.y0, (double)qq.x1, (double)qq.y1,
-                        (double)qu0, (double)qv0, (double)qu1, (double)qv1, xf_blend_enable());
+                        (double)qu0, (double)qv0, (double)qu1, (double)qv1, g_xf.ctx[0x1E0u]);
             /* Whether a cropped UV rect is the guest's own vertex data or the scan's census of a
              * disbelieved count: the first six cropped copies of a full-size surface print the uv of
              * each record their window names, read with the four-record window the paint uses. */
@@ -11021,6 +11021,25 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                 }
                 fprintf(stderr, "\n");
             }
+        }
+    }
+    /* `P2_GPU_ONLY_BAND=1` (probe, 2026-12-12 (il)): paint **only** the whole-target draws that carry a
+     * cropped UV rect, and skip every other draw. The class is the one the (ik) trace named (`#19722
+     * quad (0,0)-(1920,1080) uv (0.4890,0.5926)-(0.5680,0.6546)`); this answers what it alone puts on
+     * the frame instead of inferring it from an A/B in which removing it also removes the logo. Every
+     * skipped draw is charged to the allowance as if it had run, so the same draws run in both arms.
+     * Non-acting unless set. */
+    static int only_band = -1;
+    if (only_band < 0) {
+        const char *e = getenv("P2_GPU_ONLY_BAND");
+        only_band = (e && e[0] && e[0] != '0') ? 1 : 0;
+    }
+    if (only_band) {
+        const int band = im.dfmt == 37u && covers && have_uv && (qu1 - qu0) < 0.5f &&
+                         (qv1 - qv0) < 0.5f;
+        if (!band) {
+            g_compose_pixels += (unsigned long long)w * (unsigned long long)h;
+            return 0;
         }
     }
     /* `P2_GPU_SKIP_FULLPAGE=1` (probe, 2026-12-12 (if)): do not paint a whole-target stretch of a

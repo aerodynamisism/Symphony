@@ -17102,3 +17102,72 @@ pass's own runs); the standing baseline `out/ref-reference/frames` was compared 
 such draw (`#19722 uv (0.4890,0.5926)-(0.5680,0.6546)` = 324x254 texels over 1920x1080) with the same
 cell's per-sprite draw in the same flip, and with the reference's settled capture, to name whether the
 guest's vertex program is what scales it or the draw is one the console discards.
+
+## (il) The capture window is one window, and the late flips are not cleared buffers
+
+**What was asked.** Entry (ik) reported "4 of 113 dumped flips carry content and the rest are cleared
+buffers", and it attributed the pale oversized title to whole-target quads that magnify one atlas cell.
+This pass traced both claims to their root cause and found one in the port and one in the way the port had
+been measured.
+
+**The instrument defect (fixed).** The video-out flip path writes frames from two places, and only one of
+them honoured the capture window:
+
+- `dump_frame()` (`src/runtime/modules/libvideoout.c:4150`), `P2_FRAME_DUMP` -> `frame-NNNN.png`, gated on
+  `P2_FRAME_AFTER`.
+- the per-flip block (`:4200`), `P2_FLIP_EVERY` -> `flip-NNNN.png`, gated on **nothing**.
+
+Both write into `P2_FRAME_DIR`, and `tools/frame_compare.py` scores the whole directory. A run asked for
+"flips 356 and later" therefore also wrote flips 8, 16, 24 ... into the same directory, so every figure
+quoted from such a directory is an average over two different guest phases: the loading stretch where the
+guest has not painted yet, and the title where it has. That is how (ik) read 4 of 113 lit from a capture
+whose late flips were all lit, and how an A/B was run between frames from different guest times.
+
+The fix is the window rule itself, at `libvideoout.c:4233`: the flip block resolves
+`P2_FRAME_AFTER` once and clears `take` below it, exactly as `dump_frame()` does. Measured: the same run
+with `P2_FLIP_EVERY=50 P2_FRAME_AFTER=350` now writes only `flip-0350.png` and `flip-0400.png`
+(`out/il10`, exit 0, 0 fault lines); before the fix it wrote flips 0008-0400.
+
+**What the corrected window shows.** `out/il8` (200 s, `P2_FRAME_DUMP=10 P2_FRAME_AFTER=600`) reached flip
+650 and dumped 10 consecutive frames from flips 600-650. All **10 of 10** carry the composite at **100.0 %**
+lit with 44,250-52,060 distinct colours. The present path does not pick cleared buffers once the guest has
+painted: the earlier "most flips are empty" reading was the early window leaking into the sample. The
+guest's first painted frame lands between flip 340 and 350 of this host's run; everything before it is the
+guest's own black loading stretch.
+
+**The page draw's mapping is the guest's own (measured).** `P2_GPU_VS_AT=19660-19740` runs the guest's
+vertex program over the guest's own descriptors and prints what it exports next to what the port's fixed
+attribute slot reads (`libgnmdriver.c:10561`): every draw in the window prints `mask 2` - parameter 0
+exported, **no POS0** - and slot 0 at vertex 0 reads `(0.0000 0.0000 0.0000 1.0000)` from record
+`0x6001fb9f8000`, the shared scaffold. Draw `#19664`, the page draw, is the guest's own full-target quad
+with a `0..1` UV rect; the port is not inventing the target rect, and the pale duplicate cannot be blamed
+on the page draw's target being read as the whole surface. `P2_GPU_SKIP_FULLPAGE=1` still turns every
+dumped flip black (`out/il5-skip`, `out/il7`: 1 colour, 0 non-black), so that draw is the frame's background,
+not a spurious layer on top of it. Entry (ik)'s "the pale art is the content source of a mis-scaled cell"
+is therefore wrong in its second half: the class paints the backdrop the reference also has.
+
+**What is still wrong, from the rendered frame.** `out/il8/frame-0005.png` (flip 620) against the
+reference: the crisp art is present at roughly its reference scale, and a pale oversized copy of the same
+glyphs sits behind it, with the PLAY button drawn as a skewed parallelogram instead of the reference's
+rounded pill. That is a quad the guest submits and the port maps faithfully - so the defect is in which
+records the port selects for those draws, not in the scaling of the page class. It remains open.
+
+frame diff: port `out/il8` late window (10 dumped, **10 lit**) best **1,886** colours at **100.0 %** lit,
+median **1,742**, against `out/ref-reference/frames` median **1,361** (best 1,449) at 100.0 %; best-frame
+ratio **1.302**, median ratio **1.280**. The port over-counts colours because the pale echo copy is still
+in the frame.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` **26/26**; two fresh guest runs of
+`Game/CUSA00743` exit **0** with **0 fault lines** (`out/logs/il8.log` 650 flips, `out/logs/il10.log`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'swapchain present cleared buffer double buffer flip'`
+and `'atlas page blit whole target sprite rect uniform scale'`: **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). No reference decides the presentation window, so the port's own flip
+timeline stays the measurement of record. Recorded in `docs/BLOCKER-REFERENCES.md` (il).
+
+**Next measurement.** Pick one draw from the pale echo set in `out/il8` (the same window that now compares
+cleanly) and print its V#'s full record window next to the draw immediately after it, to name which record
+selects its quad: `P2_GPU_VSAT`-style dump of `nverts` records from the draw's own `first`, against the
+`0x6001fb9f8000` scaffold the trace keeps returning.
