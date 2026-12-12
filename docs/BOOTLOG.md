@@ -17599,3 +17599,36 @@ frame diff: port `out/im6-fix` median 2,082 colours at 96.5 % lit measured on th
 **Next measurement.** Build the port's frame from the *declared* rects alone - one flat colour per draw inside its
 own emitted rectangle - and diff it against the composition. That separates "which draws paint" from "where they
 paint", which is the only question left between the proven position path and the duplicated copy.
+
+## (iv) the corner instrument measured against the record's bytes, not against itself
+
+**What the audit caught.** The instrument added in the previous entry printed `factor x = ax / q.x[ia]`, which is one
+read of an array divided by the same read: it prints 1.000000 for every draw of every run and could not have
+detected a scaled, shifted or halved quad. The conclusion it was meant to support was already true, but the number on
+the line proved nothing.
+
+**The replacement.** The line now subtracts the corner the rasteriser uses from the corner decoded straight out of the
+draw's own record bytes at the same vertex (`libgnmdriver.c`, `P2_GPU_GEOM` block): a difference that is zero only
+when the record's value reached the pixel loop unchanged. Fresh run, exit 0, 0 fault lines (`out/logs/iv1.log`):
+
+    [geom] draw #14937 emitted: A(501.0804,292.9300) B(1428.5366,292.9300) C(501.0804,1012.9288)
+    [geom] draw #14937 record vertex 0 decodes to (501.0804,292.9300); emitted minus record: dx 0.000000 dy 0.000000
+    [geom] draw #14938 emitted: A(501.0804,292.9300) B(1428.5366,292.9300) C(501.0804,1012.9288)
+    [geom] draw #14938 record vertex 0 decodes to (501.0804,292.9300); emitted minus record: dx 0.000000 dy 0.000000
+
+Draw #14938 is the echo of #14937 (same rect, and its own record carries alpha 0.353). The port's emitted corner and
+the record's own decoded corner agree to six decimals on both axes, so the no-added-transform claim now rests on a
+measurement that could have failed and did not.
+
+**Pixels did not move.** Instrument only; no renderer arithmetic changed.
+
+frame diff: port `out/im6-fix` median 2,082 colours at 96.5 % lit on the reference's 1280x720 grid, against `out/ref-reference/frames` median 1,361 colours at 100.0 % lit (best 1,449); colour_ratio 0.654, port/reference 1.53. No new capture, because no pixel moved.
+
+**Reference sweep.** The sweep recorded in the previous entry stands; no new question was opened.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/im6-fix --against out/ref-reference/frames`, quoted above.
+
+**Build, tests, guest run.** Build warning-clean; `out/logs/iv1.log` exit 0, 0 fault lines; `ctest` green.
+
+**Next measurement.** Unchanged and now the only one on this path: paint each draw as one flat colour inside its own
+emitted rect and diff that against the composition, to separate which draws paint from where they paint.

@@ -8479,13 +8479,29 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             fprintf(stderr, "[geom] draw #%lu n=%u fetched:", draw_no, q.n);
             for (unsigned g = 0; g < q.n && g < 8u; g++)
                 fprintf(stderr, " (%u:%.4f,%.4f)", g, (double)q.x[g], (double)q.y[g]);
-            fprintf(stderr, "\n[geom] draw #%lu emitted: A(%.4f,%.4f) B(%.4f,%.4f) C(%.4f,%.4f)"
-                            " factor x %.6f y %.6f\n",
-                    draw_no, (double)ax, (double)ay, (double)bx, (double)by, (double)cx,
-                    (double)cy, (double)(q.x[ia] ? ax / q.x[ia] : 1.0f),
-                    (double)(q.y[ia] ? ay / q.y[ia] : 1.0f));
+            /* The comparison that can fail: the emitted corner minus the corner decoded straight from
+             * the draw's own record bytes. A ratio of two reads of the same array is x/x and prints
+             * 1.0 for every draw; this subtraction is zero only when the record's value reached the
+             * rasteriser unchanged (measured 2026-12-12 (iv), replacing (iu)'s tautology). */
             const unsigned vg = quad_draw_first(q.n);
             xf_vsharp gv;
+            float rx = 0.0f, ry = 0.0f;
+            int have_rec = 0;
+            if (xf_vsharp_at(g_xf_attr_tab, 0u, &gv)) {
+                const uint8_t *rc = xf_fetch_record(&gv, vg + ia);
+                if (rc) {
+                    memcpy(&rx, rc, 4u);
+                    memcpy(&ry, rc + 4u, 4u);
+                    have_rec = 1;
+                }
+            }
+            fprintf(stderr, "\n[geom] draw #%lu emitted: A(%.4f,%.4f) B(%.4f,%.4f) C(%.4f,%.4f)\n",
+                    draw_no, (double)ax, (double)ay, (double)bx, (double)by, (double)cx, (double)cy);
+            if (have_rec)
+                fprintf(stderr,
+                        "[geom] draw #%lu record vertex %u decodes to (%.4f,%.4f); emitted minus record:"
+                        " dx %.6f dy %.6f\n",
+                        draw_no, ia, (double)rx, (double)ry, (double)(ax - rx), (double)(ay - ry));
             if (xf_vsharp_at(g_xf_attr_tab, 0u, &gv)) {
                 for (unsigned g = 0; g < q.n && g < 8u; g++) {
                     const uint8_t *rec = xf_fetch_record(&gv, vg + g);

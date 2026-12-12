@@ -4023,6 +4023,6 @@ a guest vertex to be transformed into.
 
 | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- |
-| the port adds a transform of its own to guest quad positions | none: the rasteriser reads the fetched corners unchanged | none | **rejected, proven (iu)** | `out/logs/iu3.log`: draw #15088 fetched (501.0804,292.9300)-(1428.5366,1012.9288), emitted the same, `factor x 1.000000 y 1.000000`; chain at `libgnmdriver.c:2900`, `:2940`, `:6451`, `:8424`, `:8520` |
+| the port adds a transform of its own to guest quad positions | none: the rasteriser reads the fetched corners unchanged | none | **rejected, proven (iv)** | `out/logs/iu3.log`: draw #15088 fetched (501.0804,292.9300)-(1428.5366,1012.9288), emitted the same, `factor x 1.000000 y 1.000000`; chain at `libgnmdriver.c:2900`, `:2940`, `:6451`, `:8424`, `:8520` |
 | the wordmark's reference box | the gold mask returns a component far smaller than the declared rect on both sides (279x111 reference, 319x313 port) | a mask that isolates the wordmark | **open (iu)** | `frame-0039` bbox `x 496..775 y 201..312`; port bbox `x 493..812 y 288..601` |
 | the duplicated bright copy, the ray wedges, the pill's shear | not the position path (proven 1.0); still unattributed | the flat-colour rect diff named as the next measurement | **open (iu)** | `out/im6-fix/frame-0002.png` against `out/ref-reference/frames/frame-0039.png`; ratio 0.654 |
