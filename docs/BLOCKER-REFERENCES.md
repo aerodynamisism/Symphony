@@ -3877,3 +3877,10 @@ decode this port uses is therefore its own, and the pass pinned it with `tests/t
 three descriptors the guest actually writes (`0x1fb9f8000` position, `0x1fb9f8010` colour, `0x1fb9f8018`
 UV, all stride 32). B9's row stands: no reference decides what a draw's own colour coefficient is when the
 program's multiply source is a zero user-data word.
+
+### (ij) 2026-12-12 — the draw's vertex colour versus the pixel program's coefficient
+`python3 tools/ref_search.py 'vertex colour modulation sprite fade'`: **NOT COVERED** by all 20 checkouts.
+No reference decides the question this pass answered, so it was graded by an A/B on one tree
+(`P2_GPU_VERT_COLOUR=0` against the default): the guest's attribute is the fade, and honouring it lifts the
+lit frame from median 112 colours (5 of 8 flips lit) to 1,367 (8 of 8) against the reference's 1,361.
+B9 is closed for the duplicate: the echo's strength is its own vertex colour, not a constant window.

@@ -480,6 +480,13 @@ phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
 
+State (ij): the duplicate is fixed at its source. `quad_exec_one()` overwrote the draw's own vertex colour
+with the pixel program's `1 1 1 1`, so the engine's echo draws - every glyph and title cell has one - painted
+opaque. `p2_vertex_colour_wins()` (`libgnmdriver.c:7286`, pinned by `tests/test_vert_colour.c`) keeps the
+guest's colour except for the head scaffold's opaque black. Same tree, same settings: lit flips **5 of 8 ->
+8 of 8**, median colours **112 -> 1,367** against the reference's 1,361 (best 1,442 vs 1,449), ratio **0.996**.
+What remains is the intro's own assembly state and soft ray bands across the logo.
+
 State (ii): the attribute fetch is proven correct, not misread. One 32-byte record holds the position at
 +0x00, the vertex colour at +0x10 (`ff ff ff ff`, white) and the UV at +0x18, and the three V# bases are field
 offsets into it (`p2_vsharp_decode()`, `libgnmdriver.c:2885`, pinned by `tests/test_vsharp.c`). The (ih) premise

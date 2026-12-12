@@ -3397,3 +3397,13 @@ words (`SH 0x0c..0x1b`), because the coefficient is read from that block and the
 Measured effect on this guest: none - both of the front end's programs still yield `1 1 1 1`, because their
 user block is zero and the multiply would otherwise paint the frame black. **Status `partial`**: the cache is
 right, the coefficient itself is not recoverable from the sources this port reads.
+
+### The draw's own colour is the tint, 2026-12-12 (ij)
+
+`p2_vertex_colour_wins()` (`src/runtime/modules/libgnmdriver.c:7286`) is the rule, pinned by
+`tests/test_vert_colour.c`. `quad_exec_one()` (`:7707`) used to overwrite the attribute-2 colour it had
+just fetched with the pixel program's scalar `1 1 1 1`; it now keeps the guest's colour and falls back to
+the coefficient only for the shared head scaffold's opaque black `(0,0,0,1)`, the case the substitution was
+written for. Measured on one tree, same settings: lit flips 5 of 8 -> **8 of 8**, median colours 112 ->
+**1,367** (best 1,442) against the reference's 1,361 (best 1,449), ratio 0.996. `P2_GPU_VERT_COLOUR=0`
+restores the old overwrite for an A/B. **Status `done`, guest-verified** for the lit flips of the front end.

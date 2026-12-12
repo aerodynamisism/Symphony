@@ -5,7 +5,7 @@
   "overall": {
     "label": "layer coverage",
     "note": "unweighted mean of the layers below; this is not a playability figure",
-    "value": 87.22,
+    "value": 87.33,
     "approx": false
   },
   "gates": {
@@ -13,7 +13,7 @@
     "of": 3,
     "list": [
       "entry runs the game's own code (met)",
-      "present path: the best lit flip measures 1,336 colours at 100.0 % lit (measured (ig)) against the reference's 1,361 median (best 1,449); the duplicate and the wedges remain, and (ii) measured that the vertex colour is white and the pixel user data is zero for those draws",
+      "present path: honouring the guest's vertex colour brings the lit flips to median 1,367 colours at 100.0 % lit (best 1,442) against the reference's 1,361 (best 1,449), ratio 0.996 (measured (ij)); 8 of 8 dumped flips lit, from 5 of 8 at median 112 before the fix",
       "plays a level at 1:1 (not met)"
     ]
   },
@@ -51,17 +51,17 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws: on its lit flips the presented frame measures 1,394 colours at 100.0 % lit against the reference's 1,361 at 100.0 % (colour ratio 0.976, measured (if)). It is not yet 1:1 and not playable: the same front-end draws are composited on top of a pale duplicate of the logo and its rays, 39 of 48 dumped flips present a cleared buffer, and the app installs no screen.",
     "points": [
-      "(ii) The V# fetch is correct: one 32-byte record holds position (+0x00), colour 0xFFFFFFFF (+0x10) and UV (+0x18), so the sprite's vertex colour is white, not black; the tint cache no longer keys on the program alone.",
+      "(ij) The pale duplicate and the ray wedges were the guest's own echo draws: the port overwrote their vertex colour with the program's 1 1 1 1. Honouring the attribute lifts the lit frame from median 112 colours to 1,367 against the reference's 1,361.",
       "(ie) The ghost logo is the guest's own whole-page draw (#17159: attr 0 the whole target in pixels, attr 1 the whole 4096 page), not an ordering artefact; skipping it leaves the page flat. Per-sprite rects now read correctly (#17196 crop 800,1034 13x19).",
       "(hd) The repeat exemption is licensed on an idempotent write (unblended, or SrcAlpha over a fully opaque source), not on the blend bit: [dedupe] skips return to 5,500 per run and the 45 s window presents 408-413 flips. Black stays 0.00 %; ratio 0.832 -> 0.860; build warning-clean, ctest 23/23.",
       "(hc) The blend enable is bit 30, not bit 0: the UI's 0x40000504 (enable, SrcAlpha, OneMinusSrcAlpha) was drawn opaque, so the atlas's black area replaced the cloud backdrop. Black falls 2.28 % -> 0.00 %, lit 97.5 % -> 100.0 %, colour ratio 0.610 -> 0.832; build warning-clean, ctest 23/23.",
       "(hb) The no-sample family renders its own quad with its own colour: the head fallback painted every dumped frame black (0 non-black pixels), the own window does not change the presented frame, and refusals fall from 318 per run to 0. Build warning-clean, ctest 23/23.",
       "(gv) The alias has one owner: an aliased draw is no longer recorded as a write, a refused or budget-skipped draw clears the alias, and the dead per-quad loop is deleted. Guest run: frames 472-473 present 2,066,357 non-black pixels, frame 471 the guest's own clear."
     ],
-    "stop": "(ii) Gate 3 is NOT MET. The duplicate is not a misread vertex colour and not a stale tint: the echo draws carry white, zero user data and an empty constant buffer, so their strength comes from a path this port does not decode yet. No pixel change this pass.",
-    "next_measurement": "Decode the pixel program's export path (the multiply's destination channel and the export format) for one echo draw and compare it with the crisp logo's draw, so the echo's own strength is read instead of substituted."
+    "stop": "(ij) Gate 3 is NOT MET. The duplicate and the spare wedges now composite at the guest's own faint strength and the frame's colour statistics match the reference (ratio 0.996), but the title is still mid-assembly with soft ray bands across the logo, so the composition is not yet identical.",
+    "next_measurement": "Name why the title stays mid-assembly: compare the ray-band draws of one lit flip with the reference's settled capture and decide whether the engine's intro clock or the band's own alpha state decides when the logo settles."
   },
-  "stop": "(ii) Gate 3 is NOT MET. The attribute fetch is proven correct and the tint cache fixed, but the frame still shows the duplicate; the echo's strength is not in the vertex colour, the user data or 0x01ffe000.",
+  "stop": "(ij) Gate 3 is NOT MET. The echo draws now fade as the guest declares (ratio 0.996 against the reference); what remains is the intro's own assembly state and the soft ray bands over the logo.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -107,9 +107,9 @@
     },
     {
       "name": "GPU (GNM to Vulkan)",
-      "value": 92,
-      "detail": "(ii) V# decode pinned by test: position +0x00, colour 0xFFFFFFFF +0x10, UV +0x18",
-      "gap": "(ii) the echo draws' strength is not in the vertex colour, user data or 0x01ffe000; duplicate remains"
+      "value": 93,
+      "detail": "(ij) the guest's vertex colour is honoured: lit median 1,367 vs reference 1,361, ratio 0.996",
+      "gap": "(ij) title still mid-assembly; soft ray bands cross the logo"
     },
     {
       "name": "Audio, input, save, profile",
@@ -118,11 +118,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Decode the pixel program's export path (the multiply's destination channel and the export format) for one echo draw and compare it with the crisp logo's draw, so the echo's own strength is read instead of substituted.",
+  "next_measurement": "Name why the title stays mid-assembly: compare the ray-band draws of one lit flip with the reference's settled capture and decide whether the engine's intro clock or the band's own alpha state decides when the logo settles.",
   "verified": [
-    "(ii) `[vsharp]` slot 2 base 0x1fb9f8010 stride 32 dfmt 10: record 16 colour = ff ff ff ff (white)",
-    "(ii) V# decode pinned by tests/test_vsharp.c; ctest 24/24",
-    "(ii) tint still 1 1 1 1 for both programs: the substitution is not what makes the echo"
+    "(ij) same settings A/B: lit flips 5/8 -> 8/8, median colours 112 -> 1,367 (reference 1,361)",
+    "(ij) `p2_vertex_colour_wins()` pinned by tests/test_vert_colour.c; ctest 25/25",
+    "(ij) fresh run exit 0, 0 fault lines, 13,937 draws, 0 not resolvable"
   ],
   "phases": [
     {

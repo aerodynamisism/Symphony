@@ -138,6 +138,14 @@ add_test(NAME compose_quad COMMAND test_compose_quad)
 # The V# descriptor decode: the front-end's colour slot is a field offset (+0x10) inside the same
 # 32-byte record the position (+0x00) and UV (+0x18) slots address, so the base must be kept
 # exactly and the high byte must survive (measured 2026-12-12 (ii)).
+# The guest's vertex colour is the draw's declaration: the echo beside each glyph carries a lower
+# alpha and must composite at that strength, while the head scaffold's opaque black keeps the
+# program coefficient (2026-12-12 (ij)).
+add_executable(test_vert_colour test_vert_colour.c)
+target_link_libraries(test_vert_colour PRIVATE p2core)
+p2_warnings(test_vert_colour)
+add_test(NAME vert_colour COMMAND test_vert_colour)
+
 add_executable(test_vsharp test_vsharp.c)
 target_link_libraries(test_vsharp PRIVATE p2core)
 p2_warnings(test_vsharp)

@@ -7350,6 +7350,24 @@ static int p2_program_tint(float out[4], char *how, size_t howlen)
     return 1;
 }
 
+/* Whether a textured draw's own vertex colour is the coefficient the paint should use.
+ *
+ * The guest declares the draw's colour in attribute 2 and the front end uses it as a fade: the echo
+ * the engine emits beside every glyph and every title cell carries white for the crisp copy and a
+ * lower alpha for the echo. The port used to overwrite that colour with the pixel program's scalar
+ * (`1 1 1 1`), which painted every echo opaque - the pale duplicate logo and the spare ray wedges.
+ * The one case the substitution exists for is the shared head scaffold's opaque black `(0,0,0,1)`:
+ * that draw declares no colour of its own, and forcing it painted the frame black (measured (hb)).
+ * Exported and pinned by tests/test_vert_colour.c. */
+int p2_vertex_colour_wins(const float c[4]);
+int p2_vertex_colour_wins(const float c[4])
+{
+    if (!c)
+        return 0;
+    const int black = c[0] == 0.0f && c[1] == 0.0f && c[2] == 0.0f;
+    return !(black && c[3] >= 1.0f);
+}
+
 /* Executes one quad into its own target: textured when the draw samples an image, a solid fill of
  * the draw's own vertex colour when it does not (the fill layer this frame starts from is exactly
  * that - draws with no T# and a vertex-colour gradient). Returns 1 when it wrote pixels. */
@@ -7742,9 +7760,24 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         float pt[4];
         char how[96];
         if (p2_program_tint(pt, how, sizeof(how))) {
-            for (unsigned i = 0; i < q.n; i++)
-                for (unsigned k = 0; k < 4u; k++)
-                    q.c[i][k] = pt[k];
+            /* The guest's own vertex colour is the draw's declaration and is now honoured end to
+             * end: a front-end sprite carries white (nothing changes), while a *faint* draw - the
+             * echo the engine emits beside every glyph and every title cell - carries a lower alpha
+             * and finally composites at that strength instead of being forced to 1. The program
+             * coefficient still wins where the attribute is the shared head scaffold's opaque
+             * black `(0,0,0,1)`, which is the reading the substitution was written for; that draw
+             * declares no colour of its own and forcing it would paint the frame black
+             * (measured 2026-12-12 (hb)). */
+            static int vert_colour_on = -1;
+            if (vert_colour_on < 0) {
+                const char *e = getenv("P2_GPU_VERT_COLOUR");
+                vert_colour_on = !(e && *e == '0');
+            }
+            for (unsigned i = 0; i < q.n; i++) {
+                if (!vert_colour_on || !p2_vertex_colour_wins(q.c[i]))
+                    for (unsigned k = 0; k < 4u; k++)
+                        q.c[i][k] = pt[k];
+            }
             if (!g_quad_sub_quiet)
                 fprintf(stderr, "[quad] draw #%lu: tint from the draw's own pixel program: %s\n",
                         draw_no, how);

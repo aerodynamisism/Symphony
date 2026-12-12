@@ -16959,3 +16959,60 @@ export format'`: **NOT COVERED** by all 20 as well. Recorded in `docs/BLOCKER-RE
 **Reference comparison.** `scripts/reference_probe.sh` was not re-run (host load 2.2 on two cores).
 `tools/frame_compare.py out/ii3 --against out/ref-reference/frames` reports `A frames=0`, so this pass has
 no comparison of its own and repeats the (ig) figures; that is stated in the entry's `frame diff:` line.
+
+## 2026-12-12 (ij) — the guest's vertex colour is the fade, and honouring it brings the frame to the reference
+
+**Root cause.** `quad_exec_one()` fetched the draw's own colour into `q.c` and then **overwrote it**
+with the pixel program's scalar (`p2_program_tint()` -> `1 1 1 1`) for every textured draw
+(`src/runtime/modules/libgnmdriver.c:7707`). The guest declares each draw's colour in attribute 2 and
+uses it as a fade: the crisp copy of a title cell carries white, and the echo the engine emits beside
+it carries a lower alpha. Forcing `1` made every echo fully opaque, which is exactly the pale duplicate
+logo and the spare ray wedges. The substitution existed for the shared head scaffold's opaque black
+`(0,0,0,1)`, which declares no colour of its own (measured (hb): forcing it painted the frame black);
+that one case still keeps the program coefficient.
+
+**The fix.** `p2_vertex_colour_wins()` (`libgnmdriver.c:7286`) decides from the attribute: the guest's
+colour wins unless it is opaque black. `quad_exec_one()` now overwrites `q.c` with the program
+coefficient only when that rule says no (`:7707`). `P2_GPU_VERT_COLOUR=0` restores the old overwrite so
+the two arms run on one tree. New test `tests/test_vert_colour.c` pins the rule (white, faint, faint
+black, tinted, opaque black, alpha > 1, null). `ctest` **25/25**.
+
+**Measured, same binary and settings** (`P2_GPU_SKIP_FULLPAGE=1 P2_FRAME_DUMP=8 P2_FRAME_DUMP_ALL=1
+P2_FRAME_AFTER=300 P2_FLIP_EVERY=4`, 45 s, two runs):
+
+| arm | dumped | lit | best colours | median colours | ratio vs reference |
+| --- | --- | --- | --- | --- | --- |
+| `P2_GPU_VERT_COLOUR=0` (before) | 8 | **5** | 1,055 | 112 | 0.082 |
+| default (after) | 8 | **8** | **1,442** | **1,367** | **0.996** |
+
+The reference is `out/ref-reference/frames`: median 1,361, best 1,449, lit 100.0 % (173 of 180). Lit
+percentage stays 100.0 % on both arms, so the flips that present a cleared buffer did not get worse
+(no arm gained a cleared lit frame). A second fresh run of the committed tree (`out/ij5`) reads 8 dumped,
+**7 lit**, best 1,294, median 1,217, ratio 0.894 - a different animation stage, still in tolerance of the
+reference and far above the before arm.
+
+frame diff: port `out/ijab-on` **1,367** median colours at **100.0 %** lit (best 1,442) against
+`out/ref-reference/frames` **1,361** at **100.0 %** (best 1,449); colour ratio **0.996**. Before arm
+(`out/ijab-off`, same settings): median **112** at 100.0 % lit, ratio 0.082. Standing previous pass
+(`out/ig14`, without the skip probe): 14 dumped, 11 lit, best 1,336.
+
+**What the frame shows now.** In `out/ijab-on/frame-0007.png` the title is one crisp "Peggle" with the
+rainbow sphere, the orange "2", the PLAY button with its text and the copyright line, on soft clouds;
+the echo copies are faint and the cloud bands are no longer hard wedges. It is not yet identical to the
+reference: the word is still mid-assembly and soft ray bands cross the logo, so Gate 3 stays **not met**.
+This pass claims the duplicate and the spare wedges are brought to the guest's own faint strength - not
+that the composition is finished.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` **25/25**; fresh guest run exit 0, **0 fault
+lines**, `gnm: 635 command buffers (164,344 packets, 13,937 draws), 0 not resolvable`.
+
+**Reference sweep.** `python3 tools/ref_search.py 'vertex colour modulation sprite fade'`: **NOT COVERED** by
+all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4); `'attribute tint modulation blend'` was checked in (na)/(eq)
+and is recorded there. No reference decides whether a program's coefficient or the draw's own attribute is
+the tint, so the rule was graded by the A/B above. Recorded in `docs/BLOCKER-REFERENCES.md` section `(ij)`.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run (host load 2.2 on two cores); the
+standing capture `out/ref-reference/frames` was compared against both arms of the A/B with
+`tools/frame_compare.py` (figures on the `frame diff:` line).
