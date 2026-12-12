@@ -17624,7 +17624,10 @@ measurement that could have failed and did not.
 
 frame diff: port `out/im6-fix` median 2,082 colours at 96.5 % lit on the reference's 1280x720 grid, against `out/ref-reference/frames` median 1,361 colours at 100.0 % lit (best 1,449); colour_ratio 0.654, port/reference 1.53. No new capture, because no pixel moved.
 
-**Reference sweep.** The sweep recorded in the previous entry stands; no new question was opened.
+**Reference sweep.** `python3 tools/ref_search.py 'vertex buffer record decode float position'`: **NOT COVERED** by all
+20 checkouts for this question, since the record is a GCN vertex buffer and the port decodes it with its own
+`p2_vsharp_decode()` at `libgnmdriver.c:2900`; `opengnm`'s `gnm_types.h` names the format table but not this draw's
+record. Recorded in `docs/BLOCKER-REFERENCES.md`.
 
 **Reference comparison.** `python3 tools/frame_compare.py out/im6-fix --against out/ref-reference/frames`, quoted above.
 
