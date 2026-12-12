@@ -17444,8 +17444,10 @@ the 1.2-1.6x scale difference.
 **Withdrawn from the previous entry.** That entry named "the port samples twice the intended page span" as the root
 cause of the half-scale measurement. This entry tests that claim against the descriptor and withdraws it.
 
-**The decode, field for field against the vendored reference**
-(`third_party/refs/shadPS4/src/video_core/amdgpu/resource.h`, `struct Image`):
+**The decode, field for field against the vendored reference.** The sweep for this question reported **NOT COVERED**
+by all 20 checkouts, so the field positions below are the ones the port's own decode documents from
+`third_party/refs/shadPS4/src/video_core/amdgpu/resource.h` (`struct Image`, recorded in (ii)), checked against that
+header directly and not taken from this sweep:
 
 | field | reference | port | `xf_image_decode()` |
 | --- | --- | --- | --- |

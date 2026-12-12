@@ -3992,9 +3992,10 @@ reference decides the value and the port measures it from the guest's own record
 ### (is) the image descriptor and the half-scale measurement
 
 Sweep `python3 tools/ref_search.py 'image resource descriptor width height tiling_index pitch'`:
-`third_party/refs/shadPS4/src/video_core/amdgpu/resource.h` (`struct Image`) covers field positions, and the port's
-`xf_image_decode()` (`libgnmdriver.c:3626`) reads the same bits for base, data format, num format, width-1, height-1 and
-the tiling index. The other checkouts reported **NOT COVERED** for this question; the reference above is the one used.
+**NOT COVERED** by all 20 checkouts, so this sweep settles nothing by itself. The field positions used come from the
+port's own documented decode of `third_party/refs/shadPS4/src/video_core/amdgpu/resource.h` (`struct Image`, recorded in
+(ii)), read from that header directly: `xf_image_decode()` (`libgnmdriver.c:3626`) reads the same bits for base, data
+format, num format, width-1, height-1 and the tiling index.
 
 | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- |
