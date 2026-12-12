@@ -57,8 +57,8 @@
       "(hd) The repeat exemption is licensed on an idempotent write (unblended, or SrcAlpha over a fully opaque source), not on the blend bit: [dedupe] skips return to 5,500 per run and the 45 s window presents 408-413 flips. Black stays 0.00 %; ratio 0.832 -> 0.860; build warning-clean, ctest 23/23.",
       "(hc) The blend enable is bit 30, not bit 0: the UI's 0x40000504 (enable, SrcAlpha, OneMinusSrcAlpha) was drawn opaque, so the atlas's black area replaced the cloud backdrop. Black falls 2.28 % -> 0.00 %, lit 97.5 % -> 100.0 %, colour ratio 0.610 -> 0.832; build warning-clean, ctest 23/23."
     ],
-    "stop": "(io) Gate 3 is NOT MET. The presented frame is the guest's own composite, not the atlas page, and every non-paint reader now decodes the draw's own record instead of the shared scaffold (libgnmdriver.c:6605). The wordmark is still ~1.6x the reference's with diagonal overlapping copies, ray wedges cross the sky, the PLAY pill is sheared, and the app installs no screen.",
-    "next_measurement": "Re-read the corrected [place] trace for one titledraw and its neighbours: the draws whose quad is 1.2-1.6x their texel rect can now be named directly and their own [vsharp] records compared with the draw before and after."
+    "stop": "(iq) Gate 3 is NOT MET. The trace now prints the draw's own vertex colour (the echo pair reads alpha 0.353), so the guest's colour data is not the defect. The wordmark is still ~1.6x the reference's with diagonal overlapping copies, ray wedges cross the sky, the PLAY pill is sheared, and the app installs no screen.",
+    "next_measurement": "Sample the same screen pixels of one measured echo pair (alpha 0.353) in out/im6-fix/frame-0002.png and in out/ref-reference/frames/frame-0039.png and print both colours, to say whether the port's echo sits at the reference's place and strength or is offset by the 1.2-1.6x quad scale."
   },
   "stop": "(ik) Gate 3 is NOT MET. The clip rectangle is now the guest's own (0x00C/0x00D); what remains is the whole-target quads that magnify one atlas cell up to 6x over the screen.",
   "layers": [

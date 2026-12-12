@@ -11260,15 +11260,22 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                 fprintf(stderr, "\n");
             }
         }
-        if (atlas_late || told_place++ < 40u || (font_page && told_font++ < 200u))
+        if (atlas_late || told_place++ < 40u || (font_page && told_font++ < 200u)) {
+            /* The draw's **own** vertex colour, fetched from the record the draw names. Until
+             * 2026-12-12 this line printed `qq.c[0]`, and `quad_prepare_from()` never fills that
+             * field (`only quad_attributes_from()` does), so it printed a zeroed `0.000 0.000 0.000
+             * 0.000` for every draw of every run and four passes read it as the guest's colour
+             * (measured (ip)). The paint's own colour is what this must be compared against. */
+            float vc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            const int vok = xf_fetch(g_xf_attr_tab, 2u, vfirst, vc);
             fprintf(stderr,
                     "[place] draw #%lu: cb 0x%08x quad (%.1f,%.1f)-(%.1f,%.1f) "
-                    "uv (%.4f,%.4f)-(%.4f,%.4f) tint %.3f %.3f %.3f %.3f src %ux%u\n",
+                    "uv (%.4f,%.4f)-(%.4f,%.4f) tint %.3f %.3f %.3f %.3f (%s) src %ux%u\n",
                     draw_no, (unsigned)(uint32_t)cb, (double)qq.x0, (double)qq.y0, (double)qq.x1,
-                    (double)qq.y1,
-                    (double)qu0, (double)qv0, (double)qu1, (double)qv1, (double)qq.c[0][0],
-                    (double)qq.c[0][1], (double)qq.c[0][2], (double)qq.c[0][3], im.width,
-                    im.height);
+                    (double)qq.y1, (double)qu0, (double)qv0, (double)qu1, (double)qv1,
+                    (double)vc[0], (double)vc[1], (double)vc[2], (double)vc[3],
+                    vok ? "draw's record" : "UNRESOLVED", im.width, im.height);
+        }
         /* A full-target draw of the font page is the one that puts the whole glyph sheet on the
          * presented surface: print its own window beside the head it fell back to, so the record the
          * draw really names is visible (2026-12-12 (gz)). */

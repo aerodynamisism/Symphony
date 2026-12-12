@@ -17399,3 +17399,42 @@ vertex colour, then compare that value with the paint's `1 1 1 1` for the same d
 is black-transparent while the paint uses white, the echo draws are painted opaque by the tint fallback
 (`p2_vertex_colour_wins`, `libgnmdriver.c:7370`, substitution at `:7785`) - a decoded-attribute fix with
 pixels behind it.
+
+## (iq) the trace now prints the draw's own vertex colour, and the echo pair reads 0.353
+
+**The lead (ip) ended on.** `[place]` printed `qq.c[0]`, and `quad_prepare_from()` (`libgnmdriver.c:6451`)
+never fills `q->c`, so the column was a zeroed field for four passes. The trace site now fetches slot 2 at the
+draw's own window (`libgnmdriver.c:11265`) and prints it with its source:
+
+    P2_GPU_UI_TRACE=1 P2_GPU_PLACE_AFTER=19500 ./build/src/p2boot Game/CUSA00743 --timeout 120
+
+**Before and after, same command and same window (`out/logs/io3.log` before, `out/logs/iq1.log` after):**
+
+    before:  draw #19500 ... tint 0.000 0.000 0.000 0.000      (a field nobody filled)
+    after:   draw #14364 cb 0x01f88900 quad (501.1,292.9)-(1428.5,1012.9) uv (0.0000,0.2957)-(0.1855,0.4397) tint 1.000 1.000 1.000 1.000 (draw's record)
+             draw #14365 cb 0x01f88900 quad (501.1,292.9)-(1428.5,1012.9) uv (0.0000,0.2957)-(0.1855,0.4397) tint 1.000 1.000 1.000 0.353 (draw's record)
+
+**What that shows.** The title's draws carry white at full alpha, and one pair in the batch is the same quad
+and UV twice with alpha **0.353** on the second - the engine's echo, declared at 35 % by the guest itself.
+`p2_vertex_colour_wins()` (`:7370`) accepts `(1,1,1,0.353)`, so the paint composites that echo faint, which is
+what the console does. The guest's colour data is therefore **not** the defect the last four passes suspected.
+
+**Pixels did not move.** No geometry or attribute decode changed; only the trace's source. The presented frame
+is the one (im) measured, and this pass does not claim otherwise.
+
+frame diff: port `out/im6-fix` (unchanged by this pass, 3 dumped, 3 lit) median 1,742 colours at 100.0 % lit, against `out/ref-reference/frames` median 1,361 colours at 100.0 % lit (best 1,449); median ratio 1.28. No new capture was taken because no pixel moved.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26; `out/logs/iq1.log` exit 0, 0 fault lines.
+
+**Reference sweep.** No register or library semantics were in question in this entry; the sweep recorded in
+(ip) for the tint fallback stands (`python3 tools/ref_search.py 'vertex colour attribute tint fallback shader
+constant multiply alpha'`: **NOT COVERED** by all 20 checkouts).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run; the standing `tools/frame_compare.py`
+figures against `out/ref-reference/frames` are quoted above.
+
+**Next measurement.** The echo is declared at 0.353 and composited at 0.353, so the remaining pale copy is not
+an alpha error. Compare one echo pair's *composited* result against the reference's glow: sample the same
+screen pixels in `out/im6-fix/frame-0002.png` and `out/ref-reference/frames/frame-0039.png` and print both
+colours, to say whether the port's echo lands at the same place and strength or the quad pair is offset by
+the 1.2-1.6x scale difference.
