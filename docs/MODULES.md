@@ -2982,6 +2982,22 @@ Measured A/B at the same window: 2,066,357 non-black with the bands against 2,01
 title screen's own art. Painting the refused draws as untextured fills was tried and reverted: 15 flips
 in 45 s against 470-530, because the fill path writes every pixel of the target per draw.
 
+**Those draws paint their own quad with their own colour (hb).** The refusal above is superseded: the
+family's own windows carry their own geometry and colour, and the head fallback is not theirs.
+`[compose] draw #17940: window 436 quad yes (0.0,0.0)-(1920.0,1080.0) colour yes (1.00,1.00,1.00,0.98)
+cb 0x01f9bf80 blend 40000504 scissor 00000000 00000000` is a full-target fill; `#17941` `(951,930)-
+(967,963)` at `(0.91,0.88,0.91)` and `#17942` `(964,929)-(981,964)` are sprite pieces; `#17943`
+`(281,999)-(281,1001)` and `#17944` `(0,0)-(0,0)` are degenerate. `compose_try_inner()` (`:10186`) now
+sends a no-sample draw whose descriptor is a **texture** to the fill path and paints it with
+`quad_exec_one(..., quad_first_vertex(), nverts)` (`:10229`) - its own window, its own colour - and a
+1:1 surface copy (`dfmt 10`) stays a copy, because a copy needs no sampler (`compose_source()` gate
+narrowed to `dfmt 37` at `:10189`). `p2_fill_row()` (`:7059`) writes two pixels per store and the whole
+target in one call when the pitch is the row width, and no repeat guard is used: target + colour is not a safe key. Measured:
+refusals 400+ per run before (print cap), 318 with the gate narrowed, **0** after; `out/hm2` flip-0400
+2,026,176 non-black / 22,227 colours and flip-0410 2,022,906 / 23,168, the same as the (ha) baseline. The head fallback
+as the family's geometry is **disproved**: four dumped frames at 0 non-black pixels. The black wedges
+stay because the family's fills land in `0x01f9bf80` and the presented frame is unchanged.
+
 **The attribute decode is correct, and the window really holds those bytes (ha).** All three
 attributes share one interleaved 32-byte record (`base 0x1fa3f0000 stride 32`, position `+0x00
 dfmt 13 nfmt 7`, colour `+0x10 dfmt 10 nfmt 0`, UV `+0x18 dfmt 11 nfmt 7 sel 4 5 0 1`), and the same

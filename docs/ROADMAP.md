@@ -589,6 +589,19 @@ where the refused draws wrote, the logo sits small and off-centre against the re
 button has no focus state, so Gate 3 stays unmet. Next: a row-fill path for an untextured full-target
 draw so those wedges close without the per-pixel fill cost (measured 15 flips in 45 s).
 
+State (hb): **the no-sample family renders instead of being dropped, and its geometry is its own window.**
+The family is mixed, not 42 identical stretches: `[compose] draw #17940: window 436 quad yes
+(0.0,0.0)-(1920.0,1080.0) colour yes (1.00,1.00,1.00,0.98)` is the page's full-target fill, `#17941`/
+`#17942` are 16x33 and 17x35 sprite pieces at their own places, and `#17943`/`#17944` are 0x2 and 0x0
+pixel quads. `compose_try_inner()` now sends a draw whose pixel program samples no image and whose
+descriptor is a texture to the fill path, painted by `quad_exec_one(..., quad_first_vertex(), nverts)`
+with the draw's own colour; the row store loop (`p2_fill_row()`) makes a full-target fill cheap.
+The head fallback is disproved with numbers: a fill of it presented four cleared frames at 0 non-black
+pixels, against 2.02-2.03 M with the own window. Refusals fall from 400+ per run (print cap) to 0 and the frame
+keeps the title art, but the black wedges do not close: the family's own fills land in `0x01f9bf80`
+and the presented frame does not change (2.17-2.49 % black against the baseline's 2.29 % / 2.44 %).
+Next: a draw census on the art flip to find the backdrop behind the sunburst rays.
+
 ## M4 — Input and audio — in progress (70)
 
 `libSceAudioOut`, `libSceAjm` (ATRAC9), `libScePad` over the host keyboard and

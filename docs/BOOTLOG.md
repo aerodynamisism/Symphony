@@ -16358,3 +16358,90 @@ cost; placement and scale come after that.
 **Next measurement.** Add a row-fill path for an untextured full-target draw (the 42 draws per flip the
 refusal drops) and re-measure flips 470-475, so the black wedges close without the per-pixel fill cost
 that ran at 15 flips in 45 s.
+
+## 2026-12-12 (hb) - the no-sample family paints its own quad with its own colour, and the head fallback is proven wrong
+
+**Measured before any change.** The family (ha) refuses is not 42 identical full-target stretches. Its
+own windows carry their own geometry, their own vertex colour and an empty generic scissor, and the
+set mixes three kinds of draw. One run with `P2_GPU_UI_TRACE=1` printed every refusal with the window
+the draw actually reads (`[compose] ... window N quad ... colour ... cb ... blend ... scissor ...`):
+
+- `draw #17940: window 436 quad yes (0.0,0.0)-(1920.0,1080.0) colour yes (1.00,1.00,1.00,0.98) cb
+  0x01f9bf80 blend 40000504 scissor 00000000 00000000` - the page's own full-target white fill.
+- `draw #17941: window 538 quad yes (951.2,930.3)-(967.2,963.3) colour yes (0.91,0.88,0.91,1.00)` and
+  `#17942: window 544 quad yes (964.2,929.3)-(981.2,964.3)` - two sprite pieces at their own places.
+- `draw #17943: window 550 quad yes (281.0,999.0)-(281.0,1001.0)` and `#17944: window 556 quad yes
+  (0.0,0.0)-(0.0,0.0)` - a 0x2-pixel and a 0x0-pixel quad, i.e. no coverage.
+- Every one of them names the same descriptor `01e61380 02500000 03ffcfff 94d00fac` (the art sheet,
+  not the font page (ha) traced) and carries `scissor 00000000 00000000` with `presented -1`.
+
+Two readings fit these bytes, and the port measured both:
+
+1. **The head quad, which is not theirs.** Painting the family as fills of the standing head fallback
+   (`quad_exec(..., NULL, nverts)`, whose head colour is `(0.00,0.00,0.00,1.00)`) presented **four
+   cleared frames in 45 s, 0 non-black pixels each** (`out/he2`). A black full-target quad over the
+   page erases the title art, so the head is not the geometry these draws carry. Reverted.
+2. **Their own window and their own colour.** This is the reading the guest's records state, and it is
+   what this pass ships.
+
+**What was changed** (`src/runtime/modules/libgnmdriver.c`):
+
+1. `compose_try_inner()` (`:10186`): a draw whose bound pixel program holds no `IMAGE_SAMPLE` and whose
+   descriptor is a **texture** (`dfmt 37`) now takes the fill path instead of returning 0 (`:10189`). It
+   is painted by `quad_exec_one(..., quad_first_vertex(), nverts)` (`:10229`), i.e. from its own vertex
+   window, with its own colour.
+2. `compose_source()` keeps the one T# decode it had before (ha); the sample test moved to the texture
+   case alone. Gating the **surface copies** (`dfmt 10`, `01f9bf80`/`01f88900`) was wrong for a second
+   reason: a 1:1 surface copy needs no sampler.
+3. `p2_fill_row()` (new, `:7059`): one row of one constant colour with two pixels per store, and a whole
+   target in one call when its pitch is its row width, so a full-target fill costs a store loop instead
+   of the per-pixel `memcpy` the (ha) attempt ran at 15 flips in 45 s.
+4. A fill that writes nothing clears the present alias (`:10234`), the same contract the texture refusal
+   keeps. No repeat guard: target + colour is not a safe key (`#17941` and `#17942` share both and cover
+   different rects), so the guard written earlier in this pass was deleted, not weakened.
+5. The refusal line now prints the window, its quad, the colour, the target, the blend and the scissor
+   (`:10287`), so the next pass reads a draw instead of guessing it.
+
+**Guest verification.** Same command shape as (gv), run twice:
+`P2_FRAME_DIR=out/hk1 P2_FRAME_DUMP=4 P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=440 P2_FLIP_EVERY=10
+./build/src/p2boot Game/CUSA00743 --timeout 45`.
+
+- Refusals per run: **400+ in (ha)** (its print cap, 210 `01f9bf80` + 190 `01f88900`, `out/hb2`), **318**
+  with the gate narrowed to textures alone (260 font page + 58 art sheet, `out/hj1`), and **0** once the
+  family paints its own window (`out/hl1`). Every member of the family now renders.
+- Two runs of the same shape; the frame stays in the baseline's order and is never emptied:
+  `out/hm1` flip-0400 2,028,581 non-black / 21,776 colours (2.17 % black), flip-0410 2,021,952 / 23,137
+  (2.49 %); `out/hm2` flip-0400 2,026,176 / 22,227 (2.29 %), flip-0410 2,022,906 / 23,168 (2.44 %). The
+  (ha) baseline at the same guests is 2,026,176 / 22,227, so this is the same picture to within the
+  guest's own frame timing.
+- No atlas bands returned: colours 22-24 k, not the 804-colour page and not the 25,269-colour band
+  frame; glyph text still reads as individual cells.
+
+frame diff: port `out/hm1` 2 flips, 2 coloured, best 2,314 colours at 97.9 % lit (`flip-0400`), 2,231 at
+97.5 % (`flip-0410`), and `out/hm2/flip-0410` 2,186 at 97.6 %; reference `out/ref-reference/frames` 180
+frames, median 1,361 colours at 100.0 % lit, per-frame best 1,449, colour ratio 0.588-0.623. The port
+carries more colours than the reference because of the black wedges and the cracked cloud edges.
+
+**Exact stop.** Timeout, exit 0, no fault and no signal in every run above.
+
+**Reference sweep.** `python3 tools/ref_search.py 'untextured draw own vertex window scissor empty
+GNM'`: `NOT COVERED` by all 20 checkouts. Recorded in `docs/BLOCKER-REFERENCES.md` (hb).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run (2 CPUs, the agent holds one), so
+the baseline capture stays: `out/ref-reference/frames`, the shadPS4/lavapipe capture of the same title
+screen (`frame-0039.png`).
+
+**Title-screen install (fz).** The app still installs no screen; the front end is full-target stretches
+into its own page, so the page is not a distinct title screen yet. The black wedges are **not** the
+family's pixels: with the family now painting its own quad and its own colour, the presented frame does
+not change, so the pixels the wedges need are written by no draw this pass touched. Viewed against
+`frame-0039.png`, the largest visible difference is that the sunburst rays paint **over** the logo in
+this port and **behind** it in the reference, with the same cream tint either way; the cloud backdrop is
+torn along the sprite edges. The next draw or target it needs is the backdrop the presented flip copies.
+
+**Host load.** 2.9-3.9.
+
+**Next measurement.** Run `P2_GPU_DRAW_CENSUS` on the art flip and read which draws write the presented
+buffer's wedge pixels, then make that backdrop draw render; the family's own-window fills are measured
+not to be it. Then the ray order: read whether the sunburst draw is submitted before the logo draw and
+whether `CB_BLEND0_CONTROL` 0x40000504 (bit 0 clear) is meant to blend.

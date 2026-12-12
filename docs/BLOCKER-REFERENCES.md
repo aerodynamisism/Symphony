@@ -3761,3 +3761,24 @@ program rather than from the user-data descriptor.
 | untextured fills for the refused draws | the fill path writes every pixel of the target per draw | a row fill for an untextured quad | **measured, reverted (ha)** | 15 flips in 45 s against 470-530 (`out/hf4`) |
 | the attribute decode read as the fault | it is correct: one interleaved 32-byte record, UV at `+0x18` dfmt 11 nfmt 7, and window 112 decodes real per-cell UVs | none | **disproved (ha)** | `[page] band slot 1: base 0x1fa3f0018 stride 32 ... dfmt 11 nfmt 7`; window 112 `(0.717285,0.412679) (0.930763,0.237549)`, window 550 zeros |
 | pixel program no image sample stale user data T# | no checkout decides a draw's source from its program's instruction list | none | `NOT COVERED` by all 20 checkouts (ha) | `python3 tools/ref_search.py 'pixel program no image sample stale user data T#'` |
+
+### 2026-12-12 (hb) - the no-sample family paints its own quad with its own colour
+
+`compose_try_inner()` sends a draw whose pixel program samples no image and whose descriptor is a
+texture to the fill path, and paints it from its **own** vertex window (`quad_first_vertex()`) with its
+own vertex colour. The head fallback is proven wrong with numbers. The sweep looks for a reference that
+decides an untextured draw's coverage from its own window when its generic scissor is empty.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| the no-sample draws were dropped, leaving 2.3-2.6 % of the frame at the clear colour | the family is mixed: `#17940` is a full-target `(1.00,1.00,1.00,0.98)` fill, `#17941`/`#17942` are 16x33 and 17x35 sprite pieces at their own places, `#17943`/`#17944` are 0x2 and 0x0 pixel quads | the (ha) sample test, moved to the texture case | **fixed (hb)**, `compose_try_inner()` `:10186`, `quad_exec_one(..., quad_first_vertex(), nverts)` `:10229` | refusals per run: 400+ in (ha) (`out/hb2`, print cap), 318 with the gate narrowed (`out/hj1`), **0** with the own-window fill (`out/hl1`); `out/hm2` flip-0400 2,026,176 non-black / 22,227 colours and flip-0410 2,022,906 / 23,168, the same picture as the (ha) baseline |
+| the head quad as the family's geometry | the head record holds another draw's `(0.00,0.00,0.00,1.00)` colour and a full-target quad, so a fill of it erases the page | none | **disproved (hb)**, reverted | four dumped frames at **0 non-black pixels** in 45 s (`out/he2`), against 2.02-2.03 M with the own window |
+| a full-target fill costs the frame | the fill path issued one 4-byte copy per pixel | a row store loop | **fixed (hb)**, `p2_fill_row()` `:7059`; no repeat guard, because target + colour is not a safe key (`#17941`/`#17942` share both and cover different rects) | the (ha) per-pixel attempt ran 15 flips in 45 s (`out/hf4`); the row loop writes two pixels per store and the whole target in one call when pitch == width*4 |
+| the surface copies refused as "no source" | a 1:1 surface copy (`dfmt 10`) needs no sampler, so the sample test does not apply to it | none | **fixed (hb)**, `compose_source()` gate narrowed to `dfmt 37` at `:10189` | (ha) refused `01f9bf80`/`01f88900` 400+ times per run (`out/hb2`); the (hb) run refuses none of them |
+| the black wedges behind the sunburst rays | the family's own fills land in `0x01f9bf80` and the presented frame does not change, so those pixels are written by no draw this pass touched | the backdrop draw and the surface the presented flip copies | **open, measured (hb)** | `out/hm1` 2.17 % / 2.49 % and `out/hm2` 2.29 % / 2.44 % black, i.e. the same picture as the (ha) baseline; `[rowpath] draw #17979 copy` is what first paints the bottom-left corner |
+| untextured draw own vertex window scissor empty GNM | no checkout decides an untextured draw's coverage from its own window with an empty generic scissor | none | `NOT COVERED` by all 20 checkouts (hb) | `python3 tools/ref_search.py 'untextured draw own vertex window scissor empty GNM'` |
+
+The sweep: `python3 tools/ref_search.py 'untextured draw own vertex window scissor empty GNM'` reports
+NOT COVERED by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4), so this disposition is this port's own work.

@@ -49,9 +49,9 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents the guest's own title-screen composition (the Peggle 2 logo, \"2\", rainbow sphere, clouds, sunburst rays and PLAY bar, best 2,340 colours at 97.3 % lit, measured (ha)) with black wedges where the draws whose pixel program samples no image are dropped; it is not yet 1:1 and not playable.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents the guest's own title-screen composition (the Peggle 2 logo, \"2\", rainbow sphere, clouds, sunburst rays and PLAY bar, best 2,314 colours at 97.9 % lit, measured (hb)). Every draw whose pixel program samples no image now renders its own quad with its own colour instead of being dropped; black wedges remain where no draw writes, so the picture is not yet 1:1 and not playable.",
     "points": [
-      "(ha) The rows of glyphs were a stale T#: the 42 full-target draws per flip contain no IMAGE_SAMPLE, so SH 0x10 still held the font page left by another draw and the port painted it over the frame. compose_source() now tests the program's own instruction list. A/B: 2,066,357 non-black with bands against 2,018,645 presenting the title art; build warning-clean, ctest 23/23.",
+      "(hb) The no-sample family renders its own quad with its own colour: the head fallback painted every dumped frame black (0 non-black pixels), the own window does not change the presented frame, and refusals fall from 318 per run to 0. Build warning-clean, ctest 23/23.",
       "(gv) The alias has one owner: an aliased draw is no longer recorded as a write, a refused or budget-skipped draw clears the alias, and the dead per-quad loop is deleted. Guest run: frames 472-473 present 2,066,357 non-black pixels, frame 471 the guest's own clear.",
       "(gu) The exact-copy alias survives the call that sets it and the frame dump reads the surface the flip presents. A/B at flips 471-473: 2,066,357 non-black with the fix, 0 without it."
     ],
@@ -105,8 +105,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 88,
-      "detail": "(ha) the page is the title screen's own composition: best frame 2,340 colours at 97.3 % lit against the reference's 1,361 at 100.0 %, a rise over (gv)'s 1,471 at 99.7 %",
-      "gap": "(ha) 3.5 % of the frame is black: the 42 draws whose pixel program samples no image are dropped, and the fills that would close them cost 15 flips in 45 s"
+      "detail": "(hb) the no-sample family paints its own quad with its own colour: 400+ refusals per run in (ha) become 0, frame 2.02-2.03 M non-black at 21-23 k colours",
+      "gap": "(hb) 2.2-2.5 % of the frame is black: the family's fills land in 0x01f9bf80 and the presented frame is unchanged, so the backdrop the flip copies is written by no draw yet"
     },
     {
       "name": "Audio, input, save, profile",
@@ -115,11 +115,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Add a row-fill path for an untextured full-target draw (the 42 draws per flip the refusal drops) and re-measure flips 470-475, so the black wedges close without the per-pixel fill cost that ran at 15 flips in 45 s.",
+  "next_measurement": "Run P2_GPU_DRAW_CENSUS on the art flip and read which draws write the presented buffer's wedge pixels, then render that backdrop; the family's own-window fills are measured not to be those pixels. Then the ray order against the logo.",
   "verified": [
-    "(ha) A/B at the same window: 2,066,357 non-black with the glyph bands (out/hn1) against 2,018,645 presenting the title art (out/hf6)",
-    "(ha) repeat runs: 2,026,318 (out/hf2), 2,017,363 (out/hf5), same order as the baseline; build warning-clean, ctest 23/23",
-    "(ha) both images viewed: glyph rows inside every shape without the fix, Peggle 2 title art with it"
+    "(hb) refusals per run: 400+ in (ha) (print cap, out/hb2), 318 with the gate narrowed to textures (out/hj1), 0 with the own-window fill (out/hl1)",
+    "(hb) two runs, frame in the baseline's order and never emptied: out/hm2 flip-0400 2,026,176 non-black / 22,227 colours, flip-0410 2,022,906 / 23,168",
+    "(hb) head-window fills measured and reverted: 4 dumped frames at 0 non-black pixels (out/he2)"
   ],
   "phases": [
     {

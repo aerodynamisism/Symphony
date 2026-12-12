@@ -5054,8 +5054,10 @@ static int compose_source(struct xf_image *im)
     *im = xf_image_decode(&g_xf.sh[0x10]);
     if (!im->base_field || im->width < 16u || im->height < 16u)
         return 0;
-    /* The T# is user data, so it outlives the program that wrote it (2026-12-12 (ha)). */
-    return p2_draw_samples_image();
+    /* The descriptor alone is not the question: whether the *program* samples it is, and that is
+     * asked where a texture is painted (2026-12-12 (ha)/(hb)). A surface (dfmt 10) is copied by the
+     * 1:1 rect path and needs no sampler, so this reader stays the one T# decode. */
+    return 1;
 }
 
 /* ---- the sampling blit: an atlas draw becomes writes into its own target -----
@@ -7054,6 +7056,21 @@ static unsigned long p2_corner_probe(const uint8_t *dst, unsigned dw, unsigned d
     return n;
 }
 
+static void p2_fill_row(uint8_t *row, unsigned n, uint32_t c)
+{
+    /* One row of one constant colour. A full-target fill issued as 4-byte copies costs more than the
+     * copy it replaces: the first attempt at painting these draws ran 15 flips in 45 s through the
+     * per-pixel path (measured (ha)). Two pixels per store is the same bytes at half the stores, and
+     * the row is 16-byte aligned for every target this port writes. 2026-12-12 (hb). */
+    uint32_t *p = (uint32_t *)(void *)row;
+    const uint64_t c2 = ((uint64_t)c << 32) | (uint64_t)c;
+    unsigned i = 0;
+    for (; i + 2u <= n; i += 2u)
+        memcpy(p + i, &c2, 8u);
+    if (i < n)
+        memcpy(p + i, &c, 4u);
+}
+
 static void quad_full_target_rows_impl(uint8_t *dst, unsigned dw, unsigned dh, unsigned dpitch,
                                        const uint8_t *src, const float tint[4], int blend);
 
@@ -7096,6 +7113,13 @@ static void quad_full_target_rows_impl(uint8_t *dst, unsigned dw, unsigned dh, u
         p2_copy_bytes(dst, src, (size_t)dw * (size_t)dh * 4u);
         return;
     }
+    /* The same for a fill: a target whose pitch is its row width is one block of one colour. */
+    if (!src && !blend && dpitch == dw * 4u) {
+        const uint32_t c32 = (uint32_t)col[0] | ((uint32_t)col[1] << 8) | ((uint32_t)col[2] << 16) |
+                             ((uint32_t)col[3] << 24);
+        p2_fill_row(dst, dw * dh, c32);
+        return;
+    }
     for (unsigned y = 0; y < dh; y++) {
         uint8_t *row = dst + (size_t)y * dpitch;
         const uint8_t *s = src ? src + (size_t)y * (size_t)dw * 4u : NULL;
@@ -7107,9 +7131,12 @@ static void quad_full_target_rows_impl(uint8_t *dst, unsigned dw, unsigned dh, u
                  * carry PARAM0 (0,0,0,0) (measured 2026-12-11 (et): draw #2's records read
                  * `tint (0.00,0.00,0.00,0.00)`), and writing that as an opaque black rectangle is
                  * the black box around every front-end sprite. The blended branch already skips
-                 * alpha 0 per texel; this is the same rule for the unblended fill. */
-                for (unsigned x = 0; x < dw; x++)
-                    memcpy(row + (size_t)x * 4u, col, 4u);
+                 * alpha 0 per texel; this is the same rule for the unblended fill.
+                 * One store per two pixels, because a full-target fill of 2,073,600 pixels is the
+                 * whole page and it runs for every untextured full-target draw (hb). */
+                const uint32_t c32 = (uint32_t)col[0] | ((uint32_t)col[1] << 8) |
+                                     ((uint32_t)col[2] << 16) | ((uint32_t)col[3] << 24);
+                p2_fill_row(row, dw, c32);
             }
             continue;
         }
@@ -8318,9 +8345,17 @@ int p2_compose_route(uint32_t tex_base, uint32_t color_base, int covers, int hav
 static uintptr_t g_written[64];
 static unsigned g_written_n;
 
+/* Counts every paint this stage completes, in any route. A full-target fill of one colour is
+ * redundant when nothing has painted since the last one of the same colour into the same target, and
+ * that is what this counter answers: the target-name ring below cannot, because it stops recording
+ * a surface after the first write (measured 2026-12-12 (hb): the band family issues the same white
+ * full-target fill many times in one flip, 8.3 MB each). */
+static unsigned long g_paint_seq;
+
 void p2_target_note(const void *p);
 void p2_target_note(const void *p)
 {
+    g_paint_seq++;
     if (!p)
         return;
     for (unsigned i = 0; i < g_written_n; i++)
@@ -10136,7 +10171,25 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
      * here: the source read below needs a T#, so the earlier order returned before any executor
      * saw these draws, which is why `0x01f9bf80` - the surface the whole chain samples - stayed
      * zero (measured (ms): `[memdump] 0xf9bf8000` 0 of 1 MiB non-zero at flip 100). */
-    if ((uint32_t)g_xf.sh[0x10] == 0u) {
+    /* `SH 0x10` holding nothing is a draw with no source at all: a solid fill of its own vertex
+     * colour, handled here because the source read below needs a T#.
+     * The same holds for a draw whose bound pixel program holds no `IMAGE_SAMPLE`: it paints its own
+     * vertex colour, and the descriptor at SH 0x10 is not its source ((ha) measured the glyph sheet the
+     * stale descriptor painted). Such a draw is painted as an untextured quad from **its own window**,
+     * which is what its records say: `[compose] draw #17940: window 436 quad yes (0.0,0.0)-(1920.0,1080.0)
+     * colour yes (1.00,1.00,1.00,0.98)` is the page's full-target white fill, and #17941/#17942 are
+     * (951,930)-(967,963) and (964,929)-(981,964) at colour (0.91,0.88,0.91), i.e. sprite pieces. The
+     * head fallback is *not* used here: the head quad carries another draw's black colour, and a fill
+     * of it painted every presented frame black (measured 2026-12-12 (hb), 0 non-black pixels, 4 dumped
+     * frames cleared). Degenerate members (#17943/#17944: 0x2 and 0x0 pixel quads) paint nothing, which
+     * is what the guest's own records say they do. */
+    int own_window_fill = 0;
+    if ((uint32_t)g_xf.sh[0x10] != 0u && !p2_draw_samples_image()) {
+        struct xf_image tim;
+        if (compose_source(&tim) && tim.dfmt == 37u)
+            own_window_fill = 1;
+    }
+    if ((uint32_t)g_xf.sh[0x10] == 0u || own_window_fill) {
         uint8_t *d = NULL;
         unsigned dp = w * 4u;
         if (presented >= 0) {
@@ -10165,7 +10218,16 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
             fprintf(stderr, "[quad] fill dst: cb 0x%llx -> 0x%llx %s\n", (unsigned long long)cb,
                     (unsigned long long)cba, d ? "resolves" : "no record");
         }
-        const int fill_ok = d && quad_exec(draw_no, d, w, h, dp, NULL, nverts);
+        /* No repeat guard here. A key of target + colour is not enough to skip a fill: two members of
+         * this family share `cb 0x01f9bf80` and the colour `(0.91,0.88,0.91)` and cover different rects
+         * (`#17941` (951,930)-(967,963), `#17942` (964,929)-(981,964)), so the second would be dropped
+         * while nothing had painted between them. Only a fill that covers the whole target would be
+         * provably redundant, and the measured cost of running these is inside the host's noise. */
+        /* An own-window fill keeps its own vertex records; a draw with no descriptor keeps the
+         * standing head/own-window rule of `quad_exec()`. */
+        const int fill_ok =
+            d && (own_window_fill ? quad_exec_one(draw_no, d, w, h, dp, NULL, quad_first_vertex(), nverts)
+                                  : quad_exec(draw_no, d, w, h, dp, NULL, nverts));
         compose_tail_note(draw_no, (uint32_t)cb, 0u, 0, 0, 0, 0xFFu, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0,
                           fill_ok ? CT_TAIL_FILL : CT_TAIL_FILL_NO_GEOM, NULL, fill_ok ? d : NULL,
                           dp, w, h);
@@ -10175,10 +10237,22 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                 p2_flip_write_note(draw_no, 0, d, w, h, dp);
             return 1;
         }
+        /* The fill wrote nothing, so a flip buffer this draw names must stop reading an alias: the
+         * alias is only valid while no other draw has touched the buffer (measured (gu)), and this
+         * route reaches the same contract the texture refusal makes below. */
+        if (presented >= 0 && presented < 8)
+            g_present_alias[presented] = NULL;
         return 0;
     }
     struct xf_image im;
-    if (!compose_source(&im)) {
+    /* A texture (dfmt 37) is only ever painted by sampling it, so its descriptor has to be the one the
+     * bound program names: when the program holds no `IMAGE_SAMPLE`, SH 0x10 is another draw's font
+     * page and painting it put the whole glyph sheet on the frame (measured 2026-12-12 (ha),
+     * `[page] draw #21113 ... band pixel program: sample 0`). A surface (dfmt 10) is a 1:1 rect copy
+     * and needs no sampler, which is why the test is on the texture case alone: gating the copies too
+     * took the page's own composition apart and left 2.3 % of the frame black (measured (hb), the
+     * refused draws' T# being `01f9bf80`/`01f88900`). */
+    if (!compose_source(&im) || (im.dfmt == 37u && !p2_draw_samples_image())) {
         /* A draw the refusal drops writes nothing into its target, so a flip buffer it names must
          * stop reading an alias: the alias is only valid while no other draw has touched the buffer
          * (measured (gu), and the same clear the budget-skip path makes at the top of this function). */
@@ -10187,11 +10261,38 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
         /* Visible, because a silently dropped draw reads as a missing layer: the T# at SH 0x10 is
          * user data and outlives the program that wrote it (2026-12-12 (ha)). */
         static unsigned told_nosample;
-        if (getenv("P2_GPU_UI_TRACE") && told_nosample++ < 4u)
+        if (getenv("P2_GPU_UI_TRACE") && told_nosample++ < 400u) {
+            /* What the dropped draw really is: its own window's coverage and colour beside the
+             * target, blend and scissor it names, so the disposition is chosen from the guest's own
+             * records instead of from the head fallback (2026-12-12 (hb)). */
+            const unsigned w = quad_first_vertex();
+            float x0 = 1.0e30f, y0 = 1.0e30f, x1 = -1.0e30f, y1 = -1.0e30f, c[4] = {0, 0, 0, 0};
+            int any = 0;
+            for (unsigned v = 0; v < 6u; v++) {
+                float f[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                if (!xf_fetch(g_xf_attr_tab, 0u, w + v, f))
+                    continue;
+                any = 1;
+                if (f[0] < x0)
+                    x0 = f[0];
+                if (f[0] > x1)
+                    x1 = f[0];
+                if (f[1] < y0)
+                    y0 = f[1];
+                if (f[1] > y1)
+                    y1 = f[1];
+            }
+            const int hc = xf_fetch(g_xf_attr_tab, 2u, w, c);
             fprintf(stderr,
-                    "[compose] draw #%lu: T# %08x %08x %08x %08x is not this draw's source (no image "
-                    "in the bound pixel program, or no descriptor); the draw is not textured\n",
-                    draw_no, g_xf.sh[0x10], g_xf.sh[0x11], g_xf.sh[0x12], g_xf.sh[0x13]);
+                    "[compose] draw #%lu: T# %08x %08x %08x %08x is not this draw's source; window "
+                    "%u quad %s (%.1f,%.1f)-(%.1f,%.1f) colour %s (%.2f,%.2f,%.2f,%.2f) cb 0x%08x "
+                    "blend %08x scissor %08x %08x presented %d\n",
+                    draw_no, g_xf.sh[0x10], g_xf.sh[0x11], g_xf.sh[0x12], g_xf.sh[0x13], w,
+                    any ? "yes" : "NONE", (double)x0, (double)y0, (double)x1, (double)y1,
+                    hc ? "yes" : "MISSING", (double)c[0], (double)c[1], (double)c[2], (double)c[3],
+                    (unsigned)(uint32_t)cb, g_xf.ctx[0x1E0u], g_xf.ctx[0x190u], g_xf.ctx[0x191u],
+                    presented);
+        }
         return 0;
     }
     const uint64_t saddr = (im.base_field << 8) | xf_map_tag();
