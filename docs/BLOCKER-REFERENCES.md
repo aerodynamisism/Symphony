@@ -3869,3 +3869,11 @@ behind a draw, so the question had to be measured in this port: `P2_GPU_DRAW_ADD
 17,088 distinct packets, 0 repeats. `python3 tools/ref_search.py 'motion echo sprite draw three times per
 frame'`: **NOT COVERED** by all 20, so the echo is the guest's own and grading its strength (the pixel
 program's colour multiply) is port-side work with no reference to copy.
+
+### (ii) 2026-12-12 — the V# descriptor and the pixel program's colour multiply
+`python3 tools/ref_search.py 'vertex shader attribute descriptor base stride decode'`: **NOT COVERED** by all
+20 checkouts; `'pixel program colour multiply destination export format'`: **NOT COVERED** by all 20. The
+decode this port uses is therefore its own, and the pass pinned it with `tests/test_vsharp.c` against the
+three descriptors the guest actually writes (`0x1fb9f8000` position, `0x1fb9f8010` colour, `0x1fb9f8018`
+UV, all stride 32). B9's row stands: no reference decides what a draw's own colour coefficient is when the
+program's multiply source is a zero user-data word.

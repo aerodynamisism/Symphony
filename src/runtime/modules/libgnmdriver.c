@@ -2882,7 +2882,17 @@ static float xf_number(uint32_t raw, unsigned bits, unsigned nfmt)
     }
 }
 
-static int xf_vsharp_at(const uint8_t *tab, unsigned index, xf_vsharp *v)
+/* One V# descriptor, as GCN packs it: the base in d0 plus the high byte of d1, the stride in
+ * d1's bits 16..29, the record count in d2, and the four selects, nfmt and dfmt in d3. Exported
+ * and covered by tests/test_vsharp.c, because both the fetch and the attribute window read it
+ * and the front-end's colour slot is addressed as a *field offset* of the same 32-byte record:
+ * `0x1fb9f8000` position, `0x1fb9f8010` colour, `0x1fb9f8018` UV (measured 2026-12-12 (ii)).
+ * A rule that rounded that offset to the record start reads the position's bytes as the colour
+ * and returns (0,0,0,1) for a sprite that is white (0xFFFFFFFF). */
+int p2_vsharp_decode(const uint8_t *tab, unsigned index, uint64_t *base, unsigned *stride,
+                     unsigned *nrec, unsigned *nfmt, unsigned *dfmt, unsigned sel[4]);
+int p2_vsharp_decode(const uint8_t *tab, unsigned index, uint64_t *base, unsigned *stride,
+                     unsigned *nrec, unsigned *nfmt, unsigned *dfmt, unsigned sel[4])
 {
     if (!tab || index >= 16u)
         return 0;
@@ -2890,16 +2900,29 @@ static int xf_vsharp_at(const uint8_t *tab, unsigned index, xf_vsharp *v)
     memcpy(d, tab + (size_t)index * 16u, 16u);
     if (!(d[0] | d[1] | d[2] | d[3]))
         return 0;
-    v->base = (uint64_t)d[0] | ((uint64_t)(d[1] & 0xFFu) << 32);
-    v->stride = (d[1] >> 16) & 0x3FFFu;
-    v->nrec = d[2];
-    v->sel[0] = d[3] & 7u;
-    v->sel[1] = (d[3] >> 3) & 7u;
-    v->sel[2] = (d[3] >> 6) & 7u;
-    v->sel[3] = (d[3] >> 9) & 7u;
-    v->nfmt = (d[3] >> 12) & 7u;
-    v->dfmt = (d[3] >> 15) & 0xFu;
+    if (base)
+        *base = (uint64_t)d[0] | ((uint64_t)(d[1] & 0xFFu) << 32);
+    if (stride)
+        *stride = (d[1] >> 16) & 0x3FFFu;
+    if (nrec)
+        *nrec = d[2];
+    if (sel) {
+        sel[0] = d[3] & 7u;
+        sel[1] = (d[3] >> 3) & 7u;
+        sel[2] = (d[3] >> 6) & 7u;
+        sel[3] = (d[3] >> 9) & 7u;
+    }
+    if (nfmt)
+        *nfmt = (d[3] >> 12) & 7u;
+    if (dfmt)
+        *dfmt = (d[3] >> 15) & 0xFu;
     return 1;
+}
+
+static int xf_vsharp_at(const uint8_t *tab, unsigned index, xf_vsharp *v)
+{
+    return p2_vsharp_decode(tab, index, &v->base, &v->stride, &v->nrec, &v->nfmt, &v->dfmt,
+                            v->sel);
 }
 
 
@@ -7197,10 +7220,21 @@ static int p2_program_tint(float out[4], char *how, size_t howlen)
     static float cached_v[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     static unsigned cached_muls;
     static unsigned cached_replaced;
+    static uint32_t cached_user[16];
+    static int cached_user_valid;
     const uint8_t *code = xform_program(0x08u, NULL);
     if (!code)
         return 0;
-    if (code != cached) {
+    /* The coefficient is read out of the draw's **pixel user data** (s0..s15 = SH 0x0c..0x1b),
+     * which the guest rewrites per draw, so the program pointer alone is not a key: a cached
+     * value from the first draw of a program would be handed to every later draw that uses the
+     * same program with different constants (measured 2026-12-12 (ii): the front end issues one
+     * program for every sprite of the burst and changes the user block between draws). */
+    uint32_t user[16];
+    for (unsigned r = 0; r < 16u; r++)
+        user[r] = g_xf.sh[0x0cu + r];
+    const int user_same = cached_user_valid && memcmp(user, cached_user, sizeof(user)) == 0;
+    if (code != cached || !user_same) {
         struct xf_psinfo ps;
         uint32_t sg[P2_PS_SGPRS];
         float v[4] = {1.0f, 1.0f, 1.0f, 1.0f};
@@ -7304,6 +7338,8 @@ static int p2_program_tint(float out[4], char *how, size_t howlen)
         cached_muls = ps.muls;
         cached_replaced = replaced;
         memcpy(cached_v, v, sizeof(v));
+        memcpy(cached_user, user, sizeof(user));
+        cached_user_valid = 1;
     }
     if (!cached_ok)
         return 0;
@@ -11020,6 +11056,22 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
             fprintf(stderr, "[place] draw #%lu: nverts %u first %u prim 0x%x\n", draw_no, nverts,
                     quad_draw_first(nverts), g_xf.uc[0x242u]);
             page_dump_window(draw_no, "atlaswin", quad_draw_first(nverts));
+            /* Every slot's descriptor beside the raw bytes of the record the paint reads: which
+             * slot really holds the colour, and which base the table names for it. */
+            for (unsigned sl = 0; sl < 4u; sl++) {
+                xf_vsharp vv;
+                if (!xf_vsharp_at(g_xf_attr_tab, sl, &vv))
+                    continue;
+                const uint8_t *rec = xf_fetch_record(&vv, quad_draw_first(nverts));
+                fprintf(stderr, "[vsharp] slot %u base 0x%llx stride %u dfmt %u nfmt %u sel %u %u %u %u rec:",
+                        sl, (unsigned long long)vv.base, vv.stride, vv.dfmt, vv.nfmt, vv.sel[0],
+                        vv.sel[1], vv.sel[2], vv.sel[3]);
+                for (unsigned k = 0; rec && k < 32u; k++)
+                    fprintf(stderr, " %02x", rec[k]);
+                if (!rec)
+                    fprintf(stderr, " (does not resolve)");
+                fprintf(stderr, "\n");
+            }
         }
         if (atlas_late || told_place++ < 40u || (font_page && told_font++ < 200u))
             fprintf(stderr,

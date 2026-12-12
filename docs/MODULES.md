@@ -3380,3 +3380,20 @@ The copy is executed and counted (`CT_TAIL_COPY`), not dropped: dropping it leav
 `out/ig11`). `CB_COLOR0_INFO.FAST_CLEAR` (bit 13) is 0 on every target of this guest and the clear words
 (`0x323`/`0x324`) are never written, so no hardware clear explains the frame; the accumulation this pass
 removed came from the invented quad.
+
+### The V# decode and the tint cache, 2026-12-12 (ii)
+
+`p2_vsharp_decode()` (`src/runtime/modules/libgnmdriver.c:2885`) is the single decode of a GCN vertex-buffer
+descriptor and is exported for `tests/test_vsharp.c`. The front end addresses three *fields of one 32-byte
+record*: position at base `0x1fb9f8000`, colour at `0x1fb9f8010`, UV at `0x1fb9f8018`, all stride 32. The
+decode keeps the base exactly (the high byte in d1 included) and does not round it to the record start; a
+rounding decode would read the position's bytes as the colour. Measured record 16 of a burst sprite:
+`29 9f e9 44 38 1f e4 43 00 00 00 3f 00 00 80 3f | ff ff ff ff | 00 00 00 00 00 80 b2 3e 00 c0 f3 3e` =
+position (1866.18, 456.24, 0.5, 1), colour white `0xFFFFFFFF`, UV (0.3486, 0.4761). **Status `done`** for the
+decode; the fetch it feeds is correct for these draws.
+
+`p2_program_tint()` (`:7193`) now keys its cache on the pixel program **and** the sixteen pixel user-data
+words (`SH 0x0c..0x1b`), because the coefficient is read from that block and the guest rewrites it per draw.
+Measured effect on this guest: none - both of the front end's programs still yield `1 1 1 1`, because their
+user block is zero and the multiply would otherwise paint the frame black. **Status `partial`**: the cache is
+right, the coefficient itself is not recoverable from the sources this port reads.

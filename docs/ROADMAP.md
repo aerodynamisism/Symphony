@@ -480,6 +480,13 @@ phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
 
+State (ii): the attribute fetch is proven correct, not misread. One 32-byte record holds the position at
++0x00, the vertex colour at +0x10 (`ff ff ff ff`, white) and the UV at +0x18, and the three V# bases are field
+offsets into it (`p2_vsharp_decode()`, `libgnmdriver.c:2885`, pinned by `tests/test_vsharp.c`). The (ih) premise
+that the colour slot read the position's bytes is withdrawn. `p2_program_tint()` no longer caches on the program
+pointer alone (`:7193`), but both front-end programs still yield `1 1 1 1` because their user block is zero, so
+**no pixel changed and the duplicate remains**; the next step is the program's export path, not its operands.
+
 State (ig): the composite ping-pong copies are named with data. `[uvrec]` shows their own four-record window holds
 **no UV attribute** (`slot -1`) while their vertex count is `3221321984`, the next packet's header, so the UV rect the
 route reported (`(0,0)-(0.9919,0.6101)`) was read from 32 records of the following draws. `quad_exec()` painted the

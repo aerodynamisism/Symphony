@@ -16899,3 +16899,63 @@ here (`P2_GPU_DRAW_ADDR`). `python3 tools/ref_search.py 'motion echo sprite draw
 **Reference comparison.** `scripts/reference_probe.sh` was not re-run (host load 2.2 on two cores, measured
 5.8 flips/s in the 90 s run); the standing capture `out/ref-reference/frames` was used, and the comparison
 figures on the `frame diff:` line above are the (ig) capture against it, because this pass changes no pixels.
+
+## 2026-12-12 (ii) — the attribute fetch is right, the colour is white, and the tint cache was stale
+
+**What was measured.** Every slot's descriptor beside the raw bytes of the record the paint reads
+(`[vsharp]`, `P2_GPU_UI_TRACE=1 P2_GPU_PLACE_AFTER=<draw>`), for one burst draw (`first 16`):
+
+```
+[vsharp] slot 0 base 0x1fb9f8000 stride 32 dfmt 13 nfmt 7 sel 4 5 6 1
+[vsharp] slot 1 base 0x1fb9f8018 stride 32 dfmt 11 nfmt 7 sel 4 5 0 1
+[vsharp] slot 2 base 0x1fb9f8010 stride 32 dfmt 10 nfmt 0 sel 4 5 6 7
+slot 0 rec: 29 9f e9 44 38 1f e4 43 00 00 00 3f 00 00 80 3f | ff ff ff ff | 00 00 00 00 00 80 b2 3e 00 c0 f3 3e
+```
+
+The record is 32 bytes: position (1866.18, 456.24, 0.5, 1) at +0x00, colour `0xFFFFFFFF` at +0x10,
+UV `(0.3486, 0.4761)` as two floats at +0x18. So the three bases address **fields of one record**,
+and the port's fetch reads them correctly: the sprite's vertex colour is **white opaque**, not
+`(0,0,0,1)`. The (ih) reading that attr 2's base "resolves inside the position record" is
+**withdrawn**: the base is a field offset, and `quad_draw_first`-based reads land on the right field.
+That closes the premise of this pass: the duplicate is not a misread vertex colour.
+
+**What was changed (behaviour, no pixels moved).**
+1. `p2_vsharp_decode()` (`src/runtime/modules/libgnmdriver.c:2885`) is now the one V# decode, with the
+   base kept exactly (including a base above 4 GiB) and the field offset preserved; `xf_vsharp_at()`
+   calls it. Pinned by `tests/test_vsharp.c` with the three measured descriptors, an unwritten slot,
+   a base above 4 GiB, and the null-out-parameter form. `ctest` 24/24.
+2. `p2_program_tint()` cached its coefficient on the **pixel program pointer alone**
+   (`libgnmdriver.c:7193`), though the coefficient is read from the draw's pixel user data
+   (`SH 0x0c..0x1b`), which the guest rewrites per draw. The cache key now includes those sixteen
+   words, so a draw cannot inherit another draw's constants.
+
+**Measured effect: none on the frame.** With both changes the tint is still
+`0 colour multiply(ies) -> 1 1 1 1` (5,215 draws) and `4 colour multiply(ies) -> 1 1 1 1` (1,830
+draws), i.e. the guest's user block is `00000000 00000000 00000000 00000000` for these draws and the
+program's multiply reads s2, which is zero - the port keeps its documented substitution of 1 rather
+than painting the frame black. **The pale duplicate logo and the ray wedges are still in the frame.**
+The pass outcome is not met, and this entry does not claim it.
+
+frame diff: no new capture could be compared - the 40 s run with `P2_GPU_SKIP_FULLPAGE=1` reached
+draw 15,000+ but not flip 383, so it wrote 0 frames (`out/ii3`: frames=0). The standing figures stay
+the (ig) ones: port best **1,336** colours at **100.0 %** lit against the reference's median **1,361**
+(best 1,449), ratio 0.982.
+
+**Where the fade cannot be, measured.** Vertex colour: white (above). Pixel user data s0..s3: zero for
+every burst draw. Constant buffer `0x01ffe000`: zeros in both address forms ((ih)). So the echo's
+strength is not in any of the three places this port reads, and the next pass must decode the pixel
+program's *actual* export path (the multiply's destination channel and the export format) instead of
+its source operands.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` **24/24** (new case `vsharp`); fresh run
+exit 0, 0 fault lines, 0 packets unresolvable.
+
+**Reference sweep.** `python3 tools/ref_search.py 'vertex shader attribute descriptor base stride decode'`:
+**NOT COVERED** by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4); `'pixel program colour multiply destination
+export format'`: **NOT COVERED** by all 20 as well. Recorded in `docs/BLOCKER-REFERENCES.md` section `(ii)`.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run (host load 2.2 on two cores).
+`tools/frame_compare.py out/ii3 --against out/ref-reference/frames` reports `A frames=0`, so this pass has
+no comparison of its own and repeats the (ig) figures; that is stated in the entry's `frame diff:` line.

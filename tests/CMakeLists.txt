@@ -135,6 +135,14 @@ target_link_libraries(test_compose_quad PRIVATE p2core)
 p2_warnings(test_compose_quad)
 add_test(NAME compose_quad COMMAND test_compose_quad)
 
+# The V# descriptor decode: the front-end's colour slot is a field offset (+0x10) inside the same
+# 32-byte record the position (+0x00) and UV (+0x18) slots address, so the base must be kept
+# exactly and the high byte must survive (measured 2026-12-12 (ii)).
+add_executable(test_vsharp test_vsharp.c)
+target_link_libraries(test_vsharp PRIVATE p2core)
+p2_warnings(test_vsharp)
+add_test(NAME vsharp COMMAND test_vsharp)
+
 # The screen-manager transition rule behind the `[gate]` instrument: a null pending screen is not a
 # transition, and reading its unset fields as "state -1, timer 0" sent a whole pass after a timer
 # that was never running (2026-12-10 (cf)).

@@ -13,7 +13,7 @@
     "of": 3,
     "list": [
       "entry runs the game's own code (met)",
-      "present path: the best lit flip measures 1,336 colours at 100.0 % lit (measured (ig)) against the reference's 1,361 median at 100.0 % (best 1,449); the pale duplicate logo and the ray wedges remain (measured (ih): they are the guest's own echo draws, painted opaque)",
+      "present path: the best lit flip measures 1,336 colours at 100.0 % lit (measured (ig)) against the reference's 1,361 median (best 1,449); the duplicate and the wedges remain, and (ii) measured that the vertex colour is white and the pixel user data is zero for those draws",
       "plays a level at 1:1 (not met)"
     ]
   },
@@ -51,17 +51,17 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws: on its lit flips the presented frame measures 1,394 colours at 100.0 % lit against the reference's 1,361 at 100.0 % (colour ratio 0.976, measured (if)). It is not yet 1:1 and not playable: the same front-end draws are composited on top of a pale duplicate of the logo and its rays, 39 of 48 dumped flips present a cleared buffer, and the app installs no screen.",
     "points": [
-      "(ih) The repeated cells are the guest's own echo draws: the same sprite three times per flip at offsets; 17,088 draws came from 17,088 distinct packets, so nothing is replayed.",
+      "(ii) The V# fetch is correct: one 32-byte record holds position (+0x00), colour 0xFFFFFFFF (+0x10) and UV (+0x18), so the sprite's vertex colour is white, not black; the tint cache no longer keys on the program alone.",
       "(ie) The ghost logo is the guest's own whole-page draw (#17159: attr 0 the whole target in pixels, attr 1 the whole 4096 page), not an ordering artefact; skipping it leaves the page flat. Per-sprite rects now read correctly (#17196 crop 800,1034 13x19).",
       "(hd) The repeat exemption is licensed on an idempotent write (unblended, or SrcAlpha over a fully opaque source), not on the blend bit: [dedupe] skips return to 5,500 per run and the 45 s window presents 408-413 flips. Black stays 0.00 %; ratio 0.832 -> 0.860; build warning-clean, ctest 23/23.",
       "(hc) The blend enable is bit 30, not bit 0: the UI's 0x40000504 (enable, SrcAlpha, OneMinusSrcAlpha) was drawn opaque, so the atlas's black area replaced the cloud backdrop. Black falls 2.28 % -> 0.00 %, lit 97.5 % -> 100.0 %, colour ratio 0.610 -> 0.832; build warning-clean, ctest 23/23.",
       "(hb) The no-sample family renders its own quad with its own colour: the head fallback painted every dumped frame black (0 non-black pixels), the own window does not change the presented frame, and refusals fall from 318 per run to 0. Build warning-clean, ctest 23/23.",
       "(gv) The alias has one owner: an aliased draw is no longer recorded as a write, a refused or budget-skipped draw clears the alias, and the dead per-quad loop is deleted. Guest run: frames 472-473 present 2,066,357 non-black pixels, frame 471 the guest's own clear."
     ],
-    "stop": "(ih) Gate 3 is NOT MET. The duplicate is the guest's own echo draws, and the port paints each with the tint fallback 1 1 1 1 because the pixel program's multiply source reads as zero, so the faint trail shows as a duplicate. No rendering fix landed this pass.",
-    "next_measurement": "Decode the pixel program's colour multiply source (the constant window its scalar loads name) and use it as the tint, so the guest's echo draws fade instead of painting opaque."
+    "stop": "(ii) Gate 3 is NOT MET. The duplicate is not a misread vertex colour and not a stale tint: the echo draws carry white, zero user data and an empty constant buffer, so their strength comes from a path this port does not decode yet. No pixel change this pass.",
+    "next_measurement": "Decode the pixel program's export path (the multiply's destination channel and the export format) for one echo draw and compare it with the crisp logo's draw, so the echo's own strength is read instead of substituted."
   },
-  "stop": "(ih) Gate 3 is NOT MET. The duplicate and the wedges are the guest's own echo draws, painted opaque by the tint fallback; the fade factor the pixel program's scalar loads name is the next blocker.",
+  "stop": "(ii) Gate 3 is NOT MET. The attribute fetch is proven correct and the tint cache fixed, but the frame still shows the duplicate; the echo's strength is not in the vertex colour, the user data or 0x01ffe000.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -108,8 +108,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 92,
-      "detail": "(ih) the repeated cells are the guest's own echo draws; 0 replayed packets in 17,088 draws",
-      "gap": "(ih) echo draws paint opaque (tint fallback 1 1 1 1), so the trail shows as a duplicate"
+      "detail": "(ii) V# decode pinned by test: position +0x00, colour 0xFFFFFFFF +0x10, UV +0x18",
+      "gap": "(ii) the echo draws' strength is not in the vertex colour, user data or 0x01ffe000; duplicate remains"
     },
     {
       "name": "Audio, input, save, profile",
@@ -118,11 +118,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Decode the pixel program's colour multiply source (the constant window its scalar loads name) and use it as the tint, so the guest's echo draws fade instead of painting opaque.",
+  "next_measurement": "Decode the pixel program's export path (the multiply's destination channel and the export format) for one echo draw and compare it with the crisp logo's draw, so the echo's own strength is read instead of substituted.",
   "verified": [
-    "(ih) `[drawaddr]` 17,088 draws: 0 identical consecutive packets",
-    "(ih) one cell drawn 3x in one flip at (625,144), (710,205), (666,28) - the echo",
-    "(ih) `[quad] ... tint ... 1 1 1 1` while PARAM0 is (0,0,0,1): the fade is lost"
+    "(ii) `[vsharp]` slot 2 base 0x1fb9f8010 stride 32 dfmt 10: record 16 colour = ff ff ff ff (white)",
+    "(ii) V# decode pinned by tests/test_vsharp.c; ctest 24/24",
+    "(ii) tint still 1 1 1 1 for both programs: the substitution is not what makes the echo"
   ],
   "phases": [
     {
