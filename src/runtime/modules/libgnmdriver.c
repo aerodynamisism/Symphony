@@ -10998,7 +10998,30 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
          * in the flip (2026-12-12 (gz)). */
         static unsigned told_font;
         const int font_page = im.width == 2048u && im.height == 2048u;
-        if (told_place++ < 40u || (font_page && told_font++ < 200u))
+        /* `P2_GPU_PLACE_AFTER=<draw>` (probe, 2026-12-12 (ih)): the atlas draws of the front-end
+         * burst, with the same state the first 40 get. The cap above is spent on the loading phase,
+         * so the burst's own draws - the repeated cells and the wedges - were never printed. */
+        static unsigned long place_from = 0ul;
+        static int place_from_read;
+        if (!place_from_read) {
+            place_from_read = 1;
+            const char *e = getenv("P2_GPU_PLACE_AFTER");
+            place_from = e ? strtoul(e, NULL, 0) : 0ul;
+        }
+        static unsigned told_atlas;
+        int atlas_late = 0;
+        if (place_from && draw_no >= place_from && im.width == 4096u && told_atlas < 24u) {
+            told_atlas++;
+            atlas_late = 1;
+        }
+        /* The burst draw's own window, record by record, as the paint fetches it: the sheared UV
+         * quad and the drifting cell rects can only be graded against these records. */
+        if (atlas_late) {
+            fprintf(stderr, "[place] draw #%lu: nverts %u first %u prim 0x%x\n", draw_no, nverts,
+                    quad_draw_first(nverts), g_xf.uc[0x242u]);
+            page_dump_window(draw_no, "atlaswin", quad_draw_first(nverts));
+        }
+        if (atlas_late || told_place++ < 40u || (font_page && told_font++ < 200u))
             fprintf(stderr,
                     "[place] draw #%lu: cb 0x%08x quad (%.1f,%.1f)-(%.1f,%.1f) "
                     "uv (%.4f,%.4f)-(%.4f,%.4f) tint %.3f %.3f %.3f %.3f src %ux%u\n",
@@ -11062,9 +11085,11 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                 ps_window_trace("cell", draw_no);
             }
         }
+        /* The viewport lives in context 0x10f..0x112 (the registers `quad_exec()` reads); this line
+         * used to read 0x210f..0x2112 and printed `x 0 0 y 0 0` for every burst draw (measured (ih)). */
         fprintf(stderr, "[place] draw #%lu: viewport x %g %g y %g %g\n", draw_no,
-                (double)xf_ctx_float(0x210Fu), (double)xf_ctx_float(0x2110u),
-                (double)xf_ctx_float(0x2111u), (double)xf_ctx_float(0x2112u));
+                (double)xf_ctx_float(0x10Fu), (double)xf_ctx_float(0x110u),
+                (double)xf_ctx_float(0x111u), (double)xf_ctx_float(0x112u));
         /* Ground truth for the placement question: every attribute the draw binds, fetched exactly as
          * the draw fetches it (so the format and the selects are applied), the colour write masks, the
          * target's own info word, the texture descriptor, and whether the draw reads the surface it
@@ -11216,15 +11241,26 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                     }
                     fprintf(stderr, "\n");
                 }
-                const uint8_t *cb = xf_resolve_gcn(0x01ffe000u, 64u);
-                if (cb) {
-                    fprintf(stderr, "[place] draw #%lu: buffer 0x01ffe000 first 16 floats:",
-                            draw_no);
-                    for (unsigned k = 0; k < 16u; k++) {
+                /* The pixel program's multiply reads its fade from a constant window; the same
+                 * words are tried in both address forms, because a buffer that reads as zeros
+                 * through the raw form is exactly what makes the tint fall back to 1 1 1 1
+                 * (measured (ih)). */
+                for (unsigned form = 0; form < 2u; form++) {
+                    const uint32_t wd = 0x01ffe000u;
+                    const uint64_t a = form ? p2_compose_target_addr(wd, xf_map_tag(), 0)
+                                           : p2_compose_target_addr(wd, xf_map_tag(), 1);
+                    const uint8_t *cb = (const uint8_t *)(uintptr_t)xf_resolve(a, 64u);
+                    if (!cb)
+                        cb = xf_resolve_gcn(form ? (uint32_t)a : wd, 64u);
+                    fprintf(stderr, "[place] draw #%lu: buffer 0x%08x (%s form) first 16 floats:",
+                            draw_no, wd, form ? "256-byte-unit" : "as given");
+                    for (unsigned k = 0; cb && k < 16u; k++) {
                         float f;
                         memcpy(&f, cb + (size_t)k * 4u, 4u);
                         fprintf(stderr, " %g", (double)f);
                     }
+                    if (!cb)
+                        fprintf(stderr, " (does not resolve)");
                     fprintf(stderr, "\n");
                 }
             }
@@ -14124,6 +14160,13 @@ static void gnm_decode_stream(const uint8_t *bytes, uint32_t len, const char *la
                                 &dmadata_shown);
             if (top_op == 0x27u || top_op == 0x2Du || top_op == 0x2Eu || top_op == 0x35u) {
                 draws++;
+                /* `P2_GPU_DRAW_ADDR` (probe, 2026-12-12 (ih)): the packet this draw was decoded
+                 * from, as (buffer label, dword offset). Two consecutive draws that name the same
+                 * packet are one guest packet executed twice - the duplicate a byte-identical pair
+                 * of draws would otherwise be blamed on the guest for. */
+                if (getenv("P2_GPU_DRAW_ADDR"))
+                    fprintf(stderr, "[drawaddr] draw #%lu op %02x %s +0x%04x count %u\n", (unsigned long)draws,
+                            top_op, label, at * 4u, count);
                 /* The write watch is armed from the guest's first draw, not from a checkpoint: the
                  * bytes it is watching have to be watched before anything can upload them, and the
                  * draw count is the same in every run. */

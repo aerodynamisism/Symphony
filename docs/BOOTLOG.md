@@ -16849,3 +16849,53 @@ word; that arm was measured and closed (bit 0 on this guest). Recorded in `docs/
 **Reference comparison.** `scripts/reference_probe.sh` was not re-run (two cores, one held by this pass); the
 standing baseline capture `out/ref-reference/frames` was compared against both arms of the A/B with
 `tools/frame_compare.py`.
+
+## 2026-12-12 (ih) — the repeated cells are the guest's own draws; the duplicate is not a replayed packet
+
+**What was measured.** The burst's own window, record by record, from the paint's own fetch
+(`P2_GPU_PLACE_AFTER=<draw>`, `[page] atlaswin`), and the packet each draw came from
+(`P2_GPU_DRAW_ADDR=1`, `[drawaddr]`).
+
+1. `[drawaddr]` over **17,088 draws: 0 identical consecutive packets.** Every draw is its own packet in the
+   guest's command stream, so no draw is decoded twice; a duplicated or stale packet cannot explain a
+   repeated cell.
+2. Grouping the burst's `[place]` rows by UV rect: the cell `(0.349,0.476)-(0.487,0.61)` is drawn **three
+   times inside one flip** at quads `(625,144)-(1463,968)`, `(710,205)-(1548,1029)`, `(666,28)-(1504,853)` -
+   the same 838x824 sprite at three offsets, which is a motion echo the engine draws on purpose. The crisp
+   and the pale copy are two of those echoes, not one draw painted twice.
+3. The burst draws are rotated sprites and their records resolve: `[page] atlaswin v16..v21` = (1866.18,
+   578.892) (1834.16,1080) (1163,1080) (1866.18,578.892) (1163,1080) (1197.75,536.182), i.e. a quad as two
+   triangles with repeated corners - legitimate geometry, not a scaffold.
+4. The `[place]` "viewport x 0 0 y 0 0" line reads ctx `0x210f..0x2112`; the real viewport is
+   `0x10f..0x112` ("vport x 960 960 y -540 540"), so that probe line was reading the wrong registers and is
+   corrected to the same registers `quad_exec()` uses. No pixel change.
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`: `P2_GPU_PLACE_AFTER` and `[page] atlaswin`
+(the burst draw's own records, 24 per run, capped) and `P2_GPU_DRAW_ADDR`/`[drawaddr]` (the packet behind a
+draw). Both are gated probes; the only behaviour change this pass is the viewport register correction in the
+`[place]` trace. **No rendering fix is claimed: the pale duplicate logo and the ray wedges remain.**
+
+frame diff: port and reference unchanged by this pass - the (ig) capture `out/ig14` best **1,336** colours at
+**100.0 %** lit against the reference's median **1,361** at 100.0 % (best 1,449), ratio 0.982 on the best
+frame; the composition is still wrong and the duplicate is still visible.
+
+**Why the outcome is not met.** The duplicate and the wedges are the guest's own echo draws (three copies of
+one sprite per flip, at offsets, blended). They are not a replayed packet, an indirect-buffer mis-decode, a
+second render target or a coordinate-space error in the port: the port paints each of the three at the
+position and UV the guest's own records name. What is wrong is their **strength**: `[quad] ... tint from the
+draw's own pixel program: 4 colour multiply(ies), 0 misread -> 1 1 1 1` and the vertex colour PARAM0 is
+`(0,0,0,1)`, which the shader multiplies by - so the port substitutes opaque white for every echo and the
+faint trail becomes a duplicate. The next pass must decode that fade factor (the constant window the pixel
+program's scalar loads name) instead of substituting 1.
+
+**Build, tests, guest runs.** Build warning-clean; `ctest` 23/23; fresh runs exit 0, 0 fault lines, 0
+packets unresolvable; 35-90 s runs present 397-520 flips at 5.8-44 flips/s (host load).
+
+**Reference sweep.** `python3 tools/ref_search.py 'duplicate packet decode twice command buffer'`: **NOT
+COVERED** by all 20 checkouts; no reference records the packet behind a draw, so the question was measured
+here (`P2_GPU_DRAW_ADDR`). `python3 tools/ref_search.py 'motion echo sprite draw three times per frame'`:
+**NOT COVERED** by all 20. Recorded in `docs/BLOCKER-REFERENCES.md` section `(ih)`.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run (host load 2.2 on two cores, measured
+5.8 flips/s in the 90 s run); the standing capture `out/ref-reference/frames` was used, and the comparison
+figures on the `frame diff:` line above are the (ig) capture against it, because this pass changes no pixels.

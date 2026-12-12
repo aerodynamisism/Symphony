@@ -1,5 +1,5 @@
 {
-  "title": "Symphony — Peggle 2 for PC",
+  "title": "Symphony \u2014 Peggle 2 for PC",
   "subtitle": "CUSA00743 . measured on this dump, not estimated",
   "updated": "2026-12-12",
   "overall": {
@@ -13,7 +13,7 @@
     "of": 3,
     "list": [
       "entry runs the game's own code (met)",
-      "present path: the best lit flip measures 1,336 colours at 100.0 % lit (measured (ig)) against the reference's 1,361 median at 100.0 % (best 1,449); the composition is still wrong (a pale duplicate logo and the ray wedges remain), and the capture's whole-run median is 1 colour at 0.0 % lit",
+      "present path: the best lit flip measures 1,336 colours at 100.0 % lit (measured (ig)) against the reference's 1,361 median at 100.0 % (best 1,449); the pale duplicate logo and the ray wedges remain (measured (ih): they are the guest's own echo draws, painted opaque)",
       "plays a level at 1:1 (not met)"
     ]
   },
@@ -51,17 +51,17 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws: on its lit flips the presented frame measures 1,394 colours at 100.0 % lit against the reference's 1,361 at 100.0 % (colour ratio 0.976, measured (if)). It is not yet 1:1 and not playable: the same front-end draws are composited on top of a pale duplicate of the logo and its rays, 39 of 48 dumped flips present a cleared buffer, and the app installs no screen.",
     "points": [
-      "(ig) The composite copy's own window holds no UV attribute (`[uvrec] ... nverts 3221321984 slot -1`), so its reported UV rect came from 32 records of the following draws; it is now executed as a 1:1 carry instead of the buffer head's invented quad.",
+      "(ih) The repeated cells are the guest's own echo draws: the same sprite three times per flip at offsets; 17,088 draws came from 17,088 distinct packets, so nothing is replayed.",
       "(ie) The ghost logo is the guest's own whole-page draw (#17159: attr 0 the whole target in pixels, attr 1 the whole 4096 page), not an ordering artefact; skipping it leaves the page flat. Per-sprite rects now read correctly (#17196 crop 800,1034 13x19).",
       "(hd) The repeat exemption is licensed on an idempotent write (unblended, or SrcAlpha over a fully opaque source), not on the blend bit: [dedupe] skips return to 5,500 per run and the 45 s window presents 408-413 flips. Black stays 0.00 %; ratio 0.832 -> 0.860; build warning-clean, ctest 23/23.",
       "(hc) The blend enable is bit 30, not bit 0: the UI's 0x40000504 (enable, SrcAlpha, OneMinusSrcAlpha) was drawn opaque, so the atlas's black area replaced the cloud backdrop. Black falls 2.28 % -> 0.00 %, lit 97.5 % -> 100.0 %, colour ratio 0.610 -> 0.832; build warning-clean, ctest 23/23.",
       "(hb) The no-sample family renders its own quad with its own colour: the head fallback painted every dumped frame black (0 non-black pixels), the own window does not change the presented frame, and refusals fall from 318 per run to 0. Build warning-clean, ctest 23/23.",
       "(gv) The alias has one owner: an aliased draw is no longer recorded as a write, a refused or budget-skipped draw clears the alias, and the dead per-quad loop is deleted. Guest run: frames 472-473 present 2,066,357 non-black pixels, frame 471 the guest's own clear."
     ],
-    "stop": "(ig) Gate 3 is NOT MET. The composite copies are executed as the 1:1 carry they are, so the port no longer invents their quad, but the pale duplicate logo and the ray wedges are still in the frame I viewed: the next pass starts at the atlas cell that is drawn three or four times per flip at drifting quads.",
-    "next_measurement": "One atlas cell is drawn three or four times per flip at drifting quads: print the primitive and the vertex records of one such draw and of the crisp logo's draw, to decide whether the repeats are the guest's parallax or one draw painted several times."
+    "stop": "(ih) Gate 3 is NOT MET. The duplicate is the guest's own echo draws, and the port paints each with the tint fallback 1 1 1 1 because the pixel program's multiply source reads as zero, so the faint trail shows as a duplicate. No rendering fix landed this pass.",
+    "next_measurement": "Decode the pixel program's colour multiply source (the constant window its scalar loads name) and use it as the tint, so the guest's echo draws fade instead of painting opaque."
   },
-  "stop": "(ig) Gate 3 is NOT MET. The port stops inventing the composite copies' quad (they are 1:1 row copies now), but the pale duplicate logo and the ray wedges remain in the frame, so the composition still differs from the reference.",
+  "stop": "(ih) Gate 3 is NOT MET. The duplicate and the wedges are the guest's own echo draws, painted opaque by the tint fallback; the fade factor the pixel program's scalar loads name is the next blocker.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -108,8 +108,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 92,
-      "detail": "(ig) the copies' own window has no UV, so they are 1:1 row copies now; best lit frame 1,336 colours",
-      "gap": "(ig) pale duplicate logo and ray wedges remain; dumped flips still present a cleared buffer"
+      "detail": "(ih) the repeated cells are the guest's own echo draws; 0 replayed packets in 17,088 draws",
+      "gap": "(ih) echo draws paint opaque (tint fallback 1 1 1 1), so the trail shows as a duplicate"
     },
     {
       "name": "Audio, input, save, profile",
@@ -118,11 +118,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "One atlas cell is drawn three or four times per flip at drifting quads: print the primitive and the vertex records of one such draw and of the crisp logo's draw, to decide whether the repeats are the guest's parallax or one draw painted several times.",
+  "next_measurement": "Decode the pixel program's colour multiply source (the constant window its scalar loads name) and use it as the tint, so the guest's echo draws fade instead of painting opaque.",
   "verified": [
-    "(ig) `[uvrec] draw #17614: nverts 3221321984 slot -1` - the copy's own window holds no UV attribute",
-    "(ig) `CB_COLOR0_INFO` 0x00028828 on every target: FAST_CLEAR (bit 13) = 0, clear words never written",
-    "(ig) refusing the copies presents a white frame (`out/ig11`), so they carry the frame and must run"
+    "(ih) `[drawaddr]` 17,088 draws: 0 identical consecutive packets",
+    "(ih) one cell drawn 3x in one flip at (625,144), (710,205), (666,28) - the echo",
+    "(ih) `[quad] ... tint ... 1 1 1 1` while PARAM0 is (0,0,0,1): the fade is lost"
   ],
   "phases": [
     {

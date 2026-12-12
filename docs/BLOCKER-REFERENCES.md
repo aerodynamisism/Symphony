@@ -3859,3 +3859,13 @@ by all 20. The clear arm that *is* covered — shadPS4 `EliminateFastClear()`, `
 `amdgpu/regs_color.h:168` — was measured and closed for this guest (`CB_COLOR0_INFO` bit 13 is 0 on every
 target and `CB_CLEAR_WORD0/1` are never written), so no reference decides this port's rule and it can only be
 graded from a run. That is the state of B9.
+
+### (ih) 2026-12-12 — is a repeated cell a replayed packet?
+`python3 tools/ref_search.py 'duplicate packet decode twice command buffer'`: **NOT COVERED** by all 20
+checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4,
+uplift, vulkan-ps4) — every reference decodes a packet as it walks the buffer and none records the packet
+behind a draw, so the question had to be measured in this port: `P2_GPU_DRAW_ADDR` shows 17,088 draws from
+17,088 distinct packets, 0 repeats. `python3 tools/ref_search.py 'motion echo sprite draw three times per
+frame'`: **NOT COVERED** by all 20, so the echo is the guest's own and grading its strength (the pixel
+program's colour multiply) is port-side work with no reference to copy.
