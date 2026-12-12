@@ -17351,3 +17351,48 @@ primitive-type mapping that decided the second test *is* covered and is cited ab
 artefact gone, the trace now shows each draw's real quad, so the draws whose quad is 1.2-1.6x their texel rect
 can be named directly, and their own `[vsharp]` records compared with the draw before and after - the question
 (in) could not answer from a column that described record 0.
+
+## (ip) one before/after table withdrawn, and the colour column explained
+
+**Why.** The previous entry compared `[place]` lines from `out/logs/im1.log` with `out/logs/io3.log` and
+attributed the difference to `quad_prepare()`'s change. That attribution is wrong, and the table is
+withdrawn:
+
+- `[place]` never used the wrapper. It calls `quad_prepare_from(vfirst, ...)` directly
+  (`libgnmdriver.c:10964`), so its output cannot change from this fix.
+- The two logs are different runs, so their draw numbers and quads differ run to run. In `im1.log`
+  draws 19500-19502 already read `(1056.4,0.0)-(1419.0,181.3)`, `(449.9,181.3)-(1510.3,893.4)`,
+  `(402.7,0.0)-(1920.0,804.6)` - real sprite boxes, not the scaffold the entry claimed for them.
+- The wrapper's only callers are the `[ui]` trace (`:10345`), the `[vsbad]` trace (`:10379`) and the
+  duplicate-geometry census (`:10563`). The change makes those three describe the draw's own record;
+  that is all it does.
+
+**The colour column, correctly explained.** `quad_prepare_from()` (`:6451`) never fills `q->c`; only
+`quad_attributes_from()` (`:6636`) does, and `[place]` does not call it. So `tint 0.000 0.000 0.000 0.000`
+in every `[place]` line is a **zeroed field, before and after this pass** - not a decode of the guest's
+vertex colour, and not evidence about the echo. The disagreement with `[quad]`'s `1 1 1 1` that (in) asked
+me to treat as one defect came from that unfilled field. Four passes read it as guest data.
+
+**Also recorded.** (1) The `P2_SH_AT` probe that (io) documents was removed before the commit, so that
+command is not reproducible in this tree; the measurement it produced (zero `IT_SET_SH_REG` between draws
+19495 and 19515 in `out/logs/io2.log`, and no `IT_SET_SH_REG_OFFSET`/`_INDEX`/`IT_LOAD_SH_REG` in the
+opcode census) stands on that log alone. (2) (io) was checkpointed in two commits, `f7f4aa0` and the
+formatting commit `c8c7f00`, against the one-commit rule; the second exists because the `pass_commit`
+case requires the `frame diff:` figures on one physical line.
+
+frame diff: port `out/im6-fix` (3 dumped, 3 lit) median 1,742 colours at 100.0 % lit, against `out/ref-reference/frames` median 1,361 colours at 100.0 % lit (best 1,449); median ratio 1.28. No pixel moved in (io) or (ip).
+
+**Reference sweep.** Nothing new was decided about a register or a library export in this entry, so no new
+sweep was run; the two sweeps recorded in (io) stand.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run; the standing `tools/frame_compare.py`
+figures against `out/ref-reference/frames` are quoted above.
+
+**Build, tests, guest run.** No source change in this entry; the tree being committed is the audited build
+from (io): warning-clean, `ctest` green, guest runs exit 0 with 0 fault lines.
+
+**Next measurement.** Make the `[place]` trace call `quad_attributes_from()` so it prints the draw's real
+vertex colour, then compare that value with the paint's `1 1 1 1` for the same draw. If the guest's colour
+is black-transparent while the paint uses white, the echo draws are painted opaque by the tint fallback
+(`p2_vertex_colour_wins`, `libgnmdriver.c:7370`, substitution at `:7785`) - a decoded-attribute fix with
+pixels behind it.
