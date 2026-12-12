@@ -3988,3 +3988,15 @@ reference decides the value and the port measures it from the guest's own record
 | the `[place]` tint column was an empty field, not guest data | the trace printed `qq.c[0]` and `quad_prepare_from()` (`libgnmdriver.c:6451`) fills only positions and UVs | none | **guest-verified fixed (iq)** | `out/logs/iq1.log`: every line now ends `(draw's record)`; draws 14364/14365 print `1.000 1.000 1.000 1.000` and `1.000 1.000 1.000 0.353` for one shared quad and UV |
 | the pale duplicate wordmark read as an alpha error | the echo pair declares alpha **0.353** in its own record, and `p2_vertex_colour_wins()` (`:7370`) accepts it, so the paint composites it faint as the console does | none | **rejected (iq)** | `out/logs/iq1.log` draws 14364/14365 |
 | the wordmark still stands ~1.6x the reference's scale with diagonal overlapping copies, ray wedges and a sheared pill | not yet attributed: the colour, primitive, viewport, blend, index-window and shared-record candidates are each measured and excluded, so the remaining site is the draw's quad-to-texel scale itself | a pixel-level comparison of an echo pair against the reference | **open (iq)** | `out/im6-fix/frame-0002.png` against `out/ref-reference/frames/frame-0039.png`; ratio 1.28 on median colours |
+
+### (is) the image descriptor and the half-scale measurement
+
+Sweep `python3 tools/ref_search.py 'image resource descriptor width height tiling_index pitch'`:
+`third_party/refs/shadPS4/src/video_core/amdgpu/resource.h` (`struct Image`) covers field positions, and the port's
+`xf_image_decode()` (`libgnmdriver.c:3626`) reads the same bits for base, data format, num format, width-1, height-1 and
+the tiling index. The other checkouts reported **NOT COVERED** for this question; the reference above is the one used.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| the front end composites at half its texel scale, read as a port defect | none: the paint samples at `u * aw` with `aw` the page's own decoded width, and the guest declares quads at 0.501 x 0.500 of their texel spans | none | **rejected (is)** | `libgnmdriver.c:6957-6971`, `:7919-7920`, `:7950-7951`; 262 draws of `out/logs/iq1.log` |
+| the wordmark differs from the reference in position and composition | not yet attributed; size and sampling are now excluded, so the remaining site is where a quad's positions land | the reference wordmark's bounding box in pixel units | **open (is)** | `out/im6-fix/frame-0002.png` against `out/ref-reference/frames/frame-0039.png`; ratio 1.28 |

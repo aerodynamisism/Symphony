@@ -17438,3 +17438,50 @@ an alpha error. Compare one echo pair's *composited* result against the referenc
 screen pixels in `out/im6-fix/frame-0002.png` and `out/ref-reference/frames/frame-0039.png` and print both
 colours, to say whether the port's echo lands at the same place and strength or the quad pair is offset by
 the 1.2-1.6x scale difference.
+
+## (is) the half scale is the guest's own art scale: the texel mapping decode matches the reference
+
+**Withdrawn from the previous entry.** That entry named "the port samples twice the intended page span" as the root
+cause of the half-scale measurement. This entry tests that claim against the descriptor and withdraws it.
+
+**The decode, field for field against the vendored reference**
+(`third_party/refs/shadPS4/src/video_core/amdgpu/resource.h`, `struct Image`):
+
+| field | reference | port | `xf_image_decode()` |
+| --- | --- | --- | --- |
+| base | [37:0] BASE_256B | `lo & 0x3FFFFFFFFF`, `<< 8` | `libgnmdriver.c:3636-3638` |
+| data format | [57:52] | `(lo >> 52) & 0x3F` | `:3639` |
+| num format | [61:58] | `(lo >> 58) & 0xF` | `:3640` |
+| width-1 | [77:64] | `d[2] & 0x3FFF`, `+1` | `:3643` |
+| height-1 | [91:78] | `(d[2] >> 14) & 0x3FFF`, `+1` | `:3644` |
+| tiling index | [116:112] | `(d[3] >> 20) & 0x1F` | `:3645` |
+
+Every field the question asks about agrees with the reference at its own bit position, so the page the port samples is
+the page the guest declared.
+
+**Why the scale is 0.501 and not a defect.** The paint samples at `tx = u * aw` with `aw` the page's own width
+(`quad_texel()`, `:6957-6971`), and `aw` is that same decoded width (`:7919-7920` for a dfmt 10 source, `:7950-7951`
+for the decoded atlas of a block-compressed one). So the trace's `src 4096x4096` and the sampling denominator are one
+value, not two. Over the 262 traced draws of `out/logs/iq1.log` the quad is **0.501 x 0.500** of its texel span with
+83 % of draws isotropic within 2 % (`sx` median 0.501, min 0.494, max 3.019; `sy` median 0.500, min 0.260, max 2.770).
+A uniform, isotropic half in both axes, read from the guest's own declared page and its own declared UVs, is **the
+guest drawing its sprites at half their texel size** in this atlas - a page authored at twice the layout size. No
+port rule stands between the record and that number, so there is nothing here to fix.
+
+**Pixels did not move.** No code changed in this entry, and none is claimed.
+
+frame diff: port `out/im6-fix` (unchanged, 3 dumped, 3 lit) median 1,742 colours at 100.0 % lit, against `out/ref-reference/frames` median 1,361 colours at 100.0 % lit (best 1,449); median ratio 1.28. No new capture: no pixel moved.
+
+**Reference sweep.** `python3 tools/ref_search.py 'image resource descriptor width height tiling_index pitch'`:
+recorded in `docs/BLOCKER-REFERENCES.md` (is).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run; the standing `tools/frame_compare.py` figures
+against `out/ref-reference/frames` are quoted above.
+
+**Build, tests, guest run.** No source change; the tree is the one committed at `223912e`, whose build was
+warning-clean, `ctest` green and guest run exit 0 with no fault lines.
+
+**Next measurement.** The scale is therefore not the divergence. The next measurable question is where one title draw's
+quad *lands*: for draw #14364, compare the quad's own four positions with the reference frame's wordmark bounding box in
+`out/ref-reference/frames/frame-0039.png`, in the same pixel units. A quad that is the right size but in the wrong place
+says the defect is in the transform the positions carry, which no decode this port performs adds.
