@@ -4060,3 +4060,13 @@ checkouts; whether the guest repeats a sprite is its own command-buffer content.
 | the pale echo is the overhang | no: #15089 has the same rect and the same UV as #15088; only alpha 0.353 differs | none | **rejected (ix)** | `out/logs/iu3.log`, wordmark pair lines |
 | the gold sprite at UV `(0.9395,0.4797)-(0.9927,0.5635)` drawn three times | three draws at (1401,221), (1442,105), (1487,282); same for two other UV windows | a flip number on the trace | **open (ix)** | the enumeration table in the BOOTLOG entry |
 | the reference gold box may be clipped by the 25 % threshold | reference gold ends at x 924 against the quad edge 952 | a threshold sweep | **open (ix)** | (iw) projection box |
+
+### (iy) the overhang retired, and the wedges
+
+Sweep: the entry records no new reference question; the pattern of the previous section stands (**NOT COVERED**).
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| 155 px of gold ink right of the wordmark quad | the measurement came from the stale `out/im6-fix` capture; the current flip's gold ends at x 857 and no draw covers x > 1428 | none | **retired (iy)** | gold projections at two thresholds in the BOOTLOG entry; `out/logs/iy1.log` flip 396 grouping |
+| the same sprite at three positions is a duplicate | it is animation across flips: one flip has zero draws in the overhang box | none | **rejected (iy)** | 27 traced draws of flip 396 |
+| straight diagonal seams cut the letters, sunburst and pill | not yet attributed; the two triangles of a six-record list must each carry their own half of the UV rect | per-triangle UV print | **open (iy)** | `out/iy1/frame-0000.png` by eye |

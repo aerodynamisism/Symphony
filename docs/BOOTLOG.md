@@ -17723,3 +17723,60 @@ lines).
 **Next measurement.** Print the flip number on every `[place]` line (the dump counter already exists at
 `libvideoout.c:4233`'s window) and group the repeated-UV draws by flip. One flip with three positions is a duplicate to
 fix; three flips with one position each is an animation and the overhang is something else.
+
+## (iy) the overhang is retired: no draw covers it, and the current flip's own gold stays inside the quad
+
+**Instrument first.** `[place]` now prints the flip number (`p2_vo_flips()`, `libgnmdriver.c` place block), so a line
+can be grouped by the flip it belongs to.
+
+    P2_GPU_UI_TRACE=1 P2_GPU_PLACE_AFTER=14000 P2_FRAME_DUMP=1 P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=400 P2_FRAME_DIR=out/iy1 ./build/src/p2boot Game/CUSA00743 --timeout 140
+
+**Grouping, same log (`out/logs/iy1.log`, exit 0, 0 fault lines, 264 `[place]` lines over 7 flips).** In one flip
+(#396, 27 traced draws) the **overhang rectangle (x 1428..1661, y 314..838) has zero draws**. Repeated UV windows do
+appear, but 12-16 px apart (e.g. UV `(0.981,0.1289)-(0.9888,0.1455)` at x 910, 1000, 1096 on row y 1028), all alpha
+1.0 - a row of small sprites, not a duplicate of one. **Verdict: the three-position pattern of the previous entry is
+animation across flips, not duplication within a frame.** Candidate (e) is rejected with the flip number on the line.
+
+**The overhang itself does not exist in this build.** Gold projection in 720p units, two thresholds
+(sat/light/peak-fraction):
+
+    reference frame-0039   0.35/0.40/0.25 -> x 479..924 W 445   y 163..516 H 353
+    reference frame-0039   0.20/0.30/0.10 -> x 443..925 W 482   y 159..520 H 361
+    port out/iy1 flip 400  0.35/0.40/0.25 -> x 504..778 W 274   y 203..559 H 356
+    port out/iy1 flip 400  0.20/0.30/0.10 -> x 468..857 W 389   y 202..559 H 357
+    old out/im6-fix        0.35/0.40/0.25 -> x 502..1107 W 605  y 209..559 H 350
+    declared wordmark, 720p:               x 334..952 W 618     y 195..675 H 480
+
+The reference does not move beyond x 925 at either threshold, so it is not clipped by the mask. The **current** flip's
+gold ends at **x 857 (strict) / 778**, *inside* the wordmark quad's own edge at 952 - and the trace shows no draw
+covering x > 1428 in that flip. The x-1107 overhang belongs to the **stale `out/im6-fix` capture**, not to this build,
+and that claim is retired here.
+
+**Scoring, corrected grid, this flip** (`tools/frame_compare.py out/iy1 --against out/ref-reference/frames`):
+
+    A out/iy1 flip 400: 1,496 colours at 99.9 % lit   B reference median 1,361 at 100.0 %   colour_ratio 0.910 (port/reference 1.099)
+
+That is the closest the port has read against the sweep: 1.099 against the 1.53 quoted before, and the frame is lit at
+99.9 % where the reference is at 100 %.
+
+**Eye on the PNG** (`out/iy1/frame-0000.png` beside `frame-0039.png`): the title art is present - rainbow, the blue
+letters, the orange glyph and the PLAY pill - but **the art is cut by straight diagonal seams**: triangular wedges
+slice through the letters, the sunburst and the pill, and the pill's right end is a point instead of a rounded cap.
+One wordmark region, not two: the duplicated-copy reading does not survive the picture. The wedges do, and they are the
+live defect. Per the instruction, the eye wins over the numbers: the box now looks inside the quad, yet the picture is
+still visibly wrong.
+
+**Pixels did not move.** Only the trace line changed.
+
+frame diff: port `out/iy1` flip 400 reads 1,496 colours at 99.9 % lit against `out/ref-reference/frames` median 1,361 colours at 100.0 % lit (best 1,449) on the common 1280x720 grid; colour_ratio 0.910, port/reference 1.099 (previous capture read 2,082 against 1,361, ratio 0.654).
+
+**Reference sweep.** The sweep recorded in the previous entry stands; this pass opened no new reference question.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/iy1 --against out/ref-reference/frames`, quoted above.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26; `out/logs/iy1.log` exit 0, 0 fault lines; one frame
+dumped (`out/iy1/frame-0000.png`).
+
+**Next measurement.** The wedges: for one sliced quad, print each triangle's three UVs beside its three positions and
+check that the two triangles of a six-record list carry the two halves of the UV rect. A triangle that carries the
+whole UV rect instead of its own half cuts exactly this diagonal.

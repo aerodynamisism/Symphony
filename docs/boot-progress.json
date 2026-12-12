@@ -57,8 +57,8 @@
       "(hd) The repeat exemption is licensed on an idempotent write (unblended, or SrcAlpha over a fully opaque source), not on the blend bit: [dedupe] skips return to 5,500 per run and the 45 s window presents 408-413 flips. Black stays 0.00 %; ratio 0.832 -> 0.860; build warning-clean, ctest 23/23.",
       "(hc) The blend enable is bit 30, not bit 0: the UI's 0x40000504 (enable, SrcAlpha, OneMinusSrcAlpha) was drawn opaque, so the atlas's black area replaced the cloud backdrop. Black falls 2.28 % -> 0.00 %, lit 97.5 % -> 100.0 %, colour ratio 0.610 -> 0.832; build warning-clean, ctest 23/23."
     ],
-    "stop": "(ix) Gate 3 is NOT MET. The overhang's drawers are enumerated: the gold sprite at UV (0.9395,0.4797)-(0.9927,0.5635) is drawn three times at (1401,221), (1442,105) and (1487,282), and the wordmark pair is exactly #15088 alpha 1.0 plus #15089 alpha 0.353 with an identical rect and UV. The trace carries no flip number, so duplicate-within-a-flip and animation-across-flips cannot yet be separated. The app still installs no screen.",
-    "next_measurement": "Tag every [place] line with its flip number and group the three repeated-UV gold draws by flip: one flip with three positions is a duplicate, three flips with one each is animation."
+    "stop": "(iy) Gate 3 is NOT MET but the frame is the closest yet: flip 400 reads 1,496 colours at 99.9 % lit against the reference's 1,361 at 100.0 % on one grid (colour_ratio 0.910). The 155 px gold overhang is retired - no draw covers it and the current flip's gold ends at x 857. What remains, by eye, is straight diagonal seams cutting the letters, sunburst and pill, and the pill's pointed end. The app still installs no screen.",
+    "next_measurement": "For one sliced quad, print each triangle's three UVs beside its three positions and check that the two triangles of a six-record list carry the two halves of the UV rect."
   },
   "stop": "(ik) Gate 3 is NOT MET. The clip rectangle is now the guest's own (0x00C/0x00D); what remains is the whole-target quads that magnify one atlas cell up to 6x over the screen.",
   "layers": [

@@ -11337,9 +11337,9 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
             float vc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
             const int vok = xf_fetch(g_xf_attr_tab, 2u, vfirst, vc);
             fprintf(stderr,
-                    "[place] draw #%lu: cb 0x%08x quad (%.1f,%.1f)-(%.1f,%.1f) "
+                    "[place] flip %lu draw #%lu: cb 0x%08x quad (%.1f,%.1f)-(%.1f,%.1f) "
                     "uv (%.4f,%.4f)-(%.4f,%.4f) tint %.3f %.3f %.3f %.3f (%s) src %ux%u\n",
-                    draw_no, (unsigned)(uint32_t)cb, (double)qq.x0, (double)qq.y0, (double)qq.x1,
+                    p2_vo_flips(), draw_no, (unsigned)(uint32_t)cb, (double)qq.x0, (double)qq.y0, (double)qq.x1,
                     (double)qq.y1, (double)qu0, (double)qv0, (double)qu1, (double)qv1,
                     (double)vc[0], (double)vc[1], (double)vc[2], (double)vc[3],
                     vok ? "draw's record" : "UNRESOLVED", im.width, im.height);
