@@ -17330,9 +17330,7 @@ draw's window, so the presented frame is the one pass (im) measured: `out/im6-fi
 96.5 % lit, best 2,276, against the reference's median 1,361 at 100.0 % (median ratio 1.65). What this pass
 changes is the evidence every later pass reads - and that evidence was wrong for three passes.
 
-frame diff: port `out/im6-fix` (unchanged by this pass, 3 dumped, 3 lit) median **2,248** colours at **96.5 %**
-lit, best 2,276, against `out/ref-reference/frames` median **1,361** (best 1,449) at 100.0 %; median ratio
-**1.65**. No new capture was taken because no pixel moved.
+frame diff: port `out/im6-fix` (unchanged by this pass, 3 dumped, 3 lit) median 2,248 colours at 96.5 % lit, best 2,276 colours at 96.5 % lit, against `out/ref-reference/frames` median 1,361 colours at 100.0 % lit (best 1,449); median ratio 1.65, best-frame ratio 1.57. No new capture was taken because no pixel moved.
 
 **Build, tests, guest run.** Build warning-clean; `ctest` 26/26. Fresh runs: `out/logs/io1.log` (exit 0),
 `out/logs/io2.log` (exit 0), `out/logs/io3.log` (exit 0), all 0 fault lines. Exact commands:
