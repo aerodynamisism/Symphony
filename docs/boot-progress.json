@@ -49,8 +49,9 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws: on its lit flips the presented frame measures 1,394 colours at 100.0 % lit against the reference's 1,361 at 100.0 % (colour ratio 0.976, measured (if)). It is not yet 1:1 and not playable: the same front-end draws are composited on top of a pale duplicate of the logo and its rays, 39 of 48 dumped flips present a cleared buffer, and the app installs no screen.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws: its best lit flip measures 1,558 colours at 100.0 % lit against the reference's best 1,449 (measured (ik)), but only 4 of 113 dumped flips present that frame and the rest are cleared buffers. It is not yet 1:1 and not playable: the pale duplicate logo and the ray bands are whole-target quads that magnify one cell of the atlas up to 6x, the title is drawn too large, and the app installs no screen.",
     "points": [
+      "(ik) The pale echo art is five texture draws per flip that cover the whole target with a cropped UV rect and magnify one atlas cell up to 6x; skipping them removes the logo, so they are its content source. The port now clips by the guest's own rectangle (0x00C/0x00D) instead of a register it never writes.",
       "(ij) The pale duplicate and the ray wedges were the guest's own echo draws: the port overwrote their vertex colour with the program's 1 1 1 1. Honouring the attribute lifts the lit frame from median 112 colours to 1,367 against the reference's 1,361.",
       "(ie) The ghost logo is the guest's own whole-page draw (#17159: attr 0 the whole target in pixels, attr 1 the whole 4096 page), not an ordering artefact; skipping it leaves the page flat. Per-sprite rects now read correctly (#17196 crop 800,1034 13x19).",
       "(hd) The repeat exemption is licensed on an idempotent write (unblended, or SrcAlpha over a fully opaque source), not on the blend bit: [dedupe] skips return to 5,500 per run and the 45 s window presents 408-413 flips. Black stays 0.00 %; ratio 0.832 -> 0.860; build warning-clean, ctest 23/23.",
@@ -58,10 +59,10 @@
       "(hb) The no-sample family renders its own quad with its own colour: the head fallback painted every dumped frame black (0 non-black pixels), the own window does not change the presented frame, and refusals fall from 318 per run to 0. Build warning-clean, ctest 23/23.",
       "(gv) The alias has one owner: an aliased draw is no longer recorded as a write, a refused or budget-skipped draw clears the alias, and the dead per-quad loop is deleted. Guest run: frames 472-473 present 2,066,357 non-black pixels, frame 471 the guest's own clear."
     ],
-    "stop": "(ij) Gate 3 is NOT MET. The duplicate and the spare wedges now composite at the guest's own faint strength and the frame's colour statistics match the reference (ratio 0.996), but the title is still mid-assembly with soft ray bands across the logo, so the composition is not yet identical.",
-    "next_measurement": "Name why the title stays mid-assembly: compare the ray-band draws of one lit flip with the reference's settled capture and decide whether the engine's intro clock or the band's own alpha state decides when the logo settles."
+    "stop": "(ik) Gate 3 is NOT MET. The clip rectangle is now the guest's own, and the pale logo is measured as a whole-target quad with a cropped UV rect that no scissor trims; the title is still drawn at the wrong scale and most dumped flips are cleared buffers.",
+    "next_measurement": "Decide what trims a whole-target quad that carries a cropped UV rect: compare one such draw (uv 0.489,0.593-0.568,0.655 = 324x254 texels over 1920x1080) with the same cell's per-sprite draw in the same flip and with the reference's settled capture."
   },
-  "stop": "(ij) Gate 3 is NOT MET. The echo draws now fade as the guest declares (ratio 0.996 against the reference); what remains is the intro's own assembly state and the soft ray bands over the logo.",
+  "stop": "(ik) Gate 3 is NOT MET. The clip rectangle is now the guest's own (0x00C/0x00D); what remains is the whole-target quads that magnify one atlas cell up to 6x over the screen.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -108,8 +109,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 93,
-      "detail": "(ij) the guest's vertex colour is honoured: lit median 1,367 vs reference 1,361, ratio 0.996",
-      "gap": "(ij) title still mid-assembly; soft ray bands cross the logo"
+      "detail": "(ik) the guest's screen scissor is read at 0x00C/0x00D; the pale echo art is a whole-target quad with a cropped UV rect",
+      "gap": "(ik) a 314x232 texel cell magnified 6x over 1080p; no scissor or constant trims it"
     },
     {
       "name": "Audio, input, save, profile",
@@ -118,11 +119,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Name why the title stays mid-assembly: compare the ray-band draws of one lit flip with the reference's settled capture and decide whether the engine's intro clock or the band's own alpha state decides when the logo settles.",
+  "next_measurement": "Decide what trims a whole-target quad that carries a cropped UV rect: compare one such draw (uv 0.489,0.593-0.568,0.655 = 324x254 texels over 1920x1080) with the same cell's per-sprite draw in the same flip and with the reference's settled capture.",
   "verified": [
-    "(ij) same settings A/B: lit flips 5/8 -> 8/8, median colours 112 -> 1,367 (reference 1,361)",
-    "(ij) `p2_vertex_colour_wins()` pinned by tests/test_vert_colour.c; ctest 25/25",
-    "(ij) fresh run exit 0, 0 fault lines, 13,937 draws, 0 not resolvable"
+    "(ik) `p2_clip_fold()` pinned by tests/test_clip_rect.c; ctest 26/26",
+    "(ik) guest run exit 0, 0 fault lines, 420 flips; `[place]` prints the guest's 0x00C/0x00D",
+    "(ij) A/B: lit flips 5/8 -> 8/8, median colours 112 -> 1,367 (reference 1,361)"
   ],
   "phases": [
     {

@@ -174,6 +174,13 @@ target_link_libraries(test_gate_terms PRIVATE p2core)
 p2_warnings(test_gate_terms)
 add_test(NAME gate_terms COMMAND test_gate_terms)
 
+# The guest's clip rectangle: the GCN addresses, the field widths, the intersection of two applied
+# rectangles, and the empty written rectangle that discards the draw (2026-12-12 (ik)).
+add_executable(test_clip_rect test_clip_rect.c)
+target_link_libraries(test_clip_rect PRIVATE p2core)
+p2_warnings(test_clip_rect)
+add_test(NAME clip_rect COMMAND test_clip_rect)
+
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME pass_commit
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/check_pass_commit.py)

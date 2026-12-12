@@ -38,6 +38,14 @@
 
 /* Exported for the compose test: the stage's two colour rules (pass na). */
 int p2_unit_has_aperture(uint32_t unit);
+
+/* The guest's clip rectangle (see `p2_clip_fold()`): the enum, the rectangle and the reader are
+ * declared here because the quad path uses them and their definitions live with the composition. */
+enum { P2_CLIP_NONE = 0, P2_CLIP_APPLY = 1, P2_CLIP_EMPTY = 2 };
+struct p2_rect {
+    int x0, y0, x1, y1;
+};
+static int p2_draw_clip(struct p2_rect *out);
 uint64_t p2_unit_byte_address(uint32_t unit);
 /* The guest's 256-byte-unit GPU bases carry the peer aperture in bit 32 of the shifted value, and its
  * pools are addressed by the low 32 bits (measured (nc): 0x01e71380 -> 0x1e7138000 -> 0xe7138000, the
@@ -7726,12 +7734,12 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                     im ? im->height : 0u);
             fprintf(stderr, "[dump]   quad %p first %u n %u nv %u\n", (const void *)&q, first, q.n,
                     nv);
-            fprintf(stderr, "[dump]   vport 0x10F %g %g %g %g written %d%d%d%d  scissor 0x190 %08x"
-                            " 0x191 %08x  blend %08x  prim %u verts %u nv %u uvslot %d\n",
+            fprintf(stderr, "[dump]   vport 0x10F %g %g %g %g written %d%d%d%d  screen scissor"
+                            " 0x00C %08x 0x00D %08x  blend %08x  prim %u verts %u nv %u uvslot %d\n",
                     (double)xf_ctx_float(0x10Fu), (double)xf_ctx_float(0x110u),
                     (double)xf_ctx_float(0x111u), (double)xf_ctx_float(0x112u),
                     xf_ctx_written(0x10Fu), xf_ctx_written(0x110u), xf_ctx_written(0x111u),
-                    xf_ctx_written(0x112u), g_xf.ctx[0x190u], g_xf.ctx[0x191u], g_xf.ctx[0x1E0u],
+                    xf_ctx_written(0x112u), g_xf.ctx[0x00Cu], g_xf.ctx[0x00Du], g_xf.ctx[0x1E0u],
                     g_xf.uc[0x242u], nverts, nv, slot);
             for (unsigned i = 0; i < q.n; i++)
                 fprintf(stderr,
@@ -7936,41 +7944,25 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         bx1 = (int)dw;
     if (by1 > (int)dh)
         by1 = (int)dh;
-    /* The guest's own scissor, which this port did not apply at all (measured (nj)): the draw fans
-     * carry triangles outside the sprite they belong to, and on the console the scissor rectangle is
-     * what removes them. PA_SC_GENERIC_SCISSOR_TL/BR are context registers 0x190/0x191 and
-     * PA_SC_SCREEN_SCISSOR_TL/BR are 0x00/0x01; TL packs (y << 16) | x and BR the same. A rectangle
-     * that is empty or larger than the target is not used, because a register the guest never wrote
-     * must not clip anything. */
+    /* The guest's own clip rectangles, at the addresses the GCN map gives them (see `p2_clip_fold()`):
+     * the screen scissor at 0x00C/0x00D, the generic scissor at 0x090/0x091 and the viewport scissor
+     * at 0x094/0x095 when 0x2D5 enables it. The draw fans carry triangles outside the sprite they
+     * belong to, and the console's clip rectangle is what removes them (measured (nj)). A rectangle
+     * the guest never wrote still clips nothing. */
     {
-        unsigned tl = g_xf.ctx[0x190u], br = g_xf.ctx[0x191u];
-        int scissor_written = xf_ctx_written(0x190u) || xf_ctx_written(0x191u);
-        /* A zero pair falls back to the screen scissor. Tested the other way in (dd) - use the
-         * generic pair whenever either register was written - and the measure refused it: the atlas
-         * page then painted MORE of the frame instead of less (bottom-right mean luma 0 -> 250,
-         * scene colours 28,700 -> 37,323). So a TL written as 0 with BR unwritten is not the empty
-         * rectangle here; the guest means "no generic scissor" and the fallback is right. */
-        if (!(tl | br)) {
-            tl = g_xf.ctx[0x00u];
-            br = g_xf.ctx[0x01u];
-            scissor_written = xf_ctx_written(0x00u) || xf_ctx_written(0x01u);
-        }
-        const int sx0 = (int)(tl & 0x3FFFu), sy0 = (int)((tl >> 16) & 0x7FFFu);
-        const int sx1 = (int)(br & 0x3FFFu), sy1 = (int)((br >> 16) & 0x7FFFu);
-        /* A scissor the guest wrote as an empty rectangle clips the whole draw. Ignoring it is how
-         * a draw the console discards (measured (bt): the atlas draws carry `scissor 0 0`) was
-         * drawn here. A rectangle the guest never wrote still clips nothing. */
-        if (scissor_written && (sx1 <= sx0 || sy1 <= sy0))
+        struct p2_rect clip;
+        const int have_clip = p2_draw_clip(&clip);
+        if (have_clip == P2_CLIP_EMPTY)
             return 0;
-        if (sx1 > sx0 && sy1 > sy0 && sx1 <= (int)dw && sy1 <= (int)dh) {
-            if (bx0 < sx0)
-                bx0 = sx0;
-            if (by0 < sy0)
-                by0 = sy0;
-            if (bx1 > sx1)
-                bx1 = sx1;
-            if (by1 > sy1)
-                by1 = sy1;
+        if (have_clip == P2_CLIP_APPLY) {
+            if (bx0 < clip.x0)
+                bx0 = clip.x0;
+            if (by0 < clip.y0)
+                by0 = clip.y0;
+            if (bx1 > clip.x1)
+                bx1 = clip.x1;
+            if (by1 > clip.y1)
+                by1 = clip.y1;
         }
     }
     if (bx1 <= bx0 || by1 <= by0)
@@ -8592,14 +8584,14 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                     "[corner] draw #%lu paints it: corner 0 -> %lu of 128 (target %ux%u, textured %d,"
                     " prim %u, verts %u)\n",
                     draw_no, now, dw, dh, textured, g_xf.uc[0x242u], nv);
-            fprintf(stderr, "[corner]   dfmt %u %ux%u base 0x%08x  vport %g %g %g %g  scissor %08x"
-                            " %08x (written %d%d) screen %08x %08x (written %d%d) blend %08x  uvslot %d\n",
+            fprintf(stderr, "[corner]   dfmt %u %ux%u base 0x%08x  vport %g %g %g %g  screen scissor %08x"
+                            " %08x (written %d%d) generic %08x %08x (written %d%d) blend %08x  uvslot %d\n",
                     im ? im->dfmt : 0u, im ? im->width : 0u, im ? im->height : 0u,
                     im ? (unsigned)(uint32_t)im->base_field : 0u, (double)xf_ctx_float(0x10Fu),
                     (double)xf_ctx_float(0x110u), (double)xf_ctx_float(0x111u),
-                    (double)xf_ctx_float(0x112u), g_xf.ctx[0x190u], g_xf.ctx[0x191u],
-                    xf_ctx_written(0x190u), xf_ctx_written(0x191u), g_xf.ctx[0x00u],
-                    g_xf.ctx[0x01u], xf_ctx_written(0x00u), xf_ctx_written(0x01u),
+                    (double)xf_ctx_float(0x112u), g_xf.ctx[0x00Cu], g_xf.ctx[0x00Du],
+                    xf_ctx_written(0x00Cu), xf_ctx_written(0x00Du), g_xf.ctx[0x090u],
+                    g_xf.ctx[0x091u], xf_ctx_written(0x090u), xf_ctx_written(0x091u),
                     g_xf.ctx[0x1E0u], slot);
             for (unsigned i = 0; i < q.n; i++)
                 fprintf(stderr,
@@ -9051,8 +9043,8 @@ static void surf_trace_record(unsigned long draw_no, unsigned nverts, int wrote)
     for (unsigned v = 0; v < 6u; v++)
         if (xf_fetch(g_xf_attr_tab, 0, v, r.pos[v]))
             r.npos = (int)v + 1;
-    r.sc[0] = g_xf.ctx[0x190u];
-    r.sc[1] = g_xf.ctx[0x191u];
+    r.sc[0] = g_xf.ctx[0x00Cu];
+    r.sc[1] = g_xf.ctx[0x00Du];
     r.vp[0] = xf_ctx_float(0x10Fu);
     r.vp[1] = xf_ctx_float(0x110u);
     r.vp[2] = xf_ctx_float(0x111u);
@@ -9571,6 +9563,84 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
 /* P2_GPU_COPY_TRACE only: the draws the guest's own raster state removed. */
 static unsigned long g_compose_clipped;
 
+/* ---- the guest's clip rectangles, at the addresses the GCN map gives them ----
+ *
+ * The port used to read PA_SC_GENERIC_SCISSOR at context registers 0x190/0x191 and
+ * PA_SC_SCREEN_SCISSOR at 0x00/0x01. Neither pair is those registers. The map is the same in every
+ * reference that decodes it: PA_SC_SCREEN_SCISSOR_TL/BR are 0x00C/0x00D (Kyty
+ * `source/emulator/include/Emulator/Graphics/Pm4.h:161,167`; ChonkyStation4
+ * `GCN/RegisterOffsets.hpp:5160-5161`; orbital-qemu `gfx_7_2_d.h:1037-1038`; bbport
+ * `gcn/si_ci_vi_merged_offset.h:5189-5190`; opengnm `pm4/amdgfxregs.h:3605,3612`, whose
+ * R_028030/R_028034 become 0x00C/0x00D in the 0x28000-based context index), PA_SC_GENERIC_SCISSOR_TL/BR
+ * are 0x090/0x091 (Kyty `:268-269`; ChonkyStation4 `:5088-5089`; orbital-qemu `:1035-1036`), and
+ * PA_SC_VPORT_SCISSOR_0_TL/BR are 0x094/0x095 (Kyty `:282`; orbital-qemu `:1042`; opengnm
+ * R_028250). The context census (`P2_GPU_CTXREGS=1`) shows what this guest writes: 0x00C = 0 and
+ * 0x00D = `0x04380780` - the full surface (0,0)-(1920,1080) - while 0x090/0x091 and 0x094/0x095 are
+ * never written and 0x2D5 (PA_SC_VPORT_SCISSOR_ENABLE) is 0. So the rectangle the console clips by is
+ * the screen scissor, and the port was reading a pair the guest never wrote. */
+/* Fold one GCN scissor pair into `r`. `bits` is the field width in the two registers: 16 for the
+ * screen scissor (signed TL/BR), 15 for the generic and viewport pairs. The first applied rectangle
+ * initialises `r`; every later one is intersected with it. Kept as a function of its inputs so ctest
+ * pins the decode and the intersection without a GPU (`tests/test_clip_rect.c`). */
+int p2_clip_fold(struct p2_rect *r, int enabled, uint32_t tl, uint32_t br, unsigned bits);
+int p2_clip_fold(struct p2_rect *r, int enabled, uint32_t tl, uint32_t br, unsigned bits)
+{
+    if (!enabled || !r || bits < 1u || bits > 16u)
+        return P2_CLIP_NONE;
+    const uint32_t m = ((uint32_t)1u << bits) - 1u;
+    struct p2_rect q;
+    q.x0 = (int)(tl & m);
+    q.y0 = (int)((tl >> 16) & m);
+    q.x1 = (int)(br & m);
+    q.y1 = (int)((br >> 16) & m);
+    /* A written empty rectangle clips every pixel: the console discards the draw, and the port must
+     * not draw it (`measured (bt)`: the atlas draws that carry `scissor 0 0` were drawn here). */
+    if (q.x1 <= q.x0 || q.y1 <= q.y0)
+        return P2_CLIP_EMPTY;
+    if (r->x1 <= r->x0 || r->y1 <= r->y0) {
+        *r = q;
+        return P2_CLIP_APPLY;
+    }
+    if (q.x0 > r->x0)
+        r->x0 = q.x0;
+    if (q.y0 > r->y0)
+        r->y0 = q.y0;
+    if (q.x1 < r->x1)
+        r->x1 = q.x1;
+    if (q.y1 < r->y1)
+        r->y1 = q.y1;
+    return P2_CLIP_APPLY;
+}
+
+/* The clip rectangle in force at this draw, from the guest's own registers. Returns P2_CLIP_EMPTY
+ * when a written rectangle is empty (the draw is discarded), P2_CLIP_APPLY with `out` filled when at
+ * least one was written, and P2_CLIP_NONE when the guest wrote none (nothing clips). */
+static int p2_draw_clip(struct p2_rect *out)
+{
+    struct p2_rect r = {0, 0, 0, 0};
+    int any = 0;
+    int st = p2_clip_fold(&r, xf_ctx_written(0x00Cu) || xf_ctx_written(0x00Du), g_xf.ctx[0x00Cu],
+                          g_xf.ctx[0x00Du], 16u);
+    if (st == P2_CLIP_EMPTY)
+        return P2_CLIP_EMPTY;
+    any |= st == P2_CLIP_APPLY;
+    st = p2_clip_fold(&r, xf_ctx_written(0x090u) || xf_ctx_written(0x091u), g_xf.ctx[0x090u],
+                      g_xf.ctx[0x091u], 15u);
+    if (st == P2_CLIP_EMPTY)
+        return P2_CLIP_EMPTY;
+    any |= st == P2_CLIP_APPLY;
+    /* The per-viewport scissor applies only when PA_SC_VPORT_SCISSOR_ENABLE (0x2D5) enables view 0. */
+    st = p2_clip_fold(&r, (g_xf.ctx[0x2D5u] & 1u) != 0u &&
+                             (xf_ctx_written(0x094u) || xf_ctx_written(0x095u)),
+                      g_xf.ctx[0x094u], g_xf.ctx[0x095u], 15u);
+    if (st == P2_CLIP_EMPTY)
+        return P2_CLIP_EMPTY;
+    any |= st == P2_CLIP_APPLY;
+    if (any && out)
+        *out = r;
+    return any ? P2_CLIP_APPLY : P2_CLIP_NONE;
+}
+
 /* True when the draw's own raster state removes it from the frame: a viewport the guest set to zero
  * maps every vertex onto one point, and a scissor rectangle the guest wrote empty clips every pixel.
  * Both are checked before any composition path is chosen, because a path that has no geometry of its
@@ -9583,20 +9653,7 @@ static int compose_state_clips(void)
     if (xf_ctx_range_written(0x10Fu, 4u) && g_xf.ctx[0x10Fu] == 0u && g_xf.ctx[0x110u] == 0u &&
         g_xf.ctx[0x111u] == 0u && g_xf.ctx[0x112u] == 0u)
         return 1;
-    unsigned tl = g_xf.ctx[0x190u], br = g_xf.ctx[0x191u];
-    int written = xf_ctx_written(0x190u) || xf_ctx_written(0x191u);
-    if (!(tl | br)) {
-        tl = g_xf.ctx[0x00u];
-        br = g_xf.ctx[0x01u];
-        written = xf_ctx_written(0x00u) || xf_ctx_written(0x01u);
-    }
-    if (written) {
-        const unsigned sx0 = tl & 0x3FFFu, sy0 = (tl >> 16) & 0x7FFFu;
-        const unsigned sx1 = br & 0x3FFFu, sy1 = (br >> 16) & 0x7FFFu;
-        if (sx1 <= sx0 || sy1 <= sy0)
-            return 1;
-    }
-    return 0;
+    return p2_draw_clip(NULL) == P2_CLIP_EMPTY;
 }
 
 /* P2_FETCH_TRACE=1: for the first six draws whose colour target is not a flip buffer (the
@@ -9983,10 +10040,10 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
         if (getenv("P2_GPU_UI_TRACE") && g_compose_clipped++ < 6u)
             fprintf(stderr,
                     "[ui] draw #%lu: the guest's viewport or scissor removes it (vport %g %g %g %g,"
-                    " scissor %08x %08x); no path draws it\n",
+                    " screen scissor %08x %08x); no path draws it\n",
                     draw_no, (double)xf_ctx_float(0x10Fu), (double)xf_ctx_float(0x110u),
-                    (double)xf_ctx_float(0x111u), (double)xf_ctx_float(0x112u), g_xf.ctx[0x190u],
-                    g_xf.ctx[0x191u]);
+                    (double)xf_ctx_float(0x111u), (double)xf_ctx_float(0x112u), g_xf.ctx[0x00Cu],
+                    g_xf.ctx[0x00Du]);
         else
             g_compose_clipped++;
         return 0;
@@ -10771,7 +10828,7 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                     draw_no, g_xf.sh[0x10], g_xf.sh[0x11], g_xf.sh[0x12], g_xf.sh[0x13], w,
                     any ? "yes" : "NONE", (double)x0, (double)y0, (double)x1, (double)y1,
                     hc ? "yes" : "MISSING", (double)c[0], (double)c[1], (double)c[2], (double)c[3],
-                    (unsigned)(uint32_t)cb, g_xf.ctx[0x1E0u], g_xf.ctx[0x190u], g_xf.ctx[0x191u],
+                    (unsigned)(uint32_t)cb, g_xf.ctx[0x1E0u], g_xf.ctx[0x00Cu], g_xf.ctx[0x00Du],
                     presented);
         }
         return 0;
@@ -10920,10 +10977,22 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
             const char *f = getenv("P2_GPU_RECT_TRACE_FROM");
             rt_from = f ? strtoul(f, NULL, 0) : 0ul;
         }
+        /* `P2_GPU_RECT_DFMT=<n>` (probe, 2026-12-12 (ik)): restrict the rectangle trace to draws whose
+         * own T# has that data format. The composite's surface copies (dfmt 10) fill the cap at every
+         * flip, so the texture draws that build the picture were never printed in the region that
+         * matters. Non-acting: it filters the print only. */
+        static int rt_dfmt = -1;
+        static int rt_dfmt_read;
+        if (!rt_dfmt_read) {
+            rt_dfmt_read = 1;
+            const char *g = getenv("P2_GPU_RECT_DFMT");
+            rt_dfmt = (g && g[0]) ? atoi(g) : -1;
+        }
         if (rt[0] >= 0 && draw_no >= rt_from) {
             static unsigned told_rect;
             const int inside = qq.ok && qq.x1 > (float)rt[0] && qq.x0 < (float)rt[2] &&
-                               qq.y1 > (float)rt[1] && qq.y0 < (float)rt[3];
+                               qq.y1 > (float)rt[1] && qq.y0 < (float)rt[3] &&
+                               (rt_dfmt < 0 || (int)im.dfmt == rt_dfmt);
             if (inside && told_rect++ < 400u)
                 fprintf(stderr,
                         "[rect] flip %lu #%lu: cb 0x%08x T# 0x%08x %ux%u dfmt %u kind %d covers %d "
@@ -11180,10 +11249,10 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
          * target's own info word, the texture descriptor, and whether the draw reads the surface it
          * writes. Any of these can be what turns a sprite into the whole page. */
         {
-            const unsigned tl = g_xf.ctx[0x190u], br = g_xf.ctx[0x191u];
+            const unsigned tl = g_xf.ctx[0x00Cu], br = g_xf.ctx[0x00Du];
             fprintf(stderr,
                     "[place] draw #%lu: CB TARGET_MASK 0x%08x SHADER_MASK 0x%08x COLOR_CONTROL 0x%08x "
-                    "COLOR0_BASE 0x%08x INFO 0x%08x BLEND0 0x%08x, scissor 0x%08x 0x%08x, "
+                    "COLOR0_BASE 0x%08x INFO 0x%08x BLEND0 0x%08x, screen scissor 0x%08x 0x%08x, "
                     "same-surface %d\n",
                     draw_no, g_xf.ctx[0x08Eu], g_xf.ctx[0x08Fu], g_xf.ctx[0x202u],
                     g_xf.ctx[0x318u], g_xf.ctx[0x31Cu], g_xf.ctx[0x1E0u], tl, br,

@@ -3407,3 +3407,22 @@ the coefficient only for the shared head scaffold's opaque black `(0,0,0,1)`, th
 written for. Measured on one tree, same settings: lit flips 5 of 8 -> **8 of 8**, median colours 112 ->
 **1,367** (best 1,442) against the reference's 1,361 (best 1,449), ratio 0.996. `P2_GPU_VERT_COLOUR=0`
 restores the old overwrite for an A/B. **Status `done`, guest-verified** for the lit flips of the front end.
+
+### The clip rectangle is the guest's, at 0x00C/0x00D, 2026-12-12 (ik)
+
+`p2_clip_fold()` (`src/runtime/modules/libgnmdriver.c:9573`) decodes one GCN scissor pair at its real field
+width (16 bits for the screen pair, 15 for the generic and viewport pairs), intersects every rectangle the
+guest enabled, and answers a written empty rectangle as "discard this draw". `p2_draw_clip()` (`:9613`) reads
+the three pairs at the addresses the map gives them: `PA_SC_SCREEN_SCISSOR_TL/BR` at **0x00C/0x00D**
+(Kyty `include/Emulator/Graphics/Pm4.h:161,167`, ChonkyStation4 `GCN/RegisterOffsets.hpp:5160-5161`,
+orbital-qemu `hw/ps4/liverpool/gca/gfx_7_2_d.h:1037-1038`, bbport `gcn/si_ci_vi_merged_offset.h:5189-5190`,
+opengnm `pm4/amdgfxregs.h:3605,3612`), `PA_SC_GENERIC_SCISSOR_TL/BR` at **0x090/0x091** (Kyty `:268-269`,
+ChonkyStation4 `:5088-5089`, orbital-qemu `:1035-1036`), and `PA_SC_VPORT_SCISSOR_0_TL/BR` at **0x094/0x095**
+(Kyty `:282`, orbital-qemu `:1042`, opengnm R_028250) when `PA_SC_VPORT_SCISSOR_ENABLE` (0x2D5) enables view
+0. The port read the generic pair at 0x190/0x191 and the screen pair at 0x00/0x01, which are not those
+registers; the context census (`P2_GPU_CTXREGS=1`) shows this guest writes only 0x00C = 0 and
+0x00D = `0x04380780` (the full surface), and 0x191 = 0. Both callers use the one reader now:
+`compose_state_clips()` (`:9615`) and the quad path in `quad_exec_one()` (`:7945`). Measured effect on the
+frame: none - the guest's rectangle is the whole surface - and the run prints the guest's own value
+(`[place] draw #15560 ... screen scissor 0x00000000 0x04380780`). Pinned by `tests/test_clip_rect.c` (ctest
+case `clip_rect`). **Status `done`, guest-verified as read; no pixel change on this guest.**

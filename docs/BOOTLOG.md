@@ -17016,3 +17016,89 @@ the tint, so the rule was graded by the A/B above. Recorded in `docs/BLOCKER-REF
 **Reference comparison.** `scripts/reference_probe.sh` was not re-run (host load 2.2 on two cores); the
 standing capture `out/ref-reference/frames` was compared against both arms of the A/B with
 `tools/frame_compare.py` (figures on the `frame diff:` line).
+
+## 2026-12-12 (ik) — the clip rectangle is at 0x00C/0x00D, and the pale logo is a whole-target quad with a cropped UV rect
+
+**What was measured.** Two instruments answered where the giant pale letters and the ray wedges come from.
+
+1. The region trace was extended with a format filter (`P2_GPU_RECT_DFMT=<n>`, probe) because the composite's
+   surface copies (data format 10) filled its 400-line cap at every flip and the texture draws that build
+   the picture were never printed. With `P2_GPU_RECT_TRACE=400,100,1900,700 P2_GPU_RECT_DFMT=37
+   P2_GPU_RECT_TRACE_FROM=3000`, one title flip reads 175 texture draws, and **five of them cover the whole
+   target with a cropped UV rect**:
+   `#11945 quad (0,0)-(1920,1080) uv (0.7173,0.2504)-(0.9961,0.4712)`,
+   `#11969 quad (0,0)-(1920,1080) uv (0.2478,0.5988)-(0.3245,0.6556)`,
+   `#11995 quad (0,0)-(1920,1080) uv (0.4890,0.5926)-(0.5680,0.6546)`. The last one is a **314x232 texel
+   cell magnified 6x** over 1920x1080. The rest of the burst carries its own sprite quads
+   (`#11934 (501.1,292.9)-(1428.5,1012.9) uv (0.0000,0.2957)-(0.1855,0.4397)`), so the two classes are
+   distinct in the same flip.
+2. A/B on one tree, same settings (`P2_GPU_SKIP_FULLPAGE=1 P2_FRAME_DUMP=6 P2_FRAME_DUMP_ALL=1
+   P2_FRAME_AFTER=300 P2_FLIP_EVERY=4`, 40 s): skipping the whole-target-cropped-UV class
+   (a probe, `P2_GPU_SKIP_BAND`) **removes the logo entirely** - `out/ikB/flip-0308.png` is clouds with
+   black holes and no letterform - while the same tree without the probe presents the full title
+   (`out/ikA/frame-0003.png`). So those draws are the title's own content source, not a spare layer, and
+   dropping them cannot be the fix. **The probe is deleted rather than kept.**
+3. The 4096x4096 atlas was rendered from the dump's own bytes (`out/atlas-01e61380-4096x4096.rgba`) and it
+   holds the whole title art - the "Peggle" wordmark, the "2", the rainbow ball, the PLAY button, the
+   copyright line and the clouds - as small cells of one sheet. The six-times magnified cell is therefore a
+   crop of that sheet, which is exactly what the frame shows.
+
+**What the guest's own raster state says about them.** The vertex records are the guest's
+(`[place] draw #19664: attr 0 ... (0,0,0,1) (1920,0,0,1) (0,1080,0,1) (1920,1080,0,1)`, `attr 1 (0,0)-(1,1)`,
+`VS user data ... 07a005c4 00100000 00000004 20077fac`, `SH 0x54 matrix ... 0.00104167 0 -0.00185185 0 -1 1`),
+and the context census says the guest writes **no** rectangle that could trim them: `0x00C = 0`,
+`0x00D = 0x04380780` (the full surface, written once at draw 0), `0x090/0x091` and `0x094/0x095` never
+written, `0x2D5` (`PA_SC_VPORT_SCISSOR_ENABLE`) 0. They stay open as the next measurement.
+
+**The defect this pass fixes.** The port read `PA_SC_GENERIC_SCISSOR` at context registers **0x190/0x191**
+and `PA_SC_SCREEN_SCISSOR` at **0x00/0x01**. Neither pair is those registers, and every reference that
+decodes the map says the same thing: screen scissor TL/BR are **0x00C/0x00D** (Kyty
+`include/Emulator/Graphics/Pm4.h:161,167`; ChonkyStation4 `GCN/RegisterOffsets.hpp:5160-5161`; orbital-qemu
+`hw/ps4/liverpool/gca/gfx_7_2_d.h:1037-1038`; bbport `gcn/si_ci_vi_merged_offset.h:5189-5190`; opengnm
+`pm4/amdgfxregs.h:3605,3612`, whose R_028030/R_028034 are 0x00C/0x00D in the 0x28000-based context index),
+generic scissor TL/BR are **0x090/0x091** (Kyty `:268-269`; ChonkyStation4 `:5088-5089`; orbital-qemu
+`:1035-1036`), and the per-viewport pair is **0x094/0x095** (Kyty `:282`; orbital-qemu `:1042`; opengnm
+R_028250), enabled by `0x2D5`.
+
+`p2_clip_fold()` (`src/runtime/modules/libgnmdriver.c:9570`, exported and pinned by the new
+`tests/test_clip_rect.c` + ctest case `clip_rect`) decodes one pair at its real field width (16 bits for the
+screen pair, 15 for generic and viewport), intersects every rectangle the guest enabled, and reports a
+written empty rectangle as a discard. `p2_draw_clip()` reads the three pairs at their real addresses.
+`compose_state_clips()` (`:9615` was three registers of guesswork; it is now one call) and the quad path
+inside `quad_exec_one()` (`:7945`) both use it. The `[dump]`, `[corner]`, `[place]`, `[ui]` and `[compose]`
+traces now name the screen pair instead of the phantom one.
+
+**Measured effect.** The guest's own rectangle is what the port now clips by, and for this guest that
+rectangle is the whole surface: `[place] draw #15560 ... screen scissor 0x00000000 0x04380780`. **No pixel
+moves**, which is the honest result: `out/ik5` presents the same title as `out/ikA` and `out/ijab-on`. What
+changes is that a draw can no longer be clipped by a register the guest never wrote, and an empty written
+rectangle now discards the draw on the composition path as well as the quad path.
+
+frame diff: port `out/ik5` (113 dumped, 4 lit) best **1,558** colours at **100.0 %** lit against
+`out/ref-reference/frames` median **1,361** at 100.0 % (best 1,449); best-frame ratio **1.075**, median
+ratio 0.001 (the median flip is a cleared buffer). The title's scale is still wrong: the pale echo art is
+drawn from the whole-target cropped-UV draws measured above.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` **26/26** (the new case included); fresh guest run
+exit 0, **0 fault lines**, 420 flips presented, 113 flips dumped of which 4 carried the composed frame
+(this host was loaded: 11.9 flips/s against the 56-58 flips/s band of an idle machine).
+
+**Reference sweep.** `python3 tools/ref_search.py 'PA_SC_SCREEN_SCISSOR'`: hits in ChonkyStation4
+`RegisterOffsets.hpp:5160-5161`, GPCS4 `gc_9_2_1_sh_mask.h:15662`, Kyty `Graphics.cpp:1028-1029` and
+`Pm4.h:161,167`, bbport `pm4_scan_names.py:18` and `si_ci_vi_merged_offset.h:5189`, fpPS4
+`si_ci_vi_merged_offset.h:5189-5190`, opengnm `drawcommandbuffer.c:801` and `amdgfxregs.h:3605`,
+orbital-qemu `gfx_7_2_d.h:1037-1038`, shadPS4 `gcn_context_regs.cpp:248`; **NOT COVERED** by EmuFive,
+OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm-stack, peggle2recomp,
+resogun-recomp, uplift, vulkan-ps4. `'PA_SC_SCREEN_SCISSOR_TL context register'` and `'scissor rectangle
+clip sprite windows offset'`: **NOT COVERED** by all 20. No reference decides what trims a whole-target quad
+whose UV rect is a crop, which is why that question is left as a measurement. Recorded in
+`docs/BLOCKER-REFERENCES.md` (ik).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run (two cores, host load from the
+pass's own runs); the standing baseline `out/ref-reference/frames` was compared with
+`tools/frame_compare.py` (figures on the `frame diff:` line).
+
+**Next measurement.** Decide what trims a whole-target quad that carries a cropped UV rect: compare one
+such draw (`#19722 uv (0.4890,0.5926)-(0.5680,0.6546)` = 324x254 texels over 1920x1080) with the same
+cell's per-sprite draw in the same flip, and with the reference's settled capture, to name whether the
+guest's vertex program is what scales it or the draw is one the console discards.

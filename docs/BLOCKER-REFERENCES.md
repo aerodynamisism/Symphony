@@ -3884,3 +3884,26 @@ No reference decides the question this pass answered, so it was graded by an A/B
 (`P2_GPU_VERT_COLOUR=0` against the default): the guest's attribute is the fade, and honouring it lifts the
 lit frame from median 112 colours (5 of 8 flips lit) to 1,367 (8 of 8) against the reference's 1,361.
 B9 is closed for the duplicate: the echo's strength is its own vertex colour, not a constant window.
+
+### (ik) 2026-12-12 — the clip rectangle's address, and what trims a whole-target quad
+
+`python3 tools/ref_search.py 'PA_SC_SCREEN_SCISSOR'`: hits in ChonkyStation4
+`ChonkyStation4/GCN/RegisterOffsets.hpp:5160-5161` (`mmPA_SC_SCREEN_SCISSOR_BR/TL = 0xA00D/0xA00C`), GPCS4
+`Tools/gc_9_2_1_sh_mask.h:15662`, Kyty `source/emulator/src/Graphics/Graphics.cpp:1028-1029` and
+`source/emulator/include/Emulator/Graphics/Pm4.h:161,167` (`PA_SC_SCREEN_SCISSOR_TL = 0xC`, `_BR = 0xD`),
+bbport `tools/re/pm4_scan_names.py:18` and `gpu/third_party/gcn/include/gcn/si_ci_vi_merged_offset.h:5189`,
+fpPS4 `tools/gfx6_chip/si_ci_vi_merged_offset.h:5189-5190`, opengnm `src/drawcommandbuffer.c:801` and
+`include/pm4/amdgfxregs.h:3605` (`R_028030`), orbital-qemu `hw/ps4/liverpool/gca/gfx_7_2_d.h:1037-1038`,
+shadPS4 `src/core/devtools/gcn/gcn_context_regs.cpp:248`; **NOT COVERED** by EmuFive, OrbisGL,
+PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm-stack, peggle2recomp,
+resogun-recomp, uplift, vulkan-ps4. The generic pair (0x090/0x091) and the viewport pair (0x094/0x095) are
+named by Kyty `Pm4.h:268-269,282`, ChonkyStation4 `:5088-5089`, orbital-qemu `:1035-1036,1042` and opengnm
+`amdgfxregs.h:3930,3949`. `python3 tools/ref_search.py 'PA_SC_SCREEN_SCISSOR_TL context register'` and
+`'scissor rectangle clip sprite windows offset'`: **NOT COVERED** by all 20 checkouts - no reference decides
+what trims a whole-target quad whose UV rect is a crop, which is why (ik) leaves that as the next
+measurement.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| the port clipped by registers the guest never writes | `PA_SC_GENERIC_SCISSOR` read at 0x190/0x191 and `PA_SC_SCREEN_SCISSOR` at 0x00/0x01; the map puts them at 0x090/0x091 and 0x00C/0x00D | none | **fixed (ik)**, `p2_clip_fold()` `libgnmdriver.c:9573`, `p2_draw_clip()` `:9613`, callers `:7945` and `:9615` | `[place] draw #15560 ... screen scissor 0x00000000 0x04380780`; `tests/test_clip_rect.c`, ctest `clip_rect`; no pixel change, as the guest's rect is the whole surface |
+| the pale duplicate logo, the ray bands and the over-large title | five texture draws per flip cover the whole target with a **cropped** UV rect and magnify one cell of the 4096 page up to 6x (`#11995 uv (0.4890,0.5926)-(0.5680,0.6546)` = 324x254 texels over 1920x1080); the guest writes no scissor for them and the vertex program's only constant is the projection | the draw's real rectangle | **open, measured (ik)**; a probe that skipped the class removed the logo entirely, so the class is the title's content source | `P2_GPU_RECT_TRACE=400,100,1900,700 P2_GPU_RECT_DFMT=37 P2_GPU_RECT_TRACE_FROM=3000`; A/B `out/ikA` (title) against `out/ikB` (clouds, black holes, no letterform) |
