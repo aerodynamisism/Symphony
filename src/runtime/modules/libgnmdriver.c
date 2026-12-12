@@ -4841,9 +4841,14 @@ static int present_source_opaque(const uint8_t *atlas, size_t texels)
 {
     if (!atlas || !texels)
         return 0;
-    static struct { const uint8_t *p; size_t n; int v; } cache[4];
+    /* The verdict is a property of the surface's *current* bytes, and the page is rewritten every
+     * flip, so the cache carries the flip it was taken on: a verdict from an earlier flip licenses a
+     * skip against content that is no longer there (audit (hd)). One walk per surface per flip, cached
+     * for every repeat within that flip. */
+    static struct { const uint8_t *p; size_t n; unsigned long flip; int v; } cache[4];
+    const unsigned long flip = p2_vo_flips();
     for (unsigned i = 0; i < 4u; i++)
-        if (cache[i].p == atlas && cache[i].n == texels)
+        if (cache[i].p == atlas && cache[i].n == texels && cache[i].flip == flip)
             return cache[i].v;
     int v = 1;
     for (size_t i = 0; i < texels; i++)
@@ -4852,9 +4857,10 @@ static int present_source_opaque(const uint8_t *atlas, size_t texels)
             break;
         }
     for (unsigned i = 0; i < 4u; i++)
-        if (!cache[i].p) {
+        if (!cache[i].p || (cache[i].p == atlas && cache[i].n == texels)) {
             cache[i].p = atlas;
             cache[i].n = texels;
+            cache[i].flip = flip;
             cache[i].v = v;
             break;
         }
@@ -6031,6 +6037,46 @@ static void cov_report(void)
             "[cover] flip %lu: %lu black pixel(s): %lu covered by an executed draw's own triangles "
             "(bbox %d,%d-%d,%d), %lu with no geometry over them (bbox %d,%d-%d,%d)\n",
             g_cov_flip, black, covered, cx0, cy0, cx1, cy1, uncovered, ux0, uy0, ux1, uy1);
+    /* `P2_GPU_COVER_RECT=x0,y0,x1,y1`: the last draw whose triangles cover each pixel of that
+     * rectangle, top eight, whatever the surface holds there. It names the layers of a region (the
+     * ghost logo, the rays over the logo) instead of leaving them to be inferred from the image. */
+    {
+        static int rr[4] = {-1, 0, 0, 0};
+        static int rr_read;
+        if (!rr_read) {
+            const char *e = getenv("P2_GPU_COVER_RECT");
+            if (e && e[0])
+                (void)sscanf(e, "%d,%d,%d,%d", &rr[0], &rr[1], &rr[2], &rr[3]);
+            rr_read = 1;
+        }
+        if (rr[0] >= 0 && rr[2] > rr[0] && rr[3] > rr[1]) {
+            struct { uint32_t draw; unsigned long n; } rt[8];
+            memset(rt, 0, sizeof(rt));
+            for (int y = rr[1] < 0 ? 0 : rr[1]; y < rr[3] && y < (int)g_cov_h; y++)
+                for (int x = rr[0] < 0 ? 0 : rr[0]; x < rr[2] && x < (int)g_cov_w; x++) {
+                    const uint32_t who = g_cov[(size_t)y * g_cov_w + (size_t)x];
+                    unsigned k = 0;
+                    for (; k < 8u; k++)
+                        if (rt[k].draw == who) {
+                            rt[k].n++;
+                            break;
+                        }
+                    if (k == 8u) {
+                        unsigned worst = 0;
+                        for (unsigned j = 1; j < 8u; j++)
+                            if (rt[j].n < rt[worst].n)
+                                worst = j;
+                        rt[worst].draw = who;
+                        rt[worst].n = 1ul;
+                    }
+                }
+            fprintf(stderr, "[cover] rect %d,%d-%d,%d last covering draws:", rr[0], rr[1], rr[2], rr[3]);
+            for (unsigned k = 0; k < 8u; k++)
+                if (rt[k].n)
+                    fprintf(stderr, " #%u x%lu", (unsigned)rt[k].draw, rt[k].n);
+            fprintf(stderr, "\n");
+        }
+    }
     if (covered) {
         fprintf(stderr, "[cover] last covering draw over those pixels:");
         for (unsigned k = 0; k < 5u; k++)
@@ -6580,6 +6626,17 @@ unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag);
  * guest asking for the whole texel including its alpha, so it always writes; an unblended textured
  * draw writes only what the texture marks as covered. Kept as a function of its inputs so ctest
  * pins it without a GPU (`tests/test_compose_quad.c`, `test_texel_alpha`). */
+/* The one predicate that licenses skipping a second identical write: the write is idempotent, so the
+ * bytes after it are the bytes after the first one. Unblended writes replace the destination whatever
+ * the source holds; `SrcAlpha`/`OneMinusSrcAlpha` over a fully opaque source writes `src*1 + dst*0`,
+ * i.e. the source bytes as well. A partly transparent blended write is not idempotent, because its
+ * second write composites over its own first result (measured 2026-12-12 (hc)/(hd)). Kept as a
+ * function of its inputs so ctest pins it without a GPU (`tests/test_compose_quad.c`). */
+int p2_write_is_idempotent(int blend, int source_opaque)
+{
+    return !blend || source_opaque;
+}
+
 int p2_texel_writes(int textured, int blend, float texel_alpha)
 {
     if (!textured || blend)
@@ -7855,8 +7912,13 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                 const char *v = getenv("P2_GPU_COPY_DEDUPE");
                 dedupe = !(v && v[0] == '0');
             }
-            if (dedupe && !blend && textured && atlas == g_row_last_src && dst == g_row_last_dst &&
-                draw_no > 0ul && g_row_last_draw + 1ul == draw_no) {
+            /* The same licence as the blit exemption below: unblended, or a blended copy of a fully
+             * opaque source, writes the source bytes and a repeat of it is the same bytes. */
+            const int opaque_src_row =
+                textured ? present_source_opaque(atlas, (size_t)aw * (size_t)ah) : 0;
+            if (dedupe && p2_write_is_idempotent(blend, opaque_src_row) && textured &&
+                atlas == g_row_last_src && dst == g_row_last_dst && draw_no > 0ul &&
+                g_row_last_draw + 1ul == draw_no) {
                 /* The draw number moves on from the copy that was kept, so a run of identical
                  * copies skips all but its first one (the first version of this rule left
                  * g_row_last_draw behind and skipped only every other draw). */
@@ -7877,7 +7939,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                 return 1;
             }
             g_row_bytes += (unsigned long)dw * (unsigned long)dh * 4ul;
-            const int opaque_src = textured ? present_source_opaque(atlas, (size_t)aw * (size_t)ah) : 0;
+            const int opaque_src = opaque_src_row;
             compose_copy_note(textured ? "row-tex" : "row-fill",
                               textured ? (uint32_t)im->base_field : 0u, (uint32_t)g_xf.ctx[0x318],
                               (size_t)dw * (size_t)dh * 4u, draw_no, blend,
@@ -10988,11 +11050,26 @@ ui_trace_done:;
          * full-surface copy. The sampling blit stays as the fallback for a draw whose geometry does
          * not resolve, so no draw is silently dropped where the old code could execute it. */
         const double ct_q0 = compose_cost_on() ? xform_now_ms() : 0.0;
-        /* A second identical full-surface blit in the same flip writes the same bytes as the first,
-         * so it is skipped while the source is untouched. Without this the chain of 24 such blits
-         * per flip is executed 24 times: measured 2026-12-11 (gb), flips fell from 46.9/s to 15.5/s
-         * when the exemption let that chain run. */
-        const int blit_off = xf_blend_enable() == 0;
+        /* A second identical full-surface blit in the same flip writes the same bytes as the first
+         * only when that write is idempotent, and idempotence is a property of the blend, not of the
+         * blend *bit*:
+         *  - no blend: the source replaces the destination, so a repeat is the same bytes whatever
+         *    the source holds;
+         *  - `SrcAlpha`/`OneMinusSrcAlpha` over a **fully opaque** source: alpha is 1 everywhere, so
+         *    `src*1 + dst*0` is the source bytes again and a repeat is exact.
+         * A partly transparent source is not covered by either case: its second write composites over
+         * its own first result, which is not the first result. (hc) read the enable at bit 0, saw "no
+         * blend", and this exemption silently covered a blended copy; (hd) licenses it on the
+         * opacity, which is the property that actually holds. Without the skip the chain of 24 blits
+         * per flip runs 24 times (`[dedupe]` 4,500 -> 0 in (hc), measured 2026-12-11 (gb) as 46.9/s ->
+         * 15.5/s). */
+        int src_opaque = 0;
+        if (xf_blend_enable() && im.dfmt == 10u && im.width && im.height) {
+            const uint64_t need = (uint64_t)im.width * (uint64_t)im.height * 4u;
+            const uint8_t *ss = xf_resolve_gcn((uint32_t)im.base_field, need);
+            src_opaque = present_source_opaque(ss, (size_t)im.width * (size_t)im.height);
+        }
+        const int blit_off = p2_write_is_idempotent(xf_blend_enable(), src_opaque);
         /* Any source format: the rule matches on the target, the source surface, the UV rect and the
          * tint, and a repeat of those four writes the same bytes whatever dfmt the sampler read.
          * Limiting it to dfmt 10 left the page draws (T# 0x01e71380, dfmt 37) running 24 times per

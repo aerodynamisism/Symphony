@@ -16552,3 +16552,94 @@ wrongly and is recorded as open.
 **Next measurement.** Order the logo and the ray layers: read the draw order and the blend factors of
 the draws that paint the ghost logo (`#18053`-`#18076`) and decide whether the port must honour the
 color write mask or the draw's own target for them.
+
+## 2026-12-12 (hd) - the repeat exemption is licensed on an idempotent write, and the ghost logo is composed content
+
+**The exemption is back on a property that holds.** (hc) read the blend enable at bit 0, so the
+composite chain's 24 copies looked unblended and the repeat exemption covered them; with the bit
+corrected that exemption went off as a side effect and the chain ran every flip. The property that
+licenses a skip is **idempotence of the write**, not the blend bit:
+
+- no blend: the source replaces the destination, so a repeat is the same bytes whatever the source
+  holds;
+- `SrcAlpha`/`OneMinusSrcAlpha` over a **fully opaque** source: alpha is 1, so `src*1 + dst*0` is the
+  source bytes again;
+- neither holds for a partly transparent blended write: its second write composites over its own
+  first result.
+
+That rule is `p2_write_is_idempotent()` (`src/runtime/modules/libgnmdriver.c:6554`), pinned by
+`test_write_idempotent` (`tests/test_compose_quad.c:172`), and it is used at both places that skip a
+repeat: the blit exemption (`:11011`, the source's opacity is measured with the cached
+`present_source_opaque()` over the dfmt-10 source) and the row-path dedupe (`:7861`, the same
+predicate, with the opacity hoisted above it). The stale "46.9/s -> 15.5/s" comment is replaced by the
+licence itself.
+
+**Measured.** `[dedupe]` skips per run: **4,500** in (hb) (`out/logs/hn2.log`), **0** in (hc)
+(`out/logs/hu1.log`), **5,500** in (hd) (`out/logs/hz1.log`, `out/logs/hz2.log`) and **6,000** in the literal (gv) shape (`out/logs/hz3.log`).
+Presented flips in 45 s: 336-344 in (hc), **408-413** in (hd) (`out/hz1`, `out/hz2`), and **425** for the literal (gv) shape
+with `P2_FRAME_AFTER=470` (`out/hz3.log`, which dumps every 10th flip and reaches 420).
+
+**What was measured about the doubled logo, and what it is not.**
+
+- It is **not** the repeat exemption. It is present with the skips on (`out/hz3/flip-0420.png`) and
+  with them off (`out/hu2/flip-0340.png`).
+- It is **not** a stale page. `P2_SURFACE_DUMP=1f9bf80` at the same flip holds the ghost too:
+  `out/hy1/surface-01f9bf80-0340.png`, 6,498 distinct colours in the ghost rectangle (380,330)-(700,470).
+- The draws over that rectangle are the page's full-target copies of the composite:
+  `[cover] rect 380,330-700,470 last covering draws: #15745 x18200 #15751 x26600` (two draws covering
+  18,200 + 26,600 = the rect's whole 44,800 px), and the census for that range reads
+  `[census] #15745: cb 0x01f88900 <- T# 0x01f9bf80 1920x1080 dfmt 10 verts 6 prim 4 quad
+  (0.0,0.0)-(1920,1080) placed uv 1 (0.000,0.000)-(1.000,1.000) pos 0x1fa3f0000/32 vo 0x34`.
+- The content itself comes from the sprite strips that fill the composite: `[census] #18072: cb
+  0x01f9bf80 <- T# 0x01e61380 4096x4096 dfmt 37 verts 6 prim 4 quad (0,0)-(1920,1080) uv 0..1`, i.e. the
+  same full-target union UV (hc) measured. The atlas carries the logo cell twice (a large one and a
+  smaller one), and stretching the whole square page over a 16:9 target lands both on the frame. The
+  port cannot choose between them without the guest's per-sprite UV rectangle, which is the (ng)
+  blocker; it is not a colour, an order or a repeat decision.
+- The rays paint over the logo for the same reason: the union draws are submitted after the logo and
+  the port has no depth or layer state; their content is the atlas, not a per-sprite rectangle.
+
+**Shipped this pass:** the re-derived repeat predicate and its unit test, the stale comment removed,
+and the instruments that produced the evidence above (`P2_GPU_COVER_MAP` with `P2_GPU_COVER_RECT`,
+`P2_SURFACE_DUMP`). The logo layer fix is **not** shipped: it needs the (ng) rectangle.
+
+**Guest verification.** The (gv) shape twice plus the literal shape once:
+
+- `P2_FRAME_DIR=out/hz1 P2_FRAME_DUMP=6 P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=380 P2_FLIP_EVERY=10
+  ./build/src/p2boot Game/CUSA00743 --timeout 45`: 413 flips, `flip-0410.png` **2,073,600 non-black,
+  0.00 % black, 122,542 colours**, `[dedupe] 5500`.
+- `out/hz2`, same command: 408 flips, `flip-0400.png` 2,073,600 / 0.00 % / 111,646 colours,
+  `[dedupe] 5500`.
+- `P2_FRAME_DIR=out/hz3 P2_FRAME_DUMP=4 ... P2_FRAME_AFTER=470 P2_FLIP_EVERY=10`: 425 flips, no flip at
+  470 or above presented, so the nearest presented flips are 410 and 420: both 2,073,600 non-black,
+  0.00 % black, 92,732 and 122,140 colours.
+- Both viewed with `cloud_read_image` beside `frame-0039.png`: the cloud sky, the logo, the "2", the
+  PLAY bar and the copyright line, with the ghost logo at the left and the white rays over the logo.
+  Glyph text still reads as individual cells.
+
+frame diff: port `out/hz3/flip-0420.png` **1,638 colours at 100.0 % lit** and `out/hz2/flip-0400.png`
+1,583 at 100.0 %; reference `out/ref-reference/frames` median 1,361 at 100.0 % (per-frame best 1,449),
+colour ratio **0.860** and **0.815** against that median. The (hc) figures were 1,636 at 100.0 % and
+0.832; the extra colours are the same content plus the finer gradient of the restored skip path.
+
+**Exact stop.** Timeout, exit 0, no fault and no signal in every run above.
+
+**Reference sweep.** `python3 tools/ref_search.py 'idempotent blend repeat skip copy'`:
+`NOT COVERED` by all 20 checkouts; `'compositing idempotent'` likewise. Recorded in
+`docs/BLOCKER-REFERENCES.md` (hd). No upstream code covers re-deriving a repeat rule for a blended
+copy, so this predicate is this port's own work.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run (2 CPUs, the agent holds one), so
+the baseline capture stays: `out/ref-reference/frames` (shadPS4/lavapipe, `frame-0039.png`).
+
+**Title-screen install (fz).** The app still installs no screen; the front end is full-target
+stretches into its own page. Matching the reference framing now needs the per-sprite UV rectangle of
+the 4096x4096 page (the (ng) blocker): every sprite, the logo's two atlas cells included, is chosen by
+that rectangle, and it is not in the vertex attributes, the constant buffer or the VS user block.
+
+**Host load.** 3.0-3.9.
+
+**Next measurement.** Decode the per-sprite UV rectangle for one strip draw from the vertex program's
+own arithmetic, starting with `#18072` (`verts 6 prim 4`, `pos 0x1fa3f0000/32`, `vo 0xf7`, k
+`07e005cc 00100000 00000004 20077fac`), and paint one sprite at its own rectangle; until then the frame
+is the whole atlas page stretched over the target.

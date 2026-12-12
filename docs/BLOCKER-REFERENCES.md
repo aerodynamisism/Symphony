@@ -3801,3 +3801,21 @@ The sweep: `separate_alpha_blend` is found in shadPS4, resogun-recomp, ChonkySta
 bbport, opengnm and orbital-qemu; `blend_control` in shadPS4, vulkan-ps4, resogun-recomp and popcap;
 `NOT COVERED` for `EmuFive, OrbisGL, PopCapFramework, Ryty, fpPS4, liborbis, obliteration,
 oosdk_libraries, opengnm-stack, peggle2recomp, uplift, vulkan-ps4` on the first phrase.
+
+### 2026-12-12 (hd) - the repeat exemption is licensed on an idempotent write
+
+A repeat of the same blit is skipped only when the write is idempotent: unblended (the source replaces
+the destination), or `SrcAlpha`/`OneMinusSrcAlpha` over a fully opaque source (`src*1 + dst*0`). Neither
+covers a partly transparent blended write. The sweep looks for a reference that derives a repeat or
+skip rule from compositing idempotence.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| the composite chain ran 24 copies per flip after (hc) | the exemption keyed on the blend bit, which (hc) corrected; the property is idempotence, not the bit | none | **fixed (hd)**, `p2_write_is_idempotent()` `src/runtime/modules/libgnmdriver.c:6554`, used at `:11011` and `:7861`, unit test `tests/test_compose_quad.c:172` | `[dedupe]` 4,500 (hb) -> 0 (hc) -> **5,500** (hd); presented flips 336-344 -> 408-413, 425 for the literal shape; frame unchanged at 0.00 % black |
+| the logo is drawn twice and the rays paint over it | the atlas page carries the logo cell twice and is stretched over the target with UV 0..1; the guest's per-sprite rectangle is undecoded | the (ng) per-sprite UV rectangle | **open (hd)**, measured | `[cover] rect 380,330-700,470 last covering draws: #15745 x18200 #15751 x26600`; the ghost is in the composite itself (`out/hy1/surface-01f9bf80-0340.png`, 6,498 colours in that rect) and present with the skips on and off |
+| idempotent blend repeat skip copy | no checkout derives a repeat rule from compositing idempotence | none | `NOT COVERED` by all 20 checkouts (hd) | `python3 tools/ref_search.py 'idempotent blend repeat skip copy'` and `'compositing idempotent'`, both `NOT COVERED` by all 20 |
+
+The sweep: `idempotent blend repeat skip copy` and `compositing idempotent` report NOT COVERED by
+ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift and vulkan-ps4, so this predicate is this port's own work.

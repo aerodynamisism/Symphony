@@ -678,3 +678,13 @@ enable is bit 30, not bit 0 (shadPS4 `regs_color.h:44-58`); the front end's `0x4
 reference's 1,361 at 100.0 % (ratio 0.610 -> 0.832). Still open: the logo is drawn twice (a ghost copy
 at the left) and the white rays paint over it, and the app still installs no screen (fz). Next: order
 those layers from the guest's own draw order and write mask.
+
+State (hd): **the repeat exemption is back, licensed on idempotence.** `p2_write_is_idempotent()` says a
+second identical blit writes the same bytes only when the write is unblended, or `SrcAlpha` over a fully
+opaque source; a partly transparent blended write composites over its own result and is not covered.
+`[dedupe]` skips return to **5,500** per run (4,500 in (hb), 0 in (hc)) and the 45 s window presents
+408-413 flips against 336-344. Black stays 0.00 %, 1,638 colours at 100.0 % lit, ratio 0.832 -> 0.860.
+The doubled logo is measured and **not** shipped: `P2_GPU_COVER_RECT` names its draws (`#15745`,
+`#15751`, full-target copies of the composite) and the ghost is in the composite itself, so it is the
+atlas page landing twice; fixing it needs the per-sprite UV rectangle (the (ng) blocker), not an order
+or repeat decision. fz: still no screen installed.

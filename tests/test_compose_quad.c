@@ -155,6 +155,19 @@ static int test_texel_alpha(void)
 }
 
 extern int p2_blend_enabled_word(uint32_t blend_control);
+extern int p2_write_is_idempotent(int blend, int source_opaque);
+
+static int test_write_idempotent(void)
+{
+    /* unblended: the source replaces the destination, so any repeat is the same bytes */
+    CHECK(p2_write_is_idempotent(0, 0) == 1);
+    CHECK(p2_write_is_idempotent(0, 1) == 1);
+    /* SrcAlpha over a fully opaque source is the source bytes: a repeat is exact */
+    CHECK(p2_write_is_idempotent(1, 1) == 1);
+    /* SrcAlpha over a partly transparent source composites over its own result: not a repeat */
+    CHECK(p2_write_is_idempotent(1, 0) == 0);
+    return 0;
+}
 
 static int test_blend_enable(void)
 {
@@ -378,6 +391,8 @@ int main(void)
     if (test_texel_alpha() != 0)
         return 1;
     if (test_blend_enable() != 0)
+        return 1;
+    if (test_write_idempotent() != 0)
         return 1;
     if (test_vertex_window() != 0)
         return 1;

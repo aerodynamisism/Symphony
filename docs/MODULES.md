@@ -3313,3 +3313,21 @@ colour ratio 0.610 -> 0.832. Two instruments stay for the next pass: `P2_SURFACE
 (`libvideoout.c:4254`, `p2_gnm_surface()` `:4909`) writes a guest surface beside the flip, and
 `P2_GPU_COVER_MAP=<cb>` (`:5974`, `:6086`) reports which black pixels have executed geometry over them
 and which draw covered them last.
+
+**The repeat exemption is licensed on idempotence (hd).** A second identical full-surface blit writes
+the same bytes as the first only when the write is idempotent: unblended (the source replaces the
+destination), or `SrcAlpha`/`OneMinusSrcAlpha` over a fully opaque source, where `src*1 + dst*0` is the
+source bytes. A partly transparent blended write is not, because its second write composites over its
+own first result. `p2_write_is_idempotent()` (`src/runtime/modules/libgnmdriver.c:6554`, pinned by
+`tests/test_compose_quad.c:172`) is used at the blit exemption (`:11011`, with the source's opacity
+measured by the cached `present_source_opaque()` over the dfmt-10 surface) and at the row-path dedupe
+(`:7861`). Measured: `[dedupe]` skips 4,500 in (hb), 0 in (hc) when the exemption keyed on the blend
+bit, and **5,500** in (hd); the 45 s window presents 408-413 flips where (hc) presented 336-344.
+
+**The doubled logo is composed content (hd).** `P2_GPU_COVER_RECT=380,330-700,470` names the last draws
+over the ghost rectangle: `#15745 x18200 #15751 x26600`, two full-target copies of the composite into
+the page (`cb 0x01f88900 <- T# 0x01f9bf80 1920x1080 dfmt 10 uv 0..1`). The ghost is in the composite
+itself (`out/hy1/surface-01f9bf80-0340.png`, 6,498 colours in that rectangle) and appears with the
+repeat skips on and off, so it is neither a stale page nor the exemption: the atlas page carries the
+logo cell twice and is stretched with UV 0..1 over the target, and choosing one cell needs the guest's
+per-sprite UV rectangle (the (ng) blocker).
