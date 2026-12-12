@@ -17677,3 +17677,49 @@ frame diff: port `out/im6-fix` median 2,082 colours at 96.5 % lit on the referen
 **Next measurement.** List every draw whose emitted rect overlaps x 952..1107, y 209..559 at 720p (x 1428..1661,
 y 314..838 in guest pixels) and print each one's quad, UV rect and tint, then check which of them can tint gold there.
 That names the draw that puts the overhang ink down, and the fix belongs in its rect or its UV window.
+
+## (ix) the overhang's draws: the same gold UV window at three positions
+
+**Enumeration, from the existing trace** (`out/logs/iu3.log`, 240 `[place]` lines parsed with their quad, UV rect, tint
+and source), of every draw whose emitted rect overlaps x 1428..1661, y 314..838 guest pixels - the 155 px gold overhang
+right of the wordmark quad:
+
+| draw | quad (guest px) | UV rect | alpha |
+| --- | --- | --- | --- |
+| #15098 | (1401.3,220.8)-(1812.1,710.2) | (0.9395,0.4797)-(0.9927,0.5635) | 1.000 |
+| #15110 | (1442.5,105.4)-(1853.2,594.9) | (0.9395,0.4797)-(0.9927,0.5635) | 1.000 |
+| #15104 | (1486.7,282.0)-(1897.5,771.5) | (0.9395,0.4797)-(0.9927,0.5635) | 1.000 |
+| #15094 / #15106 / #15100 | (624.6,143.8) / (665.8,28.4) / (710.0,205.0) | (0.3486,0.4761)-(0.4866,0.6101) | 1.000 |
+| #15095 / #15101 / #15107 | (665.4,21.6) / (689.1,82.8) / (1039.1,0.0) | (0.7551,0.0000)-(0.9043,0.1931) | 1.000 |
+
+Twenty-four traced draws overlap the overhang. The wordmark pair is exactly two draws and nothing else: **#15088
+alpha 1.000 and #15089 alpha 0.353, both `(501.1,292.9)-(1428.5,1012.9)` with UV `(0.0000,0.2957)-(0.1855,0.4397)`** - the
+echo's *rect and UV are identical to the opaque copy*; only its alpha differs, so the echo is not the overhang.
+
+**What the pattern shows.** The gold sprite at UV `(0.9395,0.4797)-(0.9927,0.5635)` is drawn **three times** at
+(1401,221), (1442,105) and (1487,282) - the same art at three nearby, diagonally offset positions. Two other UV windows
+repeat three and four times the same way. That is the shape of the extra ink.
+
+**The limit of this evidence, stated plainly.** The trace prints no flip number, and this log spans many flips, so "three
+positions" could be one sprite at three places **within one flip** (a duplicate) or the **same sprite on three flips** with
+an animated position. The enumeration cannot separate those two, and I will not convict a draw on evidence that cannot.
+
+**Pixels did not move.** No renderer code changed in this entry.
+
+frame diff: port `out/im6-fix` median 2,082 colours at 96.5 % lit on the reference's 1280x720 grid, against `out/ref-reference/frames` median 1,361 colours at 100.0 % lit (best 1,449); colour_ratio 0.654, port/reference 1.53. No new capture: no pixel moved.
+
+**Also noted for the next pass.** The reference's gold stops at x 924, short of the quad's own right edge at 952, so the
+25 %-of-peak threshold may clip the reference's rightmost glyph tip. The reference box is therefore a lower bound on its
+width, and a threshold sweep belongs with the next measurement.
+
+**Reference sweep.** `python3 tools/ref_search.py 'sprite batch repeated uv atlas cell multiple positions'`: recorded in
+`docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/im6-fix --against out/ref-reference/frames`, quoted above.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26; `out/logs/iu3.log` is the analysed run (exit 0, 0 fault
+lines).
+
+**Next measurement.** Print the flip number on every `[place]` line (the dump counter already exists at
+`libvideoout.c:4233`'s window) and group the repeated-UV draws by flip. One flip with three positions is a duplicate to
+fix; three flips with one position each is an animation and the overhang is something else.

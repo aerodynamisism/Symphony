@@ -4049,3 +4049,14 @@ checkouts; whether this guest's draw list repeats is a property of the guest's o
 | one draw is submitted or executed twice | none: 9,222 distinct draws, one paint each; the multiple `[place]` lines are the trace's own blocks | none | **rejected (iw)** | `out/logs/iu3.log:8546-8560`; counts in the BOOTLOG entry |
 | the wordmark box | measured by column/row projection of a gold mask, not by largest component | none | **measured (iw)** | reference `x 479..924 W 445, y 163..516 H 353`; port `x 502..1107 W 605, y 209..559 H 350`; declared `x 334..952 W 618, y 195..675 H 480` |
 | gold ink 155 px right of the wordmark quad's right edge (x 1107 against 952) | an unidentified draw puts it there; the wordmark's own quad and UV window are excluded by the numbers above | a list of draws overlapping x 1428..1661 guest px | **open (iw)** | the three boxes above, all at 1280x720 |
+
+### (ix) the overhang draws
+
+Sweep `python3 tools/ref_search.py 'sprite batch repeated uv atlas cell multiple positions'`: **NOT COVERED** by all 20
+checkouts; whether the guest repeats a sprite is its own command-buffer content.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| the pale echo is the overhang | no: #15089 has the same rect and the same UV as #15088; only alpha 0.353 differs | none | **rejected (ix)** | `out/logs/iu3.log`, wordmark pair lines |
+| the gold sprite at UV `(0.9395,0.4797)-(0.9927,0.5635)` drawn three times | three draws at (1401,221), (1442,105), (1487,282); same for two other UV windows | a flip number on the trace | **open (ix)** | the enumeration table in the BOOTLOG entry |
+| the reference gold box may be clipped by the 25 % threshold | reference gold ends at x 924 against the quad edge 952 | a threshold sweep | **open (ix)** | (iw) projection box |
