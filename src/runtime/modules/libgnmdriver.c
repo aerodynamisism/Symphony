@@ -7636,7 +7636,13 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                 g_copy_noop_bytes += (unsigned long long)dw * (unsigned long long)dh * 4ull;
                 /* Charged as written, so the allowance selects the same draws as without the alias. */
                 g_compose_pixels += (unsigned long)dw * (unsigned long)dh;
-                return 1;
+                /* 2, not 1: nothing was written into `dst`, the flip reads `atlas` instead. The
+                 * caller must keep the alias. Measured 2026-12-12 (gu): this branch set
+                 * `g_present_alias[flip_buf]` and `compose_try_inner()` cleared it again one call
+                 * later ("the buffer now holds its own bytes"), so the flip and the frame dump both
+                 * read a buffer that never received a byte and the presented frame was black while
+                 * the source surface held the page. */
+                return 2;
             }
             const double t0c = xform_now_ms();
             g_row_draw_no = draw_no;
@@ -9252,10 +9258,26 @@ static void compose_tail_note(unsigned long draw_no, uint32_t cb, uint32_t tex, 
     {
         static unsigned long from;
         static int from_read;
+        static unsigned long from_draw;
+        static int from_draw_read;
         if (!from_read) {
             const char *e = getenv("P2_FLIP_TAIL_FROM");
             from = e && e[0] ? strtoul(e, NULL, 0) : 0ul;
             from_read = 1;
+        }
+        if (!from_draw_read) {
+            const char *e = getenv("P2_FLIP_TAIL_DRAW");
+            from_draw = e && e[0] ? strtoul(e, NULL, 0) : 0ul;
+            from_draw_read = 1;
+        }
+        /* `P2_FLIP_TAIL_DRAW=<guest draws>`: start at the first flip after that guest draw. A flip
+         * index moves with the host's speed (measured (gn)) and a guest draw count does not, so this
+         * is the anchor a probe must use when the picture only exists for a window of flips: the
+         * same guest draw carried the painted page at 18,065 and 19,008 and a black buffer at
+         * 19,001 in three runs of one build (measured 2026-12-12 (gu)). */
+        if (from_draw && draw_no < from_draw) {
+            g_ct_tail_used = g_ct_tail_next = 0;
+            return;
         }
         const unsigned long flips = p2_vo_flips();
         if (flips != g_ct_tail_flip) {
@@ -10550,8 +10572,12 @@ ui_trace_done:;
                               qq.c[0], dst, pitch, w, h);
             return 1;
         }
-        const int did_quad = kind == 2 && quad_exec(draw_no, dst, w, h, pitch, &im, nverts);
-        if (did_quad)
+        /* `quad_exec()` answers 1 when it wrote the target and 2 when it handed the flip its source
+         * instead (the exact-copy alias). Only 1 wrote bytes here. */
+        const int quad_rc = kind == 2 ? quad_exec(draw_no, dst, w, h, pitch, &im, nverts) : 0;
+        const int aliased = quad_rc == 2;
+        const int did_quad = quad_rc != 0;
+        if (quad_rc == 1)
             compose_blit_remember(dst, &im, have_uv, qu0, qv0, qu1, qv1, qq.c[0]);
         if (compose_cost_on())
             g_ct_quad_ms += xform_now_ms() - ct_q0;
@@ -10560,10 +10586,14 @@ ui_trace_done:;
                               im.dfmt, kind, covers, qu0, qv0, qu1, qv1, have_uv, CT_TAIL_QUAD,
                               qq.c[0], dst, pitch, w, h);
             surface_note((uint32_t)g_xf.ctx[0x318], 0u);
-            if (presented >= 0 && presented < 8)
-                g_present_alias[presented] = NULL; /* the buffer now holds its own bytes */
-            if (presented >= 0)
-                p2_flip_write_note(draw_no, 2, dst, w, h, pitch);
+            /* A draw that aliased wrote nothing: the buffer still holds no bytes of its own, so the
+             * alias must survive for the flip to read the source surface (measured (gu)). */
+            if (!aliased) {
+                if (presented >= 0 && presented < 8)
+                    g_present_alias[presented] = NULL; /* the buffer now holds its own bytes */
+                if (presented >= 0)
+                    p2_flip_write_note(draw_no, 2, dst, w, h, pitch);
+            }
             return 1;
         }
         /* No UV attribute: this is a solid fill of the draw's own vertex colour, which is what

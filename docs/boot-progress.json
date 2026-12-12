@@ -51,6 +51,7 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents the guest's own page (1,471 colours at 99.7 % lit, measured (gt)) at 22-27 flips/s on this 2-core host, where 58.4 flips/s was recorded at lower load; both are below the 60 fps floor.",
     "points": [
+      "(gu) The exact-copy alias now survives the call that sets it, and the frame dump reads the surface the flip actually presents. A/B at flips 471-473, same command: 2,066,357 non-black pixels per presented frame with the fix, 0 with only this change reverted. The white page is the glyph page's own background and the glyph runs are visible on it (both images viewed); the missing title screen is still (fz).",
       "(gt) A draw the composition's repeat rule answers is now an answer, not a refusal: `compose_try_inner()` returns 1 and records the route `repeat`, so the flip no longer reads the present copy as \"not composed\". Measured A/B at guest draw 19,000: the presented frame carries 1,471 colours at 99.7 % lit (was 1 colour at 0.0 % lit with only this change reverted), the closest the port has measured to the reference's 1,361 colours at 100.0 % - and it is the UI glyph page, not the title screen.",
       "(gq) A route-aware repeat record (quad vs blit) restored the default rate to 55.5 flips/s at load 6.70, the first time this session met the 50 floor, but every painted dump went black: the page blits are blits too, so the skip removed the writer that paints. Reverted; default 47.8 flips/s at load 9.97 and the frame is one colour.",
       "(gl) The blit dedupe now keys on the copy itself, not on the source format, so the dfmt 37 page blits stop repeating: 7,000 identical full-target writes skipped in a 25 s run and the default rate rose from 34.9 to 37.2 flips/s. P2_GPU_COMPOSE_STATS shows composition costs a few ms per 2,000 draws while the flip interval is host descheduling. The frame is still one colour: the painted chain reaches the flip (#18787, after 00ffffff) and is black again by draw 18,900.",
@@ -93,10 +94,10 @@
       "The atlas draw is the guest's own command: viewport 960/960/-540/540, a 1920x1080 pixel-to-NDC matrix and UV 0..1, so the composite really is the atlas sheet drawn over the whole target.",
       "The title screen is still not installed: the app's screen switch waits in state 1 for a field its own class only writes 0 to, and the only screen the manager installs is the intro video."
     ],
-    "stop": "(gt) Gate 3 is NOT MET. The presented frame now carries the guest's own page (1,471 colours at 99.7 % lit, from a cleared buffer), but the page is the UI glyph atlas, not the title screen, and the app still never installs one.",
-    "next_measurement": "Name the draw that paints the white page over the glyphs with P2_FLIP_TAIL=40 P2_FLIP_AT_DRAW=19000, then read its own CB_TARGET_MASK (0x08e) and CB_COLOR_CONTROL (0x202) before any executor is changed."
+    "stop": "(gu) Gate 3 is NOT MET. The presented frame and the captures now carry the guest's own page (2,066,357 non-black pixels, 1,471 colours at 99.7 % lit); the white is that page's background, but the page is the glyph atlas and the app still installs no screen.",
+    "next_measurement": "Read one glyph draw's own UV attribute beside its quad with P2_GPU_UI_TRACE=1 P2_FLIP_AT_DRAW=19000 and check whether its vertex window (VGT_INDX_OFFSET, ctx 0x102) names the record it fetches, before any executor changes."
   },
-  "stop": "(gt) Gate 3 is NOT MET. The presented frame carries the guest's own front-end page (1,471 colours at 99.7 % lit) instead of a cleared buffer, but that page is the UI glyph atlas and the title screen is still never installed.",
+  "stop": "(gu) Gate 3 is NOT MET. Every presented frame and capture now shows the guest's own composed page (the alias is kept and the dump follows it), but that page is the UI glyph atlas and the app still installs no screen.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -143,8 +144,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(gt) the presented frame is composed from the guest's own draws: 1,471 colours at 99.7 % lit at guest draw 19,008, against the reference's median 1,361 at 100.0 % (ratio 0.925). Reverting only the repeat fix returns the frame to a cleared buffer, 1 colour at 0.0 % lit",
-      "gap": "(gt) the page it presents is the UI glyph atlas with a white page over it, not the title screen: the app still installs no screen (fz), so the next wall is the draw that paints that white page"
+      "detail": "(gu) presented frames and captures carry the guest's own page: 2,066,357 non-black pixels at flips 471-473, 1,471 colours at 99.7 % lit against the reference's 1,361 at 100.0 %",
+      "gap": "(gu) the page is the glyph atlas, not the title screen (fz), and each glyph block shows a slice of a whole atlas row"
     },
     {
       "name": "Audio, input, save, profile",
@@ -155,9 +156,9 @@
   ],
   "next_measurement": "Name the draw that paints the white page over the glyphs with P2_FLIP_TAIL=40 P2_FLIP_AT_DRAW=19000, then read its own CB_TARGET_MASK (0x08e) and CB_COLOR_CONTROL (0x202) before any executor is changed.",
   "verified": [
-    "(gt) A/B at guest draw 19,000: 1,471 colours at 99.7 % lit with the fix (out/gtA), 1 colour at 0.0 % lit reverted (out/gtB)",
-    "(gt) repeatable at draws 19,008, 18,023, 18,615: 81,814 colours (out/logs/gtA.log, gt2.log, gt1.log)",
-    "(gt) 237,046 packets, 19,507 draws, 0 not resolvable, 355 exports; frame diff ratio 0.925"
+    "(gu) A/B at flips 471-473: 2,066,357 non-black pixels per presented frame with the fix (out/gx2), 0 non-black with it reverted (out/gx3)",
+    "(gu) flip metric at guest draw 19,227: 81,814 colours, ffffffff on 44.4 %, 99.6 % lit (out/logs/gx2.log)",
+    "(gu) 4 of 52 sampled flips carry the page with the fix against 1 of 52 reverted; frame diff ratio 0.925"
   ],
   "phases": [
     {

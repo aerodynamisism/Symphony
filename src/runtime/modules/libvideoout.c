@@ -477,6 +477,19 @@ static long dump_frame(const p2_vo_port *p, uint32_t index)
     snprintf(path, sizeof(path), "%s/frame-%04u.png", dir, g_dumps);
     uint32_t pitch = p->pitch ? p->pitch : p->width * 4u;
     const uint8_t *src = (const uint8_t *)(uintptr_t)p->buffers[index];
+    /* The composition may have skipped the copy into this buffer because it would have written
+     * exactly the source bytes, and the flip then reads that source surface (see the flip-time
+     * measurement below). The dump has to read the same bytes, or the PNG shows a buffer the port
+     * never wrote: measured 2026-12-12 (gu), every dumped flip read 1 colour `00000000` while the
+     * flip metric on the same buffer read the composed page. */
+    {
+        uint32_t aw = 0, ah = 0;
+        const void *alias = p2_gnm_present_alias(index, &aw, &ah);
+        if (alias && aw == p->width && ah == p->height) {
+            src = (const uint8_t *)alias;
+            pitch = aw * 4u;
+        }
+    }
     unsigned non_blank = 0;
     for (uint32_t y = 0; y < p->height; y++) {
         const uint8_t *row = src + (size_t)y * pitch;

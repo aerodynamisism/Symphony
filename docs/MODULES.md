@@ -376,6 +376,15 @@ value, `(255,255,255)`, on all 4,194,304 samples, with alpha as the only varying
 only in palette-interpolation rounding, about 1 % of values). The flat white at 128 MB is therefore the guest's
 own full-target unblended quad of that page, not a decode defect. Status `done` for the dump and the decode.
 
+**Measured, as of (gu).** The exact-copy alias is `quad_exec()`'s answer **2**: it hands the flip the
+source surface and writes nothing into the registered buffer, so the caller must keep
+`g_present_alias[buffer]` and must not record a write. `compose_try_inner()` used to clear that alias in
+the same call, and `dump_frame()` (`src/runtime/modules/libvideoout.c`) read the registered buffer
+without consulting the alias at all, while the flip-time measurement did consult it. Both are fixed:
+the flip and the capture now read one surface. Measured A/B at flips 471-473: 2,066,357 non-black
+pixels per presented frame, against 0 in the same build with only this change reverted. Status
+`guest-verified` for the present path, `open` for the picture's content.
+
 **Measured, as of (gt).** A draw the full-target repeat rule answers is an **answer**: `compose_try_inner()`
 records it as route `repeat` (`CT_TAIL_REPEAT`) and returns 1, like the row path's `P2_GPU_COPY_DEDUPE`
 skip. Before this, such a draw fell through to the fill, blit and copy attempts and returned 0 from the

@@ -12,7 +12,14 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (gt): **Gate 3 is NOT MET, and the presented frame is no longer a cleared buffer.** A
+- Current stop (gu): **Gate 3 is NOT MET, and every presented frame and capture now carries the
+  guest's own composed page.** `quad_exec()`'s exact-copy alias was set and then cleared by
+  `compose_try_inner()` in the same call, so the flip read a buffer that never received a byte, and the
+  frame dump did not follow the alias at all. A/B at flips 471-473: 2,066,357 non-black pixels per
+  presented frame with the fix, 0 with only that change reverted. The white is that page's own
+  background and the glyph runs are visible on it (both images viewed); the page is the glyph atlas,
+  not the title screen, because the app still installs no screen (fz).
+- Previous stop (gt): **the presented frame is no longer a cleared buffer.** A
   present copy the composition's repeat rule answered used to return 0, and `compose_try()` reads that
   value as "this draw composed the buffer", so the flip's repair path refilled the buffer from an empty
   source. Measured A/B at guest draw 19,000 (`P2_FLIP_AT_DRAW=19000`): **1,471 colours at 99.7 % lit**

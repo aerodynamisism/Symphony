@@ -3705,3 +3705,17 @@ surface's bytes to decide whether to draw, so the guard is this port's own devic
 | the presented frame is a cleared buffer | a present copy the repeat rule answered returned 0, and `compose_try()` uses that value as "this draw composed the buffer", so the flip's repair path refilled the buffer from an empty source | the return contract of the repeat rule | **fixed (gt)**, `libgnmdriver.c:10548` | A/B at `P2_FLIP_AT_DRAW=19000`: `out/gtA` 1,471 colours at 99.7 % lit against `out/gtB` 1 colour at 0.0 % lit |
 | the frame is the UI glyph page | the guest's own last full-target draw paints a white page over the glyph runs | which draw, and its own target mask | open (gt) | `out/gtA/flip-0474.png` viewed: white page with coloured text runs |
 | the rate cannot be re-measured on this host | 2 CPUs, and the agent process holds 1.8 of them | a quiet host | noted (gt) | 22.3 flips/s with the fix and 26.9 without, same window; the 50 floor is recorded at (fa) |
+
+### 2026-12-12 (gu) - the exact-copy alias and the frame dump
+
+| Pattern | Hits | NOT COVERED |
+| --- | --- | --- |
+| `RECTLIST rect list primitive` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4 |
+| `VK_PRIMITIVE_TOPOLOGY rectangle expand` | none | the same 20 checkouts |
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| the presented frame is a buffer the port never wrote | `quad_exec()` set the exact-copy alias and `compose_try_inner()` cleared it in the same call, so the flip read untouched memory | the alias contract | **fixed (gu)**, `libgnmdriver.c:10578` | A/B at flips 471-473: 2,066,357 non-black pixels with the fix, 0 non-black reverted (`out/gx2`, `out/gx3`) |
+| every frame capture is black while the flip metric has content | `dump_frame()` read `p->buffers[index]` and ignored `p2_gnm_present_alias()`, which the flip measurement follows | the alias above | **fixed (gu)**, `libvideoout.c:4237` | `frame 2 ... 0 non-black` (reverted) against `frame 1 ... 2,066,357 non-black` (with the fix) |
+| the page is the glyph atlas, not the title screen | the app installs no screen (fz) | a screen install | open (gu) | `out/gx2/frame-0001.png` viewed: white page with coloured glyph runs; reference `frame-0039.png`: clouds, logo, PLAY |
+| a glyph block shows a slice of a whole atlas row | the glyph quads' UV attributes may be fetched from the wrong vertex window | the draw's own `VGT_INDX_OFFSET` | open, next | not yet measured; `P2_GPU_UI_TRACE=1 P2_FLIP_AT_DRAW=19000` |

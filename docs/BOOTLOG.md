@@ -16078,3 +16078,76 @@ build) reads 1 colour at 0.0 % lit, ratio 0.001.
 over it: `P2_FLIP_TAIL=40 P2_FLIP_AT_DRAW=19000` on this build, then read that draw's own
 `CB_TARGET_MASK` (`0x08e`, MRT0 bits) and `CB_COLOR_CONTROL` (`0x202`) to see whether it may write
 RGB at all, before any executor is changed.
+
+## 2026-12-12 (gu) - the exact-copy alias is kept, and the dump reads the frame the flip presents
+
+**What was asked.** Name the draw that paints the white page over the UI glyphs, read its own
+`CB_TARGET_MASK` / `CB_COLOR_CONTROL`, and fix the root cause before touching an executor.
+
+**What the tail measured instead.** With the new draw-anchored probe (`P2_FLIP_TAIL_DRAW=<guest
+draws>`), flip 455 of a 512 MB allowance run carries exactly **24 composition draws and no glyph
+draw at all**: every one is a copy between the two composite surfaces `0x01f88900` and
+`0x01f9bf80` (`T# ... 1920x1080 dfmt 10, kind 2 covers 1, uv 0..1` route `repeat`, alternating with
+`kind 0 covers 0 uv MISSING` route `refused`), and its last draw `#17428 -> cb 0x01fb1600 (flip 1)`
+is the present copy `route quad, after 00000000 00000000 00000000` - the flip buffer is never written
+even though the source surface holds `ff000000`. The white page is therefore **not** a later draw
+painting over the glyphs: the glyph content is visible on it (both images viewed), and the white is
+that page's own background. What was broken is the copy that carries the page to the flip.
+
+**Root cause.** `quad_exec()`'s exact-copy alias sets `g_present_alias[flip_buf]` and returns
+without writing (`libgnmdriver.c:7631`), and `compose_try_inner()` then cleared that alias in the
+same call - `g_present_alias[presented] = NULL; /* the buffer now holds its own bytes */`
+(`:10549`). So the flip read a buffer that had never received a byte, and `dump_frame()`
+(`libvideoout.c:4195`) read the same buffer without following the alias at all, while the flip-time
+metric did follow it (`libvideoout.c:4206`). That is why every capture read 1 colour `00000000`
+while the same flip metric read `ff000000`.
+
+**What was changed.** `quad_exec()` answers **2** for the alias (nothing written); `compose_try_inner()`
+keeps the alias and skips `p2_flip_write_note()` when it does (`:10578`); `dump_frame()` follows
+`p2_gnm_present_alias()` exactly as the flip measurement does (`libvideoout.c:4237`); and
+`compose_tail_note()` gained the draw anchor `P2_FLIP_TAIL_DRAW` (`:9261`), because a flip index
+moves with host speed and a guest draw count does not.
+
+**Measured A/B, same command, same guest window.** `P2_FRAME_DUMP=4 P2_FRAME_DUMP_ALL=1
+P2_FRAME_AFTER=470 P2_FLIP_EVERY=10 ./build/src/p2boot Game/CUSA00743 --timeout 45`, exit status 0
+both builds, host load 3.0-3.6 on 2 cores.
+
+| build | dumps at flips 471-473 | flip metric at draw ~19,200 |
+| --- | --- | --- |
+| (gu) | **2,066,357 non-black pixels** each | 81,814 colours, `ffffffff` on 44.4 %, 99.6 % lit |
+| only this change reverted | 0 non-black each | same page when it is painted, but 1 of 52 sampled flips instead of 4 |
+
+The reverted build keeps the old behaviour exactly: `frame 2 ... 0 non-black`, `frame 3 ... 0
+non-black`. The region that changed is the whole presented frame on the flips that carry the page;
+on the flips that carry only the guest's clear the flip now reads the composite's own `ff000000`
+instead of a never-written `00000000`.
+
+frame diff: port `out/gx2` 52 dumped flips, best 1,471 colours at 99.7 % lit (4 flips carry the page); reference `out/ref-reference/frames` 180 frames, median 1,361 colours at 100.0 % lit, colour ratio 0.925 on the painted flip.
+
+**Counts.** Flips 470-480 at guest draws 17,994-19,227; 81814 distinct 32-bit colours on the painted
+flip; 2,066,357 of 2,073,600 pixels non-black. No rate is claimed: this host is 2 CPUs and the agent
+holds most of one, so the flip rate reads 18-27/s for both builds.
+
+**Exact stop.** Timeout at 45 s, exit 0, no fault and no signal.
+
+**What this does not fix.** The app still installs no screen ((fz)), so the page is the glyph atlas
+under its own white background, not the title screen: the reference presents clouds, the "Peggle 2"
+logo and a PLAY button. Each coloured block on the port's page shows a compressed slice of a glyph
+row rather than one glyph, which is the next measurement, not a conclusion.
+
+**Reference sweep.** `python3 tools/ref_search.py 'RECTLIST rect list primitive'` and
+`'VK_PRIMITIVE_TOPOLOGY rectangle expand'`: both `NOT COVERED` by all 20 checkouts, so no upstream
+code was copied for this change and none is claimed. Recorded in `docs/BLOCKER-REFERENCES.md` (gu).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run: 2 CPUs with the agent holding
+one, so the recorded capture `out/ref-reference/frames` (shadPS4, lavapipe, 180 frames) is the
+baseline. `python3 tools/frame_compare.py out/gx2 --against out/ref-reference/frames`: port best
+1,471 colours at 99.7 % lit against the reference median 1,361 at 100.0 %, ratio 0.925; the same
+command on `out/gx3` (the reverted build) reads 1 colour at 0.0 % lit for the dumped flips.
+
+**Host load.** 3.0-3.6 across both runs.
+
+**Next measurement.** The glyph quads sample a whole atlas row per cell: read one glyph draw's own
+UV attribute beside its quad with `P2_GPU_UI_TRACE=1` at `P2_FLIP_AT_DRAW=19000`, and check whether
+its window (`VGT_INDX_OFFSET`, ctx 0x102) names the record it actually fetches, before any executor
+changes.
