@@ -7156,8 +7156,6 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
      * primitive rule: a triangle list holds `n/4` quads at a stride of four records, a strip or fan
      * `(n-2)/2` quads at a stride of two with four records each. Each quad is drawn with its own
      * four records, so its UVs are its own (2026-12-11 (eq)). */
-    const unsigned prim = g_xf.uc[0x242u];
-    unsigned nq = p2_prim_quad_count(prim, nverts);
     /* The union quad is drawn first and kept: it is what covers the target, and a run that drew
      * only the per-quad rectangles presented cleared frames (measured 2026-12-11 (eq): 121 frames,
      * `frame_compare` "A presented only cleared frames"). The per-quad pass then paints each
@@ -7169,15 +7167,6 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
      * rule and the list rule, and every textured front-end draw measured in (es) is a full-target
      * quad with UV 0..1, so there is no sub-quad to draw. The union quad is the delivered path and
      * nothing depends on a toggle. */
-    return wrote;
-    if (nq > 256u)
-        nq = 256u; /* a bound on one draw's work, not on the guest's batch */
-    for (unsigned k = 0; k < nq; k++) {
-        const unsigned off = p2_prim_quad_start(prim, k);
-        g_quad_sub_quiet = 1;
-        wrote |= quad_exec_one(draw_no, dst, dw, dh, dpitch, im, first0 + off, 4u);
-    }
-    g_quad_sub_quiet = 0;
     return wrote;
 }
 
@@ -10066,6 +10055,11 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
      * out as the guest's own art in one run and a white wedge over black in another). Only work whose
      * result no presented frame reads stays behind the budget. */
     if (!presented_ok && !present_source && !compose_budget_ok()) {
+        /* A draw the allowance drops writes nothing into its target, so a flip buffer it names must
+         * stop reading an alias: the alias is only valid while no other draw has touched the buffer
+         * (measured (gu)). */
+        if (presented >= 0 && presented < 8)
+            g_present_alias[presented] = NULL;
         compose_tail_note(draw_no, (uint32_t)cb, (uint32_t)g_xf.sh[0x10], 0, 0, 0, 0xFFu, 0, 0.0f,
                           0.0f, 0.0f, 0.0f, 0, CT_TAIL_SKIP_BUDGET, NULL, NULL, 0, 0, 0);
         g_compose_skipped++;
@@ -10585,10 +10579,12 @@ ui_trace_done:;
             compose_tail_note(draw_no, (uint32_t)cb, (uint32_t)im.base_field, im.width, im.height,
                               im.dfmt, kind, covers, qu0, qv0, qu1, qv1, have_uv, CT_TAIL_QUAD,
                               qq.c[0], dst, pitch, w, h);
-            surface_note((uint32_t)g_xf.ctx[0x318], 0u);
             /* A draw that aliased wrote nothing: the buffer still holds no bytes of its own, so the
-             * alias must survive for the flip to read the source surface (measured (gu)). */
+             * alias must survive for the flip to read the source surface, and the target must not be
+             * recorded as written - `p2_target_was_written()` feeds the identity-copy empty-source
+             * guard, so a false record there lets an empty surface be copied (measured (gu)). */
             if (!aliased) {
+                surface_note((uint32_t)g_xf.ctx[0x318], 0u);
                 if (presented >= 0 && presented < 8)
                     g_present_alias[presented] = NULL; /* the buffer now holds its own bytes */
                 if (presented >= 0)
@@ -10630,6 +10626,10 @@ ui_trace_done:;
         compose_tail_note(draw_no, (uint32_t)cb, (uint32_t)im.base_field, im.width, im.height,
                           im.dfmt, kind, covers, qu0, qv0, qu1, qv1, have_uv, CT_TAIL_REFUSED,
                           qq.c[0], NULL, 0, 0, 0);
+        /* A refused draw wrote nothing into its target, so a flip buffer it names must stop reading
+         * an alias (measured (gu)). */
+        if (presented >= 0 && presented < 8)
+            g_present_alias[presented] = NULL;
         g_compose_refused++;
         {
             /* One line per route shape names the exact predicate that stopped the draw: the quad's

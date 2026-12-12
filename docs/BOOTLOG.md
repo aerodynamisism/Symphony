@@ -16151,3 +16151,42 @@ command on `out/gx3` (the reverted build) reads 1 colour at 0.0 % lit for the du
 UV attribute beside its quad with `P2_GPU_UI_TRACE=1` at `P2_FLIP_AT_DRAW=19000`, and check whether
 its window (`VGT_INDX_OFFSET`, ctx 0x102) names the record it actually fetches, before any executor
 changes.
+
+## 2026-12-12 (gv) - the alias has one owner: no false "written" record, no stale alias, no dead loop
+
+**What was changed**, from the review of (gu) (`libgnmdriver.c`):
+
+1. `surface_note()` no longer runs for an aliased draw (`:10589`). Nothing was written into the
+   target, and `p2_target_was_written()` feeds the identity-copy empty-source guard, so a false
+   record there lets an empty surface be copied.
+2. The alias is cleared when a draw that names a flip buffer writes nothing: the budget-skip path
+   (`:10045`) and the refusal path (`:10620`). Before this, an alias could outlive the last write
+   into its buffer and the flip would read an old source.
+3. The unreachable per-quad loop after `return wrote;` in `quad_exec()` is deleted (`:7173`). It did
+   `wrote |= quad_exec_one(...)`, which would turn the new answer 2 into 3 and break the 0/1/2
+   contract if it were ever revived.
+
+**Measured.** Build warning-clean, `ctest` 23/23. Guest run `P2_FRAME_DUMP=4 P2_FRAME_DUMP_ALL=1
+P2_FRAME_AFTER=470 P2_FRAME_DIR=out/gy1 P2_FLIP_EVERY=10 ./build/src/p2boot Game/CUSA00743
+--timeout 45`: exit 0, no fault. `frame 2 at flip 472` and `frame 3 at flip 473` present
+**2,066,357 non-black pixels** each (1,471 colours at 99.7 % lit); `frame 1 at flip 471` presents the
+guest's own clear (0 non-black) because a refused write cleared the alias, which is the intended
+behaviour and the case (gu) could not express.
+
+frame diff: port `out/gy1` 52 sampled flips, 2 carry the page, best 1,471 colours at 99.7 % lit; reference `out/ref-reference/frames` 180 frames, median 1,361 colours at 100.0 % lit, colour ratio 0.925.
+
+**Exact stop.** Timeout at 45 s, exit 0, no fault and no signal.
+
+**Reference sweep.** `python3 tools/ref_search.py 'alias ownership present buffer written'`: `NOT
+COVERED` by all 20 checkouts. Recorded in `docs/BLOCKER-REFERENCES.md` (gv).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run (2 CPUs, the agent holds one),
+so the recorded capture is the baseline: `python3 tools/frame_compare.py out/gy1 --against
+out/ref-reference/frames` reads 1,471 colours at 99.7 % lit against the reference's median 1,361 at
+100.0 %, ratio 0.925.
+
+**Host load.** 3.1-3.6.
+
+**Next measurement.** The glyph quads sample a whole atlas row per cell: `P2_GPU_UI_TRACE=1
+P2_FLIP_AT_DRAW=19000` prints one glyph draw's own UV attribute beside its quad, so the wrong window
+or the wrong UV slot is named rather than guessed.

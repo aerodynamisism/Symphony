@@ -3719,3 +3719,15 @@ surface's bytes to decide whether to draw, so the guard is this port's own devic
 | every frame capture is black while the flip metric has content | `dump_frame()` read `p->buffers[index]` and ignored `p2_gnm_present_alias()`, which the flip measurement follows | the alias above | **fixed (gu)**, `libvideoout.c:4237` | `frame 2 ... 0 non-black` (reverted) against `frame 1 ... 2,066,357 non-black` (with the fix) |
 | the page is the glyph atlas, not the title screen | the app installs no screen (fz) | a screen install | open (gu) | `out/gx2/frame-0001.png` viewed: white page with coloured glyph runs; reference `frame-0039.png`: clouds, logo, PLAY |
 | a glyph block shows a slice of a whole atlas row | the glyph quads' UV attributes may be fetched from the wrong vertex window | the draw's own `VGT_INDX_OFFSET` | open, next | not yet measured; `P2_GPU_UI_TRACE=1 P2_FLIP_AT_DRAW=19000` |
+
+### 2026-12-12 (gv) - alias ownership
+
+| Pattern | Hits | NOT COVERED |
+| --- | --- | --- |
+| `alias ownership present buffer written` | none | ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4 |
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| an aliased draw was recorded as a write | `surface_note()` ran for every quad, including the alias that writes nothing | the alias contract | **fixed (gv)**, `libgnmdriver.c:10589` | build clean, `ctest` 23/23, `out/gy1` frames 472-473 carry 2,066,357 non-black pixels |
+| a stale alias could outlive its buffer | the alias was only cleared by a composed write, not by a refused or budget-skipped one | the alias contract | **fixed (gv)**, `:10045`, `:10620` | `frame 1 at flip 471` presents the guest's clear, as intended |
+| the per-quad loop could break the 0/1/2 answer | dead code after `return wrote;` did `wrote |= quad_exec_one(...)` | none | **fixed (gv)**, `:7173` | deleted; build warning-clean |

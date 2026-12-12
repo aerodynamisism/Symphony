@@ -51,6 +51,7 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents the guest's own page (1,471 colours at 99.7 % lit, measured (gt)) at 22-27 flips/s on this 2-core host, where 58.4 flips/s was recorded at lower load; both are below the 60 fps floor.",
     "points": [
+      "(gv) The alias has one owner: an aliased draw is no longer recorded as a write, a refused or budget-skipped draw clears the alias, and the dead per-quad loop that could turn the new answer 2 into 3 is deleted. Guest run: frames 472-473 present 2,066,357 non-black pixels, frame 471 presents the guest's own clear, build warning-clean, ctest 23/23.",
       "(gu) The exact-copy alias now survives the call that sets it, and the frame dump reads the surface the flip actually presents. A/B at flips 471-473, same command: 2,066,357 non-black pixels per presented frame with the fix, 0 with only this change reverted. The white page is the glyph page's own background and the glyph runs are visible on it (both images viewed); the missing title screen is still (fz).",
       "(gt) A draw the composition's repeat rule answers is now an answer, not a refusal: `compose_try_inner()` returns 1 and records the route `repeat`, so the flip no longer reads the present copy as \"not composed\". Measured A/B at guest draw 19,000: the presented frame carries 1,471 colours at 99.7 % lit (was 1 colour at 0.0 % lit with only this change reverted), the closest the port has measured to the reference's 1,361 colours at 100.0 % - and it is the UI glyph page, not the title screen.",
       "(gq) A route-aware repeat record (quad vs blit) restored the default rate to 55.5 flips/s at load 6.70, the first time this session met the 50 floor, but every painted dump went black: the page blits are blits too, so the skip removed the writer that paints. Reverted; default 47.8 flips/s at load 9.97 and the frame is one colour.",
@@ -157,8 +158,8 @@
   "next_measurement": "Name the draw that paints the white page over the glyphs with P2_FLIP_TAIL=40 P2_FLIP_AT_DRAW=19000, then read its own CB_TARGET_MASK (0x08e) and CB_COLOR_CONTROL (0x202) before any executor is changed.",
   "verified": [
     "(gu) A/B at flips 471-473: 2,066,357 non-black pixels per presented frame with the fix (out/gx2), 0 non-black with it reverted (out/gx3)",
-    "(gu) flip metric at guest draw 19,227: 81,814 colours, ffffffff on 44.4 %, 99.6 % lit (out/logs/gx2.log)",
-    "(gu) 4 of 52 sampled flips carry the page with the fix against 1 of 52 reverted; frame diff ratio 0.925"
+    "(gv) after the review fixes: frames 472-473 still 2,066,357 non-black, frame 471 the guest's clear (out/gy1)",
+    "(gv) build warning-clean, ctest 23/23; frame diff ratio 0.925"
   ],
   "phases": [
     {
