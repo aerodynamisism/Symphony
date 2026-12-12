@@ -154,6 +154,23 @@ static int test_texel_alpha(void)
     return 0;
 }
 
+extern int p2_blend_enabled_word(uint32_t blend_control);
+
+static int test_blend_enable(void)
+{
+    /* CB_BLEND0_CONTROL's enable bit is bit 30 (shadPS4 `regs_color.h:44`): the UI's own word
+     * 0x40000504 is enable + SrcAlpha + OneMinusSrcAlpha. */
+    CHECK(p2_blend_enabled_word(0x40000504u) == 1);
+    /* bit 0 is `color_src_factor`'s low bit, not the enable: a word with only bit 0 is off */
+    CHECK(p2_blend_enabled_word(0x00000001u) == 0);
+    CHECK(p2_blend_enabled_word(0x00000000u) == 0);
+    /* disable_rop3 is bit 31 and does not enable blending */
+    CHECK(p2_blend_enabled_word(0x80000000u) == 0);
+    /* enable without any other field */
+    CHECK(p2_blend_enabled_word(0x40000000u) == 1);
+    return 0;
+}
+
 int main(void)
 {
     /* A real full-surface copy: the quad covers the target and the UVs span the whole source. */
@@ -359,6 +376,8 @@ int main(void)
     if (test_uv_subrect() != 0)
         return 1;
     if (test_texel_alpha() != 0)
+        return 1;
+    if (test_blend_enable() != 0)
         return 1;
     if (test_vertex_window() != 0)
         return 1;

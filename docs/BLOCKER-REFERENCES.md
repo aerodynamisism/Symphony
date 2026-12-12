@@ -3782,3 +3782,22 @@ The sweep: `python3 tools/ref_search.py 'untextured draw own vertex window sciss
 NOT COVERED by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty,
 bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
 peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4), so this disposition is this port's own work.
+
+### 2026-12-12 (hc) - the blend enable is bit 30, not bit 0
+
+`CB_BLEND0_CONTROL`'s enable bit is bit 30, from shadPS4's own Liverpool layout, and the port read bit 0
+(which is `color_src_factor`'s low bit) as the enable. The sweep below is what found the layout in the
+checkouts; the exact phrases are `NOT COVERED`, so the bit number comes from the struct itself.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| 2.28 % black wedges and cracked sprite edges | the UI draws ask for `SrcAlpha`/`OneMinusSrcAlpha` (`0x40000504`: enable, src 4, dst 5) and were drawn opaque, so the atlas's opaque black area replaced the cloud backdrop | the blend register layout | **fixed (hc)**, `p2_blend_enabled_word()` `src/runtime/modules/libgnmdriver.c:6064`, `xf_blend_enable()` `:6069`, unit test `tests/test_compose_quad.c:159` | black 2.28 % -> 0.00 % (0 pixels) at flip 0340 in two runs; the six largest baseline components (7,498/7,069/5,844/5,673/1,815/1,502 px) all 0 now; frame_compare 1,636 colours at 100.0 % lit, ratio 0.832 |
+| the wedges were thought to be the no-sample family or unwritten pixels | `P2_GPU_COVER_MAP` shows every black pixel has executed geometry over it, and the last coverers are `#18072`/`#18076`/`#18053`/`#18069`/`#18029` | the coverage instrument (`:5974`, `:6086`) and `P2_GPU_SURFACE_DUMP` (`libvideoout.c:4254`) | **superseded (hc)**, (hb)'s reading | `[cover] flip 475: 52284 black pixel(s): 52284 covered ... 0 with no geometry over them`; the same black in `surface-01f88900-0340.png` |
+| per-sub-quad UVs for the strip draws | the strip's own four records decode to the same 0..1 union, so the union is what the guest's attributes hold | none | **measured, reverted (hc)** | 2,021,848 non-black / 2.50 % black with sub-quads against 2,021,952 / 2.49 % without |
+| the logo drawn twice and the rays over it | the draws carrying them are submitted after the logo and the port has no layer state | the next pass | **open (hc)** | the viewed frames `out/hu1/flip-0340.png`, `out/hu2/flip-0340.png` |
+| CB_BLEND0_CONTROL enable bit blend control layout | `NOT COVERED` by all 20 checkouts on the exact phrases; the layout is at `third_party/refs/shadPS4/src/video_core/amdgpu/regs_color.h:44-58` and its vendored copy `third_party/refs/resogun-recomp/gpu/shadps4/video_core/amdgpu/regs_color.h:54` | none | `NOT COVERED` on the phrase (hc) | `python3 tools/ref_search.py 'separate_alpha_blend'` hits `shadPS4: src/core/devtools/widget/cmd_list.cpp:517` and `resogun-recomp: .../regs_color.h:54`; `'blend_control'` hits `shadPS4: src/video_core/amdgpu/regs.h:98`, `vulkan-ps4: src/vk_ps4_command.c:604` |
+
+The sweep: `separate_alpha_blend` is found in shadPS4, resogun-recomp, ChonkyStation4, GPCS4, Kyty,
+bbport, opengnm and orbital-qemu; `blend_control` in shadPS4, vulkan-ps4, resogun-recomp and popcap;
+`NOT COVERED` for `EmuFive, OrbisGL, PopCapFramework, Ryty, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm-stack, peggle2recomp, uplift, vulkan-ps4` on the first phrase.

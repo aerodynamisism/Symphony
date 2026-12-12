@@ -4248,6 +4248,27 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
             if (write_png(path, p->width, p->height, buf, pitch) == 0)
                 fprintf(stderr, "[hle] flip #%lu -> %s (%ux%u buffer %u, %lu non-black)\n",
                         g_flips_total, path, p->width, p->height, (unsigned)buffer_index, nb);
+            /* `P2_SURFACE_DUMP=<cb>[,<cb>]` (2026-12-12 (hc)): the same flip's copy of a guest surface,
+             * so a layer that is missing from the presented frame can be looked for where it would be
+             * composed instead of being inferred from the frame. */
+            const char *sd = getenv("P2_SURFACE_DUMP");
+            if (sd && sd[0]) {
+                char list[256];
+                snprintf(list, sizeof(list), "%s", sd);
+                for (char *tok = strtok(list, ","); tok; tok = strtok(NULL, ",")) {
+                    const uint32_t scb = (uint32_t)strtoul(tok, NULL, 16);
+                    if (!scb)
+                        continue;
+                    const uint8_t *surf = (const uint8_t *)p2_gnm_surface(
+                        scb, (uint64_t)p->width * (uint64_t)p->height * 4u);
+                    char spath[512];
+                    snprintf(spath, sizeof(spath), "%s/surface-%08x-%04lu.png", dir, scb,
+                             g_flips_total);
+                    if (surf && write_png(spath, p->width, p->height, surf, p->width * 4u) == 0)
+                        fprintf(stderr, "[hle] flip #%lu surface 0x%08x -> %s\n", g_flips_total, scb,
+                                spath);
+                }
+            }
         }
         (void)want;
     }

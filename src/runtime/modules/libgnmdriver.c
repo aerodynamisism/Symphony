@@ -4902,6 +4902,23 @@ static int present_alias_on(void)
     return on;
 }
 
+/* `P2_SURFACE_DUMP=<cb>[,<cb>...]` (2026-12-12 (hc)): the bytes of a guest surface as this runtime
+ * resolved them, written beside the presented flip. It answers which surface holds a layer instead of
+ * inferring it: the presented buffer is a copy of one of these, and a layer missing from the presented
+ * frame is either missing here too (never composed) or lost in the copy. */
+const void *p2_gnm_surface(uint32_t cb, uint64_t bytes)
+{
+    /* `xf_resolve_gcn()` clamps to the resolved extent and discards the clamped length, so a caller
+     * that then reads `bytes` would read past it. Ask for the extent and refuse the surface when it is
+     * shorter than the caller needs (audit (hc): libvideoout reads width*height*4 for the dump). */
+    uint64_t have = bytes;
+    const char *how = NULL;
+    const uint8_t *p = xf_resolve_gcn_sized(cb, &have, &how);
+    if (!p || have < bytes)
+        return NULL;
+    return (const void *)p;
+}
+
 const void *p2_gnm_present_alias(unsigned buffer, uint32_t *w, uint32_t *h)
 {
     if (buffer >= 8u || !g_present_alias[buffer])
@@ -5950,6 +5967,116 @@ static int compose_blit(unsigned long draw_no, uint8_t *dst, unsigned dw, unsign
 /* One draw's quad carries six vertices when the guest declares a triangle list (measured (cz): 383
 draws of `verts 6 prim 4`), so the fan-from-vertex-0 that only ever needed four is not enough. */
 #define P2_QUAD_MAX 6
+/* `P2_GPU_COVER_MAP=<cb>` (2026-12-12 (hc)): which pixels of one guest surface any executed draw's own
+ * triangles cover. It separates the two readings of a black region: a region no geometry covers at all
+ * (the guest never asked for it) and a region geometry covers but leaves at the clear colour (the draw
+ * ran and wrote nothing there). The map is filled from the same prepared quad the pixel loop uses, so
+ * it answers for the geometry the port actually executes, not for what the guest submitted. */
+static uint32_t *g_cov;
+static uint32_t g_cov_draw; /* the draw whose triangles are being recorded */
+static unsigned g_cov_w, g_cov_h, g_cov_pitch;
+static uint8_t *g_cov_dst;
+static unsigned long g_cov_flip;
+
+/* Analyses the finished flip's map against the surface's own black pixels, then clears it. */
+static void cov_report(void)
+{
+    if (!g_cov || !g_cov_dst)
+        return;
+    unsigned long black = 0, covered = 0, uncovered = 0;
+    int ux0 = 1 << 30, uy0 = 1 << 30, ux1 = -1, uy1 = -1;
+    int cx0 = 1 << 30, cy0 = 1 << 30, cx1 = -1, cy1 = -1;
+    struct { uint32_t draw; unsigned long n; } top[5];
+    memset(top, 0, sizeof(top));
+    for (unsigned y = 0; y < g_cov_h; y++) {
+        const uint8_t *row = g_cov_dst + (size_t)y * g_cov_pitch;
+        for (unsigned x = 0; x < g_cov_w; x++) {
+            const uint8_t *p = row + (size_t)x * 4u;
+            if (p[0] | p[1] | p[2])
+                continue;
+            black++;
+            if (g_cov[(size_t)y * g_cov_w + (size_t)x]) {
+                covered++;
+                const uint32_t who = g_cov[(size_t)y * g_cov_w + (size_t)x];
+                unsigned k = 0;
+                for (; k < 5u; k++)
+                    if (top[k].draw == who) {
+                        top[k].n++;
+                        break;
+                    }
+                if (k == 5u) {
+                    unsigned worst = 0;
+                    for (unsigned j = 1; j < 5u; j++)
+                        if (top[j].n < top[worst].n)
+                            worst = j;
+                    if (top[worst].n == 0ul || who) {
+                        top[worst].draw = who;
+                        top[worst].n = 1ul;
+                    }
+                }
+                if ((int)x < cx0) cx0 = (int)x;
+                if ((int)y < cy0) cy0 = (int)y;
+                if ((int)x > cx1) cx1 = (int)x;
+                if ((int)y > cy1) cy1 = (int)y;
+            } else {
+                uncovered++;
+                if ((int)x < ux0) ux0 = (int)x;
+                if ((int)y < uy0) uy0 = (int)y;
+                if ((int)x > ux1) ux1 = (int)x;
+                if ((int)y > uy1) uy1 = (int)y;
+            }
+        }
+    }
+    fprintf(stderr,
+            "[cover] flip %lu: %lu black pixel(s): %lu covered by an executed draw's own triangles "
+            "(bbox %d,%d-%d,%d), %lu with no geometry over them (bbox %d,%d-%d,%d)\n",
+            g_cov_flip, black, covered, cx0, cy0, cx1, cy1, uncovered, ux0, uy0, ux1, uy1);
+    if (covered) {
+        fprintf(stderr, "[cover] last covering draw over those pixels:");
+        for (unsigned k = 0; k < 5u; k++)
+            if (top[k].n)
+                fprintf(stderr, " #%u x%lu", (unsigned)top[k].draw, top[k].n);
+        fprintf(stderr, "\n");
+    }
+    memset(g_cov, 0, (size_t)g_cov_w * (size_t)g_cov_h * sizeof(*g_cov));
+}
+
+static void cov_tick(void)
+{
+    if (!g_cov)
+        return;
+    const unsigned long f = p2_vo_flips();
+    if (!g_cov_flip) {
+        g_cov_flip = f;
+        return;
+    }
+    if (f != g_cov_flip) {
+        cov_report();
+        g_cov_flip = f;
+    }
+}
+
+/* CB_BLEND0_CONTROL: the enable bit is bit 30, not bit 0. shadPS4's Liverpool layout is
+ * `BlendFactor color_src_factor : 5; BlendFunc color_func : 3; BlendFactor color_dst_factor : 5;
+ * u32 : 3; BlendFactor alpha_src_factor : 5; BlendFunc alpha_func : 3; BlendFactor alpha_dst_factor : 5;
+ * u32 separate_alpha_blend : 1; u32 enable : 1; u32 disable_rop3 : 1;`
+ * (third_party/refs/shadPS4/src/video_core/amdgpu/regs_color.h:44, and `liverpool_to_vk.cpp:189`
+ * consumes the same layout), so bit 0 is the low bit of `color_src_factor`. Read as bit 0, a draw that
+ * asks for SrcAlpha/OneMinusSrcAlpha - the UI's own `0x40000504`: enable, src SrcAlpha, dst
+ * OneMinusSrcAlpha - was drawn opaque, so its partly transparent texels replaced the frame instead of
+ * blending into it (measured 2026-12-12 (hc)). */
+/* The rule itself, kept as a function of its input so ctest pins it without a GPU
+ * (`tests/test_compose_quad.c`, `test_blend_enable`). */
+int p2_blend_enabled_word(uint32_t blend_control)
+{
+    return (int)((blend_control >> 30) & 1u);
+}
+
+static int xf_blend_enable(void)
+{
+    return p2_blend_enabled_word(g_xf.ctx[0x1E0]);
+}
+
 struct p2_quad {
     int ok;
     unsigned n;
@@ -5959,6 +6086,40 @@ struct p2_quad {
     float raw[P2_QUAD_MAX][4]; /* the vertex the guest fetched, before the transform */
     float x0, y0, x1, y1; /* pixel bbox, clamped to the target by the caller */
 };
+
+/* Rasterises the draw's own triangles into the map. Two triangles (0,1,2) and (0,2,3) for a quad, one
+ * for a triangle, with the bbox as the scan range. Same corner order the pixel loop walks. */
+static void cov_add(const struct p2_quad *q, unsigned dw, unsigned dh)
+{
+    if (!g_cov || q->n < 3u)
+        return;
+    const unsigned ntri = q->n >= 4u ? 2u : 1u;
+    for (unsigned t = 0; t < ntri; t++) {
+        const unsigned i0 = 0u, i1 = t ? 2u : 1u, i2 = t ? 3u : 2u;
+        const float ax = q->x[i0], ay = q->y[i0], bx = q->x[i1], by = q->y[i1], cx = q->x[i2],
+                    cy = q->y[i2];
+        const float area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        if (fabsf(area) < 1e-6f)
+            continue;
+        int x0 = (int)floorf(fminf(ax, fminf(bx, cx))), x1 = (int)ceilf(fmaxf(ax, fmaxf(bx, cx)));
+        int y0 = (int)floorf(fminf(ay, fminf(by, cy))), y1 = (int)ceilf(fmaxf(ay, fmaxf(by, cy)));
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > (int)dw) x1 = (int)dw;
+        if (y1 > (int)dh) y1 = (int)dh;
+        for (int y = y0; y < y1; y++) {
+            for (int x = x0; x < x1; x++) {
+                const float px = (float)x + 0.5f, py = (float)y + 0.5f;
+                const float w0 = ((bx - ax) * (py - ay) - (by - ay) * (px - ax)) / area;
+                const float w1 = ((cx - bx) * (py - by) - (cy - by) * (px - bx)) / area;
+                const float w2 = ((ax - cx) * (py - cy) - (ay - cy) * (px - cx)) / area;
+                if (w0 >= -1e-5f && w1 >= -1e-5f && w2 >= -1e-5f)
+                    g_cov[(size_t)y * g_cov_w + (size_t)x] = g_cov_draw;
+            }
+        }
+    }
+}
+
 
 /* The guest's constant matrix for the current draw: the first 64 bytes at the base of the V#
  * written to SH 0x54. Read, never assumed; a draw whose descriptor does not resolve reports it.
@@ -7257,7 +7418,9 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
      * frames -- "A presented only cleared frames", ratio 0.001, 15.1 flips/s -- with both the strip
      * rule and the list rule, and every textured front-end draw measured in (es) is a full-target
      * quad with UV 0..1, so there is no sub-quad to draw. The union quad is the delivered path and
-     * nothing depends on a toggle. */
+     * nothing depends on a toggle. Re-tried once in (hc) behind `P2_GPU_STRIP_QUADS` with the
+     * sub-quads drawn *over* the union: 2,021,848 non-black / 2.50 % black against 2,021,952 / 2.49 %
+     * without, because a sub-quad's four records decode to the same 0..1 union. Removed again. */
     return wrote;
 }
 
@@ -7575,6 +7738,36 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
     }
     if (bx1 <= bx0 || by1 <= by0)
         return 0;
+    /* `P2_GPU_COVER_MAP=<cb>`: record this executed draw's own triangles over that surface before the
+     * pixel loop decides whether they paint. The env names the surface in the same 256-byte-unit form
+     * the composer resolves, and the map is allocated once its pointer is known. */
+    cov_tick();
+    if (!g_cov) {
+        static int cov_cb_read;
+        static uint32_t cov_cb;
+        static int cov_off;
+        if (!cov_cb_read) {
+            const char *e = getenv("P2_GPU_COVER_MAP");
+            cov_cb = (e && e[0] && !(e[0] == '0' && !e[1])) ? (uint32_t)strtoul(e, NULL, 16) : 0u;
+            cov_off = cov_cb == 0u;
+            cov_cb_read = 1;
+        }
+        if (!cov_off) {
+            const uint8_t *want = xf_resolve_gcn(cov_cb, (uint64_t)dw * (uint64_t)dh * 4u);
+            if (want && want == dst) {
+                g_cov = (uint32_t *)calloc((size_t)dw * (size_t)dh, sizeof(*g_cov));
+                g_cov_w = dw;
+                g_cov_h = dh;
+                g_cov_pitch = dpitch;
+                g_cov_dst = dst;
+                g_cov_flip = p2_vo_flips();
+            }
+        }
+    }
+    if (g_cov && dst == g_cov_dst && dw == g_cov_w && dh == g_cov_h) {
+        g_cov_draw = (uint32_t)draw_no;
+        cov_add(&q, dw, dh);
+    }
     /* `P2_GPU_PROBE_REGION=<first draw>`: name the draw whose own triangles take the bottom-left
      * corner of its target from black to painted, i.e. the first writer of what every later copy
      * carries forward (2026-12-10 (dc)). */
@@ -7586,7 +7779,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
     const unsigned long corner_before =
         (probe_min > 0 && draw_no >= (unsigned long)probe_min) ? p2_corner_probe(dst, dw, dh, dpitch)
                                                               : 1ul;
-    const int blend = (int)(g_xf.ctx[0x1E0] & 1u); /* CB_BLEND0_CONTROL.enable */
+    const int blend = xf_blend_enable(); /* CB_BLEND0_CONTROL bit 30 (shadPS4 regs_color.h) */
     /* A quad that covers the whole target and samples a same-size surface at UV 0..1 without blend
      * is that surface: copy the rows. The barycentric loop costs about 20 ms for 2,073,600 pixels and
      * the composite chain issues several of these per frame (measured (nf): the presented frame at
@@ -8599,7 +8792,7 @@ static void surf_trace_record(unsigned long draw_no, unsigned nverts, int wrote)
     r.cb = (uint32_t)g_xf.ctx[0x318];
     r.ts = (uint32_t)g_xf.sh[0x10];
     r.nverts = sane_nverts(nverts);
-    r.blend = g_xf.ctx[0x1E0] & 1u; /* CB_BLEND0_CONTROL.enable, the bit the fill path reads */
+    r.blend = xf_blend_enable(); /* CB_BLEND0_CONTROL bit 30, the bit the fill path reads */
     for (unsigned i = 0; i < 16u; i++)
         r.ps[i] = g_xf.sh[0x0c + i];
     for (unsigned v = 0; v < 6u; v++)
@@ -9388,7 +9581,7 @@ static void compose_tail_note(unsigned long draw_no, uint32_t cb, uint32_t tex, 
     r->dfmt = dfmt;
     r->kind = kind;
     r->covers = covers;
-    r->blend = g_xf.ctx[0x1E0] & 1u; /* CB_BLEND0_CONTROL.enable, the guest's own bit */
+    r->blend = xf_blend_enable(); /* CB_BLEND0_CONTROL bit 30, the guest's own bit */
     r->u0 = u0;
     r->v0 = v0;
     r->u1 = u1;
@@ -10799,7 +10992,7 @@ ui_trace_done:;
          * so it is skipped while the source is untouched. Without this the chain of 24 such blits
          * per flip is executed 24 times: measured 2026-12-11 (gb), flips fell from 46.9/s to 15.5/s
          * when the exemption let that chain run. */
-        const int blit_off = (g_xf.ctx[0x1E0] & 1u) == 0u;
+        const int blit_off = xf_blend_enable() == 0;
         /* Any source format: the rule matches on the target, the source surface, the UV rect and the
          * tint, and a repeat of those four writes the same bytes whatever dfmt the sampler read.
          * Limiting it to dfmt 10 left the page draws (T# 0x01e71380, dfmt 37) running 24 times per
@@ -10898,7 +11091,7 @@ ui_trace_done:;
                         "row copy %s\n",
                         draw_no, (unsigned)cb, (unsigned)(uint32_t)im.base_field, im.width, im.height,
                         im.dfmt, kind, covers, have_uv, nverts, g_xf.uc[0x242u],
-                        (int)(g_xf.ctx[0x1E0] & 1u), presented, g_quad_why,
+                        xf_blend_enable(), presented, g_quad_why,
                         kind == 0u ? "declined" : "not applicable", "declined",
                         /* The identity-copy guard is not on this route: a kind 2 draw is refused by
                          * the quad and blit executors, so its reason must not be printed as the copy

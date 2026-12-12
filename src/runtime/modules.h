@@ -254,6 +254,8 @@ int p2_gnm_present_repair(unsigned buffer, void *dst, unsigned w, unsigned h, un
 /* The surface a presented buffer's bytes came from when the copy into it was skipped, or NULL: the flip
  * reads that surface instead of the buffer. Cleared by any other write into the buffer. */
 const void *p2_gnm_present_alias(unsigned buffer, uint32_t *w, uint32_t *h);
+/* `P2_SURFACE_DUMP`: a guest surface's bytes as the GPU layer resolved them, for a flip-time dump. */
+const void *p2_gnm_surface(uint32_t cb, uint64_t bytes);
 /* Counts why a present copy could not be aliased (copy trace only). */
 void p2_gnm_copy_reason_report(void);
 /* `P2_GPU_FLIP_COST=1`: one line per flip with the composition cost split by stage. */

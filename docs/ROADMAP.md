@@ -667,3 +667,14 @@ NpMatching2, VoiceQoS) are this phase's next work.
 - A general PS4 emulator. If Peggle 2 does not call a module, it is out of
   scope, however tempting a generic implementation looks.
 - A modding API. Loose-file overrides may come later; a plugin SDK will not.
+
+State (hc): **the blend enable is bit 30 and the wedges are gone.** `P2_GPU_COVER_MAP` proved every
+black pixel had executed geometry over it, and the last coverers were the full-target strip draws
+(`[census] #18072: cb 0x01f9bf80 <- T# 0x01e61380 4096x4096 dfmt 37 verts 6 prim 4 quad
+(0,0)-(1920,1080)`), so the defect was the write decision, not the geometry. `CB_BLEND0_CONTROL`'s
+enable is bit 30, not bit 0 (shadPS4 `regs_color.h:44-58`); the front end's `0x40000504` is enable +
+`SrcAlpha` + `OneMinusSrcAlpha`, so those draws now blend and the cloud backdrop survives. Black
+2.28 % -> 0.00 % (0 pixels) at flip 0340 in two runs, 1,636 colours at 100.0 % lit against the
+reference's 1,361 at 100.0 % (ratio 0.610 -> 0.832). Still open: the logo is drawn twice (a ghost copy
+at the left) and the white rays paint over it, and the app still installs no screen (fz). Next: order
+those layers from the guest's own draw order and write mask.

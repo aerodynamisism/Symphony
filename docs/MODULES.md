@@ -3296,3 +3296,20 @@ every submission, and the draw trace arms the harness range write watch (`p2_wat
 quad's bytes are written by a guest `memcpy` whose caller is `0x3a1ccd`. That makes "the guest draws
 the page" a measured fact: the vertex data, the packet, the window, the target and the blend state are
 all the guest's. Status: `done` for the trace; `unknown` for the guest function at `0x3a1ccd`.
+
+**The blend enable is bit 30, and reading bit 0 made every UI draw opaque (hc).** `CB_BLEND0_CONTROL`'s
+layout is `color_src_factor : 5; color_func : 3; color_dst_factor : 5; u32 : 3; alpha_src_factor : 5;
+alpha_func : 3; alpha_dst_factor : 5; separate_alpha_blend : 1; enable : 1; disable_rop3 : 1`
+(`third_party/refs/shadPS4/src/video_core/amdgpu/regs_color.h:44-58`), so the enable is **bit 30** and
+bit 0 is the low bit of `color_src_factor`. The front end's own word `0x40000504` is enable + `SrcAlpha`
++ `OneMinusSrcAlpha`; read as bit 0 the port saw "no blend" and wrote every texel opaque, which put the
+4096x4096 atlas's opaque black area over the cloud backdrop (measured (hc): 2.28 % of the frame black,
+with the six largest components at 7,498, 7,069, 5,844, 5,673, 1,815 and 1,502 pixels). The rule is now
+`p2_blend_enabled_word()` (`src/runtime/modules/libgnmdriver.c:6064`), pinned by
+`tests/test_compose_quad.c:159`, and `xf_blend_enable()` (`:6069`) is the single reader at every site
+that decides a write (quad executor, copy record, blit record, offscreen decision). Result: black
+2.28 % -> 0.00 % (0 pixels), 1,636 colours at 100.0 % lit against the reference's 1,361 at 100.0 %,
+colour ratio 0.610 -> 0.832. Two instruments stay for the next pass: `P2_SURFACE_DUMP=<cb>[,<cb>]`
+(`libvideoout.c:4254`, `p2_gnm_surface()` `:4909`) writes a guest surface beside the flip, and
+`P2_GPU_COVER_MAP=<cb>` (`:5974`, `:6086`) reports which black pixels have executed geometry over them
+and which draw covered them last.

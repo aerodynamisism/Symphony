@@ -16445,3 +16445,110 @@ torn along the sprite edges. The next draw or target it needs is the backdrop th
 buffer's wedge pixels, then make that backdrop draw render; the family's own-window fills are measured
 not to be it. Then the ray order: read whether the sunburst draw is submitted before the logo draw and
 whether `CB_BLEND0_CONTROL` 0x40000504 (bit 0 clear) is meant to blend.
+
+## 2026-12-12 (hc) - the blend enable was bit 0 instead of bit 30, so every UI draw was opaque
+
+**Supersedes the wedge conclusion of (hb).** The black wedges are not pixels that no draw writes, and
+they are not the band family either. They are the opaque texels of a blended UI draw: the port read
+`CB_BLEND0_CONTROL` bit 0 as the blend enable, which is the low bit of `color_src_factor`, and the
+enable is **bit 30**.
+
+**Measured before any change.** Two new instruments pin the wedges to pixels:
+
+- `P2_SURFACE_DUMP=1f88900,1f9bf80` (`libvideoout.c:4251`, `p2_gnm_surface()` `libgnmdriver.c:4909`)
+  writes the guest surfaces beside the presented flip: `surface-01f88900-0340.png` holds 2,026,318
+  non-black / 2.28 % black and `surface-01f9bf80-0330.png` 2,029,520 / 2.13 %, the same black as the
+  presented frame, so the layer is composed into those surfaces and not lost in the copy to the flip.
+- `P2_GPU_COVER_MAP=1f88900` (`cov_add()` `:6086`, `cov_report()` `:5974`, `cov_tick()` `:6036`)
+  rasterises every executed draw's own triangles into a map and compares it with the surface's black
+  pixels: `[cover] flip 475: 52284 black pixel(s): 52284 covered by an executed draw's own triangles
+  (bbox 0,0-1919,1079), 0 with no geometry over them`. Every black pixel has geometry over it.
+- The last draw whose triangles cover them, per pixel: `[cover] last covering draw over those pixels:
+  #18072 x29237 #18076 x4641 #18053 x2553 #18069 x1604 #18029 x95`, and on the next flip
+  `#18326 x16808 #18283 x7 #18307 x1807 #18329 x3196 #18323 x10315`.
+- Those draws' own state, from `P2_GPU_DRAW_CENSUS=18060`:
+  `[census] #18072: cb 0x01f9bf80 <- T# 0x01e61380 4096x4096 dfmt 37 verts 6 prim 4 quad
+  (0.0,0.0)-(1920.0,1080.0) placed uv 1 (0.000,0.000)-(1.000,1.000)` - a full-target quad over a
+  4096x4096 BC3 page whose every texel writes, and `blend 40000504`.
+- Drawing each sub-quad of the strip with its own four records was tried and measured:
+  2,021,848 non-black / 2.50 % black against 2,021,952 / 2.49 % without it, so the union UV is what the
+  attributes hold and the defect is not the union. Reverted.
+
+**Root cause.** `0x40000504` in shadPS4's Liverpool layout is
+`BlendFactor color_src_factor : 5; BlendFunc color_func : 3; BlendFactor color_dst_factor : 5; u32 : 3;
+BlendFactor alpha_src_factor : 5; BlendFunc alpha_func : 3; BlendFactor alpha_dst_factor : 5;
+u32 separate_alpha_blend : 1; u32 enable : 1; u32 disable_rop3 : 1;`
+(`third_party/refs/shadPS4/src/video_core/amdgpu/regs_color.h:44-58`; the same copy is at
+`third_party/refs/resogun-recomp/gpu/shadps4/video_core/amdgpu/regs_color.h:54`). So the word is
+**enable, src SrcAlpha, dst OneMinusSrcAlpha** - the UI's own alpha blending. The port read bit 0,
+which is `color_src_factor`'s low bit, saw "blend off", and wrote every texel opaque: the atlas's
+opaque black area replaced the cloud backdrop, which is the wedge and the cracked sprite edge.
+
+**What was changed:**
+
+1. `p2_blend_enabled_word()` (`src/runtime/modules/libgnmdriver.c:6064`): the enable is bit 30, and it
+   is a function of the word so ctest pins it (`tests/test_compose_quad.c:159`, `test_blend_enable`).
+2. `xf_blend_enable()` (`:6069`) replaces `g_xf.ctx[0x1E0] & 1u` at every site that decides the write
+   (the quad executor, the copy record, the blit record, the offscreen decision).
+3. Instruments kept: `P2_SURFACE_DUMP` (`libvideoout.c:4254`) and `P2_GPU_COVER_MAP` (`:5974`/`:6086`).
+
+**Guest verification.** The (gv) shape twice. The run now reaches 336-344 flips in 45 s, so
+`P2_FRAME_AFTER=470` presents nothing (measured: `video out: 361 flip(s)` with the shape at 470); the
+same command with `P2_FRAME_AFTER=300` dumps the same guest state:
+
+- `P2_FRAME_DIR=out/hu1 P2_FRAME_DUMP=6 P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=300 P2_FLIP_EVERY=10
+  ./build/src/p2boot Game/CUSA00743 --timeout 45`: 342 flips, `flip-0340.png` **2,073,600 non-black
+  (0.00 % black), 122,542 colours**.
+- `out/hu2`, same command: 344 flips, `flip-0330.png` 2,073,600 / 0.00 % / 93,789 colours and
+  `flip-0340.png` 2,073,600 / 0.00 % / 123,188 colours.
+- Wedge regions from the (hb) baseline `out/hn2/flip-0340.png` (2.28 % black), the six largest
+  components and their black counts there against now: (1352,920)-(1456,1080) 7,498 -> 0;
+  (328,408)-(400,592) 7,069 -> 0; (1320,456)-(1400,600) 5,844 -> 0; (416,992)-(520,1080) 5,673 -> 0;
+  (320,0)-(376,64) 1,815 -> 0; (1600,504)-(1640,648) 1,502 -> 0. The whole frame is 0 black pixels.
+- Both images viewed with `cloud_read_image` beside `out/ref-reference/frames/frame-0039.png`: a full
+  cloud sky behind the logo, the "2", the PLAY bar and the copyright line, where the baseline had
+  black wedges and cracked cloud edges. Glyph text still reads as individual cells.
+
+frame diff: port `out/hu2/flip-0340.png` **1,636 colours at 100.0 % lit**; reference
+`out/ref-reference/frames` 180 frames, median 1,361 colours at 100.0 % lit, per-frame best 1,449,
+colour ratio **0.832** against that median. The (hb) baseline was 2,231 colours at 97.5 % and a ratio
+of 0.610, so both sides of the comparison move toward the reference.
+
+**Exact stop.** Timeout, exit 0, no fault and no signal in every run above.
+
+**Reference sweep.** `python3 tools/ref_search.py 'separate_alpha_blend'`: hits
+`shadPS4: src/core/devtools/widget/cmd_list.cpp:517` and
+`resogun-recomp: gpu/shadps4/video_core/amdgpu/regs_color.h:54`; `blend_control` hits
+`shadPS4: src/video_core/amdgpu/regs.h:98` and `vulkan-ps4: src/vk_ps4_command.c:604`. The exact
+phrases `CB_BLEND0_CONTROL enable bit blend control layout` and
+`BlendControl color_src_factor separate_alpha_blend` are `NOT COVERED` by all 20 checkouts, so the bit
+number comes from the layout read at `regs_color.h:44-58`. Recorded in `docs/BLOCKER-REFERENCES.md` (hc).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run (2 CPUs, the agent holds one), so
+the baseline capture stays: `out/ref-reference/frames` (shadPS4/lavapipe, `frame-0039.png`).
+
+**Title-screen install (fz).** The app still installs no screen: the front end is full-target stretches
+into its own page, so the page is not a distinct title screen yet. What it needs next is the logo
+layer: the frames carry the logo twice (a ghost copy at the left) and the white rays still paint over
+it, because the draws that carry them are submitted after it and the port has no depth or layer state
+to order them.
+
+**What the fix costs, measured.** The composite repeat exemption read the blend bit, so it is now off
+for these draws: `[dedupe] 4500 identical full-target blit(s) skipped` in `out/logs/hn2.log` against
+**0** in `out/logs/hu1.log` and `out/logs/hu2.log`, and the same 45 s window reaches 336-344 flips
+where the (hb) build reached 419-477. A blended second write depends on the destination, so the old
+exemption cannot simply be re-derived for it; re-deriving the property that licenses a skip (an
+untouched destination, or a fully opaque source) is the next pass's first job.
+
+**Instrument limits, stated.** `P2_GPU_COVER_MAP` compares the previous flip's map with the surface as
+it stands now, so its counts alternate between "every black pixel covered" and "none covered" when the
+page is written on alternate flips (`[cover] flip 475` covered, `flip 476` not). Only the aligned
+flips are quoted above. The blended write path also implements only `SrcAlpha`/`OneMinusSrcAlpha`, the
+one pair this build submits (`blend 40000504` in every census line); any other pair would composite
+wrongly and is recorded as open.
+
+**Host load.** 3.0-3.9.
+
+**Next measurement.** Order the logo and the ray layers: read the draw order and the blend factors of
+the draws that paint the ghost logo (`#18053`-`#18076`) and decide whether the port must honour the
+color write mask or the draw's own target for them.

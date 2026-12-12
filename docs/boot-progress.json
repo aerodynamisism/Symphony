@@ -5,7 +5,7 @@
   "overall": {
     "label": "layer coverage",
     "note": "unweighted mean of the layers below; this is not a playability figure",
-    "value": 86.78,
+    "value": 87.11,
     "approx": false
   },
   "gates": {
@@ -13,7 +13,7 @@
     "of": 3,
     "list": [
       "entry runs the game's own code (met)",
-      "present path: every 20 s sample is at or above 50.0 flips/s (58.4, measured (fa)) at the unchanged 8 MB allowance, and the presented frame carries the guest's own title-screen composition (measured (ha): best 2,340 colours at 97.3 % lit against the reference's 1,361 at 100.0 %). The 60 fps floor is recorded, not reproduced on this loaded 2-core host",
+      "present path: every 20 s sample is at or above 50.0 flips/s (58.4, measured (fa)) at the unchanged 8 MB allowance, and the presented frame carries the guest's own title composition at 1,636 colours and 100.0 % lit against the reference's 1,361 at 100.0 %, ratio 0.832 (measured (hc)). The 60 fps floor is recorded, not reproduced on this loaded 2-core host",
       "plays a level at 1:1 (not met)"
     ]
   },
@@ -49,8 +49,9 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents the guest's own title-screen composition (the Peggle 2 logo, \"2\", rainbow sphere, clouds, sunburst rays and PLAY bar, best 2,314 colours at 97.9 % lit, measured (hb)). Every draw whose pixel program samples no image now renders its own quad with its own colour instead of being dropped; black wedges remain where no draw writes, so the picture is not yet 1:1 and not playable.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents the guest's own title composition (the Peggle 2 logo, \"2\", rainbow sphere, full cloud sky, PLAY bar and copyright line) at 1,636 colours and 100.0 % lit against the reference's 1,361 at 100.0 %, measured (hc). It is not yet 1:1 and not playable: the logo is drawn twice and the white rays paint over it, and the app still installs no screen.",
     "points": [
+      "(hc) The blend enable is bit 30, not bit 0: the UI's 0x40000504 (enable, SrcAlpha, OneMinusSrcAlpha) was drawn opaque, so the atlas's black area replaced the cloud backdrop. Black falls 2.28 % -> 0.00 %, lit 97.5 % -> 100.0 %, colour ratio 0.610 -> 0.832; build warning-clean, ctest 23/23.",
       "(hb) The no-sample family renders its own quad with its own colour: the head fallback painted every dumped frame black (0 non-black pixels), the own window does not change the presented frame, and refusals fall from 318 per run to 0. Build warning-clean, ctest 23/23.",
       "(gv) The alias has one owner: an aliased draw is no longer recorded as a write, a refused or budget-skipped draw clears the alias, and the dead per-quad loop is deleted. Guest run: frames 472-473 present 2,066,357 non-black pixels, frame 471 the guest's own clear.",
       "(gu) The exact-copy alias survives the call that sets it and the frame dump reads the surface the flip presents. A/B at flips 471-473: 2,066,357 non-black with the fix, 0 without it."
@@ -104,9 +105,9 @@
     },
     {
       "name": "GPU (GNM to Vulkan)",
-      "value": 88,
-      "detail": "(hb) the no-sample family paints its own quad with its own colour: 400+ refusals per run in (ha) become 0, frame 2.02-2.03 M non-black at 21-23 k colours",
-      "gap": "(hb) 2.2-2.5 % of the frame is black: the family's fills land in 0x01f9bf80 and the presented frame is unchanged, so the backdrop the flip copies is written by no draw yet"
+      "value": 91,
+      "detail": "(hc) CB_BLEND0_CONTROL enable read at bit 30: black 2.28 % -> 0.00 %, 1,636 colours at 100.0 % lit, colour ratio 0.832 against the reference's 1,361",
+      "gap": "(hc) the logo is drawn twice and the white rays paint over it; the app still installs no screen (fz)"
     },
     {
       "name": "Audio, input, save, profile",
@@ -115,11 +116,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Run P2_GPU_DRAW_CENSUS on the art flip and read which draws write the presented buffer's wedge pixels, then render that backdrop; the family's own-window fills are measured not to be those pixels. Then the ray order against the logo.",
+  "next_measurement": "Order the logo and the ray layers: read the draw order and the blend factors of the draws that paint the ghost logo (#18053-#18076) and decide whether the port must honour the colour write mask or the draw's own target for them.",
   "verified": [
-    "(hb) refusals per run: 400+ in (ha) (print cap, out/hb2), 318 with the gate narrowed to textures (out/hj1), 0 with the own-window fill (out/hl1)",
-    "(hb) two runs, frame in the baseline's order and never emptied: out/hm2 flip-0400 2,026,176 non-black / 22,227 colours, flip-0410 2,022,906 / 23,168",
-    "(hb) head-window fills measured and reverted: 4 dumped frames at 0 non-black pixels (out/he2)"
+    "(hc) two runs, P2_FRAME_AFTER=300: out/hu1/hu2 flip-0340 both 2,073,600 non-black, 0.00 % black",
+    "(hc) the six largest black components of the (hb) baseline all read 0 black pixels now",
+    "(hc) frame_compare 1,636 colours at 100.0 % lit against the reference 1,361 at 100.0 %, ratio 0.832"
   ],
   "phases": [
     {
