@@ -17382,8 +17382,11 @@ case requires the `frame diff:` figures on one physical line.
 
 frame diff: port `out/im6-fix` (3 dumped, 3 lit) median 1,742 colours at 100.0 % lit, against `out/ref-reference/frames` median 1,361 colours at 100.0 % lit (best 1,449); median ratio 1.28. No pixel moved in (io) or (ip).
 
-**Reference sweep.** Nothing new was decided about a register or a library export in this entry, so no new
-sweep was run; the two sweeps recorded in (io) stand.
+**Reference sweep.** `python3 tools/ref_search.py 'vertex colour attribute tint fallback shader constant
+multiply alpha'`: **NOT COVERED** by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4), so the tint fallback is decided
+by the port's own measurement, recorded in `docs/BLOCKER-REFERENCES.md` (ip).
 
 **Reference comparison.** `scripts/reference_probe.sh` was not run; the standing `tools/frame_compare.py`
 figures against `out/ref-reference/frames` are quoted above.

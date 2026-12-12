@@ -3962,3 +3962,17 @@ gives the same GNM enum. `VGT_PRIMITIVE_TYPE` is uconfig 0x242 (`libgnmdriver.c:
 | every non-paint reader described record 0 instead of the draw's own record | `quad_prepare()` passed `0u` to `quad_prepare_from()`, so `[place]`/`[vsbad]`/the census decoded the shared scaffold (full-target box, UV `0..1`, colour `(0,0,0,0)`) for every draw | `quad_draw_first()` | **fixed (io)**, `libgnmdriver.c:6605` | `out/logs/io3.log` reports three distinct quads/UVs for draws 19500-19502 where `out/logs/im1.log` reported the scaffold three times; build warning-clean, ctest 26/26, guest run exit 0, 0 fault lines |
 | is there a per-draw placement transform in the SH user data? | none: the title's draws make **zero** SH writes (`P2_SH_AT=19495-19515`), the run's only SH opcode is `IT_SET_SH_REG` (19,189 packets), and no `IT_SET_SH_REG_OFFSET`/`_INDEX`/`IT_LOAD_SH_REG` appears | none | **measured, closed (io)** | `out/logs/io2.log`: 0 `SET_SH_REG` lines in the window; opcode census of 35,482 draws |
 | the ~1.6x, diagonal, overlapping glyphs and the sheared PLAY pill | still open: the paint path already used the draw's own window, so this fix names the evidence, not the geometry | the draw's own `[vsharp]` records vs its neighbours | **open (io)** | `out/im6-fix/frame-0002.png` against `out/ref-reference/frames/frame-0039.png` |
+
+### (ip) the vertex-colour column, and the tint fallback as the next blocker
+
+Sweep `python3 tools/ref_search.py 'vertex colour attribute tint fallback shader constant multiply alpha'`:
+**NOT COVERED** by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). No reference decides how a guest that declares
+a black-transparent vertex colour and a white program constant should be composited, so the question is
+measured in the port.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| the `[place]` colour column read as guest data for four passes | `quad_prepare_from()` (`libgnmdriver.c:6451`) never fills `q->c`; only `quad_attributes_from()` (`:6636`) does, and `[place]` does not call it, so the printed `0.000 0.000 0.000 0.000` is a zeroed field | the trace calling `quad_attributes_from()` | **explained, open to fix (ip)** | `out/logs/io3.log` prints the same zeroed tint before and after `quad_prepare()` changed; the paint's `[quad]` line prints `1 1 1 1` for the same draws |
+| the echo draws may be painted opaque | `p2_vertex_colour_wins()` (`:7370`) plus the substitution at `:7785` decide between the draw's colour and the program's constant; the draw's colour has never been printed | a real colour column | **open (ip)** | requires the trace fix above, then one guest run |
