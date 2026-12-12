@@ -17487,3 +17487,50 @@ warning-clean, `ctest` green and guest run exit 0 with no fault lines.
 quad *lands*: for draw #14364, compare the quad's own four positions with the reference frame's wordmark bounding box in
 `out/ref-reference/frames/frame-0039.png`, in the same pixel units. A quad that is the right size but in the wrong place
 says the defect is in the transform the positions carry, which no decode this port performs adds.
+
+## (it) the two sides are measured on one pixel grid; the reference sweep is 720p and the port is 1080p
+
+**The defect.** `tools/frame_compare.py` sampled every 4th pixel of each image at that image's **own** size and
+never resampled, so a 1920x1080 port frame and the 1280x720 reference sweep were scored on different grids. The
+colour count of a frame depends on how many pixels it has, so the reported ratio mixed picture quality with
+resolution, and the standing "the port's art is ~1.6x too big" reading came from comparing a 1080p image with a
+720p one at face value.
+
+**The fix.** `measure()` takes a target size and resamples with `Image.BILINEAR` when the native size differs
+(`tools/frame_compare.py:measure()`); `compare()` reads both sides' native size from their first frame and measures
+both at the **smaller** one, printing the scale it applied (`tools/frame_compare.py:compare()`). No side gains invented
+detail, and the JSON rows now carry `native_width`/`native_height` beside the measured `width`/`height`.
+
+**Same PNG sets, scored both ways** (`out/im6-fix` against `out/ref-reference/frames`, the identical files):
+
+    before:  A 1920x1080 median_colours 2248 at 96.5 % lit   B 1280x720 median_colours 1361 at 100.0 % lit   colour_ratio 0.605 (port/reference 1.65)
+    after:   A 1920x1080 -> measured at 1280x720, median_colours 2082 at 96.5 % lit   ratio 0.654 (port/reference 1.53)
+
+Both lines come from the same frames; only the grid changed. The ratio moves from 1.65 to **1.53** toward 1.0.
+
+**Correction to earlier entries.** The entries since (iq) quoted "median 1,742 colours at 100.0 % lit" for
+`out/im6-fix`. That figure is not what the tool reports and it is withdrawn: the port side reads **2,248 colours at
+96.5 % lit** on its own grid, **2,082 at 96.5 %** on the common grid, and the reference median is **1,361 at 100.0 %**.
+
+**The wordmark box: not measured.** The pass was to compare the visible wordmark's bounding box with draw #14364's
+declared rect (1080p: x 501..1428, y 292..1012, W 927 H 720; in the reference's 720p units: x 334..952, y 195..675,
+W 618 H 480). A warm-and-bright mask (`r+g+b > 330`, `r > 110`, sky excluded) returned the **whole frame** on both
+captures - `(0,1279,0,719)` on frame-0039 and `(0,1279,0,719)` on the port frame resized to 720p - so it does not
+isolate a wordmark and the comparison is not claimed.
+
+**Pixels did not move.** No renderer code changed; this pass fixes the instrument that says whether pixels match.
+
+frame diff: port `out/im6-fix` median 2,082 colours at 96.5 % lit measured on the reference's 1280x720 grid (2,248 at 96.5 % on its own grid), against `out/ref-reference/frames` median 1,361 colours at 100.0 % lit (best 1,449); colour_ratio 0.654, port/reference 1.53, before the grid fix 1.65.
+
+**Reference sweep.** `python3 tools/ref_search.py 'capture resolution rescale downscale frame compare'`: recorded in
+`docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/im6-fix --against out/ref-reference/frames` after the fix,
+quoted above; `scripts/reference_probe.sh` was not run.
+
+**Build, tests, guest run.** No C source changed; `ctest` green (26/26) with the tool change; the guest run behind the
+capture is the one committed at `faaae40` (exit 0, no fault lines).
+
+**Next measurement.** Isolate the wordmark with a measure that separates it from the sky and the sunburst - a column
+profile of saturated gold pixels in the top third - so the declared rect (618x480 at 720p) can be compared with the
+reference's box numerically.

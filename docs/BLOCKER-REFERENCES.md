@@ -4001,3 +4001,15 @@ format, num format, width-1, height-1 and the tiling index.
 | --- | --- | --- | --- | --- |
 | the front end composites at half its texel scale, read as a port defect | none: the paint samples at `u * aw` with `aw` the page's own decoded width, and the guest declares quads at 0.501 x 0.500 of their texel spans | none | **rejected (is)** | `libgnmdriver.c:6957-6971`, `:7919-7920`, `:7950-7951`; 262 draws of `out/logs/iq1.log` |
 | the wordmark differs from the reference in position and composition | not yet attributed; size and sampling are now excluded, so the remaining site is where a quad's positions land | the reference wordmark's bounding box in pixel units | **open (is)** | `out/im6-fix/frame-0002.png` against `out/ref-reference/frames/frame-0039.png`; ratio 1.28 |
+
+### (it) the comparison grid, and the wordmark box
+
+Sweep `python3 tools/ref_search.py 'capture resolution rescale downscale frame compare'`:
+**NOT COVERED** by all 20 checkouts - no reference checkout owns a capture-comparison tool, so the grid rule is the
+port's own and is unit-visible in `tools/frame_compare.py`.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| the port looked 1.6x too large against the reference | the comparison sampled a 1920x1080 capture and a 1280x720 capture at their own sizes; colour count tracks pixel count, not the picture | none | **fixed (it)** | same PNG sets: before 2,248 vs 1,361 (ratio 0.605), after 2,082 vs 1,361 (ratio 0.654) |
+| the entries since (iq) quoted 1,742 colours at 100.0 % lit | a wrong figure was copied forward | none | **corrected (it)** | `tools/frame_compare.py out/im6-fix` reads 2,248 at 96.5 % |
+| the wordmark's rendered box against draw #14364's declared rect | not measured: the warm-bright mask spans the whole frame on both captures | a mask that isolates the wordmark | **open (it)** | `(0,1279,0,719)` for both sides at 720p |

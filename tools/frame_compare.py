@@ -37,8 +37,29 @@ except ImportError:  # pragma: no cover - reported, not hidden
 STEP = 4  # sample every 4th pixel in each direction
 
 
-def measure(path: Path) -> dict:
+def first_size(pattern_or_dir: str) -> tuple[int, int] | None:
+    """The pixel size of a capture's first frame, or None when it has none."""
+    p = Path(pattern_or_dir)
+    if p.is_dir():
+        files = sorted(glob.glob(str(p / "*.png")) + glob.glob(str(p / "*.ppm")))
+    else:
+        files = sorted(glob.glob(pattern_or_dir))
+    if not files:
+        return None
+    with Image.open(files[0]) as im:
+        return im.size
+
+
+def measure(path: Path, size: tuple[int, int] | None = None) -> dict:
     im = Image.open(path).convert("RGB")
+    native = im.size
+    # Two captures are only comparable at one pixel grid. The port presents 1920x1080 and the
+    # reference sweep is 1280x720, so measuring each side at its own size samples different
+    # pixels, reports a colour count that depends on resolution rather than on the picture, and
+    # read as "the port's art is 1.6x too big" when the two images only differed in size
+    # (measured 2026-12-12 (it)). The larger side is resampled to the smaller one's grid.
+    if size is not None and native != size:
+        im = im.resize(size, Image.BILINEAR)
     w, h = im.size
     px = im.load()
     colours: set[tuple[int, int, int]] = set()
@@ -60,6 +81,8 @@ def measure(path: Path) -> dict:
         "file": str(path),
         "width": w,
         "height": h,
+        "native_width": native[0],
+        "native_height": native[1],
         "colours": len(colours),
         "band_colours": len(band),
         "lit": 100.0 * lit / sampled if sampled else 0.0,
@@ -98,7 +121,7 @@ def summarise(rows: list[dict]) -> dict:
     }
 
 
-def load(pattern_or_dir: str) -> list[dict]:
+def load(pattern_or_dir: str, size: tuple[int, int] | None = None) -> list[dict]:
     p = Path(pattern_or_dir)
     if p.is_dir():
         files = sorted(glob.glob(str(p / "*.png")) + glob.glob(str(p / "*.ppm")))
@@ -107,7 +130,7 @@ def load(pattern_or_dir: str) -> list[dict]:
     rows = []
     for f in files:
         try:
-            rows.append(measure(Path(f)))
+            rows.append(measure(Path(f), size))
         except OSError as exc:
             # A capture can end mid-write: the last PNG of a run that hit its timeout is often
             # truncated. Skipping it is not a weakened measure - it is one frame fewer - but a
@@ -117,7 +140,14 @@ def load(pattern_or_dir: str) -> list[dict]:
 
 
 def compare(a: str, b: str) -> int:
-    rows_a, rows_b = load(a), load(b)
+    # One grid for both sides: the smaller capture's own size, so no side gains invented detail.
+    size_a, size_b = first_size(a), first_size(b)
+    common: tuple[int, int] | None = None
+    if size_a and size_b and size_a != size_b:
+        common = size_a if size_a[0] * size_a[1] <= size_b[0] * size_b[1] else size_b
+        print(f"resampled to one grid: A {size_a[0]}x{size_a[1]}, B {size_b[0]}x{size_b[1]} "
+              f"-> both measured at {common[0]}x{common[1]}")
+    rows_a, rows_b = load(a, common), load(b, common)
     sa, sb = summarise(rows_a), summarise(rows_b)
     # The headline carries the lit-only median beside the all-flip one: a boot's capture is mostly
     # pre-load black, so the all-flip median is 0.0 % for any post-load picture and cannot move.
