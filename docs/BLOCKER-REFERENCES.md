@@ -3731,3 +3731,19 @@ surface's bytes to decide whether to draw, so the guard is this port's own devic
 | an aliased draw was recorded as a write | `surface_note()` ran for every quad, including the alias that writes nothing | the alias contract | **fixed (gv)**, `libgnmdriver.c:10589` | build clean, `ctest` 23/23, `out/gy1` frames 472-473 carry 2,066,357 non-black pixels |
 | a stale alias could outlive its buffer | the alias was only cleared by a composed write, not by a refused or budget-skipped one | the alias contract | **fixed (gv)**, `:10045`, `:10620` | `frame 1 at flip 471` presents the guest's clear, as intended |
 | the per-quad loop could break the 0/1/2 answer | dead code after `return wrote;` did `wrote |= quad_exec_one(...)` | none | **fixed (gv)**, `:7173` | deleted; build warning-clean |
+### 2026-12-12 (gz) - the glyph rows are head-fallback stretches of the font page
+
+`P2_GPU_UI_TRACE` now prints every draw that samples the 2048x2048 font page past the 40-draw cap, and
+a `[page]` block prints a full-target draw's own `VGT_INDX_OFFSET` window beside the head it fell back
+to. The sweep for the rule that would tell those windows apart is below.
+
+| the rows of glyphs inside every sprite | 42 full-target draws per flip sample the whole 2048x2048 font page with UV 0..1, each reading the buffer head because its own `VGT_INDX_OFFSET` holds another draw's 2x2 px patch with no UV rectangle | the state that makes a window belong to the draw (ng) | **open, measured (gz)** | `[place] draw #22936: quad (0,0)-(1920,1080) uv (0,0)-(1,1) src 2048x2048`; `[page] draw #22936: first 0 window 550`, window a 2x2 px quad at (281,999) UV (0,0), head (0,0)-(1920,1080) UV 0..1 |
+| narrowing the head fallback empties the page | the same fallback is the only writer of the page's art draw (`#21834`, window 4, same constant UV) | the window-to-draw state above | **reverted (gz)**, both variants measured | `out/ha3`/`out/ha4`/`out/ha6`: 0 frames with content, 402-477 flips; baseline `out/hb3` 2,066,357 non-black at flip 450; revert `out/ha8` restores 2,066,357 at flips 450 and 475 |
+| the per-draw rectangle is not in the constant data | `buffer 0x01ffe000` reads 16 zero floats and the VS user block is identical across consecutive draws | the vertex program's own arithmetic (ng) | **measured (gz)** | `[place] draw #22859..#22862: VS user data 07ffff88 00006000 077ffe98 00006000 0 ...`; `buffer 0x01ffe000 first 16 floats: 0 ...` |
+| font page full-target stretch window stale | no checkout has the window-to-draw rule | none | `NOT COVERED` by all 20 checkouts (gz) | `python3 tools/ref_search.py 'font page full target stretch window stale'` |
+
+The sweep: `python3 tools/ref_search.py 'font page full target stretch window stale'` reports NOT
+COVERED by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4), so the window-to-draw rule is this port's
+own work.

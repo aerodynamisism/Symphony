@@ -2967,6 +2967,20 @@ therefore draws what the guest submitted: a full-target quad that samples the wh
 has to come from the vertex program's own arithmetic, which reads a constant buffer the port does not yet
 resolve.
 
+**The glyph rows are the same draw, with the font page as its source (gz).** `P2_GPU_UI_TRACE` now prints
+every draw that samples the 2048x2048 page (past the 40-draw cap) and a `[page]` block that puts a
+full-target draw's own window beside the head it fell back to. Measured on one flip: 42 draws with
+`quad (0,0)-(1920,1080) uv (0,0)-(1,1) src 2048x2048` into `0x1f88900` - that is the rows of glyphs inside
+every sprite - and each reads record 0 (`first 0`) because its window (`[page] draw #22936: window 550`)
+holds a 2x2 px quad at `(281,999)` with UV `(0,0)` on every record, so `compose_uv_rect_from()` finds no
+rectangle. The page's own art draw is the same shape of draw: `[page] draw #21834: window 4`, positions
+`(0,0)-(1920,1080)` with UV `(0,0)`, head the same rectangle with UV `0..1`. Dropping the fallback for a
+texture draw whose window has no rectangle is measured and reverted: the page loses its only writer
+(`out/hb3` `65103 non-black sample(s)` from `0x1f9bf8000`, `out/ha3` `0`), 0 of 50 sampled flips carry
+content against the baseline's 2,066,357 non-black at two flips. The per-draw rectangle is not in the
+constant data either: `buffer 0x01ffe000` reads 16 zero floats and the VS user block is identical across
+consecutive draws.
+
 **The viewport is at `0x10F..0x112`, and the guest changes it every draw (nk).** The (ng) note above
 read `0x210F..0x2112`, which this guest never writes — that address comes from
 `peggle2recomp/runtime/xenos.h:26`. The context-register census (`P2_GPU_CTXREGS=1`, each register

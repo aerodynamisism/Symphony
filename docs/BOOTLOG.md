@@ -16190,3 +16190,91 @@ out/ref-reference/frames` reads 1,471 colours at 99.7 % lit against the referenc
 **Next measurement.** The glyph quads sample a whole atlas row per cell: `P2_GPU_UI_TRACE=1
 P2_FLIP_AT_DRAW=19000` prints one glyph draw's own UV attribute beside its quad, so the wrong window
 or the wrong UV slot is named rather than guessed.
+
+## 2026-12-12 (gz) - the glyph rows are 42 full-target font-page draws, and the page cannot lose them
+
+**No behaviour change ships in this pass.** The requested fix was implemented twice, built, and
+measured; both variants clear the presented page, which the project's own rule forbids (a variant
+that can clear the frame is not a variant, measured (ez)). The code that ships is the two
+instruments that produced the numbers, plus this record.
+
+**What the instruments are** (`src/runtime/modules/libgnmdriver.c`):
+
+1. `:10300` the `[place]` trace now also prints every draw that samples the 2048x2048 font page,
+   past the 40-draw cap, because the draw that paints the glyph rows is late in the flip. The line
+   carries the draw's own quad rectangle, the UV rectangle it samples, its tint and its source size.
+2. `:10305` a `[page]` block prints a full-target draw's chosen first vertex, its own
+   `VGT_INDX_OFFSET` window and the buffer head it fell back to, six records each, with the fetched
+   positions and UVs.
+
+**Measured: which draws paint the glyph rows.**
+
+- The text itself is drawn correctly. Every glyph quad is one cell:
+  `[place] draw #23352: cb 0x01f88900 quad (799.5,1034.2)-(812.5,1053.2) uv
+  (0.9087,0.1636)-(0.9150,0.1729) src 2048x2048` - 13x19 px of the screen sampling 13x19 texels of the
+  page, and 200 such draws per flip form the bottom line of text.
+- The rows of glyphs inside every sprite are **42 full-target draws per flip that sample the whole
+  font page**: `[place] draw #22936: cb 0x01f88900 quad (0.0,0.0)-(1920.0,1080.0) uv
+  (0.0000,0.0000)-(1.0000,1.0000) tint 0.000 0.000 0.000 0.000 src 2048x2048`.
+- Each of those draws reads the buffer **head**, not its own window:
+  `[page] draw #22936: first 0 window 550 have_uv 0 covers 1 kind 0 nverts 6`, window records a
+  2x2 px quad at `(281,999)` with UV `(0,0)` on every record, head records `(0,0)-(1920,0)-(0,1080)-(1920,1080)`
+  with UV `0..1`. `quad_draw_first()` returns the head because `compose_uv_rect_from()` finds no UV
+  rectangle in the window.
+- The page's own art draw does the same: `[page] draw #21834: first 0 window 4 have_uv 0 covers 1
+  kind 0 nverts 6`, window positions `(0,0)-(1920,1080)` with UV `(0,0)` on every record, head the
+  same rectangle with UV `0..1`. So the atlas page over the frame and the font page over the frame
+  are the same kind of draw, and only the source texture differs.
+- The per-draw rectangle is **not** in the draw's constant data: `buffer 0x01ffe000 first 16 floats:
+  0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0`, and the VS user block is identical across `#22859`-`#22862`
+  (`07ffff88 00006000 077ffe98 00006000 0 ... 07a005c4 00100000 00000004 20077fac`). The rect lives
+  only in the vertex records the window names, and the guest does not reset that window for these
+  draws - the state gap (fj) recorded.
+
+**Measured: why the fix cannot ship.**
+
+- Variant 1 (`quad_draw_first_tex()`): a texture draw whose window has placed positions but no UV
+  rectangle is drawn at its own window. `out/ha3`, `P2_FRAME_DIR=out/ha3 P2_FRAME_DUMP=4
+  P2_FRAME_DUMP_ALL=1 P2_FLIP_EVERY=10 ./build/src/p2boot Game/CUSA00743 --timeout 45`: **0 of 50
+  sampled flips carry content**, against the baseline `out/hb1` 2 flips at 2,066,357 non-black.
+- Variant 2 (narrower: only when the window's own position rectangle differs from the head's, so the
+  page draw `#21834` keeps the head): `out/ha4`, `out/ha5`, `out/ha6` - **0 frames with content** each,
+  and 402-477 flips against the baseline's 502-530.
+- Cause, from the compose trace: the page surface is empty with the fix.
+  `out/hb3`: `[compose] draw #18581: sampled the guest's 1920x1080 texture at 0x1f9bf8000 ... 65103
+  non-black sample(s)`; `out/ha3`: `[compose] draw #18480: ... 0x1f9bf8000 ... 0 non-black`. The
+  head-fallback full-target stretches are the only writer of the page, so dropping the ones with a
+  stale window drops the art with the glyph sheet.
+- Reverted. `out/ha8`, `--timeout 75 P2_FLIP_EVERY=25`: `flip-0450.png` and `flip-0475.png` present
+  **2,066,357 non-black pixels, 25,269 colours** - the (gv) picture - and `flip-0500.png` the white
+  page. Build warning-clean, `ctest` 23/23.
+
+frame diff: port `out/ha8` 24 sampled flips, 2 carry the page, best 1,471 colours at 99.7 % lit; reference `out/ref-reference/frames` 180 frames, median 1,361 colours at 100.0 % lit, colour ratio 0.925.
+
+**Exact stop.** Timeout, exit 0, no fault and no signal in every run above.
+
+**Reference sweep.** `python3 tools/ref_search.py 'font page full target stretch window stale'`:
+`NOT COVERED` by all 20 checkouts. Recorded in `docs/BLOCKER-REFERENCES.md` (gz).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run (2 CPUs, the agent holds one),
+so the baseline capture stays: `python3 tools/frame_compare.py out/ha8 --against
+out/ref-reference/frames` reads 1,471 colours at 99.7 % lit against the reference's median 1,361 at
+100.0 %, ratio 0.925. The reference title screen is `out/ref-reference/frames/frame-0039.png`:
+clouds, the "Peggle 2" logo, a PLAY button and the copyright line, on a sky gradient.
+
+**Title-screen install (fz) still blocks matching the reference.** The app still installs no screen:
+the guest draws its front end as full-target stretches of two textures into its own page
+(0x1f8890000 / 0x1f9bf8000) and never issues the title screen's own composition. What the next draw
+or target needs, in order: (1) the per-draw rectangle for a draw whose `VGT_INDX_OFFSET` points at
+another draw's records - the guest's own state that says which window belongs to which draw, or the
+packet field that carries it; (2) once the rect is known, the page is the atlas layout and the title
+screen follows from it; (3) only then does the missing sky/backdrop fill matter (the white page is
+the guest's own clear, unchanged since (gu)).
+
+**Host load.** 3.0-3.8.
+
+**Next measurement.** Which packet field makes the guest's `VGT_INDX_OFFSET` belong to the draw: dump
+the packet's own `draw_index`/`index_offset` words beside `VGT_INDX_OFFSET` for `#22936` and `#21834`
+and compare with the value the guest writes at the start of each batch. If the window is a batch
+base (not a per-draw base), the draw's own index adds to it, and that arithmetic is the missing
+state.

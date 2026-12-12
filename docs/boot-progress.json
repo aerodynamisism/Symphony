@@ -1,5 +1,5 @@
 {
-  "title": "Symphony — Peggle 2 for PC",
+  "title": "Symphony \u2014 Peggle 2 for PC",
   "subtitle": "CUSA00743 . measured on this dump, not estimated",
   "updated": "2026-12-12",
   "overall": {
@@ -145,8 +145,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 84,
-      "detail": "(gu) presented frames and captures carry the guest's own page: 2,066,357 non-black pixels at flips 471-473, 1,471 colours at 99.7 % lit against the reference's 1,361 at 100.0 %",
-      "gap": "(gu) the page is the glyph atlas, not the title screen (fz), and each glyph block shows a slice of a whole atlas row"
+      "detail": "(gz) the page's full-target draws traced: 42 per flip sample the whole 2048x2048 font page with UV 0..1, and 2,066,357 non-black pixels is the page (gv) presented",
+      "gap": "(gz) each such draw reads the buffer head, its own VGT_INDX_OFFSET holding another draw's 2x2 patch; removing that fallback empties the page"
     },
     {
       "name": "Audio, input, save, profile",

@@ -569,6 +569,16 @@ screen's own art. Measured: 4 of 4 captured frames coloured, 1,745 colours, 51.7
 of its screen position, the background fill is black, and a white region covers the
 lower right. No Vulkan draw runs and `gpu/` is not linked into `p2boot`.
 
+State (gz): the rows of glyphs inside every sprite are not a sampling defect in the glyph draws - those
+sample one cell each (13x19 px quad, 13x19 texels) - but **42 full-target draws per flip that sample the
+whole 2048x2048 font page with UV 0..1**, each reading the buffer head because its own
+`VGT_INDX_OFFSET` window holds another draw's 2x2 px patch with no UV rectangle. The page's own art draw
+reads the same head for the same reason, so dropping or narrowing that fallback empties the page
+(measured: 0 non-black against 2,066,357). The rectangle is in neither the draw's constant buffer (all
+zeros) nor its VS user block (identical across draws), so the open item is the state that makes
+`VGT_INDX_OFFSET` belong to the draw - see MODULES "the sprite rectangle is not in the draw state the
+port reads (ng)".
+
 ## M4 — Input and audio — in progress (70)
 
 `libSceAudioOut`, `libSceAjm` (ATRAC9), `libScePad` over the host keyboard and

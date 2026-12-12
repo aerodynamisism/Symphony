@@ -10284,7 +10284,12 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
          * samples. If the quad is the atlas rectangle, the transform is not placing the sprite; if it
          * is a screen rectangle, the placement is right and the sample is not. */
         static unsigned told_place;
-        if (told_place++ < 40u)
+        /* The font page (2048x2048) is traced past the first 40 draws: the page's glyphs are what the
+         * presented frame carries, so the draw that paints them has to be visible even when it is late
+         * in the flip (2026-12-12 (gz)). */
+        static unsigned told_font;
+        const int font_page = im.width == 2048u && im.height == 2048u;
+        if (told_place++ < 40u || (font_page && told_font++ < 200u))
             fprintf(stderr,
                     "[place] draw #%lu: cb 0x%08x quad (%.1f,%.1f)-(%.1f,%.1f) "
                     "uv (%.4f,%.4f)-(%.4f,%.4f) tint %.3f %.3f %.3f %.3f src %ux%u\n",
@@ -10293,6 +10298,37 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                     (double)qu0, (double)qv0, (double)qu1, (double)qv1, (double)qq.c[0][0],
                     (double)qq.c[0][1], (double)qq.c[0][2], (double)qq.c[0][3], im.width,
                     im.height);
+        /* A full-target draw of the font page is the one that puts the whole glyph sheet on the
+         * presented surface: print its own window beside the head it fell back to, so the record the
+         * draw really names is visible (2026-12-12 (gz)). */
+        if ((font_page || (im.width == 4096u && im.height == 4096u)) &&
+            (qq.x1 - qq.x0) > 1800.0f) {
+            static unsigned told_page;
+            if (told_page++ < 4u) {
+                const unsigned w = quad_first_vertex();
+                fprintf(stderr,
+                        "[page] draw #%lu: first %u window %u have_uv %d covers %d kind %d "
+                        "nverts %u\n",
+                        draw_no, quad_draw_first(nverts), w, have_uv, covers, kind, nverts);
+                for (unsigned k = 0; k < 6u; k++) {
+                    float p[4] = {0.0f, 0.0f, 0.0f, 0.0f}, t[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    const int hp = xf_fetch(g_xf_attr_tab, 0u, w + k, p);
+                    const int hu = xf_fetch(g_xf_attr_tab, 1u, w + k, t);
+                    fprintf(stderr,
+                            "[page]   window rec %u: pos %s (%.1f,%.1f) uv %s (%.4f,%.4f)\n", k,
+                            hp ? "ok" : "MISSING", (double)p[0], (double)p[1], hu ? "ok" : "MISSING",
+                            (double)t[0], (double)t[1]);
+                }
+                for (unsigned k = 0; k < 6u; k++) {
+                    float p[4] = {0.0f, 0.0f, 0.0f, 0.0f}, t[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    const int hp = xf_fetch(g_xf_attr_tab, 0u, k, p);
+                    const int hu = xf_fetch(g_xf_attr_tab, 1u, k, t);
+                    fprintf(stderr, "[page]   head rec %u: pos %s (%.1f,%.1f) uv %s (%.4f,%.4f)\n", k,
+                            hp ? "ok" : "MISSING", (double)p[0], (double)p[1], hu ? "ok" : "MISSING",
+                            (double)t[0], (double)t[1]);
+                }
+            }
+        }
         fprintf(stderr, "[place] draw #%lu: viewport x %g %g y %g %g\n", draw_no,
                 (double)xf_ctx_float(0x210Fu), (double)xf_ctx_float(0x2110u),
                 (double)xf_ctx_float(0x2111u), (double)xf_ctx_float(0x2112u));
