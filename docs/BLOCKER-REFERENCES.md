@@ -4038,3 +4038,14 @@ draw's record.
 | --- | --- | --- | --- | --- |
 | the (iu) instrument's `factor` was x/x and printed 1.0 always | `ax / q.x[ia]` divides one read of the array by the same read | none | **fixed (iv)** | `libgnmdriver.c` `P2_GPU_GEOM` block now prints `emitted minus record`; `out/logs/iv1.log`: `dx 0.000000 dy 0.000000` for draws #14937/#14938 |
 | the port adds a transform of its own to guest quad positions | none: the emitted corner equals the record's own decoded corner to six decimals | none | **rejected, proven (iv)** | `out/logs/iv1.log`; chain `:2900`, `:2940`, `:6451`, `:8424`, `:8544` |
+
+### (iw) duplicate paint and the wordmark box
+
+Sweep `python3 tools/ref_search.py 'draw batching duplicate submission present twice'`: **NOT COVERED** by all 20
+checkouts; whether this guest's draw list repeats is a property of the guest's own command buffer, read from the log.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| one draw is submitted or executed twice | none: 9,222 distinct draws, one paint each; the multiple `[place]` lines are the trace's own blocks | none | **rejected (iw)** | `out/logs/iu3.log:8546-8560`; counts in the BOOTLOG entry |
+| the wordmark box | measured by column/row projection of a gold mask, not by largest component | none | **measured (iw)** | reference `x 479..924 W 445, y 163..516 H 353`; port `x 502..1107 W 605, y 209..559 H 350`; declared `x 334..952 W 618, y 195..675 H 480` |
+| gold ink 155 px right of the wordmark quad's right edge (x 1107 against 952) | an unidentified draw puts it there; the wordmark's own quad and UV window are excluded by the numbers above | a list of draws overlapping x 1428..1661 guest px | **open (iw)** | the three boxes above, all at 1280x720 |

@@ -17635,3 +17635,45 @@ record. Recorded in `docs/BLOCKER-REFERENCES.md`.
 
 **Next measurement.** Unchanged and now the only one on this path: paint each draw as one flat colour inside its own
 emitted rect and diff that against the composition, to separate which draws paint from where they paint.
+
+## (iw) no draw paints twice, and the wordmark box measured by projection puts ink 155 px right of the quad
+
+**Candidate 1, "the same draw is painted more than once": rejected by measurement.** Counting the `[place]` lines per
+draw in `out/logs/iu3.log` gives 9,222 distinct draws over 27,958 lines, with the top counts 15084 x19, 15085 x19,
+15086 x15, 15087 x15, 15088 x4. Reading the neighbourhood shows those lines are the trace's own several blocks per
+draw - quad, viewport, target mask, texture, three attributes, the float tables, the pixel user data and the first
+positions (`iu3.log:8546-8560`) - not a second paint. **No draw number is executed twice**, so "submitted or
+executed twice" and "a second paint from another pass" are both excluded on this evidence, and the echo remains what
+the guest declares: a second draw with the same rect and its own alpha 0.353.
+
+**Path B, the box by projection** (the largest-gold-component method is spent). Gold mask = hue 28-75 deg, saturation
+>= 0.35, lightness >= 0.40, restricted to rows 60..560, then column and row profiles, extents taken where a profile is
+at least 25 % of its own peak:
+
+    reference frame-0039 (1280x720):  x 479..924  W 445   y 163..516  H 353
+    port flip at 1280x720:            x 502..1107 W 605   y 209..559  H 350
+    draw #14937 declared, at 720p:    x 334..952  W 618   y 195..675  H 480
+
+    port/reference: W 1.36, H 0.99      port/declared: W 0.98, H 0.73
+
+**What those numbers say.** The gold band's **height matches the reference to 1 %** (350 against 353) and its width is
+not stretched against the declared quad (605 against 618, 0.98). The disagreement is a **155 px overhang to the
+right**: the port's gold runs to x 1107 while the wordmark's own quad ends at x 952. Ink at 1107 cannot come from a
+quad that ends at 952, so a *different* draw (or a quad shifted right) puts gold there. That is the duplicate's
+address, in pixels, and it is not a scale error on the wordmark's own quad.
+
+**Pixels did not move.** No renderer code changed in this entry; the two measurements above are what it ships.
+
+frame diff: port `out/im6-fix` median 2,082 colours at 96.5 % lit on the reference's 1280x720 grid, against `out/ref-reference/frames` median 1,361 colours at 100.0 % lit (best 1,449); colour_ratio 0.654, port/reference 1.53. No new capture: no pixel moved.
+
+**Reference sweep.** `python3 tools/ref_search.py 'draw batching duplicate submission present twice'`: recorded in
+`docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/im6-fix --against out/ref-reference/frames`, quoted above.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26; guest runs `out/logs/iu3.log` and `iv1.log` exit 0 with
+0 fault lines, and `out/logs/iu3.log` is the one analysed.
+
+**Next measurement.** List every draw whose emitted rect overlaps x 952..1107, y 209..559 at 720p (x 1428..1661,
+y 314..838 in guest pixels) and print each one's quad, UV rect and tint, then check which of them can tint gold there.
+That names the draw that puts the overhang ink down, and the fix belongs in its rect or its UV window.
