@@ -6091,8 +6091,14 @@ static int compose_blit(unsigned long draw_no, uint8_t *dst, unsigned dw, unsign
  * The texels are the guest's uploaded bytes, decoded by the same atlas cache the sampling blit
  * uses. Nothing is synthesised and no transform or colour is assumed. */
 /* One draw's quad carries six vertices when the guest declares a triangle list (measured (cz): 383
-draws of `verts 6 prim 4`), so the fan-from-vertex-0 that only ever needed four is not enough. */
-#define P2_QUAD_MAX 6
+draws of `verts 6 prim 4`), so the fan-from-vertex-0 that only ever needed four is not enough.
+ * The title background's cloud fans name 9, 12 and 15 records in one window (measured 2026-12-12
+ * (ja): flip 400's `[rect]` trace, `nverts 9`/`12`/`15` with the list's first record repeated at
+ * every triple, and one 18-record list at flip 393). The six-record cap kept only the first two
+ * triangles of each fan and dropped the rest, which is the straight-edged wedge over the sky; 32
+ * holds the measured maximum with room for a longer list before a window is capped.
+ */
+#define P2_QUAD_MAX 32
 /* `P2_GPU_COVER_MAP=<cb>` (2026-12-12 (hc)): which pixels of one guest surface any executed draw's own
  * triangles cover. It separates the two readings of a black region: a region no geometry covers at all
  * (the guest never asked for it) and a region geometry covers but leaves at the clear colour (the draw
@@ -7781,6 +7787,29 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                     draw_no, first, first + q.n, slot);
         return 0;
     }
+    /* `P2_GPU_NVERTS_MAX=1`: the widest window the run executes, printed when it grows, so
+     * `P2_QUAD_MAX` is chosen from the guest's own lists instead of the first draw traced
+     * (2026-12-12 (ja)). Non-acting: it prints and decides nothing. */
+    {
+        static int census = -1;
+        static unsigned widest;
+        if (census < 0)
+            census = getenv("P2_GPU_NVERTS_MAX") != NULL;
+        if (census && q.n > widest) {
+            widest = q.n;
+            fprintf(stderr,
+                    "[nverts] flip %lu draw #%lu: window holds %u record(s) (guest said %u)\n",
+                    p2_vo_flips(), draw_no, q.n, nverts);
+        }
+        /* A window longer than the quad can hold is painted only in part, so say so once per run
+         * instead of letting a future wedge be blamed on a route node. */
+        static unsigned told_cap;
+        if (nverts > q.n && nverts <= P2_BATCH_MAX_VERTICES && told_cap++ < 8u)
+            fprintf(stderr,
+                    "[nverts] flip %lu draw #%lu: window names %u record(s), the quad holds %u;"
+                    " the rest are not painted\n",
+                    p2_vo_flips(), draw_no, nverts, q.n);
+    }
     /* `P2_GPU_DUMP_DRAW=<n>`: every byte that decides where this one draw lands - its records before
      * and after the transform, their UVs and tints, the viewport and scissor it is drawn with, its
      * blend bit, its target and its source. Added 2026-12-10 (dd) to settle draw #18300. */
@@ -8453,14 +8482,23 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
          * `q.x`/`q.y` arrays the loop indexes, and the record itself is printed byte for byte from
          * the vertex window the draw names, so a reader can check all three agree. */
         static long geom_at = -2;
+        static int geom_big;
+        static unsigned long geom_flip;
         if (geom_at == -2) {
             const char *v = getenv("P2_GPU_GEOM");
-            geom_at = v ? strtol(v, NULL, 10) : -1;
+            geom_big = v && v[0] == 'b' && v[1] == 'i' && v[2] == 'g';
+            geom_at = v ? (geom_big ? 0 : strtol(v, NULL, 10)) : -1;
+            const char *f = getenv("P2_GPU_GEOM_FLIP");
+            geom_flip = f ? strtoul(f, NULL, 0) : 0ul;
         }
         /* A numeric value names the first draw of a range; the word `size` selects by the quad the
-         * guest declared, so the instrument lands on the wordmark draw without a draw-number guess. */
+         * guest declared, so the instrument lands on the wordmark draw without a draw-number guess.
+         * The word `big` selects every quad with a large own-window bbox from `P2_GPU_GEOM_FLIP`
+         * on, so the background layer's geometry can be graded instead of the wordmark's
+         * (2026-12-12 (ja)). */
         static long geom_size_draw = -1;
         int geom_here = 0;
+        float geom_gw = 0.0f, geom_gh = 0.0f;
         if (geom_at > 0)
             geom_here = (long)draw_no >= geom_at && (long)draw_no < geom_at + 8;
         else if (geom_at == 0 && (long)draw_no == geom_size_draw)
@@ -8473,9 +8511,16 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                 if (q.y[g] < ylo) ylo = q.y[g];
                 if (q.y[g] > yhi) yhi = q.y[g];
             }
-            const float gw = xhi - xlo, gh = yhi - ylo;
+            geom_gw = xhi - xlo;
+            geom_gh = yhi - ylo;
             static unsigned geom_printed;
-            geom_here = geom_printed < 8u && gw > 880.0f && gw < 980.0f && gh > 690.0f && gh < 760.0f;
+            if (geom_big) {
+                geom_here = geom_printed < 8u && p2_vo_flips() >= geom_flip &&
+                            geom_gw * geom_gh >= 700000.0f;
+            } else {
+                geom_here = geom_printed < 8u && geom_gw > 880.0f && geom_gw < 980.0f &&
+                            geom_gh > 690.0f && geom_gh < 760.0f;
+            }
             if (geom_here) {
                 geom_printed++;
                 geom_size_draw = (long)draw_no;
@@ -8507,11 +8552,11 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
              * triangle is what the diagonal seam was charged to, so the label is the draw's triangle
              * index, not a loop counter of the print itself (2026-12-12 (iz)). */
             fprintf(stderr,
-                    "[tri] draw #%lu tri %u: pos (%.1f,%.1f)(%.1f,%.1f)(%.1f,%.1f) uv"
+                    "[tri] flip %lu draw #%lu tri %u: pos (%.1f,%.1f)(%.1f,%.1f)(%.1f,%.1f) uv"
                     " (%.4f,%.4f)(%.4f,%.4f)(%.4f,%.4f) rec %u,%u,%u\n",
-                    draw_no, tri, (double)ax, (double)ay, (double)bx, (double)by, (double)cx,
-                    (double)cy, (double)q.u[ia], (double)q.v[ia], (double)q.u[ib], (double)q.v[ib],
-                    (double)q.u[ic], (double)q.v[ic], ia, ib, ic);
+                    p2_vo_flips(), draw_no, tri, (double)ax, (double)ay, (double)bx, (double)by,
+                    (double)cx, (double)cy, (double)q.u[ia], (double)q.v[ia], (double)q.u[ib],
+                    (double)q.v[ib], (double)q.u[ic], (double)q.v[ic], ia, ib, ic);
             if (have_rec)
                 fprintf(stderr,
                         "[geom] draw #%lu record vertex %u decodes to (%.4f,%.4f); emitted minus record:"
@@ -8710,9 +8755,21 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                 written++;
             }
         }
-        if (geom_here)
-            fprintf(stderr, "[wrote] draw #%lu tri %u: %lu pixel(s) of this triangle kept\n",
-                    draw_no, tri, written - written_at_tri);
+        if (geom_here) {
+            float wlo = q.x[0], whi = q.x[0], hlo = q.y[0], hhi = q.y[0];
+            for (unsigned g = 1; g < q.n; g++) {
+                if (q.x[g] < wlo) wlo = q.x[g];
+                if (q.x[g] > whi) whi = q.x[g];
+                if (q.y[g] < hlo) hlo = q.y[g];
+                if (q.y[g] > hhi) hhi = q.y[g];
+            }
+            const float bw = whi - wlo, bh = hhi - hlo;
+            fprintf(stderr,
+                    "[wrote] flip %lu draw #%lu tri %u: %lu pixel(s) of this triangle kept"
+                    " (own-window bbox %.0fx%.0f = %.0f px, half %.0f)\n",
+                    p2_vo_flips(), draw_no, tri, written - written_at_tri, (double)bw, (double)bh,
+                    (double)(bw * bh), (double)(bw * bh * 0.5f));
+        }
     }
     /* The recording pass is over: its per-pixel tints are what the replay will apply, so the byte
      * table is built here, once, and the next pass over this geometry uses it. */
@@ -11054,7 +11111,8 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
      * draw look like a full-surface copy (2026-12-09 (mq)'s "38 whole-surface memcpys"). */
     /* The window is the draw's own, so the UV rectangle is the sprite's and not the page's. */
     const unsigned vfirst = quad_draw_first(nverts);
-    int have_uv = compose_uv_rect_from(vfirst, nverts, &qu0, &qv0, &qu1, &qv1) >= 0;
+    const int uv_slot = compose_uv_rect_from(vfirst, nverts, &qu0, &qv0, &qu1, &qv1);
+    int have_uv = uv_slot >= 0;
     int covers = 0;
     struct p2_quad qq;
     memset(&qq, 0, sizeof(qq));
@@ -11142,19 +11200,52 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
             const char *g = getenv("P2_GPU_RECT_DFMT");
             rt_dfmt = (g && g[0]) ? atoi(g) : -1;
         }
-        if (rt[0] >= 0 && draw_no >= rt_from) {
+        /* `P2_GPU_RECT_FLIP=<flip>` (probe, 2026-12-12 (ja)): start the rectangle trace at this flip,
+         * so the 400-line cap falls on the frame whose PNG is dumped instead of the loading phase. */
+        static unsigned long rt_flip;
+        static int rt_flip_read;
+        if (!rt_flip_read) {
+            rt_flip_read = 1;
+            const char *g = getenv("P2_GPU_RECT_FLIP");
+            rt_flip = g ? strtoul(g, NULL, 0) : 0ul;
+        }
+        if (rt[0] >= 0 && draw_no >= rt_from && p2_vo_flips() >= rt_flip) {
             static unsigned told_rect;
             const int inside = qq.ok && qq.x1 > (float)rt[0] && qq.x0 < (float)rt[2] &&
                                qq.y1 > (float)rt[1] && qq.y0 < (float)rt[3] &&
                                (rt_dfmt < 0 || (int)im.dfmt == rt_dfmt);
-            if (inside && told_rect++ < 400u)
+            if (inside && told_rect++ < 400u) {
                 fprintf(stderr,
                         "[rect] flip %lu #%lu: cb 0x%08x T# 0x%08x %ux%u dfmt %u kind %d covers %d "
-                        "quad (%.1f,%.1f)-(%.1f,%.1f) uv (%.4f,%.4f)-(%.4f,%.4f) blend0 %08x\n",
+                        "first %u head %d nverts %u qn %u prim %u quad (%.1f,%.1f)-(%.1f,%.1f) "
+                        "uv (%.4f,%.4f)-(%.4f,%.4f) blend0 %08x\n",
                         p2_vo_flips(), draw_no, (unsigned)(uint32_t)cb,
                         (unsigned)(uint32_t)im.base_field, im.width, im.height, im.dfmt, kind,
-                        covers, (double)qq.x0, (double)qq.y0, (double)qq.x1, (double)qq.y1,
+                        covers, vfirst, quad_first_vertex() != 0u && vfirst == 0u, nverts, qq.n,
+                        g_xf.uc[0x242u], (double)qq.x0, (double)qq.y0, (double)qq.x1, (double)qq.y1,
                         (double)qu0, (double)qv0, (double)qu1, (double)qv1, g_xf.ctx[0x1E0u]);
+                /* `P2_GPU_RECT_VERTS=1`: every record the draw's own window names, with its UV,
+                 * so a list longer than one quad and a repeated corner's repeated UV are read
+                 * instead of inferred (2026-12-12 (ja)). Non-acting. */
+                if (getenv("P2_GPU_RECT_VERTS") && qq.ok) {
+                    fprintf(stderr, "[rect] flip %lu #%lu corners:", p2_vo_flips(), draw_no);
+                    for (unsigned rv = 0; rv < nverts && rv < 32u; rv++) {
+                        float rp[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                        if (!xf_fetch(g_xf_attr_tab, 0u, vfirst + rv, rp))
+                            break;
+                        /* The UV slot the caller classified the draw with, so a repeated corner's
+                         * repeated UV can be read instead of assumed (2026-12-12 (ja)). */
+                        float ruv[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                        const int has_uv = uv_slot >= 0 &&
+                                           xf_fetch(g_xf_attr_tab, (unsigned)uv_slot, vfirst + rv,
+                                                    ruv);
+                        fprintf(stderr, " (%u:%.1f,%.1f uv %.4f,%.4f)", rv, (double)rp[0],
+                                (double)rp[1], has_uv ? (double)ruv[0] : 0.0,
+                                has_uv ? (double)ruv[1] : 0.0);
+                    }
+                    fprintf(stderr, "\n");
+                }
+            }
             /* Whether a cropped UV rect is the guest's own vertex data or the scan's census of a
              * disbelieved count: the first six cropped copies of a full-size surface print the uv of
              * each record their window names, read with the four-record window the paint uses. */

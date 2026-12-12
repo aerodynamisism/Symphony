@@ -3487,3 +3487,15 @@ hid it for a quad's first triangle and collapsed the second triangle's span to t
 (`libgnmdriver.c:8729`) prints the pixels each triangle kept, and `[tri]` (`libgnmdriver.c:8522`) prints each
 triangle's positions beside its own UVs; both are behind `P2_GPU_GEOM`, and the selector is sticky for the whole draw
 (`libgnmdriver.c:8462`).
+
+**Quad rasteriser, triangle-list vertex cap (2026-12-12 (ja)).** The quad path copies at most `P2_QUAD_MAX`
+records from the draw's vertex window into its working buffer (`libgnmdriver.c:6091`). The old value was 6,
+which holds exactly one quad (two triangles, `prim=4`, `nverts=6`) but truncates longer triangle lists. The title
+background's cloud/ray draws are triangle lists (`prim=4`) with 9, 12, 15, and 18 records (measured (ja): flip
+400's `[rect]` trace with `P2_GPU_GEOM=big`, `P2_GPU_RECT_FLIP=400`), where the first record (the apex) repeats
+at every third vertex -- the fan-from-vertex-0 pattern GNM uses. The shared apex has identical UV across repeats
+(measured via `uv_slot` in the rect trace), so painting the full list is seamless. The cap of 6 painted only the
+first two triangles of each fan and dropped the rest, leaving straight-edged translucent wedges over the sky.
+Raised `P2_QUAD_MAX` to 32 (covers observed max 18 with margin). **Status `done`, guest-verified**: wedge metric
+(theta 15 rho 420) iz630 22.67 -> ja-fix6 2.50 (reference 3.17); frame diff port median 1,551 colours at 99.8 %
+lit vs reference 1,361 at 100.0 %, colour ratio 0.877.

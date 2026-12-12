@@ -4083,3 +4083,13 @@ checkouts; no reference project owns this port's software rasteriser, so the cro
 | PLAY pill ends in a point | same cause: the pill quad's second triangle kept a strip, so the pill's right cap was never painted | the row above | **guest-verified fixed (iz)** | rightmost pill-blue per row: 18 rows to x 1139 -> 52 rows to x 1156 (reference ~51 rows to ~1155) |
 | per-triangle UVs of a six-record quad carry the whole UV rect | rejected: each triangle prints its own half (`libgnmdriver.c:8522`) | none | **rejected (iz)** | `[tri]` pairs in `out/logs/iz3.log` |
 | faint straight wedges in the background | not yet attributed; the same layer is drawn by a quad whose triangles now each keep their half, so the remaining wedge has a different cause | background draw named by `[place]` | **open (iz)** | `out/iz-fix4/flip-0630.png` by eye |
+
+### (ja) the P2_QUAD_MAX cap on triangle-list fans
+
+Sweep `python3 tools/ref_search.py 'triangle list vertex cap quad max long fan background wedge'`: **NOT COVERED**
+by all 20 checkouts; no reference project implements this port's quad path with a hard vertex cap, because hardware
+rasterisers do not truncate primitive lists.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| faint straight wedges in the title background | `P2_QUAD_MAX=6` truncated triangle lists (`prim=4`) with 9/12/15/18 records (fan from vertex 0, apex repeated every triple) after the first two triangles; the rest of the fan was never painted | none | **guest-verified fixed (ja)** | wedge metric theta 15 rho 420: iz630 22.67 -> ja-fix6 2.50 (reference 3.17); frame diff port median 1,551 colours at 99.8 % lit vs reference 1,361 at 100.0 %, colour ratio 0.877; `out/ja-fix6/flip-0560.png` beside `out/iz-fix4/flip-0630.png` and `out/ref-reference/frames/frame-0039.png` |

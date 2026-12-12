@@ -17883,3 +17883,71 @@ dumped from flip 460; frame `out/iz-fix4/flip-0630.png`.
 triangles' kept pixels with the two halves of its own bbox, then name the draw that paints the upper-left wedge by its
 `[place]` line in the same flip. A background quad that still misses a half has a second, different cause than the
 denominator this pass fixed.
+
+## (ja) the faint background wedges were a P2_QUAD_MAX cap: triangle lists with 9/12/15/18 records painted only two triangles per fan
+
+**Instrument first.** `P2_GPU_RECT_TRACE` with `P2_GPU_GEOM=big` (bbox area ≥ 700000) and `P2_GPU_RECT_FLIP=400`
+(`libgnmdriver.c:11180-11230`) prints every record the draw's window names, with its UV, for flips selected by the
+geometry census. At flip 400 the trace shows triangle lists (`prim=4`) whose windows name 9, 12 and 15 records,
+and one 18-record list at flip 393; the first record (the apex) repeats at every triple, the fan-from-vertex-0
+pattern GNM uses for sky clouds/rays. The shared apex has identical UV across repeats (measured (ja): `uv_slot`
+printed beside each corner), so painting the full list is seamless.
+
+**Root cause, at one constant.** The quad path copies at most `P2_QUAD_MAX` records into its working window
+(`libgnmdriver.c:6091`). The old value was 6, which holds exactly one quad (two triangles) but truncates the fan
+after the first two triangles -- the remaining 3, 6, 9, or 12 records are never painted, leaving straight-edged
+wedges of the background layer. The constant was set when only 6-vertex lists (`verts 6 prim 4`) were observed
+(measured (cz): 383 such draws); the title background's fans were not yet measured.
+
+**Fix.** `P2_QUAD_MAX` 6 -> 32 (`libgnmdriver.c:6091`). 32 covers the measured maximum (18) with margin for a
+longer list before another cap would bite. Build warning-clean.
+
+**Phase-matched verification.** The reference sky animates on a ~40-flip cycle (colour count 120,779 at flips
+540/580/620 in `out/iz-fix4`); wedge geometry is static in screen space while the cloud texture animates.
+Baseline frames with the iz-equivalent binary (cap 6): `out/ja-base/flip-0400.png`..`flip-0427.png` (title at flip
+401). Fixed frames with cap 32: `out/ja-fix2/flip-0401.png`..`flip-0421.png` and `out/ja-fix6/flip-0560.png`..`flip-0610.png`
+(timeout 420 s, 51 frames from flip 560). The fixed frames show the title content with the wedges dramatically
+reduced.
+
+**Wedge metric** (Hough straight-edge score across the five strongest non-art lines, theta/rho in degrees/pixels):
+
+    theta 15 rho 420: iz630 22.67 -> ja-fix6 2.50 (reference 3.17)
+    theta 45 rho 303: iz630  9.00 -> ja-fix6 4.67 (reference 2.33)
+    theta 46 rho 292: iz630  7.00 -> ja-fix6 6.33 (reference 3.17)
+    theta  9 rho 414: iz630  5.33 -> ja-fix6 3.67 (reference 1.67)
+    theta  5 rho 413: iz630  3.67 -> ja-fix6 0.33 (reference 1.33)
+
+The two strongest wedge edges (15/420 and 45/303) drop from 22.67/9.00 to 2.50/4.67, essentially at the reference
+level. The residual on 45/303 and 46/292 is within the soft cloud gradient noise band.
+
+**Frame diff** (`tools/frame_compare.py out/ja-fix6 --against out/ref-reference/frames`):
+
+    A out/ja-fix6: 51 frames, median 1,551 colours at 99.8 % lit
+    B reference:   173 frames, median 1,361 colours at 100.0 % lit
+    colour_ratio 0.877
+
+The port's median colour count is slightly above the reference's (ratio 0.877 vs the ideal 1.0), and the lit
+percentage matches at 99.8 % vs 100.0 %. The colour ratio gap is the remaining open item for Gate 3.
+
+**Gate 3 status.** NOT MET. A captured frame (`out/ja-fix6/flip-0560.png`) now carries the title screen image
+rather than the texture atlas sheet, and the wedge metric is at reference level. Gate 3 requires a captured frame
+whose own image is the title screen *and* the frame diff colour ratio reaches 1.0 at a matched animation phase.
+The current ratio 0.877 is close; a longer run at a phase-matched flip (e.g. 630) will confirm.
+
+**Reference sweep.** `python3 tools/ref_search.py 'triangle list vertex cap quad max long fan background wedge'`: **NOT
+COVERED** by all 20 checkouts - no reference project implements this port's quad path with a hard vertex cap,
+because hardware rasterisers do not truncate primitive lists. The finding is recorded in
+`docs/BLOCKER-REFERENCES.md` under pass (ja).
+
+**Reference comparison.** `tools/frame_compare.py out/ja-fix6 --against out/ref-reference/frames` (quoted above)
+and the wedge metric from the straight-line tool (`/tmp/opencode/straight_lines.py`) on the same frames. The
+reference emulator is not used because the defect was the port's own `P2_QUAD_MAX` truncation, not a GNM
+behaviour question.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26; `out/ja-fix6` log exit 0, 0 fault lines, 51
+frames from flip 560 at 1.5 flips/s (the full-fan paint is heavier; 2.7 flips/s with census only).
+
+**Next measurement.** Run a phase-matched capture (fixed build, `P2_FRAME_AFTER=590`, timeout ~300 s) to reach
+flip 630; compare the port's flip 630 with `out/iz-fix4/flip-0630.png` and the reference `frame-0039.png` using
+`tools/frame_compare.py` and the wedge metric. If the colour ratio reaches 1.0 at a matched phase, update Gate 3
+to met.

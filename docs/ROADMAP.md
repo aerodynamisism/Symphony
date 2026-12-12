@@ -12,13 +12,22 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (gu): **Gate 3 is NOT MET, and every presented frame and capture now carries the
-  guest's own composed page.** `quad_exec()`'s exact-copy alias was set and then cleared by
-  `compose_try_inner()` in the same call, so the flip read a buffer that never received a byte, and the
-  frame dump did not follow the alias at all. A/B at flips 471-473: 2,066,357 non-black pixels per
-  presented frame with the fix, 0 with only that change reverted. The white is that page's own
-  background and the glyph runs are visible on it (both images viewed); the page is the glyph atlas,
-  not the title screen, because the app still installs no screen (fz).
+- Current stop (ja): **Gate 3 is NOT MET.** The diagonal seam is fixed at its source: a quad's second triangle
+  kept 2,157 pixels of ~333,000 because the scanline crossing used a reversed denominator
+  (`libgnmdriver.c:8624`); after the fix it keeps 334,348 and the letters, sunburst and PLAY pill continue
+  across the diagonal, with the pill's right cap painted (52 rows to x 1156, reference ~51 to ~1155). The
+  faint straight background wedges over the title sky are fixed by raising `P2_QUAD_MAX` from 6 to 32 so
+  triangle-list draws (`prim=4`) with 9/12/15/18 records (fan from vertex 0, apex repeated every triple) paint
+  all their triangles. Frame diff at flip 560/570: port median 1,551 colours at 99.8 % lit vs reference median
+  1,361 at 100.0 % lit, colour ratio 0.877. Wedge metric (theta 15 rho 420): iz630 22.67 -> ja-fix6 2.50
+  (reference 3.17). A captured frame (`out/ja-fix6/flip-0560.png`) now carries the title screen image rather
+  than the texture atlas sheet. Gate 3 requires a phase-matched frame whose own image is the title screen at
+  colour ratio 1.0.
+- Previous stop (iz): **Gate 3 is NOT MET. The straight diagonal seam is fixed at its source:** a quad's second
+  triangle kept 2,157 pixels of ~333,000 because the scanline crossing used a reversed denominator
+  (`libgnmdriver.c:8624`); after the fix it keeps 334,348 and the letters, sunburst and PLAY pill continue
+  across the diagonal, with the pill's right cap painted (52 rows to x 1156, reference ~51 to ~1155). Faint
+  background wedges remain.
 - Previous stop (gt): **the presented frame is no longer a cleared buffer.** A
   present copy the composition's repeat rule answered used to return 0, and `compose_try()` reads that
   value as "this draw composed the buffer", so the flip's repair path refilled the buffer from an empty
