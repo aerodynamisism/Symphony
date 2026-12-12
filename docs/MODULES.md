@@ -3331,3 +3331,22 @@ itself (`out/hy1/surface-01f9bf80-0340.png`, 6,498 colours in that rectangle) an
 repeat skips on and off, so it is neither a stale page nor the exemption: the atlas page carries the
 logo cell twice and is stretched with UV 0..1 over the target, and choosing one cell needs the guest's
 per-sprite UV rectangle (the (ng) blocker).
+
+**The page's geometry is read correctly (ie).** One 32-byte record of the page's vertex buffer holds
+`x y z w` in pixels at bytes 0..15 and `u v` at bytes 24..31; `attr 0` is base `0x1fa3f0000` stride 32
+dfmt 13 and `attr 1` is base `0x1fa3f0018` stride 32 dfmt 11 (`[uvseq]`). Every sprite therefore has its
+own rectangle in both spaces, e.g. #17196 `attr 0 (799.5,1034.2)-(812.5,1053.2)`,
+`attr 1 (0.9087,0.1636)-(0.9150,0.1729)` -> crop `800,1034 13x19`.
+
+**The second logo is one draw, and it is the page's content (ie).** #17159 samples the whole 4096x4096
+page (`attr 1 (0,0)-(1,1)`) over the whole target (`attr 0 (0,0)-(1920,1080)` px) with
+`BLEND0 0x40000504`. The sampler route executes it and it fills the page; skipping it leaves the page
+flat (measured `out/ie1`: one distinct colour). So the ghost is not a copy, not an ordering artefact and
+not the repeat exemption: it is what that draw puts on the frame, and the next measurement compares the
+pixel program's own descriptor and the page's height against the port's `SH 0x10` word.
+
+**The coverage probe is off the draw path (ie).** `cov_active()` gates both call sites, so default runs
+pay one load per draw; the report analyses a copy of the surface as that flip left it, taken in the
+present path, and follows the surface word when the page alternates between two pointers. The remaining
+flip-to-flip difference in `[cover]` is that the map only records draws that reach the pixel loop; draws
+that take the copy route leave no record (measured `out/logs/ig4.log`, flips 32/33).

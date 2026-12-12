@@ -3819,3 +3819,12 @@ The sweep: `idempotent blend repeat skip copy` and `compositing idempotent` repo
 ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
 obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
 shadPS4, uplift and vulkan-ps4, so this predicate is this port's own work.
+
+### 2026-12-12 (ie) - the page draws its whole atlas over the whole target
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| the logo appears twice and the rays paint over it | the guest's own page draw #17159 carries the whole 4096x4096 page at `attr 1 (0,0)-(1,1)` over the whole target at `attr 0 (0,0)-(1920,1080)` pixels; the port executes it on the sampler route and it is the page's content source | the pixel program's own descriptor and the page's height | **open (ie)**, measured; not an ordering or repeat question | `[place] #17159` `attr 0 (0,0) (1920,0) (0,1080) (1920,1080)`, `attr 1 (0,0) (1,0) (0,1) (1,1)`, `BLEND0 0x40000504`, `INFO 0x00028828`; skipping it leaves the page flat (`out/ie1`, one distinct colour) |
+| per-sprite rectangles | none - the decode is right | none | **fixed (ie)**, confirmed from the guest's bytes | `[draw-state] #17196 attr 0 (799.5,1034.2)-(812.5,1053.2), attr 1 (0.9087,0.1636)-(0.9150,0.1729)`; `[uvseq]` crop `800,1034 13x19` |
+| the coverage probe read a surface the next flip had written | the report ran at the next draw, against the live surface | none | **fixed (ie)**; the remaining 1,555,200/0 pattern is the instrument recording only pixel-route draws | the report takes a copy of the surface as that flip left it in the present path (`p2_gnm_cover_present`) and follows the surface word; `cov_active()` keeps the executor out of it under default env (`out/logs/ig4.log` flips 32/33) |
+| page quad whole atlas uv 0 1 | no checkout reasons about a whole-source draw over a whole target | none | `NOT COVERED` by all 20 checkouts (ie) | `python3 tools/ref_search.py 'page quad whole atlas uv 0 1'` and `'full target texture stretch'`, both `NOT COVERED` by all 20 |

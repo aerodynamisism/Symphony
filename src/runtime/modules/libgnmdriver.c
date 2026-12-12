@@ -5759,6 +5759,52 @@ static int compose_blit(unsigned long draw_no, uint8_t *dst, unsigned dw, unsign
                     force ? " (source larger)" : "");
         compose_dump_uv_ex(draw_no, nverts, slot, u0, v0, u1, v1, force);
     }
+    /* `P2_GPU_UV_SEQ=1` (2026-12-12 (ie)): the first 40 draws whose source is larger than the
+     * target - the atlas page - with the record window the decode read and the rect it produced.
+     * This is the sequence that decides what lands on the composite, so a second copy of a layer
+     * is read from the guest's own submissions rather than inferred from the frame. */
+    if (slot >= 0 && im->width > dw) {
+        static int on = -1;
+        static unsigned shown;
+        if (on < 0)
+            on = getenv("P2_GPU_UV_SEQ") != NULL;
+        if (on && shown < 40u) {
+            shown++;
+            fprintf(stderr,
+                    "[uvseq] #%lu cb 0x%08x src 0x%08x %ux%u nverts %u window %u slot %d rect "
+                    "%.4f,%.4f-%.4f,%.4f crop %d,%d %dx%d\n",
+                    draw_no, (uint32_t)g_xf.ctx[0x318], (unsigned)(uint32_t)im->base_field, im->width,
+                    im->height, nverts, quad_draw_first(sane_nverts(nverts)), slot, (double)u0,
+                    (double)v0, (double)u1, (double)v1, (int)floorf(u0 * (float)im->width + 0.5f),
+                    (int)floorf(v0 * (float)im->height + 0.5f),
+                    (int)floorf((u1 - u0) * (float)im->width + 0.5f),
+                    (int)floorf((v1 - v0) * (float)im->height + 0.5f));
+            /* The bytes themselves, at the descriptor the decode read: the attribute layout is a
+             * guess until the records are read off the mapped buffer. */
+            if (shown <= 2u) {
+                for (unsigned aa = 0; aa < 2u; aa++) {
+                    xf_vsharp sv;
+                    if (!xf_vsharp_at(g_xf_attr_tab, aa, &sv))
+                        continue;
+                    for (unsigned vv = 0; vv < 2u; vv++) {
+                        const unsigned vi = quad_draw_first(sane_nverts(nverts)) + vv;
+                        const uint8_t *rr = xf_fetch_record(&sv, vi);
+                        fprintf(stderr,
+                                "[uvseq] #%lu a%u base 0x%llx stride %u dfmt %u nfmt %u sel %u%u%u%u"
+                                " v%u:",
+                                draw_no, aa, (unsigned long long)sv.base, sv.stride, sv.dfmt,
+                                sv.nfmt, sv.sel[0], sv.sel[1], sv.sel[2], sv.sel[3], vi);
+                        for (unsigned dd = 0; rr && dd < 8u; dd++) {
+                            uint32_t w;
+                            memcpy(&w, rr + dd * 4u, 4u);
+                            fprintf(stderr, " %08x", w);
+                        }
+                        fprintf(stderr, "\n");
+                    }
+                }
+            }
+        }
+    }
     if (slot < 0) {
         if (told++ < 6u)
             fprintf(stderr,
@@ -5983,19 +6029,36 @@ static uint32_t g_cov_draw; /* the draw whose triangles are being recorded */
 static unsigned g_cov_w, g_cov_h, g_cov_pitch;
 static uint8_t *g_cov_dst;
 static unsigned long g_cov_flip;
+/* The frame the map is analysed against, copied at the flip (2026-12-12 (ie)): reading the live
+ * surface from the next draw's call read a surface the new flip had already written, so `[cover]`
+ * alternated between "every pixel covered, 0 black" and "nothing covered" from one flip to the next.
+ * A probe that answers for one flip must hold that flip's bytes. */
+static uint8_t *g_cov_snap;
+static unsigned g_cov_snap_w, g_cov_snap_h;
+
+/* Off unless asked for, so the draw executor pays one load and nothing else (2026-12-12 (ie)). */
+static int cov_active(void)
+{
+    static int on = -1;
+    if (on < 0)
+        on = getenv("P2_GPU_COVER_MAP") != NULL || getenv("P2_GPU_COVER_RECT") != NULL;
+    return on;
+}
 
 /* Analyses the finished flip's map against the surface's own black pixels, then clears it. */
 static void cov_report(void)
 {
-    if (!g_cov || !g_cov_dst)
+    if (!g_cov || !g_cov_snap)
         return;
+    const uint8_t *g_cov_bytes = g_cov_snap; /* the flip's own frame, not the surface as it is now */
+    (void)g_cov_bytes;
     unsigned long black = 0, covered = 0, uncovered = 0;
     int ux0 = 1 << 30, uy0 = 1 << 30, ux1 = -1, uy1 = -1;
     int cx0 = 1 << 30, cy0 = 1 << 30, cx1 = -1, cy1 = -1;
     struct { uint32_t draw; unsigned long n; } top[5];
     memset(top, 0, sizeof(top));
     for (unsigned y = 0; y < g_cov_h; y++) {
-        const uint8_t *row = g_cov_dst + (size_t)y * g_cov_pitch;
+        const uint8_t *row = g_cov_snap + (size_t)y * g_cov_pitch;
         for (unsigned x = 0; x < g_cov_w; x++) {
             const uint8_t *p = row + (size_t)x * 4u;
             if (p[0] | p[1] | p[2])
@@ -6096,10 +6159,32 @@ static void cov_tick(void)
         g_cov_flip = f;
         return;
     }
-    if (f != g_cov_flip) {
-        cov_report();
-        g_cov_flip = f;
+    if (f != g_cov_flip)
+        g_cov_flip = f; /* the flip path reports against that flip's own bytes */
+}
+
+/* Called from the present path once per flip: copies the surface the map was built for, as that flip
+ * left it, then analyses the finished map against the copy and clears the map. Reading the live surface
+ * from the next draw instead answered for a surface the new flip had already written (measured (ie): the
+ * 1,555,200/0 alternation). Nothing here runs per draw. */
+void p2_gnm_cover_present(unsigned long flip)
+{
+    if (!g_cov || !g_cov_dst)
+        return;
+    if (g_cov_snap_w != g_cov_w || g_cov_snap_h != g_cov_h) {
+        free(g_cov_snap);
+        g_cov_snap = (uint8_t *)malloc((size_t)g_cov_w * (size_t)g_cov_h * 4u);
+        g_cov_snap_w = g_cov_w;
+        g_cov_snap_h = g_cov_h;
+        if (!g_cov_snap)
+            return;
     }
+    for (unsigned y = 0; y < g_cov_h; y++)
+        memcpy(g_cov_snap + (size_t)y * (size_t)g_cov_pitch, g_cov_dst + (size_t)y * g_cov_pitch,
+               (size_t)g_cov_w * 4u);
+    g_cov_flip = flip;
+    cov_report();
+    memset(g_cov, 0, (size_t)g_cov_w * (size_t)g_cov_h * sizeof(*g_cov));
 }
 
 /* CB_BLEND0_CONTROL: the enable bit is bit 30, not bit 0. shadPS4's Liverpool layout is
@@ -7798,7 +7883,8 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
     /* `P2_GPU_COVER_MAP=<cb>`: record this executed draw's own triangles over that surface before the
      * pixel loop decides whether they paint. The env names the surface in the same 256-byte-unit form
      * the composer resolves, and the map is allocated once its pointer is known. */
-    cov_tick();
+    if (cov_active()) {
+        cov_tick();
     if (!g_cov) {
         static int cov_cb_read;
         static uint32_t cov_cb;
@@ -7812,18 +7898,28 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         if (!cov_off) {
             const uint8_t *want = xf_resolve_gcn(cov_cb, (uint64_t)dw * (uint64_t)dh * 4u);
             if (want && want == dst) {
-                g_cov = (uint32_t *)calloc((size_t)dw * (size_t)dh, sizeof(*g_cov));
-                g_cov_w = dw;
-                g_cov_h = dh;
-                g_cov_pitch = dpitch;
-                g_cov_dst = dst;
-                g_cov_flip = p2_vo_flips();
+                if (!g_cov) {
+                    g_cov = (uint32_t *)calloc((size_t)dw * (size_t)dh, sizeof(*g_cov));
+                    g_cov_w = dw;
+                    g_cov_h = dh;
+                }
+                /* The page alternates between two surfaces, and the word resolves to whichever one is
+                 * current: a map pinned to the first pointer recorded every other flip, which is the
+                 * 1,555,200/0 alternation (measured 2026-12-12 (ie): flips 366 and 367, both fully black,
+                 * one "all covered" and one "none covered"). Follow the word. */
+                if (g_cov && g_cov_dst != dst) {
+                    memset(g_cov, 0, (size_t)g_cov_w * (size_t)g_cov_h * sizeof(*g_cov));
+                    g_cov_dst = dst;
+                    g_cov_pitch = dpitch;
+                    g_cov_flip = p2_vo_flips();
+                }
             }
         }
     }
     if (g_cov && dst == g_cov_dst && dw == g_cov_w && dh == g_cov_h) {
         g_cov_draw = (uint32_t)draw_no;
         cov_add(&q, dw, dh);
+    }
     }
     /* `P2_GPU_PROBE_REGION=<first draw>`: name the draw whose own triangles take the bottom-left
      * corner of its target from black to painted, i.e. the first writer of what every later copy

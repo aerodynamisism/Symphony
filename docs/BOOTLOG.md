@@ -16643,3 +16643,73 @@ that rectangle, and it is not in the vertex attributes, the constant buffer or t
 own arithmetic, starting with `#18072` (`verts 6 prim 4`, `pos 0x1fa3f0000/32`, `vo 0xf7`, k
 `07e005cc 00100000 00000004 20077fac`), and paint one sprite at its own rectangle; until then the frame
 is the whole atlas page stretched over the target.
+
+## 2026-12-12 (ie) - the ghost logo is the guest's own whole-page draw, and the probes left the draw path
+
+**What the guest's records say (measured).** The page's draws now read correctly: every sprite carries its
+own rectangle in both spaces. Draw #17196, for example, carries
+`attr 0 (799.5,1034.2)..(812.5,1053.2)` in pixels and `attr 1 (0.9087,0.1636)..(0.9150,0.1729)` of the
+4096x4096 page (`[draw-state]` at `P2_GPU_UI_TRACE=1`), and `[uvseq]` puts its crop at `800,1034 13x19`.
+The attribute layout is read off the mapped buffer at the descriptor's own offsets: `attr 0` base
+`0x1fa3f0000` stride 32 dfmt 13, `attr 1` base `0x1fa3f0018` stride 32 dfmt 11, so one 32-byte record is
+`x y z w` (bytes 0..15), eight unknown bytes, then `u v` (bytes 24..31); the guest's own bytes are
+`4381a868 42562de8 3f000000 3f800000 25ffffff 00000000 3ecda000 00000000` = (259.316, 53.5448, 0.5, 1)
+and u 0.4016 (`out/logs/ic6.log`).
+
+**The ghost is one draw, and it is the page's content source.** Draw #17159 (first page draw of a frame)
+carries, from its own window, `attr 0 (0,0) (1920,0) (0,1080) (1920,1080)` - the whole target in pixels -
+and `attr 1 (0,0) (1,0) (0,1) (1,1)` - the whole 4096x4096 page - with `BLEND0 0x40000504`, `TARGET_MASK
+0x0f`, `COLOR_CONTROL 0`, `INFO 0x00028828` (`[place]`, `out/logs/ic7.log`). The port executes it on the
+sampler route: `[ui] quad_exec draw #17159 wrote 2074080 pixel(s) into a 1920x1080 target`. Skipping it
+leaves the page flat - measured (ie) in `out/ie1`: 655 flips, one distinct colour, no `[dedupe]` line -
+so **it is not an ordering artefact and not a stale copy: it is the page's content**, and the crisp
+logo, sphere, "2" and PLAY bar are the per-sprite draws of the same page that follow it. The second logo
+cell and the rays are what that draw puts on the frame, and the reference does not show them.
+
+That corrects (hd): the ghost is not "composed content from a copy that the console would also make".
+It is the guest's own whole-page sample, executed by this port, and it must be refused on a property the
+guest's records carry - which the next pass names below.
+
+**The probes are out of the draw path.** `cov_active()` is read once and gates both call sites
+(`src/runtime/modules/libgnmdriver.c:7851`), so with default environment the executor pays one load and
+nothing else; the map is only allocated when `P2_GPU_COVER_MAP` is set. The report now analyses a
+**copy of the flip's own frame**, taken in the present path (`p2_gnm_cover_present()`,
+`src/runtime/modules/libgnmdriver.c:6160`, called from `src/runtime/modules/libvideoout.c:4265`), so it
+no longer reads a surface the next flip has already written, and it follows the surface word when the
+page alternates between two pointers, so the probe answers for the flip it recorded. What is left of the
+old 1,555,200/0 alternation is a property of the instrument, not a race: the map is filled only by draws
+that reach the pixel loop, and on alternate flips the page is written by draws that take the copy route
+(measured (ie): `out/logs/ig4.log`, flips 32 and 33, both fully black, `1555200 covered` then `0`). The
+probe is only read with `P2_GPU_COVER_MAP` set. `P2_SURFACE_DUMP` stayed where it was - it already runs
+only when set and only at the flip, not in the executor.
+
+**Measured this pass.** Two (gv)-shape runs: `out/if1` **428** flips with `[dedupe] 6000`, `out/if2`
+**419** flips with `[dedupe] 5500`; nearest presented flips 410 and 420. `out/if2/flip-0410.png`:
+2,073,600 non-black, **0.00 % black**, 122,140 colours; `out/if1/flip-0410.png` 123,039 colours, and
+`out/if1/flip-0420.png` 0.43 % black (a transitional flip, reported as such). `frame_compare` on
+`out/if2/flip-0410.png`: 1,638 colours at 100.0 % lit, the reference median 1,361 at 100.0 %, ratio 0.831.
+The frame is unchanged from (hd), including the ghost: **this pass did not remove it.**
+
+frame diff: port `out/if2/flip-0410.png` 1,638 colours at 100.0 % lit; reference `out/ref-reference/frames`
+median 1,361 at 100.0 % (per-frame best 1,449); colour ratio 0.831. Non-black 2,073,600, black 0.00 %,
+glyph cells intact, alias contract untouched, `[dedupe]` non-zero in both runs.
+
+**Exact stop.** Timeout, exit 0, no fault and no signal in both runs.
+
+**Reference sweep.** `python3 tools/ref_search.py 'page quad whole atlas uv 0 1'`: `NOT COVERED` by all
+20 checkouts; `'full target texture stretch'` likewise (recorded in `docs/BLOCKER-REFERENCES.md`).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run (2 CPUs); the baseline
+`out/ref-reference/frames` stands.
+
+**Title-screen install (fz).** The app still installs no screen. The next draw needs a screen installed
+by the guest's own loader call, and the next render target needs to be the guest's screen surface, not
+the composite; the presented page is the guest's title composition, not a title screen.
+
+**Host load.** 3.0-4.2.
+
+**Next measurement.** The pixel program's own resource descriptor for #17159 (its `srsrc` window, the
+four words at `SH 0x0c + 4*srsrc`) beside the port's `SH 0x10` word, and the `CB_COLOR0_INFO` height of
+that page. If the program samples a descriptor that is not the port's `SH 0x10` word, the whole-page
+sample is the wrong texture and the fix is to sample the program's own descriptor; if the page's height
+is not 4096, the whole-page sample is a different image and the fix is in that decode.

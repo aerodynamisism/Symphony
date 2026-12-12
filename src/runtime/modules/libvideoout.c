@@ -4209,6 +4209,12 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
             unsigned long n = (unsigned long)strtoul(every, NULL, 0);
             take = n && g_flips_total % n == 0;
         }
+        /* `P2_GPU_COVER_MAP`: the map of the flip that just ended, analysed against this flip's own
+         * bytes. Reading the surface from the next draw instead answered for a surface the new flip
+         * had already written (measured 2026-12-12 (ie): the 1,555,200/0 alternation). It runs on its
+         * own schedule, so a run can ask for the coverage without asking for PNGs. */
+        if (getenv("P2_GPU_COVER_MAP"))
+            p2_gnm_cover_present(g_flips_total);
         if (take) {
             uint32_t pitch = p->pitch ? p->pitch : p->width * 4u;
             const uint8_t *buf = (const uint8_t *)(uintptr_t)p->buffers[buffer_index];

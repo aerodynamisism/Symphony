@@ -688,3 +688,14 @@ The doubled logo is measured and **not** shipped: `P2_GPU_COVER_RECT` names its 
 `#15751`, full-target copies of the composite) and the ghost is in the composite itself, so it is the
 atlas page landing twice; fixing it needs the per-sprite UV rectangle (the (ng) blocker), not an order
 or repeat decision. fz: still no screen installed.
+
+State (ie): **the page's per-sprite rectangles are confirmed from the guest's own bytes**, and the second
+logo is one draw, not a copy. #17159 carries the whole 4096x4096 page (`attr 1 (0,0)-(1,1)`) over the
+whole target (`attr 0 (0,0)-(1920,1080)` px); the sampler route executes it, it fills the page, and
+skipping it leaves the page flat (`out/ie1`, one distinct colour). So the ghost is what that draw puts on
+the frame; the next measurement is the pixel program's own descriptor and the page's height beside the
+port's `SH 0x10` word. The coverage probe left the draw path (`cov_active()`), and its report now takes a
+copy of the surface as that flip left it in the present path, and it follows the surface word; what is
+left of the old 1,555,200/0 pattern is that the map only records draws that reach the pixel loop. Two (gv) runs:
+428 and 419 flips, `[dedupe]` 6000 and 5500, 0.00 % black on the aligned flips, 1,638 colours at 100.0 %
+lit, ratio 0.831. fz: still no screen installed.
