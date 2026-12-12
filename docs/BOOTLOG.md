@@ -17508,9 +17508,21 @@ detail, and the JSON rows now carry `native_width`/`native_height` beside the me
 
 Both lines come from the same frames; only the grid changed. The ratio moves from 1.65 to **1.53** toward 1.0.
 
-**Correction to earlier entries.** The entries since (iq) quoted "median 1,742 colours at 100.0 % lit" for
-`out/im6-fix`. That figure is not what the tool reports and it is withdrawn: the port side reads **2,248 colours at
-96.5 % lit** on its own grid, **2,082 at 96.5 %** on the common grid, and the reference median is **1,361 at 100.0 %**.
+**Correction to earlier entries.** The figure "median 1,742 colours at 100.0 % lit" that the entries since (iq) quoted
+belongs to `out/il8`'s late window, not to `out/im6-fix`, and it was read on il8's own grid. The `out/im6-fix` side
+reads **2,248 colours at 96.5 % lit** on its own grid and **2,082 at 96.5 %** on the common grid; the reference median
+is **1,361 at 100.0 %**.
+
+**The standing il8 ratio, re-scored on one grid.** `out/il8` (23 frames, 15 coloured) against the same reference
+sweep:
+
+    before (own grids): A 1920x1080 median 1258 at 100.0 % lit  B 1280x720 median 1361  colour_ratio 0.924  port/reference 1.082
+    after  (one grid):  A measured at 1280x720 median 1196 at 100.0 % lit  B median 1361  colour_ratio 0.879  port/reference 1.138
+    best frames:        port 1662 (was 1886 on its own grid)  reference 1449  -> 1.147
+
+So the port's colour count stands **14 % above** the reference's, not the 28 % the earlier entry quoted: the 1.280
+figure in `docs/MODULES.md` and in the (il) entry compared a 1080p capture with a 720p one. Those earlier entries keep
+their text; this paragraph supersedes their ratio, and `docs/MODULES.md` now carries the corrected figures.
 
 **The wordmark box: not measured.** The pass was to compare the visible wordmark's bounding box with draw #14364's
 declared rect (1080p: x 501..1428, y 292..1012, W 927 H 720; in the reference's 720p units: x 334..952, y 195..675,

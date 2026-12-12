@@ -4012,4 +4012,5 @@ port's own and is unit-visible in `tools/frame_compare.py`.
 | --- | --- | --- | --- | --- |
 | the port looked 1.6x too large against the reference | the comparison sampled a 1920x1080 capture and a 1280x720 capture at their own sizes; colour count tracks pixel count, not the picture | none | **fixed (it)** | same PNG sets: before 2,248 vs 1,361 (ratio 0.605), after 2,082 vs 1,361 (ratio 0.654) |
 | the entries since (iq) quoted 1,742 colours at 100.0 % lit | a wrong figure was copied forward | none | **corrected (it)** | `tools/frame_compare.py out/im6-fix` reads 2,248 at 96.5 % |
+| the 1.280 il8 ratio quoted since (il) | a 1080p port capture scored against a 720p reference on two grids | none | **fixed (it)** | il8 on one grid: median 1196 vs 1361 = port/reference 1.138; best 1662 vs 1449 = 1.147 |
 | the wordmark's rendered box against draw #14364's declared rect | not measured: the warm-bright mask spans the whole frame on both captures | a mask that isolates the wordmark | **open (it)** | `(0,1279,0,719)` for both sides at 720p |

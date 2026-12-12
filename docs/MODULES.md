@@ -3437,7 +3437,7 @@ also wrote flips 8, 16, 24 ... and every metric became an average over the loadi
 `libvideoout.c:4233` now resolves the window once and clears `take` below it, so both paths present the
 same window. Measured: `P2_FLIP_EVERY=50 P2_FRAME_AFTER=350` writes `flip-0350.png` and `flip-0400.png`
 only (`out/il10`, exit 0, 0 fault lines). With the window honest, 10 of 10 frames dumped from flips 600-650
-carry the composite at 100.0 % lit (`out/il8`), median 1,742 colours against the reference's 1,361.
+carry the composite at 100.0 % lit (`out/il8`), median 1,196 colours at 100.0 % lit against the reference's 1,361 when both sides are measured on one grid (1,258 against 1,361 on il8's own 1080p grid); port/reference 1.138, best-frame 1.147. Measured 2026-12-12 (it).
 **Status `done`, guest-verified as a window rule; the frame content itself is unchanged.**
 
 `P2_GPU_ONLY_BAND=1` (`libgnmdriver.c`, beside `P2_GPU_SKIP_FULLPAGE`) paints *only* whole-target draws

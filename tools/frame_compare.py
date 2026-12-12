@@ -144,9 +144,15 @@ def compare(a: str, b: str) -> int:
     size_a, size_b = first_size(a), first_size(b)
     common: tuple[int, int] | None = None
     if size_a and size_b and size_a != size_b:
-        common = size_a if size_a[0] * size_a[1] <= size_b[0] * size_b[1] else size_b
-        print(f"resampled to one grid: A {size_a[0]}x{size_a[1]}, B {size_b[0]}x{size_b[1]} "
-              f"-> both measured at {common[0]}x{common[1]}")
+        if abs(size_a[0] / size_a[1] - size_b[0] / size_b[1]) > 0.01:
+            # Different shapes cannot share a grid: resampling one to the other stretches it and
+            # invents a picture neither capture holds. Report the two grids and leave them alone.
+            print(f"grids differ and the shapes do not match: A {size_a[0]}x{size_a[1]}, "
+                  f"B {size_b[0]}x{size_b[1]} - measured at their own sizes")
+        else:
+            common = size_a if size_a[0] * size_a[1] <= size_b[0] * size_b[1] else size_b
+            print(f"resampled to one grid: A {size_a[0]}x{size_a[1]}, B {size_b[0]}x{size_b[1]} "
+                  f"-> both measured at {common[0]}x{common[1]}")
     rows_a, rows_b = load(a, common), load(b, common)
     sa, sb = summarise(rows_a), summarise(rows_b)
     # The headline carries the lit-only median beside the all-flip one: a boot's capture is mostly
