@@ -4071,3 +4071,15 @@ checkouts; the port's own per-triangle UV bookkeeping has no upstream owner.
 | 155 px of gold ink right of the wordmark quad | the measurement came from the stale `out/im6-fix` capture; the current flip's gold ends at x 857 and no draw covers x > 1428 | none | **retired (iy)** | gold projections at two thresholds in the BOOTLOG entry; `out/logs/iy1.log` flip 396 grouping |
 | the same sprite at three positions is a duplicate | it is animation across flips: one flip has zero draws in the overhang box | none | **rejected (iy)** | 27 traced draws of flip 396 |
 | straight diagonal seams cut the letters, sunburst and pill | not yet attributed; the two triangles of a six-record list must each carry their own half of the UV rect | per-triangle UV print | **open (iy)** | `out/iy1/frame-0000.png` by eye |
+
+### (iz) the reversed scanline denominator, and the background wedges
+
+Sweep `python3 tools/ref_search.py 'scanline span crossing reversed denominator triangle'`: **NOT COVERED** by all 20
+checkouts; no reference project owns this port's software rasteriser, so the crossing arithmetic has no upstream owner.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| straight diagonal seam cutting the letters, sunburst and pill | the scanline crossing used `(py - py0) / (py0 - py1)`, mirroring the crossing about `px0`; a quad's second triangle got a 3 px row span and kept 2,157 of ~333,000 pixels (`libgnmdriver.c:8624`) | none | **guest-verified fixed (iz)** | `[wrote]` 2,157 -> 334,348 on draw #14469 of `out/logs/iz9.log`; diagonal band edges >60: 12 -> 111 (reference 107); `out/iz-fix4/flip-0630.png` by eye |
+| PLAY pill ends in a point | same cause: the pill quad's second triangle kept a strip, so the pill's right cap was never painted | the row above | **guest-verified fixed (iz)** | rightmost pill-blue per row: 18 rows to x 1139 -> 52 rows to x 1156 (reference ~51 rows to ~1155) |
+| per-triangle UVs of a six-record quad carry the whole UV rect | rejected: each triangle prints its own half (`libgnmdriver.c:8522`) | none | **rejected (iz)** | `[tri]` pairs in `out/logs/iz3.log` |
+| faint straight wedges in the background | not yet attributed; the same layer is drawn by a quad whose triangles now each keep their half, so the remaining wedge has a different cause | background draw named by `[place]` | **open (iz)** | `out/iz-fix4/flip-0630.png` by eye |

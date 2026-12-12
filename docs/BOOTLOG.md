@@ -17782,3 +17782,104 @@ dumped (`out/iy1/frame-0000.png`).
 **Next measurement.** The wedges: for one sliced quad, print each triangle's three UVs beside its three positions and
 check that the two triangles of a six-record list carry the two halves of the UV rect. A triangle that carries the
 whole UV rect instead of its own half cuts exactly this diagonal.
+
+## (iz) the diagonal seam was a reversed scanline denominator: a quad's second triangle kept 2,157 pixels instead of 334,348
+
+**Instrument first.** `P2_GPU_GEOM=size` now prints every triangle of the selected quad, not only the first: each
+triangle's three positions beside its three UVs and the records they came from (`libgnmdriver.c:8522`), and the number
+of pixels that triangle kept (`libgnmdriver.c:8729`). The size selector is now sticky for the whole draw
+(`libgnmdriver.c:8462`), because the second triangle used to fall outside the gate.
+
+**The handoff hypothesis is ruled out.** Same log (`out/logs/iz10.log`, exit 0, 0 fault lines), both triangles of draw
+#13854 (the label is the draw's own triangle index; the first version of this print showed a loop counter and labelled
+both lines "tri 0", corrected after the audit):
+
+    [tri] draw #13854 tri 0: pos (501.1,292.9)(1428.5,292.9)(501.1,1012.9) uv (0.0000,0.2957)(0.1855,0.2957)(0.0000,0.4397) rec 0,1,2
+    [tri] draw #13854 tri 1: pos (1428.5,292.9)(501.1,1012.9)(1428.5,1012.9) uv (0.1855,0.2957)(0.0000,0.4397)(0.1855,0.4397) rec 3,4,5
+
+Each triangle carries its own half of the UV rect: `u` runs 0.0000..0.1855 and `v` 0.2957..0.4397, split on the shared
+diagonal, and record 3's UV is record 1's corner as the geometry requires. Per-triangle UV emission is **not** the
+defect; that is measured, not assumed.
+
+**What was left.** `[wrote]`, the same instrument, on the wordmark quad (`out/logs/iz8.log`, exit 0, 0 fault lines):
+
+    [wrote] draw #15534 tri 0: 333946 pixel(s) of this triangle kept
+    [wrote] draw #15534 tri 1: 2157 pixel(s) of this triangle kept
+
+A 927x720 quad has 333,720 pixels per triangle. Triangle 0 keeps its half; triangle 1 keeps 2,157 - a three-pixel
+strip along its right edge - so the layer beneath shows through along the shared diagonal. That is the straight
+diagonal seam cutting the letters, the sunburst and the PLAY pill, and it is the same defect at the pill's pointed
+right end.
+
+**Root cause, at one line.** The scanline crossing that narrows each row's span used a reversed denominator:
+
+    const float t = (py - py0) / (py0 - py1);             /* before: mirrors the crossing about px0 */
+
+With `py0 == 292.9` and `py1 == 1012.9` at `py == 700` the parameter is `-0.565` instead of `+0.565`, so the crossing
+lands at x 1952.5 where the edge is at x 1085.9. For the quad's first triangle the mirrored crossing still lies inboard
+and only widens the span, which is why the left half always looked right; for the second triangle it lands outboard and
+the span collapses to `[xmax, 3 px]`. Fix at `libgnmdriver.c:8624`:
+
+    const float t = (py - py0) / (py1 - py0);             /* after */
+
+**Same-build before and after, one line apart.**
+
+    P2_GPU_GEOM=size ./build/src/p2boot Game/CUSA00743 --timeout 120          # out/logs/iz8.log  (before)
+    P2_GPU_GEOM=size P2_FLIP_EVERY=1 P2_FRAME_AFTER=460 P2_FRAME_DIR=out/iz-fix4 ./build/src/p2boot Game/CUSA00743 --timeout 200   # out/logs/iz9.log (after)
+
+    [wrote] draw tri 1 kept: 2,157 -> 334,348 pixels (half of the quad is 333,720)
+    [wrote] draw tri 0 kept: 333,946 -> 333,946 pixels (unchanged, which is why the left half was never wrong)
+
+**The seam, measured on the diagonal band.** Mean absolute luminance step across the quad's diagonal, and the count of
+steps over 60. The band is every pixel within 2 px of the diagonal line: 4,636 of them at 1920x1080, 3,069 at the
+reference's 1280x720; the step is taken along the unit perpendicular (-0.61,+0.79):
+
+    pre  out/iy1/frame-0000.png       band <2 px   mean 2.70   steps >60:  12    (a flat patch of background)
+    post out/iz-fix4/flip-0630.png    band <2 px   mean 4.48   steps >60: 111
+    ref  frame-0039.png               band <2 px   mean 5.52   steps >60: 107
+
+The diagonal carried almost no content edge before - 12 steps, all of them the edge of the missing half itself - and
+now carries 111 against the reference's 107 on the same measure: the letters continue across the diagonal. The mean
+step is lower than the reference's because the background behind our letters is flatter, which is the open wedge
+finding below, not a seam.
+
+**The pill's right end, measured.** Rightmost pill-blue pixel per row inside the pill's box:
+
+    pre  rows 903..920 (18 rows), rightmost x 1102..1139 - a point
+    post rows 903..954 (52 rows), rightmost x 1112..1156 - a cap over the pill's full height
+    ref  rows 602..635 (34 rows at 1280, i.e. ~51 at 1920), x 742..770 -> ~1113..1155 at 1920
+
+The cap now reaches the reference's own right edge within 1 px.
+
+**Scoring, corrected grid** (`tools/frame_compare.py out/iz-fix4 --against out/ref-reference/frames`):
+
+    A out/iz-fix4: 171 frames, 169 coloured, median 1,508 colours at 99.8 % lit   B reference median 1,361 at 100.0 %   colour_ratio 0.903
+
+Colour count barely moved from the pre-fix capture (median 1,496, ratio 0.910) because the fix restores coverage of the
+second halves, not the palette; the change is in where the ink is, and the two measurements above are where it shows.
+
+**Eye on the PNGs** (`out/iz-fix4/flip-0630.png` beside `out/ref-reference/frames/frame-0039.png`): one wordmark, at
+close to reference scale - "Peggle 2" reads across the whole logo, the sunburst is whole, the PLAY pill is a full pill
+with a flat-capped right end. No straight seam cuts the letters, the sunburst or the pill. **Remaining, and still
+open:** the background still carries two or three faint straight wedges of its own (upper left and lower right) - the
+same class of defect in a layer whose draw I have not yet named - and the intermediate letters look tighter than the
+reference's. These are the next measurements, not claims of a 1:1 frame.
+
+frame diff: port `out/iz-fix4` median 1,508 colours at 99.8 % lit against `out/ref-reference/frames` median 1,361 colours at 100.0 % lit (best 1,449) on the common 1280x720 grid; colour_ratio 0.903, port/reference 1.108, against the pre-fix `out/iy1` flip's 1,496 colours at 99.9 % lit, colour_ratio 0.910 - the seam measurement, not the colour count, is where this pass' pixel change shows.
+
+**Reference sweep.** `python3 tools/ref_search.py 'scanline span crossing reversed denominator triangle'`: **NOT
+COVERED** by all 20 checkouts - no reference project ships this port's software rasteriser, so the crossing formula is
+the port's own arithmetic and is checked here by pixel counts, not by an upstream copy. Recorded in
+`docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/iz-fix4 --against out/ref-reference/frames` and the same
+command on `out/iy1`, both quoted above; `reference_probe` is not used by this pass because the defect is the port's
+own span arithmetic, not a texture or descriptor question.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26; `out/logs/iz9.log` exit 0, 0 fault lines, 171 flips
+dumped from flip 460; frame `out/iz-fix4/flip-0630.png`.
+
+**Next measurement.** The background wedges: print `[wrote]` for the largest quad of one flip and compare its two
+triangles' kept pixels with the two halves of its own bbox, then name the draw that paints the upper-left wedge by its
+`[place]` line in the same flip. A background quad that still misses a half has a second, different cause than the
+denominator this pass fixed.

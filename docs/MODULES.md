@@ -3479,3 +3479,11 @@ The wrapper now calls `quad_prepare_from(quad_draw_first(nverts), ...)`, so one 
 **Status `done`, guest-verified as a decode fix**: `out/logs/io3.log` reports three different quads and UVs
 for draws 19500-19502 where `out/logs/im1.log` reported the scaffold three times. No pixel changed; the paint
 path never used the wrapper.
+
+**Quad rasteriser, per-triangle coverage (2026-12-12 (iz)).** The row span of a triangle narrows each scanline to the
+crossings of its own edges. That crossing now runs from `py0` toward `py1`
+(`(py - py0) / (py1 - py0)`, `libgnmdriver.c:8624`); the reversed denominator mirrored the crossing about `px0`, which
+hid it for a quad's first triangle and collapsed the second triangle's span to three pixels. `[wrote]`
+(`libgnmdriver.c:8729`) prints the pixels each triangle kept, and `[tri]` (`libgnmdriver.c:8522`) prints each
+triangle's positions beside its own UVs; both are behind `P2_GPU_GEOM`, and the selector is sticky for the whole draw
+(`libgnmdriver.c:8462`).

@@ -57,10 +57,10 @@
       "(hd) The repeat exemption is licensed on an idempotent write (unblended, or SrcAlpha over a fully opaque source), not on the blend bit: [dedupe] skips return to 5,500 per run and the 45 s window presents 408-413 flips. Black stays 0.00 %; ratio 0.832 -> 0.860; build warning-clean, ctest 23/23.",
       "(hc) The blend enable is bit 30, not bit 0: the UI's 0x40000504 (enable, SrcAlpha, OneMinusSrcAlpha) was drawn opaque, so the atlas's black area replaced the cloud backdrop. Black falls 2.28 % -> 0.00 %, lit 97.5 % -> 100.0 %, colour ratio 0.610 -> 0.832; build warning-clean, ctest 23/23."
     ],
-    "stop": "(iy) Gate 3 is NOT MET but the frame is the closest yet: flip 400 reads 1,496 colours at 99.9 % lit against the reference's 1,361 at 100.0 % on one grid (colour_ratio 0.910). The 155 px gold overhang is retired - no draw covers it and the current flip's gold ends at x 857. What remains, by eye, is straight diagonal seams cutting the letters, sunburst and pill, and the pill's pointed end. The app still installs no screen.",
-    "next_measurement": "For one sliced quad, print each triangle's three UVs beside its three positions and check that the two triangles of a six-record list carry the two halves of the UV rect."
+    "stop": "(iz) Gate 3 is NOT MET. The straight diagonal seam is fixed at its source: a quad's second triangle kept 2,157 pixels of ~333,000 because the scanline crossing used a reversed denominator (libgnmdriver.c:8624); after the fix it keeps 334,348 and the letters, sunburst and PLAY pill continue across the diagonal, with the pill's right cap painted (52 rows to x 1156, reference ~51 to ~1155). Faint background wedges remain.",
+    "next_measurement": "Print [wrote] for the largest quad of one flip and compare its two triangles' kept pixels with the halves of its own bbox, then name the draw that paints the upper-left background wedge by its [place] line in that same flip."
   },
-  "stop": "(ik) Gate 3 is NOT MET. The clip rectangle is now the guest's own (0x00C/0x00D); what remains is the whole-target quads that magnify one atlas cell up to 6x over the screen.",
+  "stop": "(iz) Gate 3 is NOT MET. The straight diagonal seam is fixed at its source: a quad's second triangle kept 2,157 pixels of ~333,000 because the scanline crossing used a reversed denominator (libgnmdriver.c:8624); after the fix it keeps 334,348 and the letters, sunburst and PLAY pill continue across the diagonal, with the pill's right cap painted (52 rows to x 1156, reference ~51 to ~1155). Faint background wedges remain.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -117,10 +117,10 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Decide what trims a whole-target quad that carries a cropped UV rect: compare one such draw (uv 0.489,0.593-0.568,0.655 = 324x254 texels over 1920x1080) with the same cell's per-sprite draw in the same flip and with the reference's settled capture.",
+  "next_measurement": "Print [wrote] for the largest quad of one flip and compare its two triangles' kept pixels with the halves of its own bbox, then name the draw that paints the upper-left background wedge by its [place] line in that same flip.",
   "verified": [
+    "(iz) guest run exit 0, 0 fault lines, 171 flips; seam band edges >60: 12 -> 111 (reference 107); pill cap 18 -> 52 rows",
     "(ik) `p2_clip_fold()` pinned by tests/test_clip_rect.c; ctest 26/26",
-    "(ik) guest run exit 0, 0 fault lines, 420 flips; `[place]` prints the guest's 0x00C/0x00D",
     "(ij) A/B: lit flips 5/8 -> 8/8, median colours 112 -> 1,367 (reference 1,361)"
   ],
   "phases": [

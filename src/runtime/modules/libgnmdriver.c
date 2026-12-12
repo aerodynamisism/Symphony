@@ -8444,6 +8444,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         if (ic >= q.n)
             break;
         const unsigned idx[3] = {ia, ib, ic};
+        const unsigned long written_at_tri = written;
         const float ax = q.x[ia], ay = q.y[ia], bx = q.x[ib], by = q.y[ib];
         const float cx = q.x[ic], cy = q.y[ic];
         /* `P2_GPU_GEOM=<first draw>`: the guest's fetched corner values beside the corner values the
@@ -8458,9 +8459,12 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         }
         /* A numeric value names the first draw of a range; the word `size` selects by the quad the
          * guest declared, so the instrument lands on the wordmark draw without a draw-number guess. */
+        static long geom_size_draw = -1;
         int geom_here = 0;
         if (geom_at > 0)
             geom_here = (long)draw_no >= geom_at && (long)draw_no < geom_at + 8;
+        else if (geom_at == 0 && (long)draw_no == geom_size_draw)
+            geom_here = 1; /* the draw selected below, on every one of its triangles */
         else if (geom_at == 0 && tri == 0u) {
             float xlo = q.x[0], xhi = q.x[0], ylo = q.y[0], yhi = q.y[0];
             for (unsigned g = 1; g < q.n; g++) {
@@ -8472,10 +8476,12 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             const float gw = xhi - xlo, gh = yhi - ylo;
             static unsigned geom_printed;
             geom_here = geom_printed < 8u && gw > 880.0f && gw < 980.0f && gh > 690.0f && gh < 760.0f;
-            if (geom_here)
+            if (geom_here) {
                 geom_printed++;
+                geom_size_draw = (long)draw_no;
+            }
         }
-        if (geom_here && tri == 0u) {
+        if (geom_here) {
             fprintf(stderr, "[geom] draw #%lu n=%u fetched:", draw_no, q.n);
             for (unsigned g = 0; g < q.n && g < 8u; g++)
                 fprintf(stderr, " (%u:%.4f,%.4f)", g, (double)q.x[g], (double)q.y[g]);
@@ -8497,6 +8503,15 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             }
             fprintf(stderr, "\n[geom] draw #%lu emitted: A(%.4f,%.4f) B(%.4f,%.4f) C(%.4f,%.4f)\n",
                     draw_no, (double)ax, (double)ay, (double)bx, (double)by, (double)cx, (double)cy);
+            /* This triangle's own three positions beside its own three UVs: the quad path's second
+             * triangle is what the diagonal seam was charged to, so the label is the draw's triangle
+             * index, not a loop counter of the print itself (2026-12-12 (iz)). */
+            fprintf(stderr,
+                    "[tri] draw #%lu tri %u: pos (%.1f,%.1f)(%.1f,%.1f)(%.1f,%.1f) uv"
+                    " (%.4f,%.4f)(%.4f,%.4f)(%.4f,%.4f) rec %u,%u,%u\n",
+                    draw_no, tri, (double)ax, (double)ay, (double)bx, (double)by, (double)cx,
+                    (double)cy, (double)q.u[ia], (double)q.v[ia], (double)q.u[ib], (double)q.v[ib],
+                    (double)q.u[ic], (double)q.v[ic], ia, ib, ic);
             if (have_rec)
                 fprintf(stderr,
                         "[geom] draw #%lu record vertex %u decodes to (%.4f,%.4f); emitted minus record:"
@@ -8591,7 +8606,13 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                 const int span = (py0 <= py && py1 >= py) || (py1 <= py && py0 >= py);
                 if (!span || py0 == py1)
                     continue;
-                const float t = (py - py0) / (py0 - py1);
+                /* From py0 toward py1. The reversed denominator (`py0 - py1`) mirrored the crossing
+                 * about px0, so a quad's second triangle got a row span from its own right edge to a
+                 * point outside the quad: draw #15534's triangle 1 kept 2,157 pixels instead of
+                 * ~333,000, and the layer beneath showed through along the shared diagonal - the
+                 * straight diagonal seam across the title art, the sunburst and the PLAY pill
+                 * (measured 2026-12-12 (iz)). */
+                const float t = (py - py0) / (py1 - py0);
                 xs[nxs++] = px0 + (px1 - px0) * t;
             }
             int row_xa = xa, row_xb = xb;
@@ -8689,6 +8710,9 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                 written++;
             }
         }
+        if (geom_here)
+            fprintf(stderr, "[wrote] draw #%lu tri %u: %lu pixel(s) of this triangle kept\n",
+                    draw_no, tri, written - written_at_tri);
     }
     /* The recording pass is over: its per-pixel tints are what the replay will apply, so the byte
      * table is built here, once, and the next pass over this geometry uses it. */
