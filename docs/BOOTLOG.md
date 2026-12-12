@@ -16787,3 +16787,65 @@ composite, which is the picture a page target would hold.
 `P2_FLIP_TAIL=100 P2_FLIP_TAIL_DRAW=<draw>` with `P2_GPU_SKIP_FULLPAGE=1`, read every route-`quad` draw
 of one lit flip and compare each draw's own quad and UV rect against the crisp logo's, so the duplicate
 is named as one draw with a transform and not as the page.
+
+## 2026-12-12 (ig) — the composite copies' own window is named, and their quad is no longer invented
+
+**What was measured.** The draw that carries the front-end frame is the copy between the two 1920x1080
+composite surfaces (`0x01f9bf80` and `0x01f88900`). `P2_GPU_RECT_TRACE=x0,y0,x1,y1` (probe) lists every draw
+whose own quad touches a rectangle, in stream order; `[uvrec]` then prints the UV of each record in the same
+four-record window the paint reads:
+
+```
+[uvrec] draw #17614 cb 0x01f88900 nverts 3221321984 slot -1 crop4 (0.0000,0.0000)-(0.0000,0.0000):
+```
+
+The count is the next packet's header ((ff)'s defect, still present) and the four-record window holds **no UV
+attribute at all** (`slot -1`). The UV rect that the route and the tail reported (`(0,0)-(0.9919,0.6101)`) came
+from a 32-record scan of the *following* draws, not from this draw. With no geometry of its own, `quad_exec()`
+painted the buffer head's full-target scaffold: an invented quad for a draw the guest meant as a 1:1 carry of
+the other surface.
+
+**Two hypotheses measured and closed.**
+1. Fast clear. `CB_COLOR0_INFO` is `0x00028828` on every target and **bit 13 (`FAST_CLEAR`) is 0**;
+   `CB_CLEAR_WORD0/1` (`0x323`/`0x324`) are never written by this guest. A build that filled the target when
+   the bit was set fired zero times (`[clear] ... fast 0`) and was removed. The frame does not accumulate
+   through a hardware clear.
+2. Refusing these copies. `out/ig11` presents a white frame with one sprite wedge, so these copies are the
+   guest's own frame carry: they must be executed, not dropped.
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c:10791` (and the branch at `:10803`): a copy whose own
+count is disbelieved **and** whose own window has no UV rect is now painted as what the guest asked for, a row
+copy of the source's whole extent into the target (`[owncopy]`; `P2_GPU_OWNCOPY=0` turns it off for an A/B on
+one tree, default on). The scaffold quad is no longer painted for it, so the port stops inventing geometry.
+The (ff) rule for these copies - `u 0..1 v 0..1` - now reaches the paint, not only the census.
+
+**Measured effect.** The best lit frame of a 45 s capture reads **1,336** colours (`out/ig14/frame-0013`, 6 lit
+flips of 14 dumped) against **1,163** with the scaffold quad and the reference's best 1,449. **The pale
+duplicate logo and the ray wedges are still in the frame I viewed**, so this pass does not close its own
+outcome: it removes an invented quad, not the artifact. Stated plainly so the next pass does not read the
+colour count as a fix.
+
+frame diff: port `out/ig14` (14 frames, 11 coloured) best **1,336** colours at **100.0 %** lit; the same tree
+with the scaffold quad (`out/ig12`, 264 frames, 10 coloured) best **1,163**; reference
+`out/ref-reference/frames` median **1,361** at 100.0 % (best 1,449). Lit-flip colour count moves toward the
+reference by 173; the composition itself is still wrong.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` **23/23**; fresh guest runs exit 0, 0 fault lines,
+0 packets unresolvable, 15,967-16,483 draws per 30-45 s, 397-399 flips presented.
+
+**Next measurement.** One atlas cell is drawn three or four times per flip at drifting quads (`[rect] flip
+385`: cell `(0.349,0.476)-(0.487,0.61)` at `(0,516)-(418,1080)`, `(568,116)-(1342,873)`, `(654,177)-(1428,934)`,
+`(610,0)-(1383,757)`). Print the primitive and the vertex records of one such draw, and the same for the crisp
+logo's draw, to decide whether the repeats are the guest's own parallax or one guest draw painted several
+times by the port.
+
+**Reference sweep.** `python3 tools/ref_search.py 'fast clear cb_color0_info bit 13'` and
+`'copy draw vertex count garbage no uv attribute'`: **NOT COVERED** by all 20 checkouts, and the same for the
+rule this pass needed ("what a copy with no records paints"). The only reference code for the clear route is
+shadPS4's `EliminateFastClear()` (`third_party/refs/shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:164`,
+with `liverpool_to_vk.cpp:840` and `amdgpu/regs_color.h:168`), which is what established the bit and the clear
+word; that arm was measured and closed (bit 0 on this guest). Recorded in `docs/BLOCKER-REFERENCES.md` row B9.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run (two cores, one held by this pass); the
+standing baseline capture `out/ref-reference/frames` was compared against both arms of the A/B with
+`tools/frame_compare.py`.

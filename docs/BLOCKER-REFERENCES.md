@@ -33,6 +33,7 @@ State: **copy** = take the code (licence-compatible), **adapt** = reimplement it
 | B5 | Message types 5, 0xe, 0x12, 0x1f, 0x1c accepted by `0x40351370` but never delivered | `PopCapFramework` message loop (type vocabulary); no PS4 router source to confirm the delivery path | read |
 | B6 | GPU: the frame is the guest's own black; the texture sample holds the painted vertex colour | **`orbital-qemu/hw/ps4/liverpool/gca/gcn_translator.cpp`** (GCN → SPIR-V via `SpvBuilder`, with `gcn_disasm.c`/`gcn_analyzer.c`); `ChonkyStation4/.../SceComposite/SceComposite.cpp` (compositor DCB the title submits); `shadPS4/src/core/libraries/gnmdriver/gnmdriver.cpp` (+ `texture_cache/`); `opengnm/tests/test_api.c`; `vulkan-ps4/src/vk_ps4_device.c`; `resogun-recomp/gpu/resogun_gpu.h` | read / vendor |
 | B7 | MP3 undecoded; PCM never compared to a reference | `shadPS4/src/core/libraries/ajm/ajm_mp3.cpp` and `ajm_at9.h`; `Ryty/core/libs/prx/libSceAudiodec/src/Codecs.cpp`; `Kyty/source/emulator/src/Audio.cpp` | adapt |
+| B9 | GPU: the composite ping-pong copies carry a vertex count that is not theirs (`3221321984`, the next packet's header), and their own four-record window holds no UV attribute, so the port cannot name their quad | `shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:164` (`EliminateFastClear`, for the clear route this pass measured and closed); `amdgpu/regs_color.h:168` (fast-clear bit); no checkout decides what a copy with no records paints - `tools/ref_search.py 'page draw whole texture uv 0 1 stretch'` reports NOT COVERED by all 20 | none (port-local rule, graded by a run) |
 | B8 | Imports still answered 0: `Np*`, AppContent, Net/Ssl/Http, `recvfrom` — `sceSystemServiceReceiveEvent` (194) and `NpCheckCallback` (196) are now named from the reference NID tables | none for `NpCheckCallback` and `AppContent` behaviour (only their NIDs are named); Pad is covered by `bbport/src/runtime_pad.c`, `resogun-recomp/src/runtime_pad.c`, `Ryty/core/libs/prx/libScePad/Export.cpp`, `shadPS4/src/core/libraries/pad/pad.h`, `GPCS4/GPCS4/SceModules/ScePad/sce_pad_types.h` | none (Np/AppContent), read (pad) |
 
 ## Sweeps
@@ -3848,3 +3849,13 @@ The probes this pass added, both off by default: `P2_GPU_SKIP_FULLPAGE` (refuses
 `P2_GPU_FILL_TRACE` (the vertex state of an untextured draw that wrote nothing). `ps_window_trace()`
 (`src/runtime/modules/libgnmdriver.c`) replaces three duplicated print blocks with one and prints the
 pixel program's own sampled window beside `SH 0x10`.
+
+### (ig) 2026-12-12 — a composite copy with no vertex records of its own
+`python3 tools/ref_search.py 'fast clear cb_color0_info bit 13'`: **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). `python3 tools/ref_search.py 'copy draw vertex count garbage no uv attribute'`: **NOT COVERED**
+by all 20. The clear arm that *is* covered — shadPS4 `EliminateFastClear()`, `liverpool_to_vk.cpp:840`,
+`amdgpu/regs_color.h:168` — was measured and closed for this guest (`CB_COLOR0_INFO` bit 13 is 0 on every
+target and `CB_CLEAR_WORD0/1` are never written), so no reference decides this port's rule and it can only be
+graded from a run. That is the state of B9.

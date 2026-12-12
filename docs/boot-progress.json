@@ -13,7 +13,7 @@
     "of": 3,
     "list": [
       "entry runs the game's own code (met)",
-      "present path: the lit flips of the capture measure 1,394 colours at 100.0 % lit (best 1,651) against the reference's 1,361 at 100.0 % (best 1,449), ratio 0.976 (measured (if)); the capture's whole-run median is still 1 colour at 0.0 % lit, and the 20 s probe reads 43-44 flips/s at host load 2.2 against the recorded 56.8-59.4 band",
+      "present path: the best lit flip measures 1,336 colours at 100.0 % lit (measured (ig)) against the reference's 1,361 median at 100.0 % (best 1,449); the composition is still wrong (a pale duplicate logo and the ray wedges remain), and the capture's whole-run median is 1 colour at 0.0 % lit",
       "plays a level at 1:1 (not met)"
     ]
   },
@@ -51,17 +51,17 @@
     "headline": "Not playable yet",
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws: on its lit flips the presented frame measures 1,394 colours at 100.0 % lit against the reference's 1,361 at 100.0 % (colour ratio 0.976, measured (if)). It is not yet 1:1 and not playable: the same front-end draws are composited on top of a pale duplicate of the logo and its rays, 39 of 48 dumped flips present a cleared buffer, and the app installs no screen.",
     "points": [
-      "(if) The page draw's own pixel program samples srsrc 1 and the T# there is word-for-word SH 0x10 with the base resolving (16 of 64 bytes non-zero), so the port samples the texture the guest names; the atlas's BC3 alpha decodes as stored.",
+      "(ig) The composite copy's own window holds no UV attribute (`[uvrec] ... nverts 3221321984 slot -1`), so its reported UV rect came from 32 records of the following draws; it is now executed as a 1:1 carry instead of the buffer head's invented quad.",
       "(ie) The ghost logo is the guest's own whole-page draw (#17159: attr 0 the whole target in pixels, attr 1 the whole 4096 page), not an ordering artefact; skipping it leaves the page flat. Per-sprite rects now read correctly (#17196 crop 800,1034 13x19).",
       "(hd) The repeat exemption is licensed on an idempotent write (unblended, or SrcAlpha over a fully opaque source), not on the blend bit: [dedupe] skips return to 5,500 per run and the 45 s window presents 408-413 flips. Black stays 0.00 %; ratio 0.832 -> 0.860; build warning-clean, ctest 23/23.",
       "(hc) The blend enable is bit 30, not bit 0: the UI's 0x40000504 (enable, SrcAlpha, OneMinusSrcAlpha) was drawn opaque, so the atlas's black area replaced the cloud backdrop. Black falls 2.28 % -> 0.00 %, lit 97.5 % -> 100.0 %, colour ratio 0.610 -> 0.832; build warning-clean, ctest 23/23.",
       "(hb) The no-sample family renders its own quad with its own colour: the head fallback painted every dumped frame black (0 non-black pixels), the own window does not change the presented frame, and refusals fall from 318 per run to 0. Build warning-clean, ctest 23/23.",
       "(gv) The alias has one owner: an aliased draw is no longer recorded as a write, a refused or budget-skipped draw clears the alias, and the dead per-quad loop is deleted. Guest run: frames 472-473 present 2,066,357 non-black pixels, frame 471 the guest's own clear."
     ],
-    "stop": "(if) Gate 3 is NOT MET. The page draw is faithful to the guest's own instruction and its decode is right, but refusing it removes only part of the wash: the pale duplicate of the logo and the ray wedges stay, the flip's dropped fills are zero-area stems, and the app still installs no screen.",
-    "next_measurement": "Name the draw that paints the pale duplicate of the logo: one lit flip's [tail] with P2_GPU_SKIP_FULLPAGE=1, each route-quad draw's own quad and UV rect beside the crisp logo's."
+    "stop": "(ig) Gate 3 is NOT MET. The composite copies are executed as the 1:1 carry they are, so the port no longer invents their quad, but the pale duplicate logo and the ray wedges are still in the frame I viewed: the next pass starts at the atlas cell that is drawn three or four times per flip at drifting quads.",
+    "next_measurement": "One atlas cell is drawn three or four times per flip at drifting quads: print the primitive and the vertex records of one such draw and of the crisp logo's draw, to decide whether the repeats are the guest's parallax or one draw painted several times."
   },
-  "stop": "(if) Gate 3 is NOT MET. The whole-target page draw samples the descriptor the guest names (srsrc 1 = SH 0x10, base resolves), so it is executed faithfully; the frame's pale duplicate of the logo is painted by other draws and is the next blocker named.",
+  "stop": "(ig) Gate 3 is NOT MET. The port stops inventing the composite copies' quad (they are 1:1 row copies now), but the pale duplicate logo and the ray wedges remain in the frame, so the composition still differs from the reference.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -108,8 +108,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 92,
-      "detail": "(if) the page draw's program samples srsrc 1 and the T# there equals SH 0x10 word for word; refusing the whole-extent page stretch drops the small atlas copy (185,179 -> 85,843 colours) but not the pale logo duplicate; lit flips 1,394 colours at 100.0 % lit, ratio 0.976",
-      "gap": "(if) the pale duplicate of the logo and the ray wedges survive the page draw's removal, so the per-sprite draws paint them; 39 of 48 dumped flips present a cleared buffer; no screen installed (fz)"
+      "detail": "(ig) the copies' own window has no UV, so they are 1:1 row copies now; best lit frame 1,336 colours",
+      "gap": "(ig) pale duplicate logo and ray wedges remain; dumped flips still present a cleared buffer"
     },
     {
       "name": "Audio, input, save, profile",
@@ -118,11 +118,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Name the draw that paints the pale duplicate of the logo: one lit flip's [tail] with P2_GPU_SKIP_FULLPAGE=1, each route-quad draw's own quad and UV rect beside the crisp logo's.",
+  "next_measurement": "One atlas cell is drawn three or four times per flip at drifting quads: print the primitive and the vertex records of one such draw and of the crisp logo's draw, to decide whether the repeats are the guest's parallax or one draw painted several times.",
   "verified": [
-    "(if) #17491 program `sample 1 srsrc 1 ssamp 3 dmask f`; T# at srsrc 1 = SH 0x10 = `01e61380 02500000 03ffcfff 94d00fac`, base resolves",
-    "(if) atlas: 256 alpha values, 33.55 % alpha 0, 43.37 % alpha 255, 33.62 % black RGB",
-    "(if) P2_GPU_SKIP_FULLPAGE: 8 stretches refused, colours 185,179 -> 85,843, the pale logo stays"
+    "(ig) `[uvrec] draw #17614: nverts 3221321984 slot -1` - the copy's own window holds no UV attribute",
+    "(ig) `CB_COLOR0_INFO` 0x00028828 on every target: FAST_CLEAR (bit 13) = 0, clear words never written",
+    "(ig) refusing the copies presents a white frame (`out/ig11`), so they carry the frame and must run"
   ],
   "phases": [
     {

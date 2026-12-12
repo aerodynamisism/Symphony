@@ -480,6 +480,16 @@ phase must also hold the project floor: **60 fps at 1080p** on the floor
 hardware (Vulkan 1.2, 6 GB VRAM, 5 GB RAM), with **every shader compiled before
 the loading screen ends** and no presented frame creating a pipeline.
 
+State (ig): the composite ping-pong copies are named with data. `[uvrec]` shows their own four-record window holds
+**no UV attribute** (`slot -1`) while their vertex count is `3221321984`, the next packet's header, so the UV rect the
+route reported (`(0,0)-(0.9919,0.6101)`) was read from 32 records of the following draws. `quad_exec()` painted the
+buffer head's full-target scaffold for them, i.e. geometry the guest never wrote. They are now executed as the 1:1
+carry the guest asked for (`[owncopy]`, `libgnmdriver.c:10791/10803`, `P2_GPU_OWNCOPY=0` for an A/B). `CB_COLOR0_INFO`
+`FAST_CLEAR` (bit 13) is 0 on every target and the clear words are never written, so no hardware clear is involved;
+dropping the copies leaves a white frame, so they carry the frame and must run. Lit-frame colours move 1,163 -> **1,336**
+against the reference's best 1,449, and **the pale duplicate logo and the ray wedges remain** - the next pass starts at
+one atlas cell drawn three or four times per flip at drifting quads.
+
 State (fl): the shared full-target quad those draws read is written by the guest's own `memcpy` during the run, so the
 geometry decode is faithful; what remains is that the page draw samples a 2048x2048 texture that no draw in the whole
 run renders into. The picture is still the page, not the title screen.

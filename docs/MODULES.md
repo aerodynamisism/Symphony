@@ -3363,3 +3363,20 @@ duplicate of the logo: with `P2_GPU_SKIP_FULLPAGE=1` the small atlas copy leaves
 count falls 185,179 -> 85,843 at the same guest state, while the duplicate stays (both images viewed,
 `out/if5`). `ps_window_trace()` (`libgnmdriver.c`, called from `[place]`) is the instrument; status
 `done` for the descriptor and the decode, `open` for the duplicate.
+
+### A copy with no geometry of its own, 2026-12-12 (ig)
+
+`compose_try_inner()` reads the draw's UV rect through `compose_uv_rect_from(vfirst, nverts, ...)` with the
+raw vertex count. For the copies that ping-pong the two 1920x1080 composite surfaces that count is the next
+packet's header (`3221321984`), so the scan runs over 32 records of the following draws and returns a crop
+(`u 0..0.9919 v 0..0.6101`) that names no draw. `[uvrec]` (`libgnmdriver.c:10791` area) prints the same
+four-record window the paint uses and shows it holds no UV attribute (`slot -1`), which is the proof that the
+rect is the scan's, not the guest's.
+
+`quad_exec()` then painted the buffer head's full-target scaffold for such a draw - geometry the guest never
+wrote. The draw is a carry of the other composite, so it is now performed as one: a row copy of the source's
+whole extent into the target (`[owncopy]`, branch at `libgnmdriver.c:10803`, `P2_GPU_OWNCOPY=0` for an A/B).
+The copy is executed and counted (`CT_TAIL_COPY`), not dropped: dropping it leaves a white frame (measured
+`out/ig11`). `CB_COLOR0_INFO.FAST_CLEAR` (bit 13) is 0 on every target of this guest and the clear words
+(`0x323`/`0x324`) are never written, so no hardware clear explains the frame; the accumulation this pass
+removed came from the invented quad.

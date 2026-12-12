@@ -10788,6 +10788,103 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
     }
     const int kind = p2_compose_route((uint32_t)im.base_field, (uint32_t)cb, covers, have_uv, qu0,
                                       qv0, qu1, qv1);
+    /* A copy of one composite surface into the other carries a vertex count that is not its own - the
+     * word is the header of the packet that follows (`3221321984`, measured (ff) and again (ig)) - and
+     * its own four-record window holds no UV attribute at all. The route then had no UV rect to test,
+     * read one from 32 records of the *next* draws, and `quad_exec()` painted the buffer head's
+     * full-target scaffold for it: a warped copy of the previous frame, which is what the pale
+     * duplicate logo and the triangular ray wedges are made of (measured 2026-12-12 (ig): refusing
+     * these draws leaves the composition white, so the copy itself is the guest's own frame carry).
+     *
+     * The copy is what the guest asked for, so it is performed as one: a row copy of the source's
+     * whole extent into the target. That is the (ff) rule (`u 0..1 v 0..1` for these copies) applied to
+     * the paint and not only to the census. A draw whose window *does* resolve never reaches this
+     * branch, so textured art keeps its own quad and UVs. */
+    static int owncopy_on = -1;
+    if (owncopy_on < 0) {
+        const char *e = getenv("P2_GPU_OWNCOPY");
+        owncopy_on = !(e && *e == '0');
+    }
+    if (owncopy_on && sane_nverts(nverts) != nverts && dfmt == 10u && src && dst && im.width == w &&
+        im.height == h) {
+        float z0 = 0.0f, z1 = 0.0f, z2 = 0.0f, z3 = 0.0f;
+        if (compose_uv_rect_from(vfirst, sane_nverts(nverts), &z0, &z1, &z2, &z3) < 0) {
+            static unsigned told_owncopy;
+            if (told_owncopy++ < 4u)
+                fprintf(stderr,
+                        "[owncopy] draw #%lu: cb 0x%08x <- T# 0x%08x %ux%u, nverts %u is not this "
+                        "draw's and its window has no uv rect: copied 1:1\n",
+                        draw_no, (unsigned)(uint32_t)cb, (unsigned)(uint32_t)im.base_field, im.width,
+                        im.height, nverts);
+            if (src != dst) {
+                const size_t row = (size_t)(pitch < w * 4u ? pitch : w * 4u);
+                for (unsigned y = 0; y < h; y++)
+                    memcpy(dst + (size_t)y * (size_t)pitch, src + (size_t)y * (size_t)pitch, row);
+            }
+            p2_target_note(dst);
+            compose_tail_note(draw_no, (uint32_t)cb, (uint32_t)im.base_field, im.width, im.height,
+                              im.dfmt, kind, covers, qu0, qv0, qu1, qv1, have_uv, CT_TAIL_COPY,
+                              qq.c[0], dst, pitch, w, h);
+            g_compose_calls++;
+            g_compose_pixels += (unsigned long)w * (unsigned long)h;
+            return 1;
+        }
+    }
+    /* `P2_GPU_RECT_TRACE=x0,y0,x1,y1` (probe, 2026-12-12 (ig)): every draw whose own quad touches
+     * that target rectangle, in stream order, with its UV rect, its source dims and its route class.
+     * The `[census]` line cannot answer this: it prepares the quad from the buffer head, so every
+     * draw reads as the full-target scaffold. This one reads the draw's own window, the same one
+     * `quad_exec()` paints. Non-acting: it prints and decides nothing. */
+    {
+        static int rt[4] = {-1, 0, 0, 0};
+        static int rt_read;
+        if (!rt_read) {
+            rt_read = 1;
+            const char *e = getenv("P2_GPU_RECT_TRACE");
+            if (e && e[0])
+                (void)sscanf(e, "%d,%d,%d,%d", &rt[0], &rt[1], &rt[2], &rt[3]);
+        }
+        static unsigned long rt_from = 0ul;
+        static int rt_from_read;
+        if (!rt_from_read) {
+            rt_from_read = 1;
+            const char *f = getenv("P2_GPU_RECT_TRACE_FROM");
+            rt_from = f ? strtoul(f, NULL, 0) : 0ul;
+        }
+        if (rt[0] >= 0 && draw_no >= rt_from) {
+            static unsigned told_rect;
+            const int inside = qq.ok && qq.x1 > (float)rt[0] && qq.x0 < (float)rt[2] &&
+                               qq.y1 > (float)rt[1] && qq.y0 < (float)rt[3];
+            if (inside && told_rect++ < 400u)
+                fprintf(stderr,
+                        "[rect] flip %lu #%lu: cb 0x%08x T# 0x%08x %ux%u dfmt %u kind %d covers %d "
+                        "quad (%.1f,%.1f)-(%.1f,%.1f) uv (%.4f,%.4f)-(%.4f,%.4f) blend %d\n",
+                        p2_vo_flips(), draw_no, (unsigned)(uint32_t)cb,
+                        (unsigned)(uint32_t)im.base_field, im.width, im.height, im.dfmt, kind,
+                        covers, (double)qq.x0, (double)qq.y0, (double)qq.x1, (double)qq.y1,
+                        (double)qu0, (double)qv0, (double)qu1, (double)qv1, xf_blend_enable());
+            /* Whether a cropped UV rect is the guest's own vertex data or the scan's census of a
+             * disbelieved count: the first six cropped copies of a full-size surface print the uv of
+             * each record their window names, read with the four-record window the paint uses. */
+            static unsigned told_uvrec;
+            if (inside && told_uvrec < 6u && have_uv && (qu1 < 0.999f || qv1 < 0.999f) &&
+                im.width == w) {
+                float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
+                const int uslot = compose_uv_rect_from(vfirst, 4u, &a0, &a1, &a2, &a3);
+                told_uvrec++;
+                fprintf(stderr, "[uvrec] draw #%lu cb 0x%08x nverts %u slot %d crop4 (%.4f,%.4f)-(%.4f,%.4f):",
+                        draw_no, (unsigned)(uint32_t)cb, nverts, uslot, (double)a0, (double)a1,
+                        (double)a2, (double)a3);
+                for (unsigned i = 0; i < 8u; i++) {
+                    float f[4];
+                    if (uslot < 0 || !xf_fetch(g_xf_attr_tab, (unsigned)uslot, vfirst + i, f))
+                        break;
+                    fprintf(stderr, " %u=(%g,%g)", i, (double)f[0], (double)f[1]);
+                }
+                fprintf(stderr, "\n");
+            }
+        }
+    }
     /* `P2_GPU_SKIP_FULLPAGE=1` (probe, 2026-12-12 (if)): do not paint a whole-target stretch of a
      * texture's whole extent. The draw is painted from its own records and nothing is inferred here;
      * this only answers what the frame is without it, so the sheet's contribution is measured instead
