@@ -8446,6 +8446,58 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         const unsigned idx[3] = {ia, ib, ic};
         const float ax = q.x[ia], ay = q.y[ia], bx = q.x[ib], by = q.y[ib];
         const float cx = q.x[ic], cy = q.y[ic];
+        /* `P2_GPU_GEOM=<first draw>`: the guest's fetched corner values beside the corner values the
+         * pixel loop indexes, for the named draw and the eight that follow, so the "no transform of
+         * its own" claim is a printed pair and not an assertion. Both sides are read from the same
+         * `q.x`/`q.y` arrays the loop indexes, and the record itself is printed byte for byte from
+         * the vertex window the draw names, so a reader can check all three agree. */
+        static long geom_at = -2;
+        if (geom_at == -2) {
+            const char *v = getenv("P2_GPU_GEOM");
+            geom_at = v ? strtol(v, NULL, 10) : -1;
+        }
+        /* A numeric value names the first draw of a range; the word `size` selects by the quad the
+         * guest declared, so the instrument lands on the wordmark draw without a draw-number guess. */
+        int geom_here = 0;
+        if (geom_at > 0)
+            geom_here = (long)draw_no >= geom_at && (long)draw_no < geom_at + 8;
+        else if (geom_at == 0 && tri == 0u) {
+            float xlo = q.x[0], xhi = q.x[0], ylo = q.y[0], yhi = q.y[0];
+            for (unsigned g = 1; g < q.n; g++) {
+                if (q.x[g] < xlo) xlo = q.x[g];
+                if (q.x[g] > xhi) xhi = q.x[g];
+                if (q.y[g] < ylo) ylo = q.y[g];
+                if (q.y[g] > yhi) yhi = q.y[g];
+            }
+            const float gw = xhi - xlo, gh = yhi - ylo;
+            static unsigned geom_printed;
+            geom_here = geom_printed < 8u && gw > 880.0f && gw < 980.0f && gh > 690.0f && gh < 760.0f;
+            if (geom_here)
+                geom_printed++;
+        }
+        if (geom_here && tri == 0u) {
+            fprintf(stderr, "[geom] draw #%lu n=%u fetched:", draw_no, q.n);
+            for (unsigned g = 0; g < q.n && g < 8u; g++)
+                fprintf(stderr, " (%u:%.4f,%.4f)", g, (double)q.x[g], (double)q.y[g]);
+            fprintf(stderr, "\n[geom] draw #%lu emitted: A(%.4f,%.4f) B(%.4f,%.4f) C(%.4f,%.4f)"
+                            " factor x %.6f y %.6f\n",
+                    draw_no, (double)ax, (double)ay, (double)bx, (double)by, (double)cx,
+                    (double)cy, (double)(q.x[ia] ? ax / q.x[ia] : 1.0f),
+                    (double)(q.y[ia] ? ay / q.y[ia] : 1.0f));
+            const unsigned vg = quad_draw_first(q.n);
+            xf_vsharp gv;
+            if (xf_vsharp_at(g_xf_attr_tab, 0u, &gv)) {
+                for (unsigned g = 0; g < q.n && g < 8u; g++) {
+                    const uint8_t *rec = xf_fetch_record(&gv, vg + g);
+                    if (!rec)
+                        continue;
+                    fprintf(stderr, "[geom] draw #%lu record %u:", draw_no, g);
+                    for (unsigned k = 0; k < 16u; k++)
+                        fprintf(stderr, " %02x", rec[k]);
+                    fprintf(stderr, "\n");
+                }
+            }
+        }
         const float area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
         if (fabsf(area) < 1.0e-6f)
             continue;

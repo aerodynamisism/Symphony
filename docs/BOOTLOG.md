@@ -17546,3 +17546,56 @@ capture is the one committed at `faaae40` (exit 0, no fault lines).
 **Next measurement.** Isolate the wordmark with a measure that separates it from the sky and the sunburst - a column
 profile of saturated gold pixels in the top third - so the declared rect (618x480 at 720p) can be compared with the
 reference's box numerically.
+
+## (iu) the port emits the guest's corners unchanged: factor 1.000000 on both axes
+
+**Path A, the position path, run and proven.** `P2_GPU_GEOM` (`libgnmdriver.c`, beside the triangle loop at
+`:8455`) prints, for one draw, the corners the vertex window yields and the corners the pixel loop indexes, then the
+fetched records byte for byte. Same run, same flip, adjacent lines (`out/logs/iu3.log`):
+
+    [geom] draw #15088 n=6 fetched: (0:501.0804,292.9300) (1:1428.5366,292.9300) (2:501.0804,1012.9288) (3:1428.5366,292.9300) (4:501.0804,1012.9288) (5:1428.5366,1012.9288)
+    [geom] draw #15088 emitted: A(501.0804,292.9300) B(1428.5366,292.9300) C(501.0804,1012.9288) factor x 1.000000 y 1.000000
+    [geom] draw #15089 emitted: ... factor x 1.000000 y 1.000000        (the echo pair, same rect)
+    [geom] draw #15189 emitted: ... factor x 1.000000 y 1.000000
+
+The rect is **927.456 x 719.999** guest pixels at (501.0804, 292.9300). Every candidate on the chain between the
+record and the rasteriser is therefore excluded by measurement, not argument: vertex fetch and decode
+(`p2_vsharp_decode()` `:2900`, `xf_fetch_record()` `:2940`), the quad fill (`quad_prepare_from()` `:6451`), the
+triangle walk (`:8424`) and the pixel loop (`:8520`) all read the same `q.x`/`q.y` values. There is no clip/NDC stage
+to divide: the compositor is a software rasteriser in target pixels, so the port adds **no scale, no 1/W, no
+half-pixel bias and no 0.5 in the expander**. The claim stands as proven.
+
+**Path B, the boxes.** The warm-bright mask is discarded. A gold mask (hue 30-70 deg, saturation >= 0.40,
+lightness >= 0.42) with 4-connected component labelling, largest component:
+
+    reference frame-0039 (1280x720): 8,444 px, bbox x 496..775 y 201..312   W 279 H 111
+    port flip (resized to 1280x720): 46,921 px, bbox x 493..812 y 288..601  W 319 H 313
+    draw #15088 declared, at 720p:   x 334.1..952.4 y 195.3..675.3         W 618.3 H 480.0
+
+Neither component is the wordmark: both are far smaller than the declared rect and neither straddles it. So the
+wordmark box is **still not measured**, and no box is claimed for it. What the pair does show is that the port's
+largest gold region is 319x313 where the reference's is 279x111 - 3x taller in the same place - which is consistent
+with the duplicated bright copy in the port's frame, not with a scale error in the position path.
+
+**Residual, stated precisely.** The declared and emitted rect agree exactly (factor 1.0 x 1.0), so the wordmark's
+size is the guest's own 927x720. If the reference's wordmark is 618x480 at 720p, then the guest is drawing at
+1080p's 1.5x, which is the resolution relation and not a transform. What still disagrees with the reference and is
+not explained by any of this: the duplicated bright copy, the ray wedges and the pill's shear. Those are compositing
+questions, and the position path is no longer one of them.
+
+**Pixels did not move.** Only the instrument was added; the renderer's arithmetic is untouched.
+
+frame diff: port `out/im6-fix` median 2,082 colours at 96.5 % lit measured on the reference's 1280x720 grid, against `out/ref-reference/frames` median 1,361 colours at 100.0 % lit (best 1,449); colour_ratio 0.654, port/reference 1.53. No new capture was taken, because no pixel moved.
+
+**Reference sweep.** `python3 tools/ref_search.py 'vertex position clip space transformed quad corners'`: recorded in
+`docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/im6-fix --against out/ref-reference/frames`, quoted above;
+`scripts/reference_probe.sh` was not run.
+
+**Build, tests, guest run.** Build warning-clean; three guest runs of `Game/CUSA00743` (`out/logs/iu1.log`, `iu2.log`,
+`iu3.log`) all exit 0 with 0 fault lines; `out/iu3.log` is the one quoted.
+
+**Next measurement.** Build the port's frame from the *declared* rects alone - one flat colour per draw inside its
+own emitted rectangle - and diff it against the composition. That separates "which draws paint" from "where they
+paint", which is the only question left between the proven position path and the duplicated copy.
