@@ -697,5 +697,14 @@ the frame; the next measurement is the pixel program's own descriptor and the pa
 port's `SH 0x10` word. The coverage probe left the draw path (`cov_active()`), and its report now takes a
 copy of the surface as that flip left it in the present path, and it follows the surface word; what is
 left of the old 1,555,200/0 pattern is that the map only records draws that reach the pixel loop. Two (gv) runs:
-428 and 419 flips, `[dedupe]` 6000 and 5500, 0.00 % black on the aligned flips, 1,638 colours at 100.0 %
+
+
+State (if): **the page draw samples the descriptor the guest names.** Its program decodes `sample 1 srsrc 1
+ssamp 3 dmask f` and the T# at that window is word-for-word the one at `SH 0x10`, with the base resolving,
+so (ie)'s first branch is disproved; the atlas's BC3 alpha decodes as stored (33.55 % of texels at alpha
+0). What the page adds is part of the frame's wash and not the pale duplicate of the logo: refusing every
+whole-extent `dfmt 37` stretch (`P2_GPU_SKIP_FULLPAGE=1`) drops the small atlas copy and the colour count
+from 185,179 to 85,843, and the duplicate stays. The flip's `fill-no-geom` draws are zero-area stems, so
+they are not the loss either. Next: name the draw behind the duplicate and the ray wedges from one lit
+flip's `[tail]`.428 and 419 flips, `[dedupe]` 6000 and 5500, 0.00 % black on the aligned flips, 1,638 colours at 100.0 %
 lit, ratio 0.831. fz: still no screen installed.

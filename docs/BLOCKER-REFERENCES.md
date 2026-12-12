@@ -3828,3 +3828,23 @@ shadPS4, uplift and vulkan-ps4, so this predicate is this port's own work.
 | per-sprite rectangles | none - the decode is right | none | **fixed (ie)**, confirmed from the guest's bytes | `[draw-state] #17196 attr 0 (799.5,1034.2)-(812.5,1053.2), attr 1 (0.9087,0.1636)-(0.9150,0.1729)`; `[uvseq]` crop `800,1034 13x19` |
 | the coverage probe read a surface the next flip had written | the report ran at the next draw, against the live surface | none | **fixed (ie)**; the remaining 1,555,200/0 pattern is the instrument recording only pixel-route draws | the report takes a copy of the surface as that flip left it in the present path (`p2_gnm_cover_present`) and follows the surface word; `cov_active()` keeps the executor out of it under default env (`out/logs/ig4.log` flips 32/33) |
 | page quad whole atlas uv 0 1 | no checkout reasons about a whole-source draw over a whole target | none | `NOT COVERED` by all 20 checkouts (ie) | `python3 tools/ref_search.py 'page quad whole atlas uv 0 1'` and `'full target texture stretch'`, both `NOT COVERED` by all 20 |
+
+### 2026-12-12 (if) - the page draw samples the descriptor the guest names
+
+The sweep looks for any reference that decides whether a whole-source draw belongs to a frame: a draw
+that samples an entire texture over an entire target, when the same texture is also drawn in sub-rects
+in the same frame.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| the page draw's descriptor was the last open question of (ie) | none: the program's own `IMAGE_SAMPLE` names `srsrc 1` (`s4..s7` = `SH 0x10`) and the port decodes the same words | none | **closed (if)**, measured | `[page] whole-target pixel program #17491: sample 1 srsrc 1 ssamp 3 dmask f; T# at the srsrc window 01e61380 02500000 03ffcfff 94d00fac (base resolves, 16 of 64 byte(s) non-zero), at SH 0x10 01e61380 02500000 03ffcfff 94d00fac` |
+| the atlas decode was the other candidate | none: the BC3 alpha block decodes as stored | none | **closed (if)**, measured | `out/atlas-01e61380-4096x4096.rgba`: 256 distinct alpha values, alpha 0 on 33.55 %, alpha 255 on 43.37 %, pure-black RGB 33.62 % |
+| the pale duplicate of the logo | not the page draw: the frame keeps it when every whole-extent `dfmt 37` stretch is refused | the per-sprite draws of the front-end composite | **open (if)**, measured | `P2_GPU_SKIP_FULLPAGE=1`: colours 185,179 -> 85,843 and the small atlas copy goes, the pale "Peggle" stays (both images viewed, `out/if5`) |
+| the flip's own `fill-no-geom` draws | none: they are zero-area stems, so the guest's own vertices cover no pixel | none | **closed (if)**, measured | `[filltrace] #17496 window 442 first 0 ... rec 0 (960.0,950.0), rec 2 (960.0,952.0)`; using the window without a UV rect left the frame byte-identical, so it was reverted |
+| page draw whole texture uv 0 1 stretch / full extent stretch refuse | no checkout decides whether a whole-source draw belongs to a frame | none | `NOT COVERED` by all 20 checkouts (if) | `python3 tools/ref_search.py 'page draw whole texture uv 0 1 stretch'` and `'full extent stretch refuse'`, both `NOT COVERED` by ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift and vulkan-ps4 |
+
+The probes this pass added, both off by default: `P2_GPU_SKIP_FULLPAGE` (refuses a whole-extent
+`dfmt 37` stretch and charges the write to the allowance, so an A/B runs the same draws) and
+`P2_GPU_FILL_TRACE` (the vertex state of an untextured draw that wrote nothing). `ps_window_trace()`
+(`src/runtime/modules/libgnmdriver.c`) replaces three duplicated print blocks with one and prints the
+pixel program's own sampled window beside `SH 0x10`.

@@ -3350,3 +3350,16 @@ pay one load per draw; the report analyses a copy of the surface as that flip le
 present path, and follows the surface word when the page alternates between two pointers. The remaining
 flip-to-flip difference in `[cover]` is that the map only records draws that reach the pixel loop; draws
 that take the copy route leave no record (measured `out/logs/ig4.log`, flips 32/33).
+
+**The page draw samples the descriptor the guest names (if).** The bound pixel program of the
+whole-target draw decodes `sample 1 srsrc 1 ssamp 3 dmask f`, and the four words at the window that
+`IMAGE_SAMPLE` names (`srsrc 1` = `s4..s7` = `SH 0x10`) are identical to the ones `compose_source()`
+decodes: `01e61380 02500000 03ffcfff 94d00fac`, base resolves, 16 of 64 bytes non-zero. So the (ie)
+question is answered: the port samples the texture the guest's own instruction names, and the page draw
+is not reading another draw's descriptor. The atlas it samples decodes with 256 distinct alpha values
+(alpha 0 on 33.55 % of texels, alpha 255 on 43.37 %, against 33.62 % pure-black RGB), so the BC3 alpha
+block is right as well. What the page draw contributes is part of the frame's wash and none of the pale
+duplicate of the logo: with `P2_GPU_SKIP_FULLPAGE=1` the small atlas copy leaves the frame and the colour
+count falls 185,179 -> 85,843 at the same guest state, while the duplicate stays (both images viewed,
+`out/if5`). `ps_window_trace()` (`libgnmdriver.c`, called from `[place]`) is the instrument; status
+`done` for the descriptor and the decode, `open` for the duplicate.

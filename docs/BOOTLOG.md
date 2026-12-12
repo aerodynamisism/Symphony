@@ -16713,3 +16713,77 @@ four words at `SH 0x0c + 4*srsrc`) beside the port's `SH 0x10` word, and the `CB
 that page. If the program samples a descriptor that is not the port's `SH 0x10` word, the whole-page
 sample is the wrong texture and the fix is to sample the program's own descriptor; if the page's height
 is not 4096, the whole-page sample is a different image and the fix is in that decode.
+
+## 2026-12-12 (if) - the page draw samples the descriptor the guest names, and the ghost survives its removal
+
+**Command.** `P2_GPU_UI_TRACE=1 P2_GPU_UI_TRACE_AFTER=17440 ./build/src/p2boot Game/CUSA00743
+--timeout 25` (`out/logs/ig2.out`), `P2_GPU_SKIP_FULLPAGE=1 P2_FRAME_DUMP=8 P2_FRAME_DUMP_ALL=1
+P2_FRAME_AFTER=380 P2_FLIP_EVERY=5 ... --timeout 45` (`out/logs/if5.out`, `out/if5`),
+`P2_GPU_FILL_TRACE=1 ... --timeout 20` (`out/logs/if2.out`), `P2_GPU_SURFACE_DUMP=1 ... --timeout 20`
+(`out/logs/ig3.out`, `out/atlas-01e61380-4096x4096.rgba`), `scripts/headless_probe.sh --seconds 20
+--name if6/if7/if8` (`out/logs/if6.log`...), and the frame capture `P2_FRAME_DUMP=8
+P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=380 P2_FLIP_EVERY=5 ... --timeout 45` (`out/logs/if6-frame.out`,
+`out/if6`). Every run ends at its own timeout with **exit 0**, no fault line and no signal.
+
+**What differs from (ie).** The next measurement it named is answered, and its first branch is
+disproved: the whole-target page draw's pixel program samples the **same** descriptor the port reads.
+`[page] whole-target pixel program #17491: sample 1 srsrc 1 ssamp 3 dmask f; T# at the srsrc window
+01e61380 02500000 03ffcfff 94d00fac (base resolves, 16 of 64 byte(s) non-zero), at SH 0x10 01e61380
+02500000 03ffcfff 94d00fac` - the window the `IMAGE_SAMPLE` names (srsrc 1 = `s4..s7` = `SH 0x10`) and
+the window `compose_source()` decodes hold identical words, the base resolves, and the guest really did
+upload texture bytes there. So the page draw is not sampling another draw's texture.
+
+**The atlas decode is not the difference either.** The dumped surface
+`out/atlas-01e61380-4096x4096.rgba` has 256 distinct alpha values, alpha 0 on 33.55 % of its texels and
+alpha 255 on 43.37 %, against 33.62 % pure-black RGB: the BC3 alpha block decodes as the guest stored it,
+so a `SrcAlpha` draw of this page is nearly half opaque. Viewed as an image it is a sprite sheet - clouds,
+sunburst, the logo cell, the rainbow sphere, the "2", the PLAY bar - laid out in the top half of the page.
+
+**The ghost is not that draw.** `P2_GPU_SKIP_FULLPAGE=1` refuses every whole-extent `dfmt 37` stretch
+(eight per measured run, one per flip, alternating between the two composite targets: `#14745 ->
+0x01f88900`, `#14862 -> 0x01f9bf80`, ...). The frame loses the small atlas copy at the left - the pale
+"2" and the sheet cells - and its colour count falls from **185,179 to 85,843** at the same guest state,
+but the larger pale "Peggle" behind the crisp logo **stays**. Both images were viewed. So the page draw
+contributes part of the wash and none of the ghost logo, and dropping it alone would remove sheet-shaped
+holes rather than the duplicate; the variant is a probe, not shipped.
+
+**The frame's own UI fills are zero-area, not dropped.** `P2_GPU_FILL_TRACE=1` prints the untextured
+draws the tail reports as `fill-no-geom`: `[filltrace] #17496: cb 0x01f88900 1920x1080 verts 6 prim 4
+window 442 first 0 ...` with records `(960.0,950.0) (960.0,950.0) (960.0,952.0)...`, i.e. a stem with
+**no width**. `quad_exec_one()` declines them because their quad covers no pixel, which is what the
+guest's own vertices say; a variant that used the positioned window without a UV rectangle left the
+frame byte-identical, so it was reverted and the head path stays.
+
+**Measured this pass.** Plain 20 s probes: **43.2-44.0 flips/s**, 17,563-17,716 draws, 355 exports, **0
+unresolvable**, 0 answered-0 fault lines; the same probe on the parent tree (`git stash`) reads **42.9
+flips/s**, so the drop from the recorded 56.8-59.4 band is this host at load 2.2 on two cores, not the
+change. The lit frames of the capture are **1,394** median colours at 100.0 % lit (best 1,651) against
+the reference's **1,361** at 100.0 % (best 1,449), ratio **0.976**; the capture's whole-run median is
+still 1 colour at 0.0 % lit, because 39 of its 48 dumped flips present a cleared buffer.
+
+frame diff: port `out/if6-lit` (flip-0390..0410) median **1,394** colours at **100.0 %** lit, best 1,651;
+reference `out/ref-reference/frames` median **1,361** at **100.0 %** (best 1,449); colour ratio **0.976**.
+The capture as a whole: 48 frames, 9 coloured, median 1 colour at 0.0 % lit, black 0.00 % on the lit
+flips.
+
+**Exact stop.** Timeout, exit 0, no fault and no signal in every run.
+
+**Reference sweep.** `python3 tools/ref_search.py 'page draw whole texture uv 0 1 stretch'` and
+`'full extent stretch refuse'`: `NOT COVERED` by all 20 checkouts (recorded in
+`docs/BLOCKER-REFERENCES.md`). No checkout decides whether a whole-source draw belongs to a frame, so
+that rule can only be graded from a run of this port.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run (2 CPUs, one held by this pass);
+the baseline capture `out/ref-reference/frames` stands and `tools/frame_compare.py out/if6-lit --against
+out/ref-reference/frames` reads ratio 0.976.
+
+**Title-screen install (fz).** Still no screen installed. The pale duplicate and the ray wedges survive
+the page draw's removal, so they come from the per-sprite draws the guest issues for the front-end
+composite, which is the picture a page target would hold.
+
+**Host load.** 2.0-2.2 on two cores (the probe's own 50 flips/s floor fails on both arms).
+
+**Next measurement.** Name the draw that paints the pale "Peggle" and the ray wedges: at
+`P2_FLIP_TAIL=100 P2_FLIP_TAIL_DRAW=<draw>` with `P2_GPU_SKIP_FULLPAGE=1`, read every route-`quad` draw
+of one lit flip and compare each draw's own quad and UV rect against the crisp logo's, so the duplicate
+is named as one draw with a transform and not as the page.

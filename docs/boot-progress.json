@@ -1,5 +1,5 @@
 {
-  "title": "Symphony \u2014 Peggle 2 for PC",
+  "title": "Symphony — Peggle 2 for PC",
   "subtitle": "CUSA00743 . measured on this dump, not estimated",
   "updated": "2026-12-12",
   "overall": {
@@ -13,7 +13,7 @@
     "of": 3,
     "list": [
       "entry runs the game's own code (met)",
-      "present path: every 20 s sample is at or above 50.0 flips/s (58.4, measured (fa)) at the unchanged 8 MB allowance, and the presented frame carries the guest's own title composition at 1,638 colours and 100.0 % lit against the reference's 1,361 at 100.0 %, ratio 0.860 (measured (hd)). The 60 fps floor is recorded, not reproduced on this loaded 2-core host",
+      "present path: the lit flips of the capture measure 1,394 colours at 100.0 % lit (best 1,651) against the reference's 1,361 at 100.0 % (best 1,449), ratio 0.976 (measured (if)); the capture's whole-run median is still 1 colour at 0.0 % lit, and the 20 s probe reads 43-44 flips/s at host load 2.2 against the recorded 56.8-59.4 band",
       "plays a level at 1:1 (not met)"
     ]
   },
@@ -49,19 +49,19 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and presents the guest's own title composition (logo, \"2\", rainbow sphere, full cloud sky, PLAY bar and copyright line) at 1,638 colours and 100.0 % lit against the reference's 1,361 at 100.0 % (colour ratio 0.860, measured (hd)). It is not yet 1:1 and not playable: the atlas page carries the logo twice and the rays over it, because the guest's per-sprite UV rectangle is still undecoded, and the app installs no screen.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws: on its lit flips the presented frame measures 1,394 colours at 100.0 % lit against the reference's 1,361 at 100.0 % (colour ratio 0.976, measured (if)). It is not yet 1:1 and not playable: the same front-end draws are composited on top of a pale duplicate of the logo and its rays, 39 of 48 dumped flips present a cleared buffer, and the app installs no screen.",
     "points": [
+      "(if) The page draw's own pixel program samples srsrc 1 and the T# there is word-for-word SH 0x10 with the base resolving (16 of 64 bytes non-zero), so the port samples the texture the guest names; the atlas's BC3 alpha decodes as stored.",
       "(ie) The ghost logo is the guest's own whole-page draw (#17159: attr 0 the whole target in pixels, attr 1 the whole 4096 page), not an ordering artefact; skipping it leaves the page flat. Per-sprite rects now read correctly (#17196 crop 800,1034 13x19).",
       "(hd) The repeat exemption is licensed on an idempotent write (unblended, or SrcAlpha over a fully opaque source), not on the blend bit: [dedupe] skips return to 5,500 per run and the 45 s window presents 408-413 flips. Black stays 0.00 %; ratio 0.832 -> 0.860; build warning-clean, ctest 23/23.",
       "(hc) The blend enable is bit 30, not bit 0: the UI's 0x40000504 (enable, SrcAlpha, OneMinusSrcAlpha) was drawn opaque, so the atlas's black area replaced the cloud backdrop. Black falls 2.28 % -> 0.00 %, lit 97.5 % -> 100.0 %, colour ratio 0.610 -> 0.832; build warning-clean, ctest 23/23.",
       "(hb) The no-sample family renders its own quad with its own colour: the head fallback painted every dumped frame black (0 non-black pixels), the own window does not change the presented frame, and refusals fall from 318 per run to 0. Build warning-clean, ctest 23/23.",
-      "(gv) The alias has one owner: an aliased draw is no longer recorded as a write, a refused or budget-skipped draw clears the alias, and the dead per-quad loop is deleted. Guest run: frames 472-473 present 2,066,357 non-black pixels, frame 471 the guest's own clear.",
-      "(gu) The exact-copy alias survives the call that sets it and the frame dump reads the surface the flip presents. A/B at flips 471-473: 2,066,357 non-black with the fix, 0 without it."
+      "(gv) The alias has one owner: an aliased draw is no longer recorded as a write, a refused or budget-skipped draw clears the alias, and the dead per-quad loop is deleted. Guest run: frames 472-473 present 2,066,357 non-black pixels, frame 471 the guest's own clear."
     ],
-    "stop": "(gu) Gate 3 is NOT MET. The presented frame and the captures now carry the guest's own page (2,066,357 non-black pixels, 1,471 colours at 99.7 % lit); the white is that page's background, but the page is the glyph atlas and the app still installs no screen.",
-    "next_measurement": "Read one glyph draw's own UV attribute beside its quad with P2_GPU_UI_TRACE=1 P2_FLIP_AT_DRAW=19000 and check whether its vertex window (VGT_INDX_OFFSET, ctx 0x102) names the record it fetches, before any executor changes."
+    "stop": "(if) Gate 3 is NOT MET. The page draw is faithful to the guest's own instruction and its decode is right, but refusing it removes only part of the wash: the pale duplicate of the logo and the ray wedges stay, the flip's dropped fills are zero-area stems, and the app still installs no screen.",
+    "next_measurement": "Name the draw that paints the pale duplicate of the logo: one lit flip's [tail] with P2_GPU_SKIP_FULLPAGE=1, each route-quad draw's own quad and UV rect beside the crisp logo's."
   },
-  "stop": "(ha) Gate 3 is NOT MET. Every presented frame now shows the title screen's own composition - logo, \"2\", rainbow sphere, clouds, sunburst rays, PLAY bar - with black wedges where the draws whose program samples no image are dropped, so the picture is not yet 1:1.",
+  "stop": "(if) Gate 3 is NOT MET. The whole-target page draw samples the descriptor the guest names (srsrc 1 = SH 0x10, base resolves), so it is executed faithfully; the frame's pale duplicate of the logo is painted by other draws and is the next blocker named.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -108,8 +108,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 92,
-      "detail": "(ie) per-sprite UV/quad decode confirmed from the guest's bytes; probes left the draw path; 1,638 colours at 100.0 % lit, ratio 0.831",
-      "gap": "(ie) the page draws its whole 4096 atlas over the whole target (#17159) and that is the second logo and the rays: the console must sample a different descriptor or a different height (next measurement); no screen installed (fz)"
+      "detail": "(if) the page draw's program samples srsrc 1 and the T# there equals SH 0x10 word for word; refusing the whole-extent page stretch drops the small atlas copy (185,179 -> 85,843 colours) but not the pale logo duplicate; lit flips 1,394 colours at 100.0 % lit, ratio 0.976",
+      "gap": "(if) the pale duplicate of the logo and the ray wedges survive the page draw's removal, so the per-sprite draws paint them; 39 of 48 dumped flips present a cleared buffer; no screen installed (fz)"
     },
     {
       "name": "Audio, input, save, profile",
@@ -118,11 +118,11 @@
       "gap": "MP3 undecoded; no save written"
     }
   ],
-  "next_measurement": "Compare the pixel program's own srsrc descriptor and the page's CB_COLOR0_INFO height against the port's SH 0x10 word for draw #17159, the draw that stretches the whole 4096 page over the whole target.",
+  "next_measurement": "Name the draw that paints the pale duplicate of the logo: one lit flip's [tail] with P2_GPU_SKIP_FULLPAGE=1, each route-quad draw's own quad and UV rect beside the crisp logo's.",
   "verified": [
-    "(ie) two runs: 428 flips/[dedupe] 6000 and 419 flips/[dedupe] 5500; out/if2 flip-0410 0.00 % black, 122,140 colours",
-    "(ie) the whole-page draw #17159: attr 0 (0,0)-(1920,1080) px, attr 1 (0,0)-(1,1), BLEND0 0x40000504; skipping it leaves the page flat (out/ie1)",
-    "(ie) [cover] now analyses the flip's own frame: no more 1,555,200/0 alternation; frame_compare ratio 0.831 at 100.0 % lit"
+    "(if) #17491 program `sample 1 srsrc 1 ssamp 3 dmask f`; T# at srsrc 1 = SH 0x10 = `01e61380 02500000 03ffcfff 94d00fac`, base resolves",
+    "(if) atlas: 256 alpha values, 33.55 % alpha 0, 43.37 % alpha 255, 33.62 % black RGB",
+    "(if) P2_GPU_SKIP_FULLPAGE: 8 stretches refused, colours 185,179 -> 85,843, the pale logo stays"
   ],
   "phases": [
     {

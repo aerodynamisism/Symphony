@@ -5069,6 +5069,33 @@ static int p2_draw_samples_image(void)
     return cached_sample != 0;
 }
 
+/* `P2_GPU_UI_TRACE`: the window of user data the bound pixel program's `IMAGE_SAMPLE` names, beside
+ * the fixed slot the composition reads (`compose_source()` reads SH 0x10, i.e. srsrc 1). A program
+ * that names another window is sampling a different descriptor than the one this port decodes into
+ * the draw's source image, so the picture is built from a texture the guest never named for that draw
+ * (2026-12-12 (ha); the whole-target page draw of (ie) is the one this pass reads). Non-acting. */
+static void ps_window_trace(const char *tag, unsigned long draw_no)
+{
+    const uint8_t *code = xform_program(0x08u, NULL);
+    if (!code)
+        return;
+    struct xf_psinfo ps;
+    xf_ps_decode(code, 0x400u, &ps);
+    const unsigned w = 0x0cu + ps.srsrc * 4u;
+    const uint32_t base = (uint32_t)g_xf.sh[w];
+    unsigned nz = 0;
+    const uint8_t *p = base ? xf_resolve(((uint64_t)base << 8) | xf_map_tag(), 0x1000u) : NULL;
+    for (unsigned i = 0; p && i < 64u; i++)
+        nz += p[i] != 0u;
+    fprintf(stderr,
+            "[page]   %s pixel program #%lu: sample %d srsrc %u ssamp %u dmask %x; T# at the "
+            "srsrc window %08x %08x %08x %08x (base %s, %u of 64 byte(s) non-zero), at SH 0x10 "
+            "%08x %08x %08x %08x\n",
+            tag, draw_no, ps.sample, ps.srsrc, ps.ssamp, ps.dmask, g_xf.sh[w], g_xf.sh[w + 1u],
+            g_xf.sh[w + 2u], g_xf.sh[w + 3u], p ? "resolves" : "no record", nz, g_xf.sh[0x10u],
+            g_xf.sh[0x11u], g_xf.sh[0x12u], g_xf.sh[0x13u]);
+}
+
 /* The T# the draw's pixel stage samples, read from the four user-data words the guest writes
  * at SH 0x10 and decoded by the one reader the sampler and the inventory share (xf_image_decode),
  * so the blit cannot disagree with what the run reports. */
@@ -6780,8 +6807,7 @@ static unsigned quad_draw_first(unsigned nverts)
         }
         if (!placed)
             return w;
-    }
-    float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
+    }    float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
     if (compose_uv_rect_from(w, nverts, &u0, &v0, &u1, &v1) < 0) {
         /* The window has positions but no UV rectangle this reader accepts. Reading it anyway was
          * tried and reverted: the present-chain draws take the same path, and their windows hold a
@@ -10576,12 +10602,47 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
          * provably redundant, and the measured cost of running these is inside the host's noise. */
         /* An own-window fill keeps its own vertex records; a draw with no descriptor keeps the
          * standing head/own-window rule of `quad_exec()`. */
+        /* The window rule of `quad_draw_first()` also required a UV rectangle, which an untextured
+         * draw never has, and a variant that used a positioned window without one left the frame
+         * byte-for-byte the same (measured (if)): those draws are zero-area stems - #17496's own
+         * window 442 holds (960,950)..(960,952), 0 pixels wide - so they paint nothing either way and
+         * the head path stays. */
         const int fill_ok =
             d && (own_window_fill ? quad_exec_one(draw_no, d, w, h, dp, NULL, quad_first_vertex(), nverts)
                                   : quad_exec(draw_no, d, w, h, dp, NULL, nverts));
         compose_tail_note(draw_no, (uint32_t)cb, 0u, 0, 0, 0, 0xFFu, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0,
                           fill_ok ? CT_TAIL_FILL : CT_TAIL_FILL_NO_GEOM, NULL, fill_ok ? d : NULL,
                           dp, w, h);
+        /* `P2_GPU_FILL_TRACE=1` (probe, 2026-12-12 (if)): a draw with no texture descriptor that
+         * writes nothing is a clear the frame may be expecting, so its own vertex state is printed
+         * rather than left as "no geometry": the attribute table, the position descriptor, the
+         * window and the first records the same `xf_fetch()` the quad path uses. */
+        if (!fill_ok && getenv("P2_GPU_FILL_TRACE")) {
+            static unsigned told_fill;
+            if (told_fill++ < 6u) {
+                xf_vsharp fp, fu;
+                const int hp = xf_vsharp_at(g_xf_attr_tab, 0u, &fp);
+                const int hu = xf_vsharp_at(g_xf_attr_tab, 1u, &fu);
+                const unsigned wf = quad_first_vertex();
+                fprintf(stderr,
+                        "[filltrace] #%lu: cb 0x%08x %ux%u verts %u prim %u window %u first %u "
+                        "pos %s 0x%llx/%u dfmt %u uv %s 0x%llx/%u ctx102 0x%x blend %08x\n",
+                        draw_no, (unsigned)(uint32_t)cb, w, h, nverts, g_xf.uc[0x242], wf,
+                        quad_draw_first(nverts), hp ? "ok" : "MISSING",
+                        (unsigned long long)(hp ? fp.base : 0ull), hp ? fp.stride : 0u,
+                        hp ? fp.dfmt : 0u, hu ? "ok" : "MISSING",
+                        (unsigned long long)(hu ? fu.base : 0ull), hu ? fu.stride : 0u,
+                        g_xf.ctx[0x102u], g_xf.ctx[0x1E0u]);
+                for (unsigned k = 0; k < 6u; k++) {
+                    float p4[4] = {0.0f, 0.0f, 0.0f, 0.0f}, t4[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    const int a = xf_fetch(g_xf_attr_tab, 0u, wf + k, p4);
+                    const int b = xf_fetch(g_xf_attr_tab, 1u, wf + k, t4);
+                    fprintf(stderr, "[filltrace]   rec %u: pos %s (%.1f,%.1f) uv %s (%.4f,%.4f)\n", k,
+                            a ? "ok" : "MISSING", (double)p4[0], (double)p4[1], b ? "ok" : "MISSING",
+                            (double)t4[0], (double)t4[1]);
+                }
+            }
+        }
         if (fill_ok) {
             p2_target_note(d);
             if (presented >= 0)
@@ -10727,6 +10788,27 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
     }
     const int kind = p2_compose_route((uint32_t)im.base_field, (uint32_t)cb, covers, have_uv, qu0,
                                       qv0, qu1, qv1);
+    /* `P2_GPU_SKIP_FULLPAGE=1` (probe, 2026-12-12 (if)): do not paint a whole-target stretch of a
+     * texture's whole extent. The draw is painted from its own records and nothing is inferred here;
+     * this only answers what the frame is without it, so the sheet's contribution is measured instead
+     * of guessed. The write is charged to the allowance as if it had run, so the same draws run in
+     * both arms of an A/B and only these pixels differ. */
+    static int skip_fullpage = -1;
+    if (skip_fullpage < 0)
+        skip_fullpage = getenv("P2_GPU_SKIP_FULLPAGE") != NULL;
+    if (skip_fullpage && im.dfmt == 37u && have_uv && (qu1 - qu0) > 0.9f &&
+        (qv1 - qv0) > 0.9f) {
+        static unsigned told_skip;
+        if (told_skip++ < 8u)
+            fprintf(stderr,
+                    "[skipfull] #%lu: cb 0x%08x <- T# 0x%08x %ux%u uv (%.4f,%.4f)-(%.4f,%.4f) "
+                    "quad (%.0f,%.0f)-(%.0f,%.0f) covers %d\n",
+                    draw_no, (unsigned)(uint32_t)cb, (unsigned)(uint32_t)im.base_field, im.width,
+                    im.height, (double)qu0, (double)qv0, (double)qu1, (double)qv1, (double)qq.x0,
+                    (double)qq.y0, (double)qq.x1, (double)qq.y1, covers);
+        g_compose_pixels += (unsigned long long)w * (unsigned long long)h;
+        return 0;
+    }
 
     /* `P2_GPU_COMPOSE_STATS`: the inventory of (target, texture) pairs, printed the first time each
      * pair appears. The trace lines are capped, so a run's picture had to be inferred from a window;
@@ -10831,6 +10913,14 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
         /* A full-target draw of the font page is the one that puts the whole glyph sheet on the
          * presented surface: print its own window beside the head it fell back to, so the record the
          * draw really names is visible (2026-12-12 (gz)). */
+        /* The whole-target draw of a `dfmt 37` source: the one draw of a front-end flip that stretches
+         * an entire atlas page over the frame (2026-12-12 (ie)). Its own sampled window is printed
+         * beside the slot the composition reads, which is the (ie) next measurement. */
+        if (im.dfmt == 37u && covers) {
+            static unsigned told_full;
+            if (told_full++ < 2u)
+                ps_window_trace("whole-target", draw_no);
+        }
         if (font_page && (qq.x1 - qq.x0) > 1800.0f) {
             static unsigned told_page;
             if (font_page && told_page < 2u) {
@@ -10839,19 +10929,7 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                  * composition reads (`compose_source()` reads SH 0x10, i.e. srsrc 1). A program that
                  * names another window is sampling a different descriptor than the one this port
                  * decodes into the draw's source image (2026-12-12 (ha)). */
-                const uint8_t *code = xform_program(0x08u, NULL);
-                if (code) {
-                    struct xf_psinfo ps;
-                    xf_ps_decode(code, 0x400u, &ps);
-                    fprintf(stderr,
-                            "[page]   band pixel program: sample %d srsrc %u ssamp %u dmask %x; T# "
-                            "at the srsrc window %08x %08x %08x %08x, at SH 0x10 %08x %08x %08x "
-                            "%08x\n",
-                            ps.sample, ps.srsrc, ps.ssamp, ps.dmask,
-                            g_xf.sh[0x0cu + ps.srsrc * 4u], g_xf.sh[0x0du + ps.srsrc * 4u],
-                            g_xf.sh[0x0eu + ps.srsrc * 4u], g_xf.sh[0x0fu + ps.srsrc * 4u],
-                            g_xf.sh[0x10u], g_xf.sh[0x11u], g_xf.sh[0x12u], g_xf.sh[0x13u]);
-                }
+                ps_window_trace("band", draw_no);
             }
             if (told_page++ < 4u) {
                 const unsigned w = quad_first_vertex();
@@ -10884,19 +10962,7 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
             static unsigned told_cell;
             if (told_cell++ < 1u) {
                 page_dump_window(draw_no, "cell", quad_first_vertex());
-                const uint8_t *code = xform_program(0x08u, NULL);
-                if (code) {
-                    struct xf_psinfo ps;
-                    xf_ps_decode(code, 0x400u, &ps);
-                    fprintf(stderr,
-                            "[page]   cell pixel program: sample %d srsrc %u ssamp %u dmask %x; T# "
-                            "at the srsrc window %08x %08x %08x %08x, at SH 0x10 %08x %08x %08x "
-                            "%08x\n",
-                            ps.sample, ps.srsrc, ps.ssamp, ps.dmask,
-                            g_xf.sh[0x0cu + ps.srsrc * 4u], g_xf.sh[0x0du + ps.srsrc * 4u],
-                            g_xf.sh[0x0eu + ps.srsrc * 4u], g_xf.sh[0x0fu + ps.srsrc * 4u],
-                            g_xf.sh[0x10u], g_xf.sh[0x11u], g_xf.sh[0x12u], g_xf.sh[0x13u]);
-                }
+                ps_window_trace("cell", draw_no);
             }
         }
         fprintf(stderr, "[place] draw #%lu: viewport x %g %g y %g %g\n", draw_no,
