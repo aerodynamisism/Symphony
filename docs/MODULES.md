@@ -376,6 +376,16 @@ value, `(255,255,255)`, on all 4,194,304 samples, with alpha as the only varying
 only in palette-interpolation rounding, about 1 % of values). The flat white at 128 MB is therefore the guest's
 own full-target unblended quad of that page, not a decode defect. Status `done` for the dump and the decode.
 
+**Measured, as of (gt).** A draw the full-target repeat rule answers is an **answer**: `compose_try_inner()`
+records it as route `repeat` (`CT_TAIL_REPEAT`) and returns 1, like the row path's `P2_GPU_COPY_DEDUPE`
+skip. Before this, such a draw fell through to the fill, blit and copy attempts and returned 0 from the
+refusal block, and `compose_try()` reads that value as "this draw composed the buffer": `g_present_composed_any`,
+`g_present_dirty_buf[]` and `g_present_src_buf[]` were left unset, so `sceVideoOutSubmitFlip` treated the
+buffer as never composed and `p2_gnm_present_repair()` refilled it from an empty source. Measured A/B at
+guest draw 19,000: 1,471 colours at 99.7 % lit against 1 colour at 0.0 % lit. The kind-2 refusal line also
+no longer prints the identity-copy guard's `source holds no pixels` label for a draw that never reached that
+guard. Status `done` for the contract, `open` for the picture the frame carries.
+
 **Measured, as of (fu).** `P2_FLIP_TAIL` records each composition draw of a flip in stream order with the
 route it took, the guest's own blend bit and the target's bytes after it, and the flip dump line now names the
 flip it belongs to. Measured at the same flip (500, `P2_GPU_PRESENT_ALIAS=0`): 8 MB presents 4,849 colours at

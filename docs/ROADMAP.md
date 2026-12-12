@@ -12,7 +12,14 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (fz): **Gate 3 is NOT MET and the producer chain is closed with no unmeasured lead.**
+- Current stop (gt): **Gate 3 is NOT MET, and the presented frame is no longer a cleared buffer.** A
+  present copy the composition's repeat rule answered used to return 0, and `compose_try()` reads that
+  value as "this draw composed the buffer", so the flip's repair path refilled the buffer from an empty
+  source. Measured A/B at guest draw 19,000 (`P2_FLIP_AT_DRAW=19000`): **1,471 colours at 99.7 % lit**
+  with the fix against **1 colour at 0.0 % lit** with only that change reverted, ratio 0.925 against the
+  reference's median 1,361 at 100.0 %. The picture is the UI glyph atlas under a white page, not the
+  title screen, and the app still installs no screen (fz).
+- Previous stop (fz): **the producer chain is closed with no unmeasured lead.**
   The last named builder `0x40765400` is a wide-string assign into message `+0x18` (**15 hits**, 6,563,538
   faults elsewhere) with 463 callers, not a type writer. Its only caller among the senders, `0x40303ae0`,
   writes the literal `5` (**2 hits**; send site `0x40303c59` **1 hit**). The app's message funnel

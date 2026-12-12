@@ -16006,3 +16006,75 @@ port 19 flips, median 1 colour, 0.0 % lit; reference 180 frames, 1,361 colours, 
 **Next measurement.** Keep the route in the record but exempt the page source (`dfmt 37`) from the blit
 skip, so the painting blit always runs while the composite repeats still collapse; then measure both the
 default rate and a capture triggered by `P2_FLIP_AFTER_PAINT` in the same run.
+
+## 2026-12-12 (gt) - a repeat the collapse rule answers is an answer, not a refusal; the presented frame stops being a cleared buffer
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`: in `compose_try_inner()` the full-target
+repeat rule (`compose_blit_repeats()`) recognised a repeat and then let the draw fall through to the
+fill, blit and copy attempts, so it ended in the refusal block with `route refused`,
+`quad declined (not called)` and the unmeasured label `row copy declined: source holds no pixels`.
+A repeat is a draw whose bytes the previous identical draw (same target, source, UV rect and tint)
+of the same flip already wrote, so it is answered: the new branch records it as route `repeat`
+(`CT_TAIL_REPEAT`, `:9186`) and returns 1, the contract the row path's `P2_GPU_COPY_DEDUPE` skip
+already used (`:7593`). The kind-2 refusal line also stops printing the identity-copy guard's
+reason for a draw that never reached that guard (`:10612`).
+
+**Measured, A/B in the same guest state.** Both runs: `P2_FLIP_AT_DRAW=19000 P2_FRAME_DIR=out/gtA`
+(or `out/gtB`) `./build/src/p2boot Game/CUSA00743 --timeout 32`, exit status 0, host load 2.5-3.5 on
+2 cores. The sample is anchored to the guest's own draw count because a flip index moves with host
+speed (measured (gn)).
+
+| build | the sample | presented frame |
+| --- | --- | --- |
+| (gt) | `flip #474 at draw 19008` | **81,814 colours**, `ffffffff` on 44.4 %, 2,066,357 non-black (99.6 % lit) |
+| the same source with only this change reverted | `flip #497 at draw 19026` | 1 colour `00000000`, 0 non-black |
+
+A second (gt) run reported the identical 81,814 colours at guest draw 18,023, and a run at
+`P2_FLIP_EVERY=50` reported the same 81,814 at draw 18,615, so the figure is not a sampling
+accident. The picture was viewed (`out/gtA/flip-0474.png`): a white page carrying the UI glyph atlas
+in coloured text runs. It is the guest's own front-end page and **not** the title screen, so Gate 3
+stays **NOT MET**.
+
+**Root cause.** `compose_try()` (`:8987`) turns its return value into the record the flip reads:
+`rc != 0` sets `g_present_composed_any`, `g_present_dirty_buf[buf]` and `g_present_src_buf[buf]`
+(`:9003`-`:9013`), and `rc == 0` sets none of them. A present copy that the collapse rule had
+answered was therefore recorded as *not composed*, so the flip saw "buffer %u had no copy since the
+previous flip" and `p2_gnm_present_repair()` (`src/runtime/modules/libvideoout.c:4163`) filled it
+from the last composed source - an empty surface - and the dump read `00000000` on every pixel.
+The collapse rule was doing the right thing to the pixels and the wrong thing to the bookkeeping.
+
+**Counts.** 957 command buffers, 237,046 packets, 19,507 draws, 0 not resolvable, 355 exports,
+21,033,466 HLE calls (13 answered 0), 22.3 flips/s over 32 s. The reverted build in the same window
+reported 26.9 flips/s. Both are far below the 50 floor recorded at (fa); this host has 2 CPUs and
+this agent holds 1.8 of them, so the rate is not comparable today and no rate claim is made here.
+
+**Exact stop.** Timeout at 32 s with exit status 0; no fault and no signal. Threads parked at run
+end as before: `sceKernelWaitEventFlag` (pad), `sceAudioOutOutputs`, three `sem_wait`, the Fios
+worker and two guest `sceKernelUsleep` sites.
+
+frame diff: port `out/gtA` 1 frame, 1,471 colours at 99.7 % lit; reference `out/ref-reference/frames` 180 frames, median 1,361 colours at 100.0 % lit; colour ratio 0.925, lit +0.3 pp — the closest the port has measured, and still not the title screen.
+
+**Reference sweep.** `python3 tools/ref_search.py 'repeat draw skip identical blit'` and
+`python3 tools/ref_search.py 'compose draw answered not refused route'`: both patterns are
+`NOT COVERED` by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework,
+Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). No reference has a
+per-draw repeat rule, so what a repeat means for the frame's bookkeeping is this port's own
+decision, kept as the row path's existing contract. Both sweeps are recorded in
+`docs/BLOCKER-REFERENCES.md` (gt).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run this pass: the host has 2
+CPUs and the agent process holds 1.8 of them, so an emulator run beside the port would compare two
+contended processes instead of two renderers; the recorded capture `out/ref-reference/frames`
+(shadPS4 on lavapipe, 180 frames) is the baseline. `python3 tools/frame_compare.py out/gtA
+--against out/ref-reference/frames` reads the port's 1,471 colours at 99.7 % lit against the
+reference's median 1,361 at 100.0 %, ratio 0.925; the same command on `out/gtB` (the reverted
+build) reads 1 colour at 0.0 % lit, ratio 0.001.
+
+**Host load.** 2.5-3.5 across the four runs of this pass (A, B, the repetition and the
+`P2_FLIP_EVERY` capture), so the load applies to both builds.
+
+**Next measurement.** The frame is the UI glyph page, so name the draw that paints the white page
+over it: `P2_FLIP_TAIL=40 P2_FLIP_AT_DRAW=19000` on this build, then read that draw's own
+`CB_TARGET_MASK` (`0x08e`, MRT0 bits) and `CB_COLOR_CONTROL` (`0x202`) to see whether it may write
+RGB at all, before any executor is changed.

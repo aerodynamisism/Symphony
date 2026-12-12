@@ -9181,11 +9181,12 @@ enum {
     CT_TAIL_COPY,
     CT_TAIL_REFUSED,
     CT_TAIL_FILL_NO_GEOM,
+    CT_TAIL_REPEAT,
     CT_TAIL_ROUTES
 };
 static const char *const g_ct_tail_route[CT_TAIL_ROUTES] = {"budget-skip", "fill",       "quad",
                                                          "blit",        "copy",       "refused",
-                                                         "fill-no-geom"};
+                                                         "fill-no-geom", "repeat"};
 
 struct compose_tail_rec {
     unsigned long draw;
@@ -10534,8 +10535,22 @@ ui_trace_done:;
          * flip, which is the cost the exemption pays (measured 2026-12-11 (gk)). */
         const int repeat = kind == 2 && covers && blit_off && dst &&
                            compose_blit_repeats(dst, &im, have_uv, qu0, qv0, qu1, qv1, qq.c[0]);
-        const int did_quad =
-            !repeat && kind == 2 && quad_exec(draw_no, dst, w, h, pitch, &im, nverts);
+        if (repeat) {
+            /* The repeat rule already wrote this draw's bytes into this target in this flip, so the
+             * draw is answered - not refused. It used to fall through to the fill, blit and copy
+             * attempts below and end in the refusal block, which printed `route refused` and
+             * `g_quad_why` untouched (`quad declined (not called)`) for a draw the port had in fact
+             * handled. Measured 2026-12-12 (gt): all 24 composite draws of flip 450
+             * (`[tail] #17272 ... 0x1f88900 -> 0x1f9bf80 dfmt 10, kind 2 covers 1, uv 0..1`) carried
+             * `route refused` with the source bytes `ff000000`, and passes (gg), (gi), (gj) and (gq)
+             * each read that label as a measurement of the copy guard. The same shape as the row
+             * path's `P2_GPU_COPY_DEDUPE` skip, which already returns 1. */
+            compose_tail_note(draw_no, (uint32_t)cb, (uint32_t)im.base_field, im.width, im.height,
+                              im.dfmt, kind, covers, qu0, qv0, qu1, qv1, have_uv, CT_TAIL_REPEAT,
+                              qq.c[0], dst, pitch, w, h);
+            return 1;
+        }
+        const int did_quad = kind == 2 && quad_exec(draw_no, dst, w, h, pitch, &im, nverts);
         if (did_quad)
             compose_blit_remember(dst, &im, have_uv, qu0, qv0, qu1, qv1, qq.c[0]);
         if (compose_cost_on())
@@ -10600,7 +10615,11 @@ ui_trace_done:;
                         im.dfmt, kind, covers, have_uv, nverts, g_xf.uc[0x242u],
                         (int)(g_xf.ctx[0x1E0] & 1u), presented, g_quad_why,
                         kind == 0u ? "declined" : "not applicable", "declined",
-                        presented < 0 ? "declined: source holds no pixels" : "declined");
+                        /* The identity-copy guard is not on this route: a kind 2 draw is refused by
+                         * the quad and blit executors, so its reason must not be printed as the copy
+                         * guard's `source holds no pixels` (that label was read as a measurement of
+                         * the guard by (gg), (gi) and (gj)). */
+                        kind == 2u ? "not attempted on this route" : "declined");
             if (idx < 8u && told[idx] <= 3u) {
                 /* The bytes at the same two surfaces the decision is made on: the source the draw
                  * samples and the target it writes, read here rather than assumed (2026-12-11 (gh)). */
