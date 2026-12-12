@@ -57,8 +57,8 @@
       "(hd) The repeat exemption is licensed on an idempotent write (unblended, or SrcAlpha over a fully opaque source), not on the blend bit: [dedupe] skips return to 5,500 per run and the 45 s window presents 408-413 flips. Black stays 0.00 %; ratio 0.832 -> 0.860; build warning-clean, ctest 23/23.",
       "(hc) The blend enable is bit 30, not bit 0: the UI's 0x40000504 (enable, SrcAlpha, OneMinusSrcAlpha) was drawn opaque, so the atlas's black area replaced the cloud backdrop. Black falls 2.28 % -> 0.00 %, lit 97.5 % -> 100.0 %, colour ratio 0.610 -> 0.832; build warning-clean, ctest 23/23."
     ],
-    "stop": "(im) Gate 3 is NOT MET. The presented frame is now the guest's own composite, not the atlas page: the page covered every flip because one draw per flip had its vertex window rejected and was answered with the shared head scaffold (libgnmdriver.c:6842). The wordmark is still about 1.6x the reference's and cut off at the right, ray wedges cross the frame, the PLAY button is a sheared parallelogram, and the app installs no screen.",
-    "next_measurement": "Take the draw that paints the 1.6x wordmark (the 1.2-1.6x quad class beside the 206 draws at 1.0x in the [place] texel ratio) and print its window beside the same cell's 1:1 draw, to say whether the scale comes from a second set of records or from the viewport fold."
+    "stop": "(io) Gate 3 is NOT MET. The presented frame is the guest's own composite, not the atlas page, and every non-paint reader now decodes the draw's own record instead of the shared scaffold (libgnmdriver.c:6605). The wordmark is still ~1.6x the reference's with diagonal overlapping copies, ray wedges cross the sky, the PLAY pill is sheared, and the app installs no screen.",
+    "next_measurement": "Re-read the corrected [place] trace for one titledraw and its neighbours: the draws whose quad is 1.2-1.6x their texel rect can now be named directly and their own [vsharp] records compared with the draw before and after."
   },
   "stop": "(ik) Gate 3 is NOT MET. The clip rectangle is now the guest's own (0x00C/0x00D); what remains is the whole-target quads that magnify one atlas cell up to 6x over the screen.",
   "layers": [
@@ -107,8 +107,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 95,
-      "detail": "(im) The head scaffold is a copy's geometry: a draw whose window has no UV rect keeps its own window unless it samples a present-chain surface, so the 4096 atlas page no longer paints the frame (same-flip A/B: 55,882 -> 2,248 median colours).",
-      "gap": "(im) The wordmark is ~1.6x the reference's and cut off, ray wedges cross the frame and the PLAY pill is sheared; those draws' own records are the next measurement."
+      "detail": "(io) One owner for 'which record is this draw's': every reader but the paint path decoded record 0 (the shared scaffold) and described a quad no draw owns; the wrapper now uses quad_draw_first(), so the trace and the pixels agree.",
+      "gap": "(io) The wordmark is ~1.6x the reference's with diagonal overlapping copies, ray wedges cross the sky and the PLAY pill is sheared; no per-draw transform exists in the SH user data, so the cause is in the draw's own records."
     },
     {
       "name": "Audio, input, save, profile",

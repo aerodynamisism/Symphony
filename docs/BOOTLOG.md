@@ -17281,3 +17281,75 @@ and `out/im5/frame-0000.png` was read with `cloud_read_image` beside the referen
 **Next measurement.** Take the draw that paints the 1.6x wordmark - the one whose quad is 1.2-1.6x its
 texel rect in the same flip - and print its window beside the same cell's 1:1 draw, to name whether the
 scale comes from a second set of records or from the viewport fold the port applies to it.
+
+## (io) Every non-paint reader decoded record 0, which is why three passes chased the guest's data
+
+**What was open.** (in) closed with one unexplained observation: every traced `[place]` line reported vertex
+colour `(0,0,0,0)` and the same full-target box, while `[quad]` painted `1,1,1,1`, and the same draws looked
+~1.6x, staggered, overlapping and sheared.
+
+**The register-write experiment, as (in) named it.** `P2_SH_AT=<draw>[-<draw>]` (added to `xform_track()`,
+`libgnmdriver.c:1503`) prints every `IT_SET_SH_REG` made for the named draws with no display cap:
+
+    P2_SH_AT=19495-19515 P2_GPU_UI_TRACE=1 P2_GPU_PLACE_AFTER=19490 ./build/src/p2boot Game/CUSA00743 --timeout 150
+
+Result: **zero** SH writes between draw 19495 and draw 19515 (`out/logs/io2.log`). The title's draws run on a
+state block bound much earlier; the opcode census of the same run (35,482 draws) shows
+`IT_SET_SH_REG(0x76) x 19,189` and no `IT_SET_SH_REG_OFFSET`/`IT_SET_SH_REG_INDEX`/`IT_LOAD_SH_REG` at all, so
+there is no untracked SH write path and no per-draw model matrix in the SH user data. **Did not move pixels: no
+defect to fix there.**
+
+**The primitive-type check.** `opengnm/include/pm4/amdgfxregs.h:5334-5349` and `gnm_types.h:415-426` map
+`VGT_PRIMITIVE_TYPE` as `4 = DI_PT_TRILIST` (not a strip; `TRISTRIP = 6`, `RECTLIST = 17`). The port already
+honours that (`libgnmdriver.c:8424`, triangle list `ia = tri * 3`), and `p2_prim_quad_from_six()` (`:6763`)
+correctly **rejects** the band draw's records (record 0 equals record 3), so it draws the guest's own two
+triangles `(0,1,2)` and `(3,4,5)`. **Did not move pixels: triangle formation is right.**
+
+**The defect, found at `libgnmdriver.c:6605`.** The wrapper
+
+    static int quad_prepare(unsigned nverts, ...) { return quad_prepare_from(0u, nverts, ...); }
+
+passed **`0u`** - the buffer head - for every caller except the paint path, which uses
+`quad_prepare_from(first, ...)` with the draw's own window. Record 0 is this engine's shared scaffold
+(`(0,0)/(1920,0)/(0,1080)/(1920,1080)`, UV `0..1`), so `[place]`, `[vsbad]`, the geometry census and the
+duplicate-geometry table all described a quad no draw owns: the same full-target box for every draw, and the
+scaffold's colour `(0,0,0,0)` where the draw's record holds `(1,1,1,1)`. The fix routes the wrapper through
+`quad_draw_first()` - the one owner of "which record is this draw's" - so a trace cannot disagree with the
+pixels again.
+
+**Before and after, same window.** `[place]` at draws 19500-19502, before (`out/logs/im1.log`) and after
+(`out/logs/io3.log`, exit 0, 0 fault lines):
+
+    before  #19500 quad (0.0,0.0)-(1920.0,1080.0) uv (0.0000,0.0000)-(1.0000,1.0000)   #19501 and #19502 identical
+    after   #19500 quad (659.0,249.3)-(1266.5,770.8)  uv (0.1860,0.4387)-(0.3481,0.5779) src 4096x4096
+            #19501 quad (1006.2,275.0)-(1539.5,809.3) uv (0.0000,0.4402)-(0.1423,0.5828) src 4096x4096
+            #19502 quad (509.7,268.3)-(1210.6,802.6)  uv (0.1860,0.2957)-(0.3730,0.4382) src 4096x4096
+
+**Pixels did not move, and that is stated rather than claimed as progress.** The paint path already used the
+draw's window, so the presented frame is the one pass (im) measured: `out/im6-fix` median 2,248 colours at
+96.5 % lit, best 2,276, against the reference's median 1,361 at 100.0 % (median ratio 1.65). What this pass
+changes is the evidence every later pass reads - and that evidence was wrong for three passes.
+
+frame diff: port `out/im6-fix` (unchanged by this pass, 3 dumped, 3 lit) median **2,248** colours at **96.5 %**
+lit, best 2,276, against `out/ref-reference/frames` median **1,361** (best 1,449) at 100.0 %; median ratio
+**1.65**. No new capture was taken because no pixel moved.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26. Fresh runs: `out/logs/io1.log` (exit 0),
+`out/logs/io2.log` (exit 0), `out/logs/io3.log` (exit 0), all 0 fault lines. Exact commands:
+
+    P2_SH_DUMP=1 P2_GPU_CTXREGS=1 ./build/src/p2boot Game/CUSA00743 --timeout 130
+    P2_SH_AT=19495-19515 P2_GPU_UI_TRACE=1 P2_GPU_PLACE_AFTER=19490 ./build/src/p2boot Game/CUSA00743 --timeout 150
+    P2_GPU_UI_TRACE=1 P2_GPU_PLACE_AFTER=19500 ./build/src/p2boot Game/CUSA00743 --timeout 120
+
+**Reference sweep.** `python3 tools/ref_search.py 'triangle strip vertex order rotated quad uv interpolation'`
+and `'title screen animation settle scale UI 1280x720 to 1920x1080'`: **NOT COVERED** by all 20 checkouts. The
+primitive-type mapping that decided the second test *is* covered and is cited above
+(`opengnm/pm4/amdgfxregs.h:5334-5349`, `gnm_types.h:415-426`).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run (host loaded); the standing comparison
+`tools/frame_compare.py out/im6-fix --against out/ref-reference/frames` is quoted on the `frame diff:` line.
+
+**Next measurement.** Re-read the corrected `[place]` lines for one titledraw and its neighbours: with the head
+artefact gone, the trace now shows each draw's real quad, so the draws whose quad is 1.2-1.6x their texel rect
+can be named directly, and their own `[vsharp]` records compared with the draw before and after - the question
+(in) could not answer from a column that described record 0.

@@ -3946,3 +3946,19 @@ from shadPS4 `src/video_core/renderer_vulkan/vk_rasterizer.cpp:151` at `libgnmdr
 | the atlas page painted over the whole frame every flip | `quad_draw_first()` answered record 0 (the shared scaffold: full-target positions, UV `0..1`) whenever a draw's own window had no readable UV rect; over a 4096 atlas that is the whole page. `#19579` (`VGT_INDX_OFFSET 0x4`) took that path, and its 8.3 MB write was the last in the flip | the surface a draw samples | **fixed (im)**, `libgnmdriver.c:6842`, helper `xf_present_paints()` `:4705` | same-flip A/B: `out/im6-old` (`P2_GPU_HEAD_ANY=1`) 230,400/230,400 samples non-black at 55,295-56,465 colours against `out/im6-fix` 222,023-222,623 at 79,839-81,030; the flat wash and the black wedge are gone |
 | the pale oversized wordmark, the ray wedges and the 1.6x title | not this draw: with the sheet gone the frame is the guest's own composite, and the wordmark is still ~1.6x the reference and cut off, with ray wedges across it | the draw that paints the 1.6x wordmark | **open, measured (im)** | `out/im6-fix/frame-0002.png` against `out/ref-reference/frames/frame-0039.png`; per-draw texel-to-pixel ratio from the `[place]` lines (1.2-1.6x group beside the 206 draws at 1.0x) |
 | the sheared PLAY pill | still present after the sheet is gone; the pill draws at a skewed quad | the same draw's window | **open, measured (im)** | `out/im6-fix/frame-0002.png` (bottom centre) against the reference's rounded pill |
+
+### (io) The record the non-paint readers decode, and the per-draw SH writes
+
+Sweeps: `'triangle strip vertex order rotated quad uv interpolation'` and
+`'title screen animation settle scale UI 1280x720 to 1920x1080'` - **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). The primitive-type mapping *is* covered: `opengnm/include/pm4/amdgfxregs.h:5334-5349` gives
+`DI_PT_TRILIST = 4`, `DI_PT_TRISTRIP = 6`, `DI_PT_RECTLIST = 17`, and `opengnm/include/gnm_types.h:415-426`
+gives the same GNM enum. `VGT_PRIMITIVE_TYPE` is uconfig 0x242 (`libgnmdriver.c:8424`).
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| every non-paint reader described record 0 instead of the draw's own record | `quad_prepare()` passed `0u` to `quad_prepare_from()`, so `[place]`/`[vsbad]`/the census decoded the shared scaffold (full-target box, UV `0..1`, colour `(0,0,0,0)`) for every draw | `quad_draw_first()` | **fixed (io)**, `libgnmdriver.c:6605` | `out/logs/io3.log` reports three distinct quads/UVs for draws 19500-19502 where `out/logs/im1.log` reported the scaffold three times; build warning-clean, ctest 26/26, guest run exit 0, 0 fault lines |
+| is there a per-draw placement transform in the SH user data? | none: the title's draws make **zero** SH writes (`P2_SH_AT=19495-19515`), the run's only SH opcode is `IT_SET_SH_REG` (19,189 packets), and no `IT_SET_SH_REG_OFFSET`/`_INDEX`/`IT_LOAD_SH_REG` appears | none | **measured, closed (io)** | `out/logs/io2.log`: 0 `SET_SH_REG` lines in the window; opcode census of 35,482 draws |
+| the ~1.6x, diagonal, overlapping glyphs and the sheared PLAY pill | still open: the paint path already used the draw's own window, so this fix names the evidence, not the geometry | the draw's own `[vsharp]` records vs its neighbours | **open (io)** | `out/im6-fix/frame-0002.png` against `out/ref-reference/frames/frame-0039.png` |

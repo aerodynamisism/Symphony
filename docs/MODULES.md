@@ -3465,3 +3465,17 @@ non-black, 55,295-56,465 colours, the page covering everything; new 222,023-222,
 79,839-81,030 colours, the guest's own composite. **Status `done`, guest-verified.** The `[place]` trace
 now also prints `indxoff` and `head` beside `first`, because `first 0` alone cannot be told apart between
 "the guest names record 0" and "the port threw the window away".
+
+### One owner for "which record is this draw's" (io)
+
+`quad_prepare()` (`libgnmdriver.c:6605`) is the wrapper every reader except the paint path uses. It passed
+`0u` to `quad_prepare_from()`, so `[place]`, `[vsbad]`, the geometry census and the duplicate-geometry table
+decoded **record 0** - the shared scaffold, a full-target box with UV `0..1` - for every draw. The paint
+path uses `quad_prepare_from(first, ...)` and was always right, so the traces and the pixels disagreed for
+three passes: measured (io), every `[place]` line in a 60,000-draw run reported the scaffold's colour
+`(0,0,0,0)` and the same box, while `[quad]` painted `(1,1,1,1)` and the draw's own quad.
+
+The wrapper now calls `quad_prepare_from(quad_draw_first(nverts), ...)`, so one function owns the answer.
+**Status `done`, guest-verified as a decode fix**: `out/logs/io3.log` reports three different quads and UVs
+for draws 19500-19502 where `out/logs/im1.log` reported the scaffold three times. No pixel changed; the paint
+path never used the wrapper.

@@ -6602,9 +6602,19 @@ static int quad_prepare_from(unsigned first, unsigned nverts, struct p2_quad *q,
     return 1;
 }
 
+/* The draw's own window, never the buffer head. This wrapper used to pass `0u`, so every caller but
+ * the paint path decoded record 0 - this engine's shared scaffold, positions
+ * `(0,0)/(1920,0)/(0,1080)/(1920,1080)` with UV `0..1` - and described a quad the draw does not own.
+ * Measured 2026-12-12 (io): every `[place]` line in a 60,000-draw run reported vertex colour
+ * `(0,0,0,0)` and the same full-target box while the paint, which uses `quad_prepare_from(first, ...)`,
+ * used the draw's own records; three passes read that column as a defect in the guest's data. One
+ * owner for "which record is this draw's" - `quad_draw_first()` - so a trace cannot disagree with the
+ * pixels again. */
+static unsigned quad_draw_first(unsigned nverts);
+
 static int quad_prepare(unsigned nverts, struct p2_quad *q, float mat[16], unsigned tw, unsigned th)
 {
-    return quad_prepare_from(0u, nverts, q, mat, tw, th);
+    return quad_prepare_from(quad_draw_first(nverts), nverts, q, mat, tw, th);
 }
 
 /* Reads `n` vertices from `first` as UVs and tint. UVs are a required input: a draw without them is
