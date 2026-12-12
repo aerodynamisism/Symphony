@@ -3930,3 +3930,19 @@ target rect is faithful and (ik)'s attribution of the pale art to that class's m
 | "most dumped flips are cleared buffers" | not a port defect: the mixed window above averaged the guest's black loading stretch over the title; every dumped flip from 350 on carries 2,073,600 non-black pixels | the window fix | **retracted (il)**, measured | `out/il8`: 10 of 10 frames from flips 600-650 at 100.0 % lit, 44,250-52,060 colours, median 1,742 against the reference's 1,361 |
 | the whole-target cropped-UV class is "the logo magnified 6x" | wrong: that class is the backdrop. Alone (`P2_GPU_ONLY_BAND=1`) it paints nothing, and suppressing it (`P2_GPU_SKIP_FULLPAGE=1`) blacks out every dumped flip | none | **superseded (il)** | `out/il5-skip`, `out/il7`: 1 colour, 0 non-black; `[rect]` shows tint `0,0,0,0` for the class |
 | the pale oversized echo glyphs and the skewed PLAY pill | a quad the guest submits and the port maps faithfully (slot 0 is the guest's own V# base); the open question is which record window those draws select | the draw's own record window | **open, measured (il)** | `out/il8/frame-0005.png` (flip 620) against `out/ref-reference/frames`; `P2_GPU_VS_AT=19660-19740` |
+
+### (im) A rejected vertex window, and the head scaffold as a copy's geometry
+
+Sweeps (`python3 tools/ref_search.py`), both **NOT COVERED** by all 20 checkouts (ChonkyStation4, EmuFive,
+GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries,
+opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4):
+`'VGT_INDX_OFFSET first vertex auto index draw'` and
+`'head scaffold vertex buffer record 0 full screen quad'`. The base-vertex rule the port follows is cited
+from shadPS4 `src/video_core/renderer_vulkan/vk_rasterizer.cpp:151` at `libgnmdriver.c:6806`; what a
+*rejected* window means is not described anywhere, so it is measured here.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| the atlas page painted over the whole frame every flip | `quad_draw_first()` answered record 0 (the shared scaffold: full-target positions, UV `0..1`) whenever a draw's own window had no readable UV rect; over a 4096 atlas that is the whole page. `#19579` (`VGT_INDX_OFFSET 0x4`) took that path, and its 8.3 MB write was the last in the flip | the surface a draw samples | **fixed (im)**, `libgnmdriver.c:6842`, helper `xf_present_paints()` `:4705` | same-flip A/B: `out/im6-old` (`P2_GPU_HEAD_ANY=1`) 230,400/230,400 samples non-black at 55,295-56,465 colours against `out/im6-fix` 222,023-222,623 at 79,839-81,030; the flat wash and the black wedge are gone |
+| the pale oversized wordmark, the ray wedges and the 1.6x title | not this draw: with the sheet gone the frame is the guest's own composite, and the wordmark is still ~1.6x the reference and cut off, with ray wedges across it | the draw that paints the 1.6x wordmark | **open, measured (im)** | `out/im6-fix/frame-0002.png` against `out/ref-reference/frames/frame-0039.png`; per-draw texel-to-pixel ratio from the `[place]` lines (1.2-1.6x group beside the 206 draws at 1.0x) |
+| the sheared PLAY pill | still present after the sheet is gone; the pill draws at a skewed quad | the same draw's window | **open, measured (im)** | `out/im6-fix/frame-0002.png` (bottom centre) against the reference's rounded pill |

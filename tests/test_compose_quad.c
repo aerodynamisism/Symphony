@@ -35,6 +35,7 @@ unsigned p2_prim_quad_count(unsigned prim, unsigned nverts);
 unsigned p2_prim_quad_start(unsigned prim, unsigned k);
 int p2_prim_quad_from_six(const float *x, const float *y, unsigned n);
 unsigned p2_vertex_window_first(uint32_t indx_offset);
+int p2_head_window_allowed(uint32_t tsharp);
 int p2_texel_writes(int textured, int blend, float texel_alpha);
 
 #define CHECK(c)                                                                   \
@@ -102,6 +103,21 @@ static int test_quad_from_six(void)
  * sane value is the window and a word this port misread is the buffer head. `shadPS4`
  * `src/video_core/renderer_vulkan/vk_rasterizer.cpp:151` passes it as the unindexed draw's
  * firstVertex, which is why the draw path and the route classification must both use it. */
+/* Whether a draw whose own window carries no UV rect may take the shared head scaffold as its
+ * geometry (2026-12-12 (im)). The head is a *copy's* geometry - a full-target quad over a whole
+ * surface - so only a draw that samples a surface the presented frame is built from may take it.
+ * Draw #19579 samples the 4096x4096 atlas and took the head, which painted the entire page over the
+ * presented composite; the test pins that it no longer can. */
+static int test_head_window(int head_allowed(uint32_t))
+{
+    CHECK(head_allowed(0x01f9bf80u) == 1);  /* the surface the chain fills */
+    CHECK(head_allowed(0x01f88900u) == 1);  /* the composite the chain reads */
+    CHECK(head_allowed(0x01fc7680u) == 1);  /* the flip buffer */
+    CHECK(head_allowed(0x01e61380u) == 0);  /* the 4096x4096 atlas page */
+    CHECK(head_allowed(0u) == 0);
+    return 0;
+}
+
 static int test_vertex_window(void)
 {
     CHECK(p2_vertex_window_first(0u) == 0u);
@@ -393,6 +409,8 @@ int main(void)
     if (test_blend_enable() != 0)
         return 1;
     if (test_write_idempotent() != 0)
+        return 1;
+    if (test_head_window(p2_head_window_allowed) != 0)
         return 1;
     if (test_vertex_window() != 0)
         return 1;

@@ -3445,3 +3445,23 @@ whose UV rect is a crop, to answer whether that class is a spurious layer. It is
 nothing (its tint is `(0,0,0,0)`), and `P2_GPU_SKIP_FULLPAGE=1` turns every dumped flip black
 (`out/il5-skip`, `out/il7`). The class is the frame's backdrop; the `[rect]` trace now prints the full
 `CB_BLEND0_CONTROL` word (`blend0 0x40000504`) rather than one bit of it.
+
+### A rejected vertex window is not a licence to invent a quad (im)
+
+`quad_draw_first()` (`libgnmdriver.c:6819`, rule changed at `:6842`) decides which record of the vertex
+buffer a draw's geometry is read from. It uses the guest's own `VGT_INDX_OFFSET` (`p2_vertex_window_first()`,
+`:6803`, the same rule shadPS4 applies as `vkCmdDraw`'s `firstVertex`,
+`third_party/refs/shadPS4/src/video_core/renderer_vulkan/vk_rasterizer.cpp:151`). When that window's UV
+rect cannot be read, it used to answer with record 0, this engine's shared scaffold - positions
+`(0,0)/(1920,0)/(0,1080)/(1920,1080)`, UV `0..1` - which over a 4096 atlas is the **whole page**. Measured
+2026-12-12 (im): one draw per flip (`#19579`, `VGT_INDX_OFFSET 0x4`, `T# 0x01e61380`) took that path and
+painted the page over the presented composite.
+
+The head is now used only when the draw **samples a surface the presented frame is built from** - `T#`
+0x01f9bf80, 0x01f88900, 0x01fc7680, or a surface the presenter recorded (`xf_present_paints()`, `:4705`).
+Any other draw keeps its own window and covers only what its records place. `P2_GPU_HEAD_ANY=1` restores
+the old rule; the two arms were captured at the same flips (400-402): old 230,400 of 230,400 samples
+non-black, 55,295-56,465 colours, the page covering everything; new 222,023-222,623 non-black,
+79,839-81,030 colours, the guest's own composite. **Status `done`, guest-verified.** The `[place]` trace
+now also prints `indxoff` and `head` beside `first`, because `first 0` alone cannot be told apart between
+"the guest names record 0" and "the port threw the window away".

@@ -17171,3 +17171,113 @@ timeline stays the measurement of record. Recorded in `docs/BLOCKER-REFERENCES.m
 cleanly) and print its V#'s full record window next to the draw immediately after it, to name which record
 selects its quad: `P2_GPU_VSAT`-style dump of `nverts` records from the draw's own `first`, against the
 `0x6001fb9f8000` scaffold the trace keeps returning.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run in this pass (the host was loaded by
+this pass's own runs); `tools/frame_compare.py out/il8 --against out/ref-reference/frames` produced the
+figures on the `frame diff:` line above. *(Added by pass (im): the `pass_commit` case requires this
+paragraph and (il) shipped without it. No conclusion above is changed.)*
+
+## (im) The head scaffold is a copy's geometry, not a sprite's
+
+**What was open.** (il) left the frame with a pale oversized echo of the wordmark and a sheared PLAY pill
+and named the next measurement: dump the record window of one wordmark draw beside the draw after it and
+say which record selects its quad.
+
+**What the records say.** `P2_GPU_UI_TRACE=1 P2_GPU_PLACE_AFTER=19500` prints, for each draw, its
+`VGT_INDX_OFFSET` and whether the port used that window or the shared head. Two runs of the same window
+(`out/logs/im1.log`, `out/logs/im3.log`) show every draw's window advancing by its own vertex count
+(`0x34, 0x3a, 0x40, 0x46 ...`), so the window is the guest's own, **except one draw**:
+
+    [place] draw #19579: nverts 6 first 0 indxoff 0x4 head 1 prim 0x4
+    [place] draw #19579: cb 0x01f9bf80 quad (0.0,0.0)-(1920.0,1080.0) uv (0.0000,0.0000)-(1.0000,1.0000) src 4096x4096
+
+That draw names record 4 of its buffer, the port's UV-rect reader rejects the window, and
+`quad_draw_first()` answered with record 0 - this engine's shared scaffold, positions
+`(0,0)/(1920,0)/(0,1080)/(1920,1080)` with UV `0..1` - which samples the **whole 4096x4096 atlas page**
+and paints it over the presented composite. Its 8.3 MB write is the largest in the flip, so it is also
+the draw the frame ends with. The black wedge in the sky and the flat wash that made every flip 100 %
+non-black were that page's own empty cells, and the pale oversized wordmark was a cell of it seen at
+**0.47x**. The ray wedges and the sheared PLAY pill are **not** the page: both survive this fix (below), so
+whatever draws them is separate and still open.
+
+**Root cause in the port.** The head scaffold is the geometry of a *copy*: a full-target quad over the
+whole extent of a surface. The fallback applied it to every draw whose window its UV reader rejected, and
+the state that separates a chain copy from a sprite - the one (fj) recorded as missing - is the surface
+the draw **samples**. `quad_draw_first()` (`libgnmdriver.c:6842`) now takes the head only when the draw
+samples a surface the presented frame is built from (`T#` 0x01f9bf80, 0x01f88900, 0x01fc7680, or a
+surface the presenter recorded, `xf_present_paints()` at `:4705`), and otherwise keeps the guest's own
+window. No draw is filtered, no address of a logo is named: a draw that samples an image and carries no
+UV rect covers what its own records place, and nothing is invented for it.
+`P2_GPU_HEAD_ANY=1` restores the old rule for an A/B at the same flip.
+
+**Measured effect, same flips both arms.** `out/im6-fix` against `out/im6-old`, both dumping flips 400-402
+of a fresh run (`out/logs/im6-fix.log`, `out/logs/im6-old.log`, exit 0, no fault lines):
+
+| arm | non-black samples | colours | what the frame is |
+| --- | --- | --- | --- |
+| old rule (`P2_GPU_HEAD_ANY=1`) | 230,400 of 230,400 | 55,295-56,465 | the atlas page at 0.47x covering every pixel, black wedge top-left, pale ghost wordmark |
+| this pass | 222,023-222,623 | 79,839-81,030 | the guest's own composite: cloud backdrop to the edges, wordmark, rays, pill |
+
+The flat sheet cover and the black wedge are gone. The bytes are the guest's sprites now, not one page.
+
+**Limit of that A/B, stated.** A flip number is not a stable time base: the guest animates on the wall
+clock, so flip 400 at one flip rate is a different animation moment from flip 400 at another, and a third
+run at the same flip (`out/im7`, 3 frames) reads 355-20,579 colours instead of 79,839-81,030. The figures
+above are therefore indicative, and the structural evidence carries the claim instead: `[place]` prints the
+sheet draw's own quad (full target, UV `0..1`, `src 4096x4096`, `cb 0x01f9bf80`) under the old rule and
+`[window]` prints that the same draw no longer takes the head under the new one.
+A second, independent run (`out/im5`, `P2_FRAME_AFTER=400`) shows the same lit frame; the frames the same
+build dumps at flips 350-355 are black, which is the guest's own loading stretch, not this change.
+
+**Two consequences, stated rather than hidden.** First, a draw that keeps its own window now has no UV
+rect, so `have_uv` is 0 for it and the route classification treats it as a fill of its vertex colour
+(`p2_compose_route()`, `libgnmdriver.c:10946`) instead of a textured quad - the record of that is here,
+not in a silent change. Second, returning `w` asserts that window `w` holds **this** draw's records, and
+nothing measured yet proves that: the staging buffer is shared, so a neighbouring draw's quad is possible.
+The audit named this as the open risk and the next measurement is aimed at it, because the surviving 1.2-1.6x
+echo has exactly that shape.
+
+**What is still wrong, from the rendered PNG.** `out/im6-fix/frame-0002.png` against
+`out/ref-reference/frames/frame-0039.png`: the wordmark is about 1.6x the reference's and cut off at the
+right ("Peg" plus a fragment where the reference has "Peggle 2"), ray wedges cross the whole frame, and
+the PLAY button is still a sheared parallelogram. Those are the next measured step, not this pass's fix.
+
+frame diff: port `out/im6-fix` (3 dumped, **3 lit**) median **2,248** colours at **96.5 %** lit, best
+2,276, against `out/ref-reference/frames` median **1,361** (best 1,449) at 100.0 %; median ratio **1.65**,
+best-frame ratio **1.57**. The old rule at the same flips reads 55,882 median at 100.0 % lit.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26 (the new `compose_quad` case pins
+`p2_head_window_allowed()`); every run of `Game/CUSA00743` listed here exits **0** with **0 fault lines**.
+The commands, verbatim:
+
+    cmake --build build
+    P2_GPU_UI_TRACE=1 P2_GPU_PLACE_AFTER=19500 ./build/src/p2boot Game/CUSA00743 --timeout 150   # out/logs/im3.log
+    P2_FRAME_DUMP=6  P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=350 P2_FRAME_DIR=out/im4 ./build/src/p2boot Game/CUSA00743 --timeout 120
+    P2_SURFACE_DUMP=1f88900,1f9bf80 P2_FRAME_DUMP=2 P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=400 P2_FRAME_DIR=out/im5 ./build/src/p2boot Game/CUSA00743 --timeout 100
+    P2_FRAME_DUMP=3 P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=400 P2_FRAME_DIR=out/im6-fix ./build/src/p2boot Game/CUSA00743 --timeout 95
+    P2_GPU_HEAD_ANY=1 P2_FRAME_DUMP=3 P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=400 P2_FRAME_DIR=out/im6-old ./build/src/p2boot Game/CUSA00743 --timeout 95
+
+`out/logs/im1.log` is the same `UI_TRACE`/`PLACE_AFTER` run at 140 s with the pre-fix binary; `im2` is a
+330 s run that never reached flip 1500 on this loaded host and dumped nothing (recorded so it is not
+mistaken for a pass). **The coverage cost, stated:** before this change the invented page made every flip
+from ~350 onwards non-black, including the flips that carry no guest content yet; after it, the dumps at
+350-355 are black and the first lit dump is at 400 (`out/im4` against `out/im6-fix`). The first painted
+flip therefore moved later, which is the guest's own timeline and not a regression in coverage - but it is
+a change in what a dump shows at a given flip, and it belongs in the record.
+
+**Reference sweep.** `python3 tools/ref_search.py 'VGT_INDX_OFFSET first vertex auto index draw'` and
+`'head scaffold vertex buffer record 0 full screen quad'`: both **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). The `VGT_INDX_OFFSET` rule itself is already cited from shadPS4
+`src/video_core/renderer_vulkan/vk_rasterizer.cpp:151` at `libgnmdriver.c:6806`; what no reference covers
+is what a rejected window means, so the port's own same-flip A/B is the evidence. Recorded in
+`docs/BLOCKER-REFERENCES.md` (im).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run (the host was loaded by this pass's own
+runs); `tools/frame_compare.py out/im6-fix --against out/ref-reference/frames` produced the figures above,
+and `out/im5/frame-0000.png` was read with `cloud_read_image` beside the reference's `frame-0039.png`.
+
+**Next measurement.** Take the draw that paints the 1.6x wordmark - the one whose quad is 1.2-1.6x its
+texel rect in the same flip - and print its window beside the same cell's 1:1 draw, to name whether the
+scale comes from a second set of records or from the viewport fold the port applies to it.

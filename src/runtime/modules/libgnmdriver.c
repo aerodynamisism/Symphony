@@ -4710,6 +4710,22 @@ static int xf_present_paints(uint32_t cb)
     return 0;
 }
 
+/* Whether a draw that samples `tsharp` may take the shared head scaffold (record 0: positions
+ * `(0,0)/(1920,0)/(0,1080)/(1920,1080)`, UV `0..1`) as its geometry when its own window carries no UV
+ * rect the reader accepts. The head is a *copy's* geometry - a full-target quad over the whole extent of
+ * a surface - so only a draw that samples a surface the presented frame is built from may take it. The
+ * three words are this guest's present chain (`01f9bf80 -> 01f88900` and back, then the flip); the
+ * presenter's own record (`xf_present_paints()`) covers the rest. One owner for the question, so the
+ * rule and the traces cannot drift apart. Kept as a function of its input so ctest pins it
+ * (`tests/test_compose_quad.c`, case `compose_quad`). */
+int p2_head_window_allowed(uint32_t tsharp);
+int p2_head_window_allowed(uint32_t tsharp)
+{
+    if (tsharp == 0x01f9bf80u || tsharp == 0x01f88900u || tsharp == 0x01fc7680u)
+        return 1;
+    return xf_present_paints(tsharp);
+}
+
 /* `P2_GPU_COMPOSE_STATS=1` splits one draw's composition time into the work before the execution
  * decision (the geometry reads and the state census) and the four ways it can end (per-quad draw,
  * sampling blit, identity row copy), so a submission's cost is attributed to code, not a stage. */
@@ -6838,15 +6854,51 @@ static unsigned quad_draw_first(unsigned nverts)
         }
         if (!placed)
             return w;
-    }    float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
+    }
+    float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
     if (compose_uv_rect_from(w, nverts, &u0, &v0, &u1, &v1) < 0) {
-        /* The window has positions but no UV rectangle this reader accepts. Reading it anyway was
-         * tried and reverted: the present-chain draws take the same path, and their windows hold a
-         * 2x2 patch too, so every surface copy covered two pixels instead of the target and the
-         * capture came out 73 frames of black (measured 2026-12-11 (fj): 1 colour, 0.0 % lit). The
-         * head below is what those copies need; what is still missing is the state that tells a
-         * chain copy from this page draw, and that is (fj)'s next measurement. */
-        return 0u;
+        /* The head scaffold is a *copy's* geometry - a full-target quad over the whole extent of a
+         * surface - so it is the right answer only for a draw that samples a surface the presented
+         * frame is built from. Measured 2026-12-12 (im): draw `#19579` has `VGT_INDX_OFFSET 0x4` and
+         * samples the 4096x4096 atlas (`T# 0x01e61380`); its window's UV rect is rejected, the head
+         * was substituted, and record 0 of this engine's shared scaffold (positions
+         * `(0,0)/(1920,0)/(0,1080)/(1920,1080)`, UV `0..1`) painted the **whole atlas page** over the
+         * presented composite - the frame's one visible draw (`[place] draw #19579: cb 0x01f9bf80
+         * quad (0.0,0.0)-(1920.0,1080.0) uv (0.0000,0.0000)-(1.0000,1.0000) src 4096x4096`) and the
+         * source of the sheet, the pale oversized wordmark and the sheared PLAY button, all of which
+         * are cells of that page seen at 0.47x. A draw that samples anything else has no such
+         * meaning: without a UV rect it keeps its own window, so it covers what the guest placed and
+         * nothing is invented for it. */
+        const uint32_t ts = (uint32_t)g_xf.sh[0x10u];
+        /* `P2_GPU_HEAD_ANY=1` restores the rule this pass replaced (head for *any* failed window),
+         * so the two arms can be captured at the same flip: same draw, same guest time, one rule. It is
+         * read the way every other probe reads a flag, so `P2_GPU_HEAD_ANY=0` means off. */
+        static int head_any = -1;
+        if (head_any < 0) {
+            const char *e = getenv("P2_GPU_HEAD_ANY");
+            head_any = e && e[0] && e[0] != '0';
+        }
+        const int allowed = p2_head_window_allowed(ts);
+        if (allowed || head_any) {
+            /* Once per draw: the function is asked up to four times for one draw on a traced path. */
+            static unsigned long told_draw;
+            static unsigned told_keep;
+            if (told_draw != g_xf.draws + 1u && told_keep < 8u) {
+                told_draw = g_xf.draws + 1u;
+                told_keep++;
+                fprintf(stderr, "[window] draw #%lu: window %u has no UV rect -> head (%s, T# 0x%08x)\n",
+                        g_xf.draws + 1u, w,
+                        allowed ? "it copies a surface the frame reads" : "forced by P2_GPU_HEAD_ANY",
+                        ts);
+            }
+            return 0u;
+        }
+        /* Reading *every* such window was tried and reverted (measured 2026-12-11 (fj): 1 colour,
+         * 0.0 % lit) because the present-chain copies were in that set with a 2x2 patch. They are
+         * separated out above, by the surface they sample, which is the state (fj) was looking for;
+         * what is left is a draw that samples an image, whose geometry the guest placed at its own
+         * window. It keeps that window and covers exactly what its records place. */
+        return w;
     }
     /* A window whose quad covers the whole target is the composite/present chain, and there the
      * guest already means the head: those draws copy or stretch a surface over the target, and
@@ -11174,8 +11226,12 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
         /* The burst draw's own window, record by record, as the paint fetches it: the sheared UV
          * quad and the drifting cell rects can only be graded against these records. */
         if (atlas_late) {
-            fprintf(stderr, "[place] draw #%lu: nverts %u first %u prim 0x%x\n", draw_no, nverts,
-                    quad_draw_first(nverts), g_xf.uc[0x242u]);
+            /* `indxoff` is the guest's own `VGT_INDX_OFFSET` word and `head` says whether `first` came
+             * from the head fallback instead of that word: without both, `first 0` cannot be told
+             * apart between "the guest names record 0" and "the port threw the window away". */
+            fprintf(stderr, "[place] draw #%lu: nverts %u first %u indxoff 0x%x head %d prim 0x%x\n",
+                    draw_no, nverts, quad_draw_first(nverts), (unsigned)g_xf.ctx[0x102u],
+                    quad_first_vertex() != 0u && quad_draw_first(nverts) == 0u, g_xf.uc[0x242u]);
             page_dump_window(draw_no, "atlaswin", quad_draw_first(nverts));
             /* Every slot's descriptor beside the raw bytes of the record the paint reads: which
              * slot really holds the colour, and which base the table names for it. */
