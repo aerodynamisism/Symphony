@@ -579,6 +579,16 @@ zeros) nor its VS user block (identical across draws), so the open item is the s
 `VGT_INDX_OFFSET` belong to the draw - see MODULES "the sprite rectangle is not in the draw state the
 port reads (ng)".
 
+State (ha): **the atlas-sheet picture is gone.** The rows of glyphs were not a sampling defect and not
+the font page either: the 42 full-target draws per flip that painted them contain no `IMAGE_SAMPLE`, so
+their SH 0x10 descriptor is another draw's font page. `compose_source()` now tests the program's own
+instruction list and refuses a draw whose program samples nothing. A/B at the same window: 2,066,357
+non-black with the bands against 2,018,645 presenting the title screen's own art (logo, "2", rainbow
+sphere, clouds, sunburst rays, PLAY bar, copyright line), both viewed. The frame still has black wedges
+where the refused draws wrote, the logo sits small and off-centre against the reference, and the PLAY
+button has no focus state, so Gate 3 stays unmet. Next: a row-fill path for an untextured full-target
+draw so those wedges close without the per-pixel fill cost (measured 15 flips in 45 s).
+
 ## M4 — Input and audio — in progress (70)
 
 `libSceAudioOut`, `libSceAjm` (ATRAC9), `libScePad` over the host keyboard and

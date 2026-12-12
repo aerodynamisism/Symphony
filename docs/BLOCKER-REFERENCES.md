@@ -3747,3 +3747,17 @@ COVERED by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopC
 bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
 peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4), so the window-to-draw rule is this port's
 own work.
+
+### 2026-12-12 (ha) - the glyph sheet was a stale T#
+
+`compose_source()` now asks the bound pixel program whether it samples an image at all, through
+`p2_draw_samples_image()`. The sweep looks for a reference that decides a draw's texture from the
+program rather than from the user-data descriptor.
+
+| Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| the whole font sheet over the page | 42 full-target draws per flip contain no `IMAGE_SAMPLE`, so SH 0x10 holds another draw's 2048x2048 font page and the port painted it over the target | the (ng) draw-rect state | **fixed (ha)**, `compose_source()` `:5052`, `p2_draw_samples_image()` `:5033` | `[page] draw #21113: ... covers 1 kind 2`; `band pixel program: sample 0 srsrc 0 ssamp 0 dmask 0`; A/B 2,066,357 non-black with bands against 2,018,645 with the title art |
+| a refused draw could leave its alias | the new refusal returned before any note | the alias contract (gv) | **fixed (ha)**, `:10186` | same `g_present_alias[presented] = NULL` clear the budget-skip path makes |
+| untextured fills for the refused draws | the fill path writes every pixel of the target per draw | a row fill for an untextured quad | **measured, reverted (ha)** | 15 flips in 45 s against 470-530 (`out/hf4`) |
+| the attribute decode read as the fault | it is correct: one interleaved 32-byte record, UV at `+0x18` dfmt 11 nfmt 7, and window 112 decodes real per-cell UVs | none | **disproved (ha)** | `[page] band slot 1: base 0x1fa3f0018 stride 32 ... dfmt 11 nfmt 7`; window 112 `(0.717285,0.412679) (0.930763,0.237549)`, window 550 zeros |
+| pixel program no image sample stale user data T# | no checkout decides a draw's source from its program's instruction list | none | `NOT COVERED` by all 20 checkouts (ha) | `python3 tools/ref_search.py 'pixel program no image sample stale user data T#'` |

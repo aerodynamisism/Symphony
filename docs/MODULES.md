@@ -2967,7 +2967,30 @@ therefore draws what the guest submitted: a full-target quad that samples the wh
 has to come from the vertex program's own arithmetic, which reads a constant buffer the port does not yet
 resolve.
 
-**The glyph rows are the same draw, with the font page as its source (gz).** `P2_GPU_UI_TRACE` now prints
+**The glyph rows were a stale T#, not a sample (ha).** The 42 full-target draws per flip whose
+`quad (0,0)-(1920,1080) uv (0,0)-(1,1)` painted the whole 2048x2048 font page contain **no**
+`IMAGE_SAMPLE`: `[page] draw #21113: first 0 window 550 have_uv 1 covers 1 kind 2 nverts 6` beside
+`band pixel program: sample 0 srsrc 0 ssamp 0 dmask 0`, with T# `01e71380 02500000 01ffc7ff 94d00fac`
+at SH 0x10 and zeros at the window the program would name. The descriptor is user data left by another
+draw, so `compose_source()` (`:5052`) now asks `p2_draw_samples_image()` (`:5033`), which decodes the
+bound pixel program and answers whether it holds an `IMAGE_SAMPLE`, before it uses SH 0x10 as the
+draw's source; a draw whose program samples nothing is refused, the refusal clears the present alias
+(`:10186`) and prints `[compose] draw #N: T# ... is not this draw's source ...` (`:10192`). The rule
+separates the draws that must keep painting without naming a draw or a texture: the 4096 art draws read
+`sample 1 srsrc 1` with T# `01e61380`, the one-cell glyph draws `sample 1 srsrc 1` with `01e71380`.
+Measured A/B at the same window: 2,066,357 non-black with the bands against 2,018,645 presenting the
+title screen's own art. Painting the refused draws as untextured fills was tried and reverted: 15 flips
+in 45 s against 470-530, because the fill path writes every pixel of the target per draw.
+
+**The attribute decode is correct, and the window really holds those bytes (ha).** All three
+attributes share one interleaved 32-byte record (`base 0x1fa3f0000 stride 32`, position `+0x00
+dfmt 13 nfmt 7`, colour `+0x10 dfmt 10 nfmt 0`, UV `+0x18 dfmt 11 nfmt 7 sel 4 5 0 1`), and the same
+rule decodes the head's `(0,0) (1,0) (0,1) (1,1)` and window 112's `(0.717285,0.412679)
+(0.717285,0.330728) (0.930763,0.237549)` from it. `page_dump_window()` (`:6272`) prints the descriptor,
+the raw bytes and the decoded values for six records of any window under `P2_GPU_UI_TRACE`, so this is
+read (window 550's UV bytes are zeros) rather than inferred.
+
+**The older (gz) reading of the same draws, superseded by (ha).** `P2_GPU_UI_TRACE` now prints
 every draw that samples the 2048x2048 page (past the 40-draw cap) and a `[page]` block that puts a
 full-target draw's own window beside the head it fell back to. Measured on one flip: 42 draws with
 `quad (0,0)-(1920,1080) uv (0,0)-(1,1) src 2048x2048` into `0x1f88900` - that is the rows of glyphs inside

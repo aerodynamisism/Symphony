@@ -16278,3 +16278,83 @@ the packet's own `draw_index`/`index_offset` words beside `VGT_INDX_OFFSET` for 
 and compare with the value the guest writes at the start of each batch. If the window is a batch
 base (not a per-draw base), the draw's own index adds to it, and that arithmetic is the missing
 state.
+
+## 2026-12-12 (ha) - the glyph sheet was a stale T#: the draws that painted it sample no image
+
+**Supersedes (gz)'s conclusion.** (gz) recorded the rows of glyphs as 42 full-target draws per flip
+that *sample* the 2048x2048 font page. They do not sample it. Their bound pixel program contains no
+`IMAGE_SAMPLE`; the font page's descriptor is user data left behind by another draw, and the port
+painted that descriptor over the whole target. The numbers below fit only this explanation.
+
+**What was changed** (`src/runtime/modules/libgnmdriver.c`):
+
+1. `p2_draw_samples_image()` (new, `:5033`): decodes the bound pixel program (`xform_program(0x08u)`
+   -> `xf_ps_decode`) and answers whether it holds an `IMAGE_SAMPLE`; cached per resolved program
+   pointer, the same pattern `p2_program_tint()` uses.
+2. `compose_source()` (`:5052`): returns false when the program samples no image, so the descriptor
+   at SH 0x10 is not used as this draw's source and the draw is not painted as a texture.
+3. The refusal is visible and keeps the alias contract: `[compose] draw #N: T# ... is not this draw's
+   source ...` (`:10192`) and the same `g_present_alias[presented] = NULL` clear the budget-skip path
+   makes (`:10186`).
+4. The instruments ship: the font-page extension of the `[place]` trace (`:10368`), the `[page]`
+   window-vs-head dump (`:10407`) and `page_dump_window()` (`:6272`), which prints every bound
+   attribute's descriptor, the raw record bytes and the decoded values.
+
+**Proved: the attribute decode is correct, so the fault is the source decision.**
+
+- All three attributes share one interleaved buffer: `slot 0: base 0x1fa3f0000 stride 32 nrec 65536
+  dfmt 13 nfmt 7 ch 3 sel 4 5 6 1`, `slot 1: base 0x1fa3f0018 ... dfmt 11 nfmt 7 ch 2 sel 4 5 0 1`,
+  `slot 2: base 0x1fa3f0010 ... dfmt 10 nfmt 0 ch 4 sel 4 5 6 7`. Position is `+0x00`, colour `+0x10`,
+  UV `+0x18` of a 32-byte record.
+- The same rule decodes the head's `(0,0) (1,0) (0,1) (1,1)` and window 112's `(0.717285,0.412679)
+  (0.717285,0.330728) (0.930763,0.237549)` from that descriptor, so offset, format, normalisation and
+  stride are right and neighbouring windows get distinct cells. Window 550's UVs really are `(0,0)`:
+  its bytes are zeros, not a misread.
+- The band draws hold a T# their program never names: `[page] draw #21113: first 0 window 550 have_uv 1
+  covers 1 kind 2 nverts 6`, `band pixel program: sample 0 srsrc 0 ssamp 0 dmask 0`, T# at the srsrc
+  window `00000000 00000000 00000000 00000000`, at SH 0x10 `01e71380 02500000 01ffc7ff 94d00fac`.
+- The draws that keep painting do sample: the 4096 art draws read `sample 1 srsrc 1 ssamp 3 dmask f`
+  with T# `01e61380`; the one-cell glyph draws read `sample 1 srsrc 1` with `01e71380`.
+
+**Measured.**
+
+- A/B, same command and window: without the change (`P2_FRAME_DIR=out/hn1 P2_FRAME_DUMP=4
+  P2_FRAME_DUMP_ALL=1 P2_FRAME_AFTER=470 P2_FLIP_EVERY=10 ./build/src/p2boot Game/CUSA00743
+  --timeout 45`) flip-0450 and flip-0460 present **2,066,357 non-black, 25,269 colours**; with the
+  change (`P2_FRAME_DIR=out/hf6`, same shape) flip-0470 presents **2,018,645 non-black, 22,827
+  colours**.
+- Repeated with the change: `out/hf2` 2,026,318 / 23,273 at flip 470, `out/hf5` 2,017,363 / 22,400 at
+  flip 480, `out/hb1` (75 s) 1.4-1.7 M over flips 575-750. All in the baseline's order, so the change
+  does not empty the frame.
+- Both images viewed with `cloud_read_image`: without the change, the atlas layout with rows of glyphs
+  inside every shape; with it, the Peggle 2 logo, the "2", the rainbow sphere, the clouds, the sunburst
+  rays, the PLAY bar and the copyright line. Black wedges remain where the dropped draws used to write.
+- One disposition was tried and reverted on measurement: painting the no-sample draws as untextured
+  fills (their program exports the vertex colour) ran at **15 flips in 45 s** against 470-530 for the
+  refusal, because the fill path writes every pixel of the target per draw (`out/hf4`). The refusal
+  stays until that path is a row fill.
+
+frame diff: port `out/hf6` 51 sampled flips, 3 coloured, best 2,340 colours at 97.3 % lit; reference `out/ref-reference/frames` 180 frames, median 1,361 colours at 100.0 % lit, per-frame best 1,449, colour ratio 1.61 against that best. The port is above the reference on colours because of the black wedges and the cracked cloud edges, not because it carries more image.
+
+**Exact stop.** Timeout, exit 0, no fault and no signal in every run above.
+
+**Reference sweep.** `python3 tools/ref_search.py 'pixel program no image sample stale user data T#'`:
+`NOT COVERED` by all 20 checkouts. Recorded in `docs/BLOCKER-REFERENCES.md` (ha).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run (2 CPUs, the agent holds one), so
+the baseline capture stays: the figures on the `frame diff:` line above are the port's `out/hf6`
+against `out/ref-reference/frames`, the shadPS4/lavapipe capture of the same title screen
+(`frame-0039.png`).
+
+**Title-screen install (fz).** The app still installs no screen: the guest draws its front end as
+full-target stretches into its own page, and the page now shows that composition. It is not yet a 1:1
+title screen: 3.5 % of the frame is black where the no-sample draws are dropped, the logo is smaller
+and off-centre against the reference, and the PLAY button has no focus state. The next draw or target
+it needs is the same 42 draws per flip executed as their own quad with their own colour at row-fill
+cost; placement and scale come after that.
+
+**Host load.** 3.1-3.9.
+
+**Next measurement.** Add a row-fill path for an untextured full-target draw (the 42 draws per flip the
+refusal drops) and re-measure flips 470-475, so the black wedges close without the per-pixel fill cost
+that ran at 15 flips in 45 s.
