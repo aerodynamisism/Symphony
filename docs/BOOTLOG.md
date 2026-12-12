@@ -17770,7 +17770,9 @@ still visibly wrong.
 
 frame diff: port `out/iy1` flip 400 reads 1,496 colours at 99.9 % lit against `out/ref-reference/frames` median 1,361 colours at 100.0 % lit (best 1,449) on the common 1280x720 grid; colour_ratio 0.910, port/reference 1.099 (previous capture read 2,082 against 1,361, ratio 0.654).
 
-**Reference sweep.** The sweep recorded in the previous entry stands; this pass opened no new reference question.
+**Reference sweep.** `python3 tools/ref_search.py 'triangle list per-triangle uv half quad interpolation'`: **NOT COVERED**
+by all 20 checkouts for this question - a software rasteriser's triangle-to-UV bookkeeping is the port's own, and no
+reference checkout owns one. Recorded in `docs/BLOCKER-REFERENCES.md`.
 
 **Reference comparison.** `python3 tools/frame_compare.py out/iy1 --against out/ref-reference/frames`, quoted above.
 

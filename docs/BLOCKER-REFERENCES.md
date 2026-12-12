@@ -4063,7 +4063,8 @@ checkouts; whether the guest repeats a sprite is its own command-buffer content.
 
 ### (iy) the overhang retired, and the wedges
 
-Sweep: the entry records no new reference question; the pattern of the previous section stands (**NOT COVERED**).
+Sweep `python3 tools/ref_search.py 'triangle list per-triangle uv half quad interpolation'`: **NOT COVERED** by all 20
+checkouts; the port's own per-triangle UV bookkeeping has no upstream owner.
 
 | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- |
