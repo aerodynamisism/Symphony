@@ -38,6 +38,11 @@ add_test(NAME rtti COMMAND test_rtti)
 # The RTTI class-name reader: a vtable, its type_info and the name at [type_info+8], against
 # a fake address space so the refusal cases (no type_info, pointer outside the image, a name
 # that is not ASCII, a reader that fails) are all exercised.
+add_executable(test_pump_gate test_pump_gate.c)
+target_link_libraries(test_pump_gate PRIVATE p2core)
+p2_warnings(test_pump_gate)
+add_test(NAME pump_gate COMMAND test_pump_gate)
+
 add_executable(test_front_retry test_front_retry.c)
 target_link_libraries(test_front_retry PRIVATE p2core)
 p2_warnings(test_front_retry)

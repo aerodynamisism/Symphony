@@ -16224,6 +16224,53 @@ static void front_switch_watch(void)
     /* State 1 (`0x40300108`) decides the next state from `[switch+0x90]+0x48`: 7 stays, 2 goes to
      * state 3, 3 to 4, 1 to 5, 6 to 6 (`0x40300120`-`0x40300210`). Read it beside the state so the
      * next wait is named by the field the guest itself tests. */
+    /* Once, when the switch first reaches a state above 0: the App's own message pump runs only when the
+     * scene manager's current scene exists and that scene's `Sexy::OrbisProfileData` answers 1 from its
+     * vtable slot 0xc0 (`0x40849c40`: bit 0 of `+0xb0`). The App update asks in this order: `0x40003026`
+     * singleton `0x40d1d5a8` -> `[+0x40]` -> vtable slot 0x70 (the current scene, kept in r14) ->
+     * `0x400030c0 test %r14,%r14; je 0x40003253` (no scene: the pump is skipped) -> `0x40003102
+     * mov 0x58(%r14),%rdi` (the scene's profile object) -> `0x40003109 call *0xc0(%rax)` -> `0x40003111
+     * je 0x40003253`. The pump itself is `0x40014030`, which is never reached in this run. Read-only. */
+    if (st != 0 && st < 0x100u) {
+        static int pump_told;
+        if (!pump_told) {
+            pump_told = 1;
+            const uint64_t single = *(volatile uint64_t *)(uintptr_t)0x40d1d5a8ull;
+            const uint64_t mgr = single && front_mapped(single + 0x40, 8)
+                                     ? *(volatile uint64_t *)(uintptr_t)(single + 0x40)
+                                     : 0;
+            const uint64_t mvt = mgr && front_mapped(mgr, 8)
+                                     ? *(volatile uint64_t *)(uintptr_t)mgr
+                                     : 0;
+            const uint64_t slot70 = mvt && front_mapped(mvt + 0x70, 8)
+                                        ? *(volatile uint64_t *)(uintptr_t)(mvt + 0x70)
+                                        : 0;
+            /* The scene the App update would hold in r14: the slot's own return value. It is not called
+             * here; the slot address is what the update jumps to, and the port reads the chain only. */
+            /* `0x403afda0` (the manager's scene getter) is `mov 0x38(%rdi),%rax; ret`, so the current
+             * scene is a plain field of the manager and can be read without calling anything. */
+            const uint64_t scene = mgr && front_mapped(mgr + 0x38, 8)
+                                       ? *(volatile uint64_t *)(uintptr_t)(mgr + 0x38)
+                                       : 0;
+            const uint64_t prof = scene && front_mapped(scene + 0x58, 8)
+                                      ? *(volatile uint64_t *)(uintptr_t)(scene + 0x58)
+                                      : 0;
+            const unsigned b0 = prof && front_mapped(prof + 0xb0, 1)
+                                    ? *(volatile unsigned char *)(uintptr_t)(prof + 0xb0)
+                                    : 0;
+            const unsigned gate = p2_pump_gate(b0);
+            fprintf(stderr,
+                    "[pump] singleton=0x%llx [singleton+0x40]=0x%llx vt=0x%llx scene-slot(0x70)=0x%llx "
+                    "scene(mgr+0x38)=0x%llx profile(scene+0x58)=0x%llx +0xb0=0x%02x pump_gate=%u "
+                    "wait=%s (state %u, ctl+0x1c=%d)\n",
+                    (unsigned long long)single, (unsigned long long)mgr,
+                    (unsigned long long)mvt, (unsigned long long)slot70,
+                    (unsigned long long)scene, (unsigned long long)prof, b0, gate,
+                    p2_switch_wait_reason(st, f1c, 1) == P2_SWITCH_WAIT_CTL_PHASE ? "ctl+0x1c==1"
+                                                                                  : "other",
+                    st, f1c);
+        }
+    }
     const uint64_t o90 = front_mapped(sw + 0x90, 8) ? *(volatile uint64_t *)(uintptr_t)(sw + 0x90) : 0;
     const int v48 = (o90 && front_mapped(o90 + 0x48, 4)) ? *(volatile int *)(uintptr_t)(o90 + 0x48) : -1;
     static int last_p1 = -2, last_p2 = -2, last_st = -2, last_1c = -2, last_48 = -2;
@@ -16641,7 +16688,12 @@ static void front_manager_start(void)
         const uint64_t fw = single ? *(volatile uint64_t *)(uintptr_t)(single + 0x40) : 0;
         const uint64_t container = *(volatile uint64_t *)(uintptr_t)(app + 0x30);
         static int key_told;
-        if (fw && container && !*(volatile uint64_t *)(uintptr_t)(fw + 0x38)) {
+        /* The framework pointer comes from the guest's singleton (`0x40d1d5a8` -> `[+0x40]`) and is
+         * re-read every flip; a pointer the guest has already retired must not become a write target.
+         * Measured 2026-12-13 (hg, under gdb): the unguarded write at this line faulted on a stale
+         * `fw`, which stopped the run before the App update was ever reached. */
+        if (fw && front_mapped(fw + 0x38, 8) && container &&
+            !*(volatile uint64_t *)(uintptr_t)(fw + 0x38)) {
             for (unsigned i = 0; i < 4u; i++) {
                 const uint64_t entry = *(volatile uint64_t *)(uintptr_t)(container + 8u + i * 8u);
                 if (!entry)

@@ -3922,3 +3922,16 @@ lookup ended the begin for the whole run (`src/runtime/modules/libgnmdriver.c:16
 runs (`+0x3c=1`), the switch reaches `state(0x220)=1 p1=1 p2=1`, and `App::startLoad` `0x40178c70` runs
 457 times in 22 s. Test: ctest `front_retry`. Status: `implemented`, `unit-tested`, `integration-tested`,
 `guest-verified` (switch transition in `out/logs/hm3.log`).
+
+
+### The front end's own gates, as values (hg)
+
+`src/runtime/modules/p2gate.c` holds two branches decoded from the image, so the log, the test and the
+reading of the code cannot drift: `p2_pump_gate(b0)` is `Sexy::OrbisProfileData`'s vtable slot 0xc0
+(`0x40849c40: mov 0xb0(%rdi),%al; and $1,%al`) that the App update asks at `0x40003109` before it runs its
+message pump `0x40014030`, and `p2_switch_wait_reason(state, ctl_phase, gate)` is the screen switch's state
+table (`0x403000a0`, table `0x40300220`, state 1 gate `0x403000ed: cmpl $0x1,0x1c(%rdi)`). Measured
+2026-12-13: the scene manager's current scene `[singleton 0x40d1d5a8]+0x40 -> +0x38` is 0 for the whole
+run, so `0x400030c3 je 0x40003253` skips the pump and the controller's phase stays 0. Tests: ctest
+`pump_gate`, `front_retry`. Tags: `implemented`, `unit-tested`, `integration-tested` (the `[pump]` line
+prints the live chain), not `guest-verified` for the pump itself (it never runs).

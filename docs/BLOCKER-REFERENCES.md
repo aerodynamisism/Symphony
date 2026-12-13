@@ -4529,3 +4529,16 @@ by all 20 checkouts (Expanded).
 | B35 | the switch never left state 0 | **Fixed**: the port gave up the guest's own module begin `0x402ecff0` on the first 0 from the loading-record lookup `0x402df5d0(realm, 0x40c19318)`; it now waits 200 flips (`p2_front_wait`) | none | `implemented`, `unit-tested`, `integration-tested`, `guest-verified` | `out/logs/hm3.log` (`state(0x220)=1`), ctest `front_retry` |
 | B36 | the title controller's `+0x1c` stays 0 | The switch reaches state 1 but `[switch+0x88]+0x1c` and `[0x90]+0x48` still read 0 | the title controller's own update | open, measured | `out/logs/hm3.log` |
 | B32 | the class that owns `+0x7a8` is not built | unchanged: ctor `0x4021c420` and `SetMode` `0x40226d20` count 0 hits | B36 | open | `out/logs/hk_*.log` |
+
+
+## (hg) the empty scene stack and the App's message pump
+
+**Pattern.** `python3 tools/ref_search.py 'message pump scene stack gate input events'` and
+`'SetMode interface slot rewrite mode'` — **NOT COVERED** by all 20 checkouts.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B37 | the App's message pump `0x40014030` never runs | **Measured**: the scene manager's current scene `[[0x40d1d5a8]+0x40]+0x38` is 0 all run, so `0x400030c3 je 0x40003253` skips the pump; no scene was ever pushed | the scene push | open | `out/logs/hx1.log` (`scene(mgr+0x38)=0x0`) |
+| B36 | the controller's phase `[switch+0x88]+0x1c` stays 0 | consequence of B37: the raiser `0x40353960` is reached only from the pump's message handler `0x40353900`, and both count 0 hits | B37 | open, measured | `out/logs/hm3.log`, `P2_CODE_COUNT` |
+| B35 | the guest's module begin was lost | **Fixed** in (hf) | none | `implemented`, `unit-tested`, `guest-verified` | ctest `front_retry`, `out/logs/hm3.log` |
+| — | stale framework pointer fault | **Fixed**: the scene-name write is mapping-guarded | none | `implemented`, `integration-tested` | gdb run before/after |

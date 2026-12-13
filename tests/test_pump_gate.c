@@ -1,0 +1,61 @@
+/* The App's message-pump gate and the screen switch's state table, from the image.
+ *
+ * Both functions in `src/runtime/modules/p2gate.c` encode a branch read out of the guest image, so this
+ * test holds them to that disassembly:
+ *
+ *   0x40849c40  mov 0xb0(%rdi),%al        (Sexy::OrbisProfileData vtable slot 0xc0)
+ *   0x40849c46  and $0x1,%al
+ *   0x40849c48  ret
+ *   0x40003109  call *0xc0(%rax)          (App update asks the scene's profile object)
+ *   0x40003111  je 0x40003253             (answer 0 skips the pump at 0x4000324e)
+ *
+ *   0x403000a0  mov 0x220(%rdi),%r15d     (the switch's state)
+ *   0x403000b4  cmp $0x7,%r15
+ *   0x403000c5  movslq (%rax,%r15,4),%rcx (table 0x40300220)
+ *   0x403000e6  state 1: mov 0x88(%rbx),%rdi
+ *   0x403000ed  cmpl $0x1,0x1c(%rdi)      (advance only when the controller's phase is 1)
+ *   0x40300117  state 2: cmp $0x7,0x48(%rax)
+ */
+
+#include "runtime/modules.h"
+
+#include <stdio.h>
+
+static int g_failures;
+
+#define CHECK(cond, what)                                                                          \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            fprintf(stderr, "pump_gate: FAILED: %s (line %d)\n", what, __LINE__);                   \
+            g_failures++;                                                                          \
+        }                                                                                          \
+    } while (0)
+
+int main(void)
+{
+    /* Bit 0 only, and the byte is unsigned: the guest code masks, it does not test a signed char. */
+    CHECK(p2_pump_gate(0x00) == 0, "0xb0 = 0 keeps the pump off");
+    CHECK(p2_pump_gate(0x01) == 1, "0xb0 = 1 opens it");
+    CHECK(p2_pump_gate(0xFF) == 1, "0xff still answers 1");
+    CHECK(p2_pump_gate(0xFE) == 0, "other bits do not count");
+    CHECK(p2_pump_gate(0x02) == 0, "bit 1 alone does not open it");
+
+    /* State 0 advances on the app's gate (`0x403000ce`), and only then. */
+    CHECK(p2_switch_wait_reason(0, 0, 0) == P2_SWITCH_WAIT_GATE, "state 0 waits for the gate");
+    CHECK(p2_switch_wait_reason(0, 0, 1) == P2_SWITCH_WAIT_NONE, "state 0 advances on the gate");
+    CHECK(p2_switch_wait_reason(0, 1, 1) == P2_SWITCH_WAIT_NONE, "state 0 ignores the phase");
+
+    /* State 1 needs the controller's own phase to be 1 (`0x403000ed`), whatever the phase was before. */
+    CHECK(p2_switch_wait_reason(1, 0, 1) == P2_SWITCH_WAIT_CTL_PHASE,
+          "state 1 waits while the phase is 0");
+    CHECK(p2_switch_wait_reason(1, 1, 1) == P2_SWITCH_WAIT_NONE, "phase 1 releases state 1");
+    CHECK(p2_switch_wait_reason(1, 2, 1) == P2_SWITCH_WAIT_CTL_PHASE,
+          "phase 2 is not the value 0x403000ed compares against");
+    CHECK(p2_switch_wait_reason(1, -1, 1) == P2_SWITCH_WAIT_CTL_PHASE,
+          "an unreadable phase is not phase 1");
+
+    /* States past 1 are not reached yet: none of them is reported as waiting on this chain. */
+    CHECK(p2_switch_wait_reason(2, 0, 1) == P2_SWITCH_WAIT_NONE, "state 2 is a later chain");
+    CHECK(p2_switch_wait_reason(7, 0, 0) == P2_SWITCH_WAIT_NONE, "state 7 is a later chain");
+    return g_failures ? 1 : (printf("pump_gate: ok\n"), 0);
+}

@@ -20058,3 +20058,97 @@ none of them carries this retry policy. Nothing copied.
 **Next measurement.** Why `[switch+0x88]+0x1c` stays 0 after `state(0x220)=1`: the title controller
 (`0x88` object, vtable `0x40c37300`, 0xa8 bytes) writes that byte in its own update; disassemble its
 slots `0x40353420`/`0x40353470`/`0x40353850` and find which condition in them asks `[0x90]+0x48`.
+
+## (hg) the App's own scene stack is empty: no scene, no pump, no controller phase, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `ctest --test-dir build` (32/32), default runs
+`./build/src/p2boot Game/CUSA00743 --timeout 16` (exit 0, no fault, **55.2 flips/s**,
+`out/logs/hy1.log`) and `... --timeout 22` with `P2_FLIP_EVERY=60 P2_FRAME_DIR=out/hy2` (exit 0,
+**35.5 flips/s**, `out/logs/hy3.log`), probes `out/logs/hw1.log`, `out/logs/hx1.log`.
+
+**Where the app's own initialization now stops, with addresses.** After the front manager's switch
+reaches `state(0x220)=1` (pass (hf)), the App update `0x40002f70` runs (510 hits in 22 s) and the switch
+update `0x403000a0` runs (2,005 hits), but the App's **message pump `0x40014030` is never reached
+(0 hits)**. The chain, read live in `out/logs/hx1.log`:
+
+```
+0x40003026  mov 0x40(%rax),%rdi        ; rax = singleton 0x40d1d5a8, rdi = its scene manager
+0x40003034  mov (%rdi),%rax
+0x40003037  call *0x70(%rax)           ; r14 = current scene, 0x403afda0 = "mov 0x38(%rdi),%rax"
+0x400030c0  test %r14,%r14
+0x400030c3  je 0x40003253              ; no scene -> the whole pump is skipped
+[pump] singleton=0x561675a237d0 [singleton+0x40]=0x561675a25f30 vt=0x40c3b490
+       scene-slot(0x70)=0x403afda0 scene(mgr+0x38)=0x0 profile(scene+0x58)=0x0 +0xb0=0x00
+       pump_gate=0 wait=ctl+0x1c==1 (state 1, ctl+0x1c=0)
+```
+
+So the measured stop is **`[scene manager + 0x38] == 0` for the whole run** - the app has pushed no
+scene (`0x400030c3` takes the skip). With no scene there is no profile object (`scene+0x58`) and no
+pump, so the input events never reach the screen controller, so its own phase `[switch+0x88]+0x1c`
+stays **0**, and the switch's state-1 handler performs the comparison
+
+```
+0x403000e6  mov 0x88(%rbx),%rdi
+0x403000ed  cmpl $0x1,0x1c(%rdi)       ; needs 1
+0x403000f1  jne 0x40300212             ; 0 -> hold state 1
+0x403000f7  call 0x40352660            ; only with phase 1
+```
+
+and holds state 1 forever. Every writer of that phase is cold: `0x40353960` (the raiser), `0x40353900`
+(the message handler that reaches it), `0x40353470`, `0x40353420`, `0x403598a0`, `0x4017e900` all
+count **0 hits**, and the profile refresh `0x403b1460` (the only writer of `OrbisProfileData+0xb0` bit 0,
+`0x403b154a`) counts **0 hits** too. The ctor `0x4021c420` and `SetMode 0x40226d20` stay at **0 hits**.
+
+**SetMode 0x40226d20 forwards into the object at `[this+0x7a0]`'s vtable slot 0x8** (disassembled
+read-only this pass):
+
+```
+0x40226d3e  mov %esi,-0x28(%rbp)        ; the requested mode is saved on the stack
+0x40226d41  cmp $0x4,%esi / cmp $0x8,%esi
+0x40226d4b  call *0x1a0(%rax)           ; for mode 4 or 8 only: a pre-call on the object itself
+0x40226d57  mov 0x7a0(%rbx),%rax        ; rax = the interface object
+0x40226d6c  lea -0x28(%rbp),%rdx        ; rdx = &requested mode (WRITABLE)
+0x40226d70  mov %r14,%rdi               ; rdi = &this+0x7a0
+0x40226d73  mov %r15,%rsi               ; rsi = &this+0x7a8
+0x40226d76  call *0x8(%rax)             ; slot 8: may rewrite the requested mode
+0x40226d86  mov -0x28(%rbp),%eax
+0x40226d89  mov %eax,0x7a8(%rbx)        ; the (possibly rewritten) mode is what lands in +0x7a8
+0x40226d96  mov %r14,%rdi / %r15,%rsi
+0x40226d9c  call *(%rax)                ; slot 0 afterwards
+```
+
+The branch it selects on is `cmp $0x4` / `cmp $0x8` on the mode argument (a pre-call only for those two
+values); the input→output mapping is **requested mode -> `[+0x7a0]` slot 8, which receives `&+0x7a8` and
+`&mode` -> the value it leaves in the mode word is stored into `+0x7a8`**. Therefore the 1 the gate
+`0x4034e6f1` requires is produced by that slot's rewrite of `0xe`, not by the literal at `0x401f2b5b`.
+
+**Fix shipped this pass.** (1) The port's own guest write of the front-end scene name is now guarded by
+`front_mapped(fw + 0x38, 8)` (`src/runtime/modules/libgnmdriver.c:16721`): measured under gdb before the
+guard, the unguarded write faulted on a stale framework pointer and stopped the run inside
+`front_manager_start`, so the App update was never observed. (2) The two branches above are now a value
+module, `p2_pump_gate()` and `p2_switch_wait_reason()` (`src/runtime/modules/p2gate.c`, declared in
+`src/runtime/modules.h`), used by the `[pump]` line to name the wait instead of inferring it, and pinned by
+ctest `pump_gate` (`tests/test_pump_gate.c`) against the exact instructions quoted above. (3) The earlier
+`[app+0x58]` probe is removed: it read `[App+0x58]`, while the app asks `[scene+0x58]` where the scene
+comes from slot 0x70 - the object it read (`Sexy::OrbisLeaderboardDriver`) was not on this path.
+
+**Verdict: `0x40226d20` does not store 1**, because it is never entered (0 hits). The app's own
+initialization now runs to "front manager's switch at state 1", and stops at "no scene has been pushed
+into the scene manager".
+
+**Frame.** `out/hy2/flip-0439.png`: a plain white page with a very faint grey halo, and one blue
+pill-shaped button near the bottom centre whose label reads "LAY" (a clipped "PLAY"), 161 colours at
+100.0 % lit.
+
+frame diff: `python3 tools/frame_compare.py out/hy2 --against out/lz-settled/flip-0460.png` -> A 161
+colours at 100.0 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.112, lit +0.0 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'message pump scene stack gate input events'` and
+`python3 tools/ref_search.py 'SetMode interface slot rewrite mode'` were run and report NOT COVERED by
+all 20 checkouts: the reference runtimes do not model this front end, and none of them carries a
+port-side scene-stack or mode-interface rule. Nothing was copied.
+
+**Next measurement.** Who pushes the scene: the scene manager is `[singleton 0x40d1d5a8]+0x40`
+(vtable 0x40c3b490) and its current scene is `+0x38`. Find the manager method that stores `+0x38`
+(scan for stores in the class's own code), then the caller of that push, and check whether the port's
+shadow instance built by `front_manager_start()` is what prevents the app from creating its own scene.
