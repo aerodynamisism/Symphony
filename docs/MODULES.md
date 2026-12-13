@@ -3738,3 +3738,18 @@ superseded: that slot still has no dispatcher in the image.
   `p2_savedata_search` is the guest-free implementation the unit test drives.
 * Status: `implemented`, `unit-tested` (`tests/test_savedata.c`, `ctest -R savedata` 2/2), **not
   guest-verified**: the guest only calls this after its front end passes state 1.
+
+
+### TitleStateController: 0xa8 bytes, constructed by the app (as)
+
+`0x402fa700` is the front-end flow's init; it allocates and constructs every child once
+(`0x402fa71f`, `0x402fa73b`, `0x402fa757`, `0x402fa773`) and stores them at `+0x80` (screen manager, 0x40
+bytes), **`+0x88` (TitleStateController, 0xa8 bytes, ctor `0x40350980`)**, `+0x90` (0xa0) and `+0x98`
+(0x288). The constructor initialises only `+0x1c` (phase, `= 0`), `+0x28`, `+0x38`, `+0x70`, `+0x78`,
+`+0x80` and the byte at `+0x88`, and **registers nothing**.
+
+Therefore `+0x308`/`+0x330`/`+0x338` do not exist in this object. `0x40353900` (vtable slot `0x1c8`) and
+its callee `0x40353960` read `+0x330`, `+0x338` and `+0x88`, so they belong to a larger class that the
+guest has not constructed on this path. The port no longer calls any of them, and the `P2_CTRL_ADVANCE`
+step and `front_controller_advance()` are deleted (they wrote past the 0xa8-byte object).
+Supersedes the `+0x308` container model of (am)-(ao).

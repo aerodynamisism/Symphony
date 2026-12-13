@@ -12,7 +12,14 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (ar): **Gate 3 is NOT MET.** This pass fixed a real defect outside the blocked loop:
+- Current stop (as): **Gate 3 is NOT MET.** The controller's real size is known now: `0x402fa700`
+  allocates it (`0x402fa73b: mov $0xa8,%edi`, ctor `0x40350980`) and stores it at `[switch+0x88]`, so it is
+  a **0xa8-byte** `Sexy::TitleStateController` that has no `+0x308`/`+0x330`/`+0x338`. The port had been
+  calling the "container ctor/loader" on `ctl+0x308` — out of bounds — and reading a neighbouring heap
+  block as a 10-record table; that code is deleted. The phase writer the switch waits for (`+0x1c == 1`)
+  lives in a larger class the guest does not construct on this path. Frame unchanged (`a2f5c083…`), 54.6
+  flips/s.
+- Previous stop (ar): **Gate 3 is NOT MET.** This pass fixed a real defect outside the blocked loop:
   `sceSaveDataDirNameSearch` read the condition's `titleId`/`dirName` as inline 32-byte strings, so the
   second overwrote the first, and it answered from a comment instead of a store. Both are fixed: the fields
   are pointers, and a host-backed store (`user/savedata/<user>/<title>/<dir>`) now answers with real

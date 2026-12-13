@@ -19268,3 +19268,57 @@ source for the search itself.
 
 **Next measurement.** Get the front end past state 1 so the app runs its own save check; then
 `sceSaveDataDirNameSearch` is guest-verified against the store. The blocker is still the one B12 names.
+
+## (as) the TitleStateController is constructed by the app and is 0xa8 bytes; the port's out-of-bounds pokes are removed, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `P2_FLIP_EVERY=260 P2_FRAME_DIR=out/nr1
+./build/src/p2boot Game/CUSA00743 --timeout 16` (exit 0), `ctest --test-dir build` (26/26).
+
+**Question (a) is answered by the image: the app constructs the controller itself.** The front-end
+flow's own init at `0x402fa700` allocates and constructs every child once (`out/disasm/load0.txt`,
+`0x402fa71f`-`0x402fa788`):
+
+    0x402fa71f: mov $0x40,%edi  / call malloc / call 0x402ecd60 / mov %rbx,0x80(%r14)   screen manager
+    0x402fa73b: mov $0xa8,%edi  / call malloc / call 0x40350980 / mov %rbx,0x88(%r14)   TitleStateController
+    0x402fa757: mov $0xa0,%edi  / call malloc / call 0x402f6570 / mov %rbx,0x90(%r14)
+    0x402fa773: mov $0x288,%edi / call malloc / call 0x40348c10 / mov %rbx,0x98(%r14)
+
+So `[switch+0x88]` is exactly the object `0x40350980` builds, and its class is `20TitleStateController`
+(RTTI, (aq)). Its constructor `0x40350980` sets the two vtables (`0x40c37300`, `0x40c37380`), then
+initialises only fields **below 0xa8**: `+0x1c = 0` (phase), `+0x28 = 0`, `+0x38 = 0`, `+0x70 = 0`,
+`+0x78 = 0`, `+0x80 = 0`, and the byte at `+0x88 = 0`. There is no registration call in it, so (b) has no
+in-guest answer: nothing in the constructor puts the controller on a list.
+
+**The consequence retires the `+0x308` model of (am)-(ao).** The port had been calling
+`0x40359130`/`0x40359150` on `ctl+0x308`, and reading a 10-record "table" there. A 0xa8-byte object has no
+`+0x308`: those bytes belong to whatever block follows it in this port's heap, and the writes
+`0x40359130` makes at `container+8/0x10/0x18/0x20` (that is `ctl+0x310`…`ctl+0x328`) are outside the
+object the guest asked for. That is **guest-heap corruption from the port**, so it is gone:
+`front_controller_advance()` and its call site are deleted from `src/runtime/modules/libgnmdriver.c`
+together with the `P2_CTRL_ADVANCE` step, and the port no longer calls `0x40359130`, `0x40359150`,
+`0x40353420`, `0x40353470` or `0x40353960` at all. The "(am) 10 records" measurement was the contents of
+a neighbouring heap block, not a table of the controller.
+
+**What still blocks the phase, now that the object size is known.** The only writer of `+0x1c` that could
+produce the `1` the switch waits for (`0x403000e6: cmpl $0x1,0x1c(%rdi)`) is `0x40353960`, and it begins
+with `mov 0x338(%rbx),%rdi` (`0x40353969`) — a field that does not exist in a 0xa8-byte
+`TitleStateController`. Its caller `0x40353900` reads `+0x1c`, `+0x330` and `+0x88` (`0x4035390d`,
+`0x4035391b`, `0x4035392b`). So `0x40353900`/`0x40353960` are methods of a **different, larger class** whose
+vtable shares slot numbers with `0x40c37300`, and the guest never reaches them for this object. The
+still-empty field is `[switch+0x88]+0x1c`, and the missing producer is that larger class's own controller
+instance, not a message to the 0xa8 object.
+
+**Measured.** `out/nr1/flip-0260.png` keeps
+`sha256 a2f5c083ace2cfed008fd148d32c12f1febc5b5e9b1fa6481fe2e7677c1fee6f` — byte-identical, so no picture
+changed; 16 s default run **54.6 flips/s** (baseline 44+), exit 0, no fault, no `[frontmgr]` container
+lines any more. `ctest` 26/26, build warning-clean.
+
+**Reference sweep.** `python3 tools/ref_search.py 'title state controller phase started message handler'`:
+**NOT COVERED** by all 20 checkouts. Nothing copied.
+
+**Reference comparison.** Not run: no frame changed (`tools/frame_compare.py` has no new pair;
+`scripts/reference_probe.sh` needs hardware this machine does not have, `docs/TOOLING.md`).
+
+**Next measurement.** Find the larger class that owns `+0x330`/`+0x338` (its `type_info` names it) and
+where the app constructs *that* instance; `0x40353900` must be dispatched on it, not on the 0xa8
+`TitleStateController`.

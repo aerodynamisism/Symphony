@@ -4393,3 +4393,14 @@ COVERED** by all 20 checkouts.
 | --- | --- | --- | --- | --- | --- |
 | B18 | `sceSaveDataDirNameSearch` could never return a hit | **Fixed**: the condition's `titleId`/`dirName` are pointers (the old inline read overwrote one with the other), and the search had no store. It now reads a host-backed store and filters with the real pattern | none | closed | unit test 2/2 with a temporary store (`tests/test_savedata.c`) |
 | B19 | The save-data exports are not exercised by the guest | The app runs its own save check only after the front end leaves the sign-in notice; every run of this pass stayed at state 1 and called none of the three exports | B12 | open | `grep -a sceSaveDataDirNameSearch` finds no line in `out/logs/sd1.log`, `sd2.log`, `sd4.log` |
+
+
+## (as) TitleStateController construction and size
+
+**Pattern.** `python3 tools/ref_search.py 'title state controller phase started message handler'` — **NOT
+COVERED** by all 20 checkouts.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B12 | `[switch+0x88]+0x1c` never becomes 1 | The object is a **0xa8-byte** `TitleStateController` (ctor `0x40350980` at `0x402fa74b`), which has no `+0x330`/`+0x338`. Its vtable slot `0x1c8` = `0x40353900` and its callee `0x40353960` read those fields, so they are a **larger class's** methods that the guest never dispatches on this object | needs that larger class's instance and its registration | open, re-scoped again | `out/disasm/load0.txt` `0x402fa73b`-`0x402fa750`; ctor `0x40350980` field list |
+| B20 | The port wrote past the controller (`ctl+0x308`+) | **Fixed**: `front_controller_advance()` and `P2_CTRL_ADVANCE` deleted; the (am) "10-record table" was a neighbouring heap block | none | closed | frame sha unchanged, 54.6 flips/s, ctest 26/26 |
