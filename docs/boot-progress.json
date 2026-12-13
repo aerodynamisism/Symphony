@@ -13,7 +13,7 @@
     "of": 3,
     "list": [
       "entry runs the game's own code (met)",
-      "present path: the frame is the guest's own composite and it is painted edge to edge - 0.00 % pure black at 100.0 % lit, colour ratio 0.967 at flip 460 (measured (lz)); 0.976 at flip 520 (measured (jh))",
+      "present path: the frame is the guest's own composite and it is painted edge to edge - 0.00 % pure black at 100.0 % lit, colour ratio 0.960 at flip 460 (measured (ai), after the switch left state 0); 0.967 at flip 460 (measured (lz)); 0.976 at flip 520 (measured (jh))",
       "plays a level at 1:1 (not met)"
     ]
   },
@@ -49,15 +49,15 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen, painted edge to edge at colour ratio 0.967. Gate 3 is NOT MET because the app's screen switch never leaves state 0: its gate reads record loaded = 0 and front-manager module begun = 0 while the load itself finished. Input is not the stop any more: the guest polls the pad 37.8 times a second for the whole run and a held Circle press reaches its own key-event poster, but no screen consumes the key.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.960-0.967. Gate 3 is NOT MET. The app's screen switch 0x403000a0 now leaves state 0: the port runs the front-manager module's own begin 0x402ecff0, so module+0x3c = 1, record+0x6ee = 1 and the gate 0x402ece70 answers true (state(0x220)=1, p1=p2=1, three runs, exit 0). It waits in state 1 on [switch+0x88]+0x1c, and that controller (class 0x40c37300) receives no store at all in a whole run: the gap is the update call its owner never makes, not a value to write.",
     "points": [
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
-      "GPU: 100 % - the title screen is the guest's own composite, 100.0 % lit at colour ratio 0.967; the title fade's longest submission fell 1493.0 -> 1260.9 ms when the per-pixel stage rules were inlined",
-      "Audio/input/save/profile: the pad is polled at 37.8 reads/s for the whole run and the press reaches the guest's key event; ATRAC9 decodes, save reads work; no screen consumes the key",
-      "Next: name the guest call that stores 1 at module+0x3c (vtable 0x40c2ef80), so the switch's gate 0x402ece70 answers true and state 0 advances"
+      "GPU: 100 % - the title screen is the guest's own composite, 100.0 % lit at colour ratio 0.960 after the switch left state 0 (0.967 in (lz)); the title fade's longest submission fell 1493.0 -> 1260.9 ms when the per-pixel stage rules were inlined",
+      "Audio/input/save/profile: the pad is polled at 43.8 reads/s for the whole run and a press reaches the guest's key event; ATRAC9 decodes, save reads work; no screen consumes the key",
+      "Next: name the owner that should dispatch an update into the controller [switch+0x88] (class 0x40c37300, whose own vtable holds no writer of +0x1c), so its phase reaches 1 and the switch leaves state 1"
     ]
   },
-  "stop": "(lz) Input works and the app's screen switch sits in state 0. The pad is polled 37.8 times a second and a held Circle press reaches the guest's own key-event poster 0x406240f0, yet no draw or frame changes. The switch 0x403000a0 waits on its gate 0x402ece70, whose terms read p1=p2=p3=p4=p5=0: the record never reports loaded (+0x6ee=0) and the front-manager module never began (+0x3c=0), though the load finished. Gate 3 NOT MET: no screen consumes the key.",
+  "stop": "(ai) The screen switch leaves state 0 and sits in state 1. The front-manager module is begun through the guest's own begin 0x402ecff0, so module+0x3c=1, record+0x6ee=1 and gate 0x402ece70 answers true. State 1 waits for [switch+0x88]+0x1c=1, and that controller gets no store at all in a whole run: the missing thing is an update call, not a value.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -110,11 +110,11 @@
     {
       "name": "Audio, input, save, profile",
       "value": 85,
-      "detail": "(lz) the pad is polled 37.8 reads/s for the whole run and a held Circle press is read and posted as the guest's key event; ATRAC9 decodes; save read path answers; profile stubs return 0",
-      "gap": "no screen consumes the key, so no menu reacts; ATRAC9 encode, save write, profile detail, Trophy/NP not exercised"
+      "detail": "(ai) the pad is polled 43.8 reads/s for the whole run and a Circle press reaches the guest's key event; the front end now leaves switch state 0; ATRAC9 decodes; save reads answer",
+      "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Name the guest call that stores 1 at module+0x3c for a module with vtable 0x40c2ef80 and run it from the app's own path, so the switch's gate 0x402ece70 answers true and state 0 advances.",
+  "next_measurement": "Name the owner that should dispatch into the controller [switch+0x88] (class 0x40c37300), run that update from the guest's frame path, and watch state 1 -> 2/3.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],

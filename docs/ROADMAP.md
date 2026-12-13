@@ -12,7 +12,19 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (lz): **Gate 3 is NOT MET. Input is delivered; the app's screen switch is in state 0.**
+- Current stop (ai): **Gate 3 is NOT MET. The screen switch advances from 0 to 1 on its own gate; it now
+  waits in state 1 on a controller that is never updated.** The front-manager module is begun through the
+  guest's own begin `0x402ecff0` (`src/runtime/modules/libgnmdriver.c:16266`, `front_module_begin()`), so
+  `module+0x3c = 1`, `record+0x6ee = 1` and gate `0x402ece70` answers true: a fresh 20 s run shows
+  `state(0x220)=1` with `p1=1 p2=1` (three runs, exit 0, 43.9 flips/s). The switch now waits in state 1
+  (`0x403000e6`) for `[switch+0x88]+0x1c == 1`; that controller (class `0x40c37300`) receives **zero stores**
+  over its 0x220 bytes in a whole run (write watch), and the phase store `0x40327274` gets 0 hits, so the gap is
+  a missing update call from its owner, not a missing value. Captured `out/ma-cap/flip-0460.png`: still the
+  title screen, but the less-bloomed frame of its own fade (1,380 colours at 100.0 % lit against the (lz)
+  baseline 1,433, colour ratio 0.960); an unaffected frame stays byte-identical (`sha256 a2f5c083...` at flip
+  260). Calling the gate from the port faults once the guest detaches `module+0x30`, so the port reads its terms
+  and never calls it.
+- Previous stop (lz): **Gate 3 is NOT MET. Input is delivered; the app's screen switch is in state 0.**
   The pad is polled for the whole run, 37.8 reads/s over a 13.77 s span (longest gap 1.51 s, the title fade's
   stall), and a held Circle press reaches the guest's own key-event poster `0x406240f0` (0 hits without a
   press, 1 with it) yet changes no draw. The switch `0x403000a0` is in **state 0**, not state 1, and its gate

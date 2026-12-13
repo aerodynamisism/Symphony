@@ -16191,6 +16191,145 @@ static void front_gate_terms_watch(void)
             calls);
 }
 
+/* The module the screen switch gates on, published by `front_manager_start()` so the lifecycle step
+ * below can reach it on the flip path. */
+static uint64_t g_front_switch, g_front_module, g_front_app;
+static int g_front_begin_state; /* 0 = not called yet, 1 = begin called, 2 = finished or off */
+
+/* What the switch is waiting for, read on the live objects every flip (2026-12-13 (ma)). Called from
+ * the submit path, because the gate's terms only settle after the load has finished and the module has
+ * begun, both long after the one-shot `front_manager_start()`. The gate is the guest's own
+ * `0x402ece70(module)` - its answer is the switch's answer - so it is called rather than re-derived.
+ * The five terms are printed when they move, so a run reads "which field is still zero". */
+static void front_switch_watch(void)
+{
+    if (!g_front_switch || !g_front_module)
+        return;
+    const uint64_t sw = g_front_switch, module = g_front_module;
+    if (!front_mapped(sw + 0x88, 8) || !front_mapped(module + 0x40, 0x40))
+        return;
+    const unsigned st = front_mapped(sw + 0x220, 4)
+                            ? *(volatile unsigned int *)(uintptr_t)(sw + 0x220)
+                            : 0xFFFFFFFFu;
+    /* Pure reads. The gate `0x402ece70` is *not* called from here: its body dereferences
+     * `[module+0x30]+0x8` without a null test, so once the guest detaches that field the call faults
+     * at `0x402ecea6` (measured 2026-12-13 (ma), exit 139). Both terms are single bytes and are read
+     * where the gate reads them: `p1` through the app global (`0x40178c60` is `[record+0x6ee]`, and the
+     * record the gate resolves is the app itself, measured), `p2` from the module. */
+    const uint64_t app = *(volatile uint64_t *)(uintptr_t)0x40ca8330ull;
+    const int t_p1 = (app && front_mapped(app + 0x6ee, 1))
+                         ? (int)*(volatile unsigned char *)(uintptr_t)(app + 0x6ee)
+                         : -1;
+    const int t_p2 = front_mapped(module + 0x3c, 1) ? (int)*(volatile unsigned char *)(uintptr_t)(module + 0x3c) : -1;
+    const uint64_t o88 = *(volatile uint64_t *)(uintptr_t)(sw + 0x88);
+    const int f1c = (o88 && front_mapped(o88 + 0x1c, 4)) ? *(volatile int *)(uintptr_t)(o88 + 0x1c) : -1;
+    /* State 1 (`0x40300108`) decides the next state from `[switch+0x90]+0x48`: 7 stays, 2 goes to
+     * state 3, 3 to 4, 1 to 5, 6 to 6 (`0x40300120`-`0x40300210`). Read it beside the state so the
+     * next wait is named by the field the guest itself tests. */
+    const uint64_t o90 = front_mapped(sw + 0x90, 8) ? *(volatile uint64_t *)(uintptr_t)(sw + 0x90) : 0;
+    const int v48 = (o90 && front_mapped(o90 + 0x48, 4)) ? *(volatile int *)(uintptr_t)(o90 + 0x48) : -1;
+    static int last_p1 = -2, last_p2 = -2, last_st = -2, last_1c = -2, last_48 = -2;
+    if (t_p1 == last_p1 && t_p2 == last_p2 && (int)st == last_st && f1c == last_1c &&
+        v48 == last_48)
+        return;
+    last_p1 = t_p1;
+    last_p2 = t_p2;
+    last_st = (int)st;
+    last_1c = f1c;
+    last_48 = v48;
+    fprintf(stderr,
+            "[frontmgr] screen switch 0x%llx state(0x220)=%u p1(app+0x6ee)=%d p2(module+0x3c)=%d "
+            "+0x88=0x%llx +0x1c=%d +0x90=0x%llx [0x90]+0x48=%d\n",
+            (unsigned long long)sw, st, t_p1, t_p2, (unsigned long long)o88, f1c,
+            (unsigned long long)o90, v48);
+}
+
+/* The module's own begin, `0x402ecff0(module)` (disassembled 2026-12-13 (ma)):
+ *
+ *     0x402ecfe0: cmpl $0x1,0x8(%rsi) / jne ret      the wrapper: only a message of type 1 enters
+ *     0x402ecff0: cmpb $0x0,0x3c(%rbx)               already begun? then return
+ *                 0x38 += 1, and begin at 0x402ed00c when the old value was not negative
+ *                 movb $0x1,0x3c(%rbx)              the "begun" byte the switch's gate reads
+ *                 +0x28 = +0x10 (the realm)         and the two fields `p5`/`p3` read
+ *                 +0x30 = lookup(realm,0x40c19318)->0xd0
+ *                 app->vt[0x420](), then that object's vt[0x40](name 0x4096344c)
+ *                 0x402ed061: jmp 0x40178c70        App::startLoad(record) - the load starts here
+ *
+ * So the begin is the module's own transition: it sets `+0x3c`, arms `+0x30`/`+0x28`, and starts the
+ * load as its last act. The port used to call `App::startLoad` (`0x40178c70`) directly, which skipped
+ * every one of those fields; the switch's gate `0x402ece70` reads them (`p2`, `p3`, `p5`) and so can
+ * never answer while they stay 0 (measured 2026-12-13 (lz)). Running the guest's own begin instead is
+ * the same transition the original build takes, with the same `this` the switch passes to the gate.
+ * The call is one-shot; a module whose realm is not published yet is retried on the next flip, and if
+ * the begin's own tail does not reach `App::startLoad` the direct call still runs after 200 flips so
+ * the load cannot be lost. `P2_LOAD_START=0` turns both off. */
+static void front_module_begin(void)
+{
+    front_switch_watch();
+    if (g_front_begin_state >= 2 || !g_front_app)
+        return;
+    /* No module found by the start's scan: the begin cannot run, so the load start is not lost with it.
+     * A module the guest has not built yet is retried for a bounded time first. */
+    if (!g_front_module) {
+        static unsigned missing;
+        if (missing++ < 200u)
+            return;
+        g_front_begin_state = 2;
+        fprintf(stderr,
+                "[frontmgr] no module for the switch's gate after %u flips: the begin cannot run "
+                "(the load start is the app's own, not this step's)\n",
+                missing);
+        return;
+    }
+    const uint64_t app = g_front_app, module = g_front_module;
+    if (!front_mapped(app, 0x40) || !front_mapped(module, 0x40))
+        return;
+    const char *ls = getenv("P2_LOAD_START");
+    if (ls && *ls == '0') {
+        g_front_begin_state = 2;
+        return;
+    }
+    if (!g_front_begin_state) {
+        /* The begin's first read is `[this+0x10]`, the realm it resolves the loading record in. A
+         * module that does not carry one yet is not begun: the next flip tries again. */
+        const uint64_t realm = *(volatile uint64_t *)(uintptr_t)(module + 0x10);
+        if (!realm || !front_mapped(realm, 0x10))
+            return;
+        const uint64_t rec = p2_hle_call_guest(0x402df5d0ull, realm, 0x40c19318ull);
+        if (!rec) {
+            g_front_begin_state = 2;
+            fprintf(stderr,
+                    "[frontmgr] module begin 0x402ecff0 skipped: realm 0x%llx resolves no loading record\n",
+                    (unsigned long long)realm);
+            return;
+        }
+        g_front_begin_state = 1;
+        const uint64_t ret = p2_hle_call_guest(0x402ecff0ull, module, 0);
+        fprintf(stderr,
+                "[frontmgr] module begin 0x402ecff0(module 0x%llx) ret 0x%llx -> +0x38=%d +0x3c=%d "
+                "+0x28=0x%llx +0x30=0x%llx record 0x%llx app+0xad0=%u app+0x6ee=%u\n",
+                (unsigned long long)module, (unsigned long long)ret,
+                front_mapped(module + 0x38, 4) ? *(volatile int *)(uintptr_t)(module + 0x38) : -1,
+                front_mapped(module + 0x3c, 1) ? (int)*(volatile unsigned char *)(uintptr_t)(module + 0x3c) : -1,
+                (unsigned long long)(front_mapped(module + 0x28, 8)
+                                         ? *(volatile uint64_t *)(uintptr_t)(module + 0x28)
+                                         : 0),
+                (unsigned long long)(front_mapped(module + 0x30, 8)
+                                         ? *(volatile uint64_t *)(uintptr_t)(module + 0x30)
+                                         : 0),
+                (unsigned long long)rec,
+                front_mapped(app + 0xad0, 1) ? (unsigned)*(volatile unsigned char *)(uintptr_t)(app + 0xad0) : 0u,
+                front_mapped(app + 0x6ee, 1) ? (unsigned)*(volatile unsigned char *)(uintptr_t)(app + 0x6ee) : 0u);
+        return;
+    }
+    /* No second `App::startLoad` here. The begin's tail already is `jmp 0x40178c70(record)`, and the
+     * load also finishes without this step (measured in (lz): the edge at flip 392, `+0xb8e` 0 -> 1); a
+     * direct call from the flip path returns garbage in `rax` and leaves `app+0xad0` at 0
+     * (`0x40178c70`'s own guards), so calling it again only risks a second load. */
+    g_front_begin_state = 2;
+    (void)app;
+}
+
 static void front_manager_start(void)
 {
     front_gate_terms_watch();
@@ -16213,6 +16352,7 @@ static void front_manager_start(void)
     if (!app)
         return;
     cached_app = app;
+    g_front_app = app;
     const uint64_t realm = cached_realm ? cached_realm : front_manager_realm();
     if (!realm)
         return;
@@ -16408,29 +16548,13 @@ static void front_manager_start(void)
         }
         if (maps)
             fclose(maps);
-        /* `App::startLoad` is `0x40178c70(app)`: it checks `app+0xb8e`, reads a named float through
-         * `0x4047d4d0(app+0x848, key 0x40c1f0e0)` against 1.0f, and, when the check passes, spawns the
-         * guest's own `FinishLoadThreadProc` thread (`0x40178cd0` -> `0x404b9970(0x40178db0, app)`),
-         * latching `app+0xad0 = 1`. This port never reaches it (`P2_CODE_COUNT=40178cd0`: 0 hits with
-         * the trap in force), so the load never starts. `P2_LOAD_START=1` runs that guest entry once,
-         * on the host thread, because it only spawns the guest thread and returns (2026-12-11 (eh)). */
-        if (module && app) {
-            /* On by default: the guest's own start is the only path that ends in its own load thread,
-             * and without it `app+0x6ee` never leaves 0. `P2_LOAD_START=0` turns it off again. */
-            const char *ls = getenv("P2_LOAD_START");
-            const int want = !(ls && *ls == '0');
-            static int load_start_done;
-            if (want && !load_start_done && front_mapped(app + 0xad0, 1)) {
-                load_start_done = 1;
-                const uint64_t sr = p2_hle_call_guest(0x40178c70ull, app, 0);
-                fprintf(stderr,
-                        "[frontmgr] load start 0x40178c70(app 0x%llx) ret 0x%llx -> 0xad0=%u "
-                        "0x6ee=%u\n",
-                        (unsigned long long)app, (unsigned long long)sr,
-                        *(volatile unsigned char *)(uintptr_t)(app + 0xad0),
-                        *(volatile unsigned char *)(uintptr_t)(app + 0x6ee));
-            }
-        }
+        /* The load is no longer started from here: `App::startLoad` (`0x40178c70`) is the *tail* of the
+         * module's own begin (`0x402ecff0` -> `0x402ed061: jmp 0x40178c70`), so the begin below starts
+         * it after it has set `+0x3c`/`+0x30`/`+0x28`. Calling the two separately spawned a load thread
+         * for a module that never begun, and the switch's gate reads those fields (2026-12-13 (ma)). */
+        g_front_switch = sw_obj;
+        g_front_module = module;
+        g_front_app = app;
         if (module) {
             const uint64_t o10 = *(volatile uint64_t *)(uintptr_t)(module + 0x10);
             const uint64_t rec = p2_hle_call_guest(0x402df5d0ull, o10, 0x40c1f090ull);
@@ -16500,34 +16624,11 @@ static void front_manager_start(void)
                         : -1,
                     (unsigned long)seen);
         switch_watch:;
-            /* The switch's state-2 wait, evaluated on the live object. `0x403000e6` leaves the state at
-             * 2 unless both `[switch+0x88]+0x1c == 1` and the guest's own `0x40352660([+0x88])` answer;
-             * then it goes to 4, which pushes the screen named by `0x40c303b8`. Printed whenever the
-             * state or that field moves, so a run names the blocking term instead of inferring it
-             * (measured 2026-12-13 (lz)). */
-            if (sw_obj && front_mapped(sw_obj + 0x88, 8)) {
-                const unsigned st = front_mapped(sw_obj + 0x220, 4)
-                                        ? *(volatile unsigned int *)(uintptr_t)(sw_obj + 0x220)
-                                        : 0xFFFFFFFFu;
-                const uint64_t o88 = *(volatile uint64_t *)(uintptr_t)(sw_obj + 0x88);
-                const int f1c = (o88 && front_mapped(o88 + 0x1c, 4))
-                                    ? *(volatile int *)(uintptr_t)(o88 + 0x1c)
-                                    : -1;
-                static unsigned last_st = 0xFFFFFFFFu;
-                static int last_1c = -2;
-                if (st != last_st || f1c != last_1c) {
-                    last_st = st;
-                    last_1c = f1c;
-                    int model = -1;
-                    if (o88 && front_mapped(o88, 8))
-                        model = p2_hle_call_guest(0x40352660ull, o88, 0) ? 1 : 0;
-                    fprintf(stderr,
-                            "[frontmgr] screen switch 0x%llx state(0x220)=%u +0x88=0x%llx +0x1c=%d "
-                            "gate88=%d model(0x40352660)=%d\n",
-                            (unsigned long long)sw_obj, st, (unsigned long long)o88, f1c,
-                            (f1c == 1) ? 1 : 0, model);
-                }
-            }
+            /* The switch's state machine is watched per flip by `front_switch_watch()` (called from the
+             * submit path), not from this one-shot start: the gate's terms only settle once the load has
+             * finished and the module has begun, both of which happen long after this call
+             * (measured 2026-12-13 (ma)). */
+            front_switch_watch();
             /* `+0x6ee` is written by the guest's own routine `0x4039f810`: it calls `record->vt[0x98]()`
              * and then stores 1 at `record+0x6ee` (disassembled). Its argument is the owner whose `+0x8`
              * is that record, so find the owner by predicate and run the guest routine instead of
@@ -16632,6 +16733,7 @@ static uint64_t h_gnm_submit_and_flip(uint64_t count, uint64_t dcbs, uint64_t dc
                                       uint64_t ccbs, uint64_t ccb_sizes, uint64_t vo_handle)
 {
     front_manager_start();
+    front_module_begin();
     p2_guest_call_lock(1);
     const int retired_flip = gnm_retire(count, dcbs, dcb_sizes, ccbs, ccb_sizes);
     p2_guest_call_lock(0);

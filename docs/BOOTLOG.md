@@ -18711,3 +18711,102 @@ quoted on the `frame diff:` line; `scripts/reference_probe.sh` cannot run on thi
 **Next measurement.** Start the front-manager module the switch looks for: name the guest call that stores
 1 at `module+0x3c` for a module with vtable `0x40c2ef80`, and run it from the app's own path so
 `0x402ece70` answers true and the switch leaves state 0.
+
+## (ai) the front-manager module reaches its begun state through the guest's own begin, and the app's screen switch leaves state 0, 2026-12-13
+
+**What (lz) claimed, re-measured first.** A 20 s run of the (lz) build reproduced its numbers: the pad is read
+43.8 times a second, the switch `0x403000a0` stays in **state 0**, and `[module+0x3c] = 0`,
+`[record+0x6ee] = 0` while `app+0xb8e = 1` (the load edge at flip 392, `out/logs/zl10a.log`). The probes
+printed `p1..p5 = 0` for the gate `0x402ece70`, so the state-0 wait was real and not a probe artefact.
+
+**Read from the image: what the original code does between the load and the begin.** All addresses are guest
+addresses of `Game/CUSA00743` (`tools/disasm_range.py`, `out/disasm/load0.bin`):
+
+* `0x402ecff9` `cmpb $0x0,0x3c(%rbx)`, then `0x402ed00c` `movb $0x1,0x3c(%rbx)`. This is the **only** store
+  of 1 at `module+0x3c` in the whole image, and it is inside the front-manager module's begin
+  (`0x402ecff0`, vtable slot 0x68 of the class whose vtable is `0x40c2ef80`, behind the one-argument guard
+  `0x402ecfe0`). So the "begun" byte is not set by the load thread, by the module manager's own scanner, or by
+  `0x4039f810`: it is set by the begin itself, and the begin runs only when something dispatch-calls it.
+* The same begin then sets `+0x38` (a refcount, `0x402ed005`), `+0x28 = [this+0x10]` (`0x402ed014`),
+  `+0x30 = [lookup([this+0x10], 0x40c19318) + 0xd0]` (`0x402ed01f`-`0x402ed02b`), calls
+  `[[+0x30]+8]->vt[0x30]()` to attach the screen manager (`0x402ed02f`-`0x402ed03b`), and finally
+  `jmp 0x40178c70(lookup([this+0x10], 0x40c1f090))` — i.e. `App::startLoad` on the loading record
+  (`0x402ed061`-`0x402ed07a`). Read off the image, `+0x3c`, `+0x28` and `+0x30` are all produced by that one
+  function, which is why gate terms `p2` (module+0x3c), `p3` (`[[module+0x30]+8]->vt[0x40]`) and `p5` are
+  zero together while it has not run.
+* `p1 = [record+0x6ee]` is written by the load: `0x40179012` `movw $0x101,0x6ee(%rax)` in the loading thread,
+  and the port already sees `+0x6ee/+0x6ef = 0x0101` at the loading edge. Read, not inferred: the gate has
+  exactly one caller, `0x403000d5` (state 0 of the switch), so nothing else can consume or clear it.
+
+**The fix: the port's module lifecycle now runs the guest's own begin.** `front_module_begin()`
+(`src/runtime/modules/libgnmdriver.c:16266`) runs once from the flip path right after the existing
+`front_manager_start()` (`:16761`), on the module `front_manager_start()` already finds by scanning for vtable
+`0x40c2ef80`, and calls `0x402ecff0(module, 0)` through `p2_hle_call_guest` (`:16303`), which switches the
+guest's FS base for the duration and returns on the import path exactly like any other guest entry. It is
+**not** a gate write: the begin is the guest function that owns the transition, and everything the gate reads
+afterwards comes from the begin's own stores. Bounded waits guard it (`:16286` the module must exist, `:16298`
+the realm `[module+0x10]` must be readable, `:16300` the loading record must resolve); the direct
+`App::startLoad` call (lz) added is **removed**: the begin's tail already is that jump, the load also finishes
+without it (measured), and a call from the flip path returns garbage in `rax` and leaves `app+0xad0` at 0, so
+calling it again only risks a second load.
+
+**Consequence, from a fresh guest run** (`out/logs/ma13.log`, 20 s, exit 0, no fault):
+
+    [frontmgr] module begin 0x402ecff0(module 0x558681d553b0) ret 0x... -> +0x38=1 +0x3c=1
+               +0x28=0x5586823b3550 +0x30=0x5586... record 0x... app+0xad0=0 app+0x6ee=0
+    [frontmgr] screen switch 0x558682073ed0 state(0x220)=0 p1(app+0x6ee)=0 p2(module+0x3c)=1 ...
+    [frontmgr] screen switch 0x558682073ed0 state(0x220)=1 p1(app+0x6ee)=1 p2(module+0x3c)=1 ...
+
+So `module+0x3c = 1`, `record+0x6ee = 1`, and the switch's state field **leaves 0 and sits in state 1**
+(reproduced in three runs: `out/logs/ma3.log`, `ma9.log`, `ma10.log`). Flips 43.7-43.9/s against 43.8/s
+before, so the extra guest call costs nothing measurable.
+
+**A crash found and fixed on the way.** The first version of the watch called the gate `0x402ece70` from the
+flip path and the run died with `SIGSEGV` at `0x402ecea6` — `mov 0x8(%rax),%rdi` with `rax = [module+0x30] = 0`
+(`out/logs/ma2.log`, exit 139). The gate dereferences `[module+0x30]` with no null test, and the guest detaches
+that field later in the run (`0x402ecf80` clears `+0x30`), so calling the gate from outside the guest's state
+machine is not safe. The watch now reads the same bytes the gate reads (`p1` through the app global
+`0x40ca8330`, which is the record the gate resolves; `p2` from the module) and calls nothing
+(`libgnmdriver.c:16204`). Exit 0 in every run since.
+
+**The next link, measured.** State 1 (`0x403000e6`) is `rdi = [switch+0x88]; cmpl $0x1,0x1c(%rdi); jne return`
+and then `0x40352660`, so it waits for the controller object's phase byte `+0x1c`. In a fresh run that byte is
+0 for the whole 20 s (`+0x1c=0` in the switch lines). The controller is `[switch+0x88]`, class `0x40c37300`,
+and a full write watch over its own 0x220 bytes (`P2_WATCH_CTLOBJ=1`, `out/logs/ma7.log`) records **zero
+stores** for the whole run: the object is built and never updated or messaged, so no store of its own can raise
+the phase. The store that would (`movl $0x1,0x1c(%rbx)`, `0x40327274`/`0x403272ad`) is in another class's
+method and counts **0 hits** with `P2_CODE_COUNT=40327274` (`out/logs/ma12.log`, trap confirmed in force by 37
+traps on the same page). So the remaining blocker is not a byte to write but a *call* nobody makes: whoever owns
+the controller never runs its update.
+
+**What the picture does.** Captured `out/ma-cap/flip-0460.png` (flips 440-470) against the (lz) baseline
+`out/lz-settled/flip-0460.png`: same subject, different pixels. Both frames are the title screen — the
+"Peggle 2" logo on the rainbow, the PLAY pill, the 2014 Electronic Arts line — and the new one is the **less
+bloomed** of the two: the white wash over the cloud sky is weaker, the pink/purple cloud detail and the stars
+stand out, and the logo's outline carries a pink-to-red glow that the baseline draws as a washed halo. So the
+switch's advance shows in the frame as a change of the *same* screen's own fade/overlay state, not as a new
+screen: state 1 is the state that waits on the controller, and the screen is still the title, which is exactly
+what its own state machine is supposed to do at that point. Frame diff (`tools/frame_compare.py`): port
+1,380 colours at 100.0 % lit against the baseline 1,433 at 100.0 % on the common 1280x720 grid, colour ratio
+0.960, median_lit +0.0 pp. An unaffected frame is unchanged byte for byte: `out/ma-d260/flip-0260.png` is
+`sha256 a2f5c083ace2cfed008fd148d32c12f1febc5b5e9b1fa6481fe2e7677c1fee6f`, the same as the (lz) flip 260.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26; three 20 s runs and one 16 s run of the
+committed build, every one exit 0, no `SIGSEGV`, no fault line.
+
+**Reference sweep.** `python3 tools/ref_search.py 'module begin flag begun state set by owner update not by the
+module itself'`: **NOT COVERED** by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). Every one of them stops at HLE: none
+models an engine module lifecycle, so the ordering here is read from this game's own image and no code is
+copied.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/ma-cap --against out/lz-settled` and
+`--against out/ref-reference/frames`, quoted on the `frame diff:` figures above (1,380 colours at 100.0 % lit
+against 1,433 and 1,361 on the common 1280x720 grid, colour ratio 0.960); `scripts/reference_probe.sh` cannot run
+on this machine (`docs/TOOLING.md`), so the reference side is the recorded `out/ref-reference/frames` capture.
+
+**Next measurement.** Give the controller `[switch+0x88]` its update: name the owner that should dispatch into
+class `0x40c37300` (its vtable holds no writer of `+0x1c` at all), run it from the guest's own frame path, and
+watch state 1 -> 2/3. State 2 then reads `[switch+0x90]+0x48` (measured 0, `MainMenuStateController`
+`0x40c2f8f0`), which is the screen that would take the PLAY press.

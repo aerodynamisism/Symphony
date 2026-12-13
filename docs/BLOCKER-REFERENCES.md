@@ -1122,7 +1122,7 @@ guard and the fill-target fix are this port's own code. `docs/REFERENCES.md` cov
 Copied: nothing. Both hits only name the register the port already reads at index `0x318`; the write
 registry and the copy test are this port's own code.
 
-### 2026-12-09 (mv) — BC3 atlas decoding
+### 2026-12-09 (ai) — BC3 atlas decoding
 
 | Pattern | Hits | Not covered by |
 | --- | --- | --- |
@@ -4263,3 +4263,25 @@ code, so no reference has a host-side rule for it. The pass therefore attributes
 constants it names are read from GPCS4 for the record (`SceModules/SceSystemService/sce_systemservice_types.h:19`
 for `ENTER_BUTTON_ASSIGN` = id 1000, `sce_system_param.h:97`/`:99` for the 0/1 values), and the guest never
 queries them.
+
+## (ai) module begin and the screen switch's state-0 wait
+
+**Pattern.** `python3 tools/ref_search.py 'module begin flag begun state set by owner update not by the module itself'`
+
+**Hits.** None.
+
+**NOT COVERED.** ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4.
+
+**Why the gap is real.** Every checkout is an OS/GPU HLE: none models an engine module lifecycle, so no
+reference can say which function marks a module "begun" or in what order a title begins its front-manager
+modules before starting a load. The answer this pass ships is read from this game's own image
+(`0x402ed00c` is the only store of 1 at `module+0x3c`, inside the begin `0x402ecff0` itself) and is verified by a
+guest run. No code is copied; the sweep only records that the question has no upstream answer.
+
+## Current blockers (added 2026-12-13, (ai))
+
+| # | Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B10 | Screen switch `0x403000a0` sits in state 1: `[switch+0x88]+0x1c` never becomes 1 | The controller `[switch+0x88]` (class `0x40c37300`) is built and then never updated or messaged; nothing in a whole run writes any of its 0x220 bytes (`P2_WATCH_CTLOBJ`, `out/logs/ma7.log`), and its own class holds no writer of `+0x1c` at all. The phase store that exists (`0x40327274`, `movl $0x1,0x1c(%rbx)`) is in another class's method and gets 0 hits (`P2_CODE_COUNT`, `out/logs/ma12.log`) | state 0 -> 1 now works (this pass); needs the owner that should dispatch an update into `0x40c37300`; B2's `+0x1c` writer (`0x40352410`) targets a *different* class (`0x40352xxx`, the model state 1 reads through `0x40352660`), so B2 and B10 are separate objects | open | `guest-verified` for the state-0 gate (state now 1, `p1=p2=1`, exit 0); B10 itself `implemented` only as a probe |

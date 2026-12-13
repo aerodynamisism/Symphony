@@ -3559,3 +3559,40 @@ engine's own default. Status `done` for the pad exports as measured; the open ga
 switch, `[frontmgr] screen switch ... state(0x220)=0 ... +0x1c=0 gate88=0 model(0x40352660)=1` with the
 gate terms `p1=0 p2=0 p3=0 p4=0 p5=0` (record `+0x6ee` = 0, module `+0x3c` = 0, load finished), which the
 (lz) BOOTLOG entry records in full.
+
+### The module lifecycle: begin is the guest's own function, 2026-12-13 (ai)
+
+A front-manager module object is built by the app's own screen code and found by scanning for its class vtable
+`0x40c2ef80`. Three of its fields are what the rest of the front end waits on, and **one function writes all
+three**: the begin at `0x402ecff0` (vtable slot 0x68 of that class, behind the argument guard `0x402ecfe0`).
+
+| field | written at | what it is |
+|---|---|---|
+| `+0x38` | `0x402ed005` | refcount, incremented per begin |
+| `+0x3c` | `0x402ed00c` `movb $0x1` | **begun**; the only writer in the image, and `0x402ecff9` makes it idempotent |
+| `+0x28` | `0x402ed014` | the realm `[this+0x10]` |
+| `+0x30` | `0x402ed02b` | `[lookup(realm, 0x40c19318) + 0xd0]`, the screen manager; `[[+0x30]+8]->vt[0x30]()` attaches it (`0x402ed03b`) |
+| tail | `0x402ed061`-`0x402ed07a` | `App::startLoad` (`0x40178c70`) on `lookup(realm, 0x40c1f090)`, the loading record |
+
+The screen switch `0x403000a0` (state table `0x40300220`) waits in state 0 on the gate `0x402ece70`, and that
+gate's terms are exactly the fields above: `p1 = [record+0x6ee]` (written by the load thread at `0x40179012`,
+`movw $0x101`), `p2 = [module+0x3c]`, `p3 = [[module+0x30]+8]->vt[0x40]`, `p4 = app+0xb8e == 0`,
+`p5 = 0x402ac130(lookup([module+0x28], 0x40c19318))`. Since `p2`, `p3` and `p5` come from the begin, a module
+that is built but never begun keeps the switch in state 0 forever, which is what (lz) measured.
+
+The port's lifecycle therefore does not write those fields and does not enter `App::startLoad` directly (that
+call returns garbage in `rax` and leaves `app+0xad0` at 0). It runs the guest's begin:
+`front_module_begin()` (`src/runtime/modules/libgnmdriver.c:16266`) calls `0x402ecff0(module, 0)` through
+`p2_hle_call_guest` once, from the flip path after `front_manager_start()`, guarded by bounded waits for the
+module, its realm and its loading record. Verified in a guest run: `+0x3c = 1`, `+0x28`/`+0x30` non-null, and
+the switch moves state 0 -> 1 (`docs/BOOTLOG.md` (ai)).
+
+Do **not** call the gate `0x402ece70` from the port to sample it: it dereferences `[module+0x30]` without a
+null test and the guest detaches `+0x30` later in the run (`0x402ecf80` clears it), so the call faults at
+`0x402ecea6`. Read the gate's two byte terms where the gate reads them (`front_switch_watch()`,
+`libgnmdriver.c:16204`).
+
+The next wait is state 1 (`0x403000e6`): `[switch+0x88]` is a controller of class `0x40c37300`, and state 1
+needs its phase byte `+0x1c` to be 1 before it calls `0x40352660` and moves on. No store into that object happens
+in a whole run (a write watch over its 0x220 bytes records zero), so the gap is a missing *update call*, not a
+missing write.
