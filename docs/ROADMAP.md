@@ -12,7 +12,19 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (ja): **Gate 3 is NOT MET.** The diagonal seam is fixed at its source: a quad's second triangle
+- Current stop (lz): **Gate 3 is NOT MET. Input is delivered; the app's screen switch is in state 0.**
+  The pad is polled for the whole run, 37.8 reads/s over a 13.77 s span (longest gap 1.51 s, the title fade's
+  stall), and a held Circle press reaches the guest's own key-event poster `0x406240f0` (0 hits without a
+  press, 1 with it) yet changes no draw. The switch `0x403000a0` is in **state 0**, not state 1, and its gate
+  `0x402ece70` reads `p1=0 p2=0 p3=0 p4=0 p5=0`: the record never reports loaded (`+0x6ee`=0) and the
+  front-manager module's begin never ran (`+0x3c`=0), while the load did finish (`app+0xb8e`=1). The switch's
+  later wait `[+0x88]+0x1c == 1` is 0 for the whole run and `0x40352660([+0x88])` is 1, which supersedes
+  (cg)'s 0. The guest asks `sceSystemServiceParamGetInt` for id 1 only, so no enter-button answer is missing.
+  A fix ships with it: the per-pixel stage rules are inlined in the barycentric loop, so the title fade's
+  longest submission fell 1493.0 -> 1260.9 ms (-15.5 %) with the frame byte-identical
+  (`sha256 a2f5c083...` at flip 260). Frame diff: port `out/lz-settled` (flip 460) 1,316 colours at 100.0 %
+  lit vs reference 1,361 at 100.0 %, colour ratio 0.967.
+- Previous stop (ja): **Gate 3 is NOT MET.** The diagonal seam is fixed at its source: a quad's second triangle
   kept 2,157 pixels of ~333,000 because the scanline crossing used a reversed denominator
   (`libgnmdriver.c:8624`); after the fix it keeps 334,348 and the letters, sunburst and PLAY pill continue
   across the diagonal, with the pill's right cap painted (52 rows to x 1156, reference ~51 to ~1155). The

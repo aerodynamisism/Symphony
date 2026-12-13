@@ -18618,3 +18618,96 @@ quoted above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOO
 **Next measurement.** Name the caller of the engine's pad poll (`guest 0x5efc2d`) that runs while the
 title screen is up, and what stops it: the guest reads the pad at ~40/s during the load and only every
 few seconds afterwards, so no press can reach the title.
+
+## (lz) the pad is polled every frame and the press reaches the guest's key handler; the app's screen switch is in state 0, 2026-12-13
+
+**What this pass overturns.** (kk) recorded that "the guest stops polling the pad once the front end is
+up", and every later note inherited that as the input blocker. It is not true. The pad module now counts
+the first and the last read and the longest gap between two reads, and prints them once at exit
+(`src/runtime/modules/libpad.c`, `p2_pad_summary()`):
+
+    ./build/src/p2boot Game/CUSA00743 --timeout 24   -> 521 read(s), 0 button-mask change(s), last mask
+                                                        0x0000, reads from ...024 s to ...797 s
+                                                        (37.8/s overall), longest gap 1514 ms
+    P2_PAD_TEST_PRESS=2000 ... --timeout 24          -> 520 read(s), 1 button-mask change(s), last mask
+                                                        0x2000, reads from ...310 s to ...099 s
+                                                        (37.6/s overall), longest gap 1509 ms
+
+37.8 reads a second over a 13.77 s span is one read per presenting flip: the guest polls the pad for the
+whole run, before and after the load edge (`[app] present loading edge 0x0 -> 0x101 at flip 390`). The
+longest gap, 1.5 s, is the title fade's composition stall, not a stopped poll. A 400 ms scripted press can
+still fall between two reads when a flip stalls, which is why (kk)'s `P2_PAD_SCRIPT` hold stays.
+
+**A press does reach the guest's own key event.** With `P2_CODE_COUNT=406240f0` (the guest's key-event
+poster, `0x406240f0` = `KeyDown(key, this, 0)` to the listener at `[input+0x10]->vt[0x360]`):
+**0 hit(s) without a press, 1 hit(s) with a held Circle** (`out/logs/zl5_base.log`, `out/logs/zl5_press.log`),
+and the hit's `rdi` is the same input object the pad update runs on. So the pad layer, the engine's button
+map (`0x405efbb0`) and its key-event dispatch all run; what does not change is the picture: with the held
+press the run drew 17,904 draws over 919 submissions against 17,850 over 917 with no press (`out/logs/zl2a.log`,
+`out/logs/zl2b.log`), i.e. the same title image.
+
+**The screen switch is in state 0, and its gate is the blocker.** (fu)-(fz) recorded the switch
+`0x403000a0` waiting in state 1 for `[switch+0x88]+0x1c == 1`. The live reading is state **0**
+(`src/runtime/modules/libgnmdriver.c`, the `[frontmgr] screen switch` line, `P2_GATE_TERMS=1`):
+
+    [frontmgr] screen switch 0x...f00 state(0x220)=0 +0x88=0x...cd0 +0x1c=0 gate88=0 model(0x40352660)=1
+    [frontmgr] gate terms: module 0x...920 p1=0 p2=0 p3=0 p4=0 p5=0 rec=0x...7d0 app=0x...7d0 loaded=0 seen=1
+
+State 0 (`0x403000ce`) calls the front-manager gate `0x402ece70(module)` and moves to state 1 only when it
+answers true; state 1 (`0x40300108`) reads the gate's own manager. The gate's terms are all zero in a fresh
+run: `p1 = [record+0x6ee] = 0` (the record never reports "loaded"), `p2 = [module+0x3c] = 0` (the module's
+begin never ran), `p3 = 0` and `p5 = 0` because they read fields only that begin writes, and
+`p4 = 0` because `app+0xb8e` is 1, the load *did* finish. So the immediate blocker is not input and not the
+load: the front-manager module the app builds for the switch is never started by the app, and the port's
+own start (`0x402f61d0`, run from the flip path) arms `+0x50` but not `+0x3c`.
+`P2_GATE_INIT=1`, which runs the guest routine `0x4039f810` on the record's owner, leaves `p1` at 0
+(`out/logs/zl7.log`), so that path does not write the byte either.
+The state-2 wait `[+0x88]+0x1c == 1` measured 0 for the whole run (gate88=0), while the second term of that
+state, `0x40352660([+0x88])`, measured **1** - the (cg) note that it reads 0 is superseded. So both terms
+are answered on live data now: state 0's gate is the one that is false first.
+
+**The enter-button question is closed by measurement.** (kk) left the guest's confirm mapping (Circle while
+`[input+0x2c0] == 0`) open as a possible missing system answer. `sceSystemServiceParamGetInt` now prints
+every id the guest asks for, once per id, and answers the ones it can justify: a 16 s run asks for **id 1
+(language, from guest 0x39cc0c) and nothing else** (`out/logs/zl6.log`). The guest never queries
+`ENTER_BUTTON_ASSIGN` (id 1000, GPCS4 `sce_systemservice_types.h:19`), so the Circle mapping is the
+engine's own default from its input configuration, not a missing system param.
+
+**The fix that ships: the per-pixel stage rules are inlined, and the fade stall is 15 % shorter.**
+The barycentric loop called two exported functions per pixel - `p2_texel_writes()` and
+`p2_tint_times_sample()` (`libgnmdriver.c:6813`, `:9479`) - and a full-target fade draw is 2,073,600 pixel
+evaluations, six of them per title fade. Both are now written out as their own expressions inside the loop
+(`libgnmdriver.c`, the per-quad loop before the blend), so no call is made per pixel; the exported
+definitions stay and `tests/test_compose_quad.c` still pins them. Same 20 s run shape, quiet host,
+before -> after (`out/logs/zl9a.log`, `out/logs/zl10a.log`):
+
+    longest submission      1493.0 ms -> 1260.9 ms   (-232.1 ms, -15.5 %)
+    longest flip interval   1508.2 ms -> 1272.6 ms
+    flips                   43.8/s    -> 44.1/s
+
+The picture is unchanged byte for byte: the flip-0260 dump is the same PNG before and after
+(`sha256 a2f5c083ace2cfed008fd148d32c12f1febc5b5e9b1fa6481fe2e7677c1fee6f`, `out/lzbefore`,
+`out/lza260`). What is left of the 1.26 s stall is the barycentric loop itself, which is the next item.
+
+**Build, tests, guest run.** Build warning-clean after the unused-label removal; `ctest` 26/26; the runs
+above are all of the committed build, each exit 0, no fault line, no SIGSEGV.
+
+frame diff: port `out/lz-settled` (flip 460, the first settled title frame of `out/lzcap3`) 1,316 colours at
+100.0 % lit against `out/ref-reference/frames` 1,361 at 100.0 % on the common 1280x720 grid, colour_ratio
+0.967, median_lit +0.0 pp; the two earlier frames of that capture (440, 450) are the fade, one colour each.
+
+**Reference sweep.** `python3 tools/ref_search.py 'pad read cadence key event posted no screen receives it'`:
+**NOT COVERED** by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4): a hardware pad is polled by the guest's own
+loop and a screen receives keys from the guest's own dispatch, so no reference has a host-side rule here.
+The two constants this pass names (`ENTER_BUTTON_ASSIGN` id 1000 = `GPCS4/SceModules/SceSystemService/sce_systemservice_types.h:19`, values 0/1 =
+`sce_system_param.h:97`/`:99`) are read from that checkout for the record only; no code is copied.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/lz-settled --against out/ref-reference/frames`,
+quoted on the `frame diff:` line; `scripts/reference_probe.sh` cannot run on this machine
+(`docs/TOOLING.md`).
+
+**Next measurement.** Start the front-manager module the switch looks for: name the guest call that stores
+1 at `module+0x3c` for a module with vtable `0x40c2ef80`, and run it from the app's own path so
+`0x402ece70` answers true and the switch leaves state 0.

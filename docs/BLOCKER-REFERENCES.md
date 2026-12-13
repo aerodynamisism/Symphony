@@ -4246,3 +4246,20 @@ its input manager's `+0x2c0` byte is non-zero, Circle to key 7 otherwise) is thi
 
 The earlier input sweeps stay in force: (zz) for the sign-in notice's press, (ni) for the pad read path
 and the `P2_PAD_TEST_PRESS` evidence, and (lg) for the scripted-button overlay.
+
+## (lz) pad read cadence, key event delivery, screen switch state
+
+**Pattern.** `python3 tools/ref_search.py 'pad read cadence key event posted no screen receives it'`
+
+**Hits.** None.
+
+**NOT COVERED.** ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4.
+
+**Why the gap is real.** A reference emulator owns the pad only up to `scePadReadState`; what a guest does
+with the 0x80-byte record afterwards, when it polls, and which of its own screens receives a key is guest
+code, so no reference has a host-side rule for it. The pass therefore attributes no code; the two
+constants it names are read from GPCS4 for the record (`SceModules/SceSystemService/sce_systemservice_types.h:19`
+for `ENTER_BUTTON_ASSIGN` = id 1000, `sce_system_param.h:97`/`:99` for the 0/1 values), and the guest never
+queries them.

@@ -16,6 +16,7 @@
  * has not called it, and inventing a parameter table would be a guess.
  */
 #include "runtime/modules.h"
+#include "boot/boot.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -214,6 +215,23 @@ static uint64_t h_param_get_int(uint64_t param_id, uint64_t value, uint64_t c, u
     (void)c; (void)d; (void)e; (void)f;
     if (!value || !p2_hle_guest_writable(value, sizeof(int)))
         return (uint64_t)0x80250001ull; /* ORBIS_SYSTEM_SERVICE_ERROR_PARAMETER */
+    /* Which ids the guest asks for, printed once per id: every id but the language used to take the
+     * parameter error, and "the guest never asks" and "the answer is missing" are told apart by this
+     * line alone (measured 2026-12-13 (lz)). */
+    {
+        static uint32_t seen_ids[12];
+        static unsigned seen_n, told_n;
+        unsigned i = 0;
+        for (; i < seen_n; i++)
+            if (seen_ids[i] == (uint32_t)param_id)
+                break;
+        if (i == seen_n && seen_n < 12u) {
+            seen_ids[seen_n++] = (uint32_t)param_id;
+            if (told_n++ < 12u)
+                fprintf(stderr, "[hle] sceSystemServiceParamGetInt(id %u) from guest 0x%llx\n",
+                        (unsigned)param_id, (unsigned long long)p2_guest_active_caller());
+        }
+    }
     if (param_id != 1)
         return (uint64_t)0x80250001ull;
     *(int *)(uintptr_t)value = P2_SYSTEM_LANG_ENGLISH_US;

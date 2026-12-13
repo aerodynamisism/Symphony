@@ -9231,10 +9231,21 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                  * is transparent: the UI draws sample a BC3 page whose alpha is their coverage
                  * (33.5 % of the page is alpha 0), and writing those texels as opaque is what
                  * turned the page's empty area into the frame's white band (2026-12-11 (dg)). */
-                if (!p2_texel_writes(textured, blend, tex[3]))
+                /* The two exported stage rules are written out here as their own expressions. They
+                 * are non-static functions in this file, so each pixel of a full-target draw paid
+                 * two calls that the compiler is not free to inline across the exported symbol; a
+                 * full-target fade draw is 2,073,600 pixel evaluations and the calls were a
+                 * measurable part of the 90-250 ms it costs (measured 2026-12-13 (lz)). The
+                 * expressions are the functions' own - `(blend || !textured || texel alpha > 0)`
+                 * and `sample[k] * tint[k]` - so every byte this writes is the byte it wrote before,
+                 * and `tests/test_compose_quad.c` still pins the exported definitions. */
+                if (textured && !blend && !(tex[3] > 0.0f))
                     continue;
                 float combined[4];
-                p2_tint_times_sample(combined, tex, cint);
+                combined[0] = tex[0] * cint[0];
+                combined[1] = tex[1] * cint[1];
+                combined[2] = tex[2] * cint[2];
+                combined[3] = tex[3] * cint[3];
                 float r = combined[0], g = combined[1], b = combined[2], a = combined[3];
                 if (r > 1.0f)
                     r = 1.0f;
@@ -16360,6 +16371,9 @@ static void front_manager_start(void)
          * predicate match and fall back only when it is not a module (2026-12-11 (ee)). */
         extern uintptr_t p2_code_count_last(void);
         uint64_t module = 0;
+        /* The switch object itself, when the predicate match finds it: its state-2 wait is the one
+         * question the port has not answered on live data yet (measured 2026-12-13 (lz)). */
+        uint64_t sw_obj = 0;
         {
             const uint64_t lr = (uint64_t)p2_code_count_last();
             if (lr && front_mapped(lr, 0x40) &&
@@ -16388,6 +16402,7 @@ static void front_manager_start(void)
                 if (*(volatile uint64_t *)(uintptr_t)m != 0x40c2ef80ull)
                     continue;
                 module = m;
+                sw_obj = a;
                 break;
             }
         }
@@ -16471,7 +16486,7 @@ static void front_manager_start(void)
             static unsigned seen;
             seen++;
             if (terms == last_terms && (seen % 300u) != 0)
-                goto terms_done;
+                goto switch_watch;
             last_terms = terms;
             fprintf(stderr,
                     "[frontmgr] gate terms: module 0x%llx p1=%d p2=%d p3=%d p4=%d p5=%d"
@@ -16484,7 +16499,35 @@ static void front_manager_start(void)
                         ? (int)*(volatile unsigned char *)(uintptr_t)(app + 0x6ee)
                         : -1,
                     (unsigned long)seen);
-        terms_done:;
+        switch_watch:;
+            /* The switch's state-2 wait, evaluated on the live object. `0x403000e6` leaves the state at
+             * 2 unless both `[switch+0x88]+0x1c == 1` and the guest's own `0x40352660([+0x88])` answer;
+             * then it goes to 4, which pushes the screen named by `0x40c303b8`. Printed whenever the
+             * state or that field moves, so a run names the blocking term instead of inferring it
+             * (measured 2026-12-13 (lz)). */
+            if (sw_obj && front_mapped(sw_obj + 0x88, 8)) {
+                const unsigned st = front_mapped(sw_obj + 0x220, 4)
+                                        ? *(volatile unsigned int *)(uintptr_t)(sw_obj + 0x220)
+                                        : 0xFFFFFFFFu;
+                const uint64_t o88 = *(volatile uint64_t *)(uintptr_t)(sw_obj + 0x88);
+                const int f1c = (o88 && front_mapped(o88 + 0x1c, 4))
+                                    ? *(volatile int *)(uintptr_t)(o88 + 0x1c)
+                                    : -1;
+                static unsigned last_st = 0xFFFFFFFFu;
+                static int last_1c = -2;
+                if (st != last_st || f1c != last_1c) {
+                    last_st = st;
+                    last_1c = f1c;
+                    int model = -1;
+                    if (o88 && front_mapped(o88, 8))
+                        model = p2_hle_call_guest(0x40352660ull, o88, 0) ? 1 : 0;
+                    fprintf(stderr,
+                            "[frontmgr] screen switch 0x%llx state(0x220)=%u +0x88=0x%llx +0x1c=%d "
+                            "gate88=%d model(0x40352660)=%d\n",
+                            (unsigned long long)sw_obj, st, (unsigned long long)o88, f1c,
+                            (f1c == 1) ? 1 : 0, model);
+                }
+            }
             /* `+0x6ee` is written by the guest's own routine `0x4039f810`: it calls `record->vt[0x98]()`
              * and then stores 1 at `record+0x6ee` (disassembled). Its argument is the owner whose `+0x8`
              * is that record, so find the owner by predicate and run the guest routine instead of

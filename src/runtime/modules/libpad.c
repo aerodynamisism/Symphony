@@ -104,6 +104,12 @@ static struct {
     unsigned long reads;
     unsigned long mask_changes;
     uint32_t last_mask;
+    /* When the guest polls: the first read's time, the previous read's time and the largest gap
+     * seen between two reads. A guest that polls every frame and one that stops after the load
+     * are told apart by these three numbers, not by the read count alone (measured (kk)). */
+    uint64_t read_first_us;
+    uint64_t read_last_us;
+    uint64_t read_max_gap_us;
 } g_pad = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
 /* Called from the runner's exit paths beside p2_audio_out_shutdown(): the guest's read count and
@@ -115,6 +121,9 @@ void p2_pad_summary(void)
     unsigned long reads = g_pad.reads;
     unsigned long changes = g_pad.mask_changes;
     uint32_t mask = g_pad.last_mask;
+    uint64_t first_us = g_pad.read_first_us;
+    uint64_t last_us = g_pad.read_last_us;
+    uint64_t max_gap_us = g_pad.read_max_gap_us;
     int connected = g_pad.connected;
     int gamepad = g_pad.gamepad;
     char name[128];
@@ -129,6 +138,18 @@ void p2_pad_summary(void)
             reads, changes, mask & 0xFFFFu, opened ? "open" : "none",
             gamepad ? name : "keyboard", connected ? "" : " (disconnected)",
             gamepad ? "" : "");
+    /* The cadence, so "the guest stopped polling" is a measurement and not an inference from a
+     * total: reads/s over the whole span between the first and the last read, and the longest
+     * silence in between. */
+    if (reads && last_us > first_us) {
+        const double span_s = (double)(last_us - first_us) / 1e6;
+        fprintf(stderr,
+                "[hle] libScePad: reads from %.3f s to %.3f s (%.1f/s overall), longest gap "
+                "%.0f ms\n",
+                (double)first_us / 1e6, (double)last_us / 1e6,
+                span_s > 0.0 ? (double)(reads - 1) / span_s : 0.0,
+                (double)max_gap_us / 1000.0);
+    }
 }
 
 /* A trigger reads as pressed once it is a quarter of the way in: the analogue
@@ -762,6 +783,7 @@ static uint64_t h_pad_read_state(uint64_t handle, uint64_t data, uint64_t c, uin
         static unsigned shown;
         uint32_t mask;
         memcpy(&mask, (const void *)(uintptr_t)data, sizeof(mask));
+        const uint64_t now_us = pad_now_us();
         pthread_mutex_lock(&g_pad.lock);
         unsigned long reads = ++g_pad.reads;
         const int changed = mask != g_pad.last_mask;
@@ -769,6 +791,16 @@ static uint64_t h_pad_read_state(uint64_t handle, uint64_t data, uint64_t c, uin
             g_pad.mask_changes++;
             g_pad.last_mask = mask;
         }
+        /* Read cadence, kept as the sum of the gaps a run needs to answer whether the guest still
+         * polls the pad once the front end is up (the (kk) open question). */
+        if (reads == 1ul || !g_pad.read_first_us)
+            g_pad.read_first_us = now_us;
+        else if (now_us > g_pad.read_last_us) {
+            const uint64_t gap = now_us - g_pad.read_last_us;
+            if (gap > g_pad.read_max_gap_us)
+                g_pad.read_max_gap_us = gap;
+        }
+        g_pad.read_last_us = now_us;
         p2_pad_script_seen(mask);
         pthread_mutex_unlock(&g_pad.lock);
         /* Compared before `last_mask` is stored, not after: the old order stored the new mask and
@@ -776,8 +808,8 @@ static uint64_t h_pad_read_state(uint64_t handle, uint64_t data, uint64_t c, uin
          * press appeared only in the run's summary count (measured 2026-12-13 (kk)). */
         if (reads <= 3ul || (changed && shown < 12u)) {
             shown++;
-            fprintf(stderr, "[hle] libScePad: guest read #%lu, buttons 0x%04x\n", reads,
-                    mask & 0xFFFFu);
+            fprintf(stderr, "[hle] libScePad: guest read #%lu, buttons 0x%04x, at %.3f s\n",
+                    reads, mask & 0xFFFFu, (double)now_us / 1e6);
         }
     }
     return ok ? 0 : P2_PAD_ERROR_INVALID_HANDLE;

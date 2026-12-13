@@ -3541,3 +3541,21 @@ longer vanish. The engine's own mapping (`0x405efc2d`, `0x405efdcf`) sends Cross
 key 7 while its input manager's `+0x2c0` byte is zero, which is what this build leaves it at.
 Status: `partial` — the exports are served and input is delivered while the guest polls; nothing reaches
 the title screen because it does not poll.
+**Withdrawn 2026-12-13 (lz):** the guest polls the pad for the whole run (37.8 reads/s over a 13.77 s
+span, one per flip) and the press reaches its own key-event poster. See the (lz) entry below.
+
+**The pad is polled every frame, the key event is posted, and the screen switch waits in state 0 (2026-12-13 (lz)).**
+`src/runtime/modules/libpad.c` now keeps the guest's read cadence: the first read's time, the last read's
+time and the longest gap between two reads, printed by `p2_pad_summary()` as
+`reads from A s to B s (N/s overall), longest gap M ms`. Measured: 521 reads from 36,237.024 s to
+36,250.797 s (37.8/s) with no press and 520 reads at 37.6/s with `P2_PAD_TEST_PRESS=2000` (Circle) held,
+longest gap 1.51 s in both, which is the title fade's composition stall. The guest's key-event poster
+`0x406240f0` (it calls `[input+0x10]->vt[0x360]` with the key) reads **0 hits with no press and 1 hit with
+the held press** under `P2_CODE_COUNT`, so `scePadReadState` -> the engine's map `0x405efbb0` -> its
+`KeyDown` dispatch all run; what does not change is the picture. `sceSystemServiceParamGetInt` prints every
+id the guest asks for once (`[hle] sceSystemServiceParamGetInt(id N) from guest 0x...`); the guest asks for
+id 1 (language) only, so `ENTER_BUTTON_ASSIGN` is never queried and the Circle-confirm mapping is the
+engine's own default. Status `done` for the pad exports as measured; the open gap is the app's screen
+switch, `[frontmgr] screen switch ... state(0x220)=0 ... +0x1c=0 gate88=0 model(0x40352660)=1` with the
+gate terms `p1=0 p2=0 p3=0 p4=0 p5=0` (record `+0x6ee` = 0, module `+0x3c` = 0, load finished), which the
+(lz) BOOTLOG entry records in full.
