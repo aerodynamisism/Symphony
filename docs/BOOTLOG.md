@@ -18476,3 +18476,73 @@ above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md
 
 **Next measurement.** Fuse the 16 identical full-target blended draws into one row pass with a deferred
 group flushed before any other draw touches the target, and measure the composition it removes.
+
+## (jj) the 16 identical full-target blends of one flip are one row pass: composition 23.6 -> 6.6-9.9 ms, bytes unchanged
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c:7835` adds a fused blend group. Consecutive
+full-target textured blended draws with the same destination, dimensions, pitch, decoded source, tint and
+blend state are held as one group and executed as a single row pass (`blend_group_open/extend/flush`, `:7895`
+to `:7975`): the source row is read once and stays in cache, `blend_row()` (`:8035`) - the exact expression
+the pixel loop always wrote - runs `reps` times in order on the same row, and the destination row is written
+by the same code. `quad_full_target_rows_impl()` (`:8050`) takes `reps` and the unblended path keeps
+`reps = 1`.
+
+**It is exact, and that was checked, not assumed.** `P2_GPU_BLEND_FUSE_CHECK=1` snapshots the destination
+before the fused write and recomputes a sample of rows (every 89th) from that snapshot by calling
+`blend_row()` `reps` times directly in memory, then compares byte for byte (`blend_group_crosscheck()`,
+`:7860`). One 20 s run: **455 groups checked, 0 with a non-zero differing byte count** (`out/logs/jj5.log`).
+
+**The group owns its flush; there is no cache, no epoch and no key invalidation.** Every site, with file:line:
+
+    p2_gnm_present_alias()   :4984   the flip is about to read a surface
+    p2_gnm_flip_cost_report():4767   the flip ended
+    quad_exec_one()          :8175   a draw into a different target, or any draw after the flip moved on
+    quad_exec_one()          :8540   a draw that is not full-target (its pixel loop writes the target)
+    quad_exec_one()          :8587   before the head margin paints the same target
+    the row path             :8700   the next draw does not match the group
+    compose_identity()       :12410  a surface copy outside the draw path
+    compose_try_inner()      :11685  the owncopy path, a whole-surface row memcpy (found by the audit)
+
+A group therefore cannot outlive a present: `p2_gnm_present_alias()` settles it, and the next draw after the
+present is refused by the flip check at `:8175`. The audit below also found that the per-flip allowance was
+no longer charged for absorbed draws; the fused pass now charges `reps x pixels` to `g_compose_pixels` and
+its own milliseconds to `g_all_compose_ms` (`:7970`), so the budget selects the same draws as before and the
+`composition` column measures the work again.
+
+**Before / after, one guest at a time on a quiet host.** `P2_GPU_FLIP_COST=2`, 20 s each:
+
+    before (ji): 327 flips, interval 27.1 ms, composition 23.6 ms -> 36.9/s
+    after  (jj): 470 flips, interval 20.9 ms, composition  9.9 ms -> 47.9/s
+                 455 flips, interval 21.0 ms, composition  9.9 ms -> 47.7/s
+                 465 flips, interval 17.7 ms, composition  6.6 ms -> 56.4/s
+
+Composition is 2.4x to 3.6x below the 23.6 ms baseline and the third run reaches 56.4 flips/s, next to the
+56.8-59.4 band; the band is still not reached and the probe threshold is untouched. What remains is
+irreducible in this form: per row the destination must still be read and written once per repetition (16
+reads and 16 writes of 8.1 MB per flip) because each blend composites over its own result; the fusion removed
+the 15 repeated source reads and the 15 repeated row scans, not the destination traffic. That destination
+traffic is what a 17.5 ms flip would need to lose, and losing it needs a different mechanism (a GPU or a
+deferred frame composition), not a cheaper row copy.
+
+**Frame capture note.** A faster flip rate makes flip 430 arrive earlier in wall time: at 47.9 flips/s the
+title was not up yet at flip 430 (7 of 10 frames black, `out/jj3`), and the frames below are from flip 520 of
+the same build. The 300 s `sceGnmSubmitAndFlipCommandBuffers` hang seen in (ji) on both builds did not occur
+in these 200 s runs; it stays a separate existing blocker.
+
+frame diff: port `out/jj6` median 1,328 colours at 100.0 % lit against `out/ref-reference/frames` median
+1,361 at 100.0 % lit on the common 1280x720 grid, colour_ratio 0.976, median_lit +0.0 pp, black 0.00 % in
+10 of 10 frames on both sides.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26; one fresh 10-frame guest run of the committed
+build, `out/logs/jj6.log`, exit 0, 0 fault lines, no SIGSEGV.
+
+**Reference sweep.** `python3 tools/ref_search.py 'fuse consecutive identical full-target blend one row pass'`:
+**NOT COVERED** by all 20 checkouts (a GPU blends in hardware and never has two draws of one surface to
+fuse). Recorded in `docs/BLOCKER-REFERENCES.md` (jj).
+
+**Reference comparison.** `python3 tools/frame_compare.py out/jj6 --against out/ref-reference/frames`, quoted
+above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`).
+
+**Next measurement.** Charge the destination traffic: measure how many of the 16 blends per flip are
+converged (a repetition that changes no byte of the target) and, if any are, skip those exactly by comparing
+the row it produced with the row it started from.

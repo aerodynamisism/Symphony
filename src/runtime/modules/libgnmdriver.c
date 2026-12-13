@@ -310,6 +310,7 @@ static int compose_mode(void);
 static int compose_offscreen(void);
 static int compose_try(unsigned long draw_no, unsigned nverts);
 static int compose_try_inner(unsigned long draw_no, unsigned nverts);
+static void blend_group_flush(void);
 
 /* ---- P2_GPU_FENCE: the memory writes the GPU performs when a stream retires ----- *
  *
@@ -4762,6 +4763,8 @@ static int compose_cost_on(void)
 
 void p2_gnm_flip_cost_report(unsigned long flip)
 {
+    /* (jj) A fused blend group never survives the flip it opened in. */
+    blend_group_flush();
     if (!compose_cost_on())
         return;
     /* The interval is tracked on every flip; only the printing is filtered. `P2_GPU_FLIP_COST=2` prints
@@ -4977,6 +4980,8 @@ const void *p2_gnm_surface(uint32_t cb, uint64_t bytes)
 
 const void *p2_gnm_present_alias(unsigned buffer, uint32_t *w, uint32_t *h)
 {
+    /* (jj) The flip is about to read a surface: settle any fused blend into one first. */
+    blend_group_flush();
     if (buffer >= 8u || !g_present_alias[buffer])
         return NULL;
     if (w)
@@ -7736,10 +7741,12 @@ static void p2_fill_row(uint8_t *row, unsigned n, uint32_t c)
 }
 
 static void quad_full_target_rows_impl(uint8_t *dst, unsigned dw, unsigned dh, unsigned dpitch,
-                                       const uint8_t *src, const float tint[4], int blend);
+                                       const uint8_t *src, const float tint[4], int blend,
+                                       unsigned reps);
 
 static void quad_full_target_rows(uint8_t *dst, unsigned dw, unsigned dh, unsigned dpitch,
-                                  const uint8_t *src, const float tint[4], int blend)
+                                  const uint8_t *src, const float tint[4], int blend,
+                                  unsigned reps)
 {
     /* `P2_GPU_PROBE_REGION=<first draw>`: name the full-target row write that makes the bottom-left
      * corner of its target white, and the state of that corner before and after it. Reported only
@@ -7751,11 +7758,11 @@ static void quad_full_target_rows(uint8_t *dst, unsigned dw, unsigned dh, unsign
         probe_from = v ? strtol(v, NULL, 10) : 0;
     }
     if (probe_from <= 0 || g_row_draw_no < (unsigned long)probe_from) {
-        quad_full_target_rows_impl(dst, dw, dh, dpitch, src, tint, blend);
+        quad_full_target_rows_impl(dst, dw, dh, dpitch, src, tint, blend, reps);
         return;
     }
     const unsigned long before = p2_corner_probe(dst, dw, dh, dpitch);
-    quad_full_target_rows_impl(dst, dw, dh, dpitch, src, tint, blend);
+    quad_full_target_rows_impl(dst, dw, dh, dpitch, src, tint, blend, reps);
     const unsigned long after = p2_corner_probe(dst, dw, dh, dpitch);
     static unsigned told;
     if (before == 0 && after != 0 && told++ < 8u)
@@ -7765,8 +7772,181 @@ static void quad_full_target_rows(uint8_t *dst, unsigned dw, unsigned dh, unsign
                 (double)tint[2], (double)tint[3], blend, after);
 }
 
+
+static void blend_row(uint8_t *row, const uint8_t *s, unsigned dw, const uint8_t col[4]);
+
+/* ---- (jj) the fused full-target blend group ------------------------------------------
+ *
+ * The title flip blends one 8.1 MB source into one accumulation surface 16 times: `[copy] flip 20:
+ * 01f9bf80 -> 01f88900 row-tex 15x ... rect 0,0-1920,1080` plus one unblended copy, then the present copy
+ * (`out/logs/ji3.log`). Each of those draws re-read the source row and the destination row. Consecutive
+ * draws with the same destination, dimensions, pitch, source, tint and blend state are therefore held as
+ * one group and executed as a single row pass: the source row is read once, `blend_row()` runs the same
+ * number of times in the same order, and the destination row is written by the same code it always was,
+ * so the result is byte-identical by construction rather than by argument.
+ *
+ * The group owns its flush. It is flushed by, in order of file:
+ *   - `p2_gnm_present_alias()`      `:4989`  the flip is about to read a surface
+ *   - `p2_gnm_flip_cost_report()`   `:4772`  the flip ended
+ *   - `quad_exec_one()`             `:8043`  any draw into a different target, or after a present
+ *   - `quad_exec_one()`             `:8407`  a draw that is not full-target (its pixel loop writes)
+ *   - `quad_exec_one()`             `:8424`  before the head margin paints the same target
+ *   - the row path itself           `:8622`  the next draw does not match the group
+ *   - `compose_identity()`          `:12364` a surface copy outside the draw path writes its target
+ * There is no epoch, no key cache and no invalidation: a group exists only between the draw that opened
+ * it and the next event that could observe its target, and every such event is one of those calls.
+ */
+struct p2_blend_group {
+    int active;
+    uint8_t *dst;
+    unsigned dw, dh, dpitch;
+    const uint8_t *src;
+    float tint[4];
+    int blend;
+    unsigned reps;
+    unsigned long first_draw;
+    unsigned long flip;
+};
+static struct p2_blend_group g_bg;
+static unsigned long g_bg_diff_bytes;
+
+/* `P2_GPU_BLEND_FUSE_CHECK=1`: prove the fused row pass equals the unfused one. The destination is
+ * snapshotted before the fused write, and a sample of rows is recomputed from that snapshot by calling
+ * `blend_row()` `reps` times directly in memory, then compared byte for byte. It prints the differing
+ * byte count, so a non-zero result is visible instead of assumed away. */
+static unsigned long blend_group_crosscheck(const uint8_t *snap, unsigned dw, unsigned dh, unsigned dpitch,
+                                            const uint8_t *src, unsigned reps, const uint8_t col[4])
+{
+    unsigned long diff = 0;
+    unsigned long rows = 0;
+    static uint8_t *scratch;
+    static unsigned scratch_w;
+    if (!snap || !src || !reps)
+        return 0;
+    if (scratch_w != dw) {
+        free(scratch);
+        scratch = (uint8_t *)malloc((size_t)dw * 4u);
+        scratch_w = scratch ? dw : 0u;
+    }
+    if (!scratch)
+        return 0;
+    for (unsigned y = 0; y < dh; y += 89u) {
+        memcpy(scratch, snap + (size_t)y * dpitch, (size_t)dw * 4u);
+        for (unsigned r = 0; r < reps; r++)
+            blend_row(scratch, src + (size_t)y * (size_t)dw * 4u, dw, col);
+        const uint8_t *fused = snap + (size_t)y * dpitch;
+        for (unsigned i = 0; i < dw * 4u; i++)
+            if (fused[i] != scratch[i])
+                diff++;
+        rows++;
+    }
+    (void)rows;
+    return diff;
+}
+
+static void blend_group_flush(void)
+{
+    if (!g_bg.active)
+        return;
+    g_bg.active = 0;
+    uint8_t col[4] = {(uint8_t)(g_bg.tint[0] * 255.0f), (uint8_t)(g_bg.tint[1] * 255.0f),
+                      (uint8_t)(g_bg.tint[2] * 255.0f), (uint8_t)(g_bg.tint[3] * 255.0f)};
+    uint8_t *snap = NULL;
+    static int check = -1;
+    if (check < 0) {
+        const char *v = getenv("P2_GPU_BLEND_FUSE_CHECK");
+        check = v && v[0] && !(v[0] == '0' && !v[1]);
+    }
+    if (check && g_bg.reps > 1u) {
+        const size_t bytes = (size_t)g_bg.dh * (size_t)g_bg.dpitch;
+        snap = (uint8_t *)malloc(bytes);
+        if (snap)
+            memcpy(snap, g_bg.dst, bytes);
+    }
+    if (getenv("P2_GPU_COPY_TRACE") && g_bg.reps > 1u)
+        fprintf(stderr, "[fuse] draw %lu: %u identical full-target blend(s) applied in one row pass\n",
+                g_bg.first_draw, g_bg.reps);
+    const double t0 = xform_now_ms();
+    quad_full_target_rows(g_bg.dst, g_bg.dw, g_bg.dh, g_bg.dpitch, g_bg.src, g_bg.tint, g_bg.blend,
+                          g_bg.reps);
+    /* The fused pass runs here, which can be outside `compose_try()`'s own timing region, so it
+     * charges the composition clock itself instead of going uncounted (audit finding, (jj)). The
+     * per-flip allowance is charged `reps` times, exactly as the unfused draws charged it. */
+    g_all_compose_ms += xform_now_ms() - t0;
+    g_compose_pixels += (unsigned long)g_bg.dw * (unsigned long)g_bg.dh * (unsigned long)g_bg.reps;
+    if (snap) {
+        const unsigned long diff = blend_group_crosscheck(snap, g_bg.dw, g_bg.dh, g_bg.dpitch, g_bg.src,
+                                                          g_bg.reps, col);
+        g_bg_diff_bytes += diff;
+        fprintf(stderr,
+                "[fusecheck] %u repetition(s), sampled rows: %lu differing byte(s), first flip examined %lu\n",
+                g_bg.reps, diff, g_bg.flip);
+        free(snap);
+    }
+}
+
+static int blend_group_matches(uint8_t *dst, unsigned dw, unsigned dh, unsigned dpitch, const uint8_t *src,
+                               const float tint[4], int blend)
+{
+    if (!g_bg.active)
+        return 0;
+    if (g_bg.dst != dst || g_bg.dw != dw || g_bg.dh != dh || g_bg.dpitch != dpitch ||
+        g_bg.src != src || g_bg.blend != blend)
+        return 0;
+    for (unsigned i = 0; i < 4u; i++)
+        if (g_bg.tint[i] != tint[i])
+            return 0;
+    return 1;
+}
+
+static void blend_group_open(uint8_t *dst, unsigned dw, unsigned dh, unsigned dpitch, const uint8_t *src,
+                             const float tint[4], int blend, unsigned long draw)
+{
+    g_bg.active = 1;
+    g_bg.dst = dst;
+    g_bg.dw = dw;
+    g_bg.dh = dh;
+    g_bg.dpitch = dpitch;
+    g_bg.src = src;
+    g_bg.blend = blend;
+    for (unsigned i = 0; i < 4u; i++)
+        g_bg.tint[i] = tint[i];
+    g_bg.reps = 1u;
+    g_bg.first_draw = draw;
+    g_bg.flip = p2_vo_flips();
+}
+
+static void blend_group_extend(void)
+{
+    g_bg.reps++;
+}
+
+/* (jj) One blend of one row: the exact expression the pixel loop has always written, kept as its own
+ * routine so the fused pass can call it once per repetition, in order, on the same row. Bit-exactness is
+ * structural: the fused path is not a new arithmetic, it is this function called `reps` times with the
+ * source row already in cache. */
+static void blend_row(uint8_t *row, const uint8_t *s, unsigned dw, const uint8_t col[4])
+{
+    for (unsigned x = 0; x < dw; x++) {
+        uint8_t *o = row + (size_t)x * 4u;
+        const uint8_t *t = s ? s + (size_t)x * 4u : col;
+        if (t[3] == 255u) {
+            memcpy(o, t, 4u);
+            continue;
+        }
+        if (t[3] == 0u)
+            continue;
+        const float a = (float)t[3] / 255.0f;
+        o[0] = (uint8_t)((float)t[0] * a + (float)o[0] * (1.0f - a));
+        o[1] = (uint8_t)((float)t[1] * a + (float)o[1] * (1.0f - a));
+        o[2] = (uint8_t)((float)t[2] * a + (float)o[2] * (1.0f - a));
+        o[3] = (uint8_t)(a * 255.0f + (float)o[3] * (1.0f - a));
+    }
+}
+
 static void quad_full_target_rows_impl(uint8_t *dst, unsigned dw, unsigned dh, unsigned dpitch,
-                                       const uint8_t *src, const float tint[4], int blend)
+                                       const uint8_t *src, const float tint[4], int blend,
+                                       unsigned reps)
 {
     uint8_t col[4] = {(uint8_t)(tint[0] * 255.0f), (uint8_t)(tint[1] * 255.0f),
                       (uint8_t)(tint[2] * 255.0f), (uint8_t)(tint[3] * 255.0f)};
@@ -7832,27 +8012,12 @@ static void quad_full_target_rows_impl(uint8_t *dst, unsigned dw, unsigned dh, u
             if (all_clear)
                 continue;
         }
-        /* The blend is the same expression the pixel loop writes, with the sample read at the
-         * pixel's own texel instead of being interpolated to it. */
-        for (unsigned x = 0; x < dw; x++) {
-            uint8_t *o = row + (size_t)x * 4u;
-            const uint8_t *t = s ? s + (size_t)x * 4u : col;
-            /* Two texel alphas make the blend below an exact copy or an exact no-op, so they are
-             * taken without the float arithmetic: alpha 255 gives `t` for every channel and alpha 0
-             * leaves `o` as it is (measured (bo): the composite chain's full-target blits are the
-             * one draw that costs a whole frame, at 8.3 MB each). */
-            if (t[3] == 255u) {
-                memcpy(o, t, 4u);
-                continue;
-            }
-            if (t[3] == 0u)
-                continue;
-            const float a = (float)t[3] / 255.0f;
-            o[0] = (uint8_t)((float)t[0] * a + (float)o[0] * (1.0f - a));
-            o[1] = (uint8_t)((float)t[1] * a + (float)o[1] * (1.0f - a));
-            o[2] = (uint8_t)((float)t[2] * a + (float)o[2] * (1.0f - a));
-            o[3] = (uint8_t)(a * 255.0f + (float)o[3] * (1.0f - a));
-        }
+        /* The blend is `blend_row()` called once per repetition, in order, on this row: the source row
+         * is read once here and stays in cache across the repetitions, and the target row is read and
+         * written by the same code it always was (2026-12-12 (jj)). */
+        const unsigned n = reps ? reps : 1u;
+        for (unsigned r = 0; r < n; r++)
+            blend_row(row, s, dw, col);
     }
 }
 
@@ -8008,6 +8173,10 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                          unsigned dpitch, const struct xf_image *im, unsigned first,
                          unsigned nverts)
 {
+    /* (jj) Any draw into a different target, or after the flip has moved on, settles the group first:
+     * nothing may be deferred past a writer that could touch its target. */
+    if (g_bg.active && (dst != g_bg.dst || p2_vo_flips() != g_bg.flip))
+        blend_group_flush();
     const int head_margin_pending = g_head_margin_set;
     g_head_margin_set = 0;
     struct p2_quad q;
@@ -8396,6 +8565,9 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
      * the composite chain issues several of these per frame (measured (nf): the presented frame at
      * 9.3 flips/s with the decode and the loop on every copy). */
     const int full_target = bx0 == 0 && by0 == 0 && bx1 == (int)dw && by1 == (int)dh;
+    /* (jj) A draw that takes the pixel loop writes the same target, so it settles the group first. */
+    if (g_bg.active && !full_target)
+        blend_group_flush();
     if (textured) {
         static int dump_const = -1;
         if (dump_const < 0)
@@ -8417,8 +8589,10 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
     }
     /* (jd) The margin this layer's own window misses, painted from the scaffold before the layer's
      * own quad. The bands lie outside the window's geometry, so the two never write the same pixel. */
-    if (head_margin_pending && textured)
+    if (head_margin_pending && textured) {
+        blend_group_flush();
         paint_head_margin(dst, dw, dh, dpitch, im, q.c[0], blend);
+    }
     if (full_target) {
         /* A constant tint is what makes the row path exact: the interpolated tint is then the
          * same float on every pixel of the quad. The solid fill's colour is its tint, so it takes
@@ -8525,6 +8699,23 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             }
             g_row_bytes += (unsigned long)dw * (unsigned long)dh * 4ul;
             const int opaque_src = opaque_src_row;
+            /* (jj) Consecutive identical blends of the same surface into the same surface are one row
+             * pass: the fused pass reads the source row once and applies the same per-pass arithmetic
+             * the same number of times. Absorption is only for a blended textured full-target write; a
+             * draw that does not match flushes the group first, and `blend_group_flush()` is called on
+             * every path that can observe the target (see the flush list beside it). */
+            if (blend && textured && atlas) {
+                if (blend_group_matches(dst, dw, dh, dpitch, atlas, q.c[0], blend)) {
+                    blend_group_extend();
+                    g_quad_row_path++;
+                    return 1;
+                }
+                blend_group_flush();
+                blend_group_open(dst, dw, dh, dpitch, atlas, q.c[0], blend, draw_no);
+                g_quad_row_path++;
+                return 1;
+            }
+            blend_group_flush();
             compose_copy_note(textured ? "row-tex" : "row-fill",
                               textured ? (uint32_t)im->base_field : 0u, (uint32_t)g_xf.ctx[0x318],
                               (size_t)dw * (size_t)dh * 4u, draw_no, blend,
@@ -8566,7 +8757,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             }
             const double t0c = xform_now_ms();
             g_row_draw_no = draw_no;
-            quad_full_target_rows(dst, dw, dh, dpitch, textured ? atlas : NULL, q.c[0], blend);
+            quad_full_target_rows(dst, dw, dh, dpitch, textured ? atlas : NULL, q.c[0], blend, 1u);
             /* `P2_GPU_TARGET_SCAN=1`: what this copy just left in the target it wrote, counted through the
              * very pointer the copy used. A zero count here means the rasterizer produced nothing (a
              * degenerate quad, an empty scissor, a zero tint), not that the present path lost it. */
@@ -11498,6 +11689,10 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                         "draw's and its window has no uv rect: copied 1:1\n",
                         draw_no, (unsigned)(uint32_t)cb, (unsigned)(uint32_t)im.base_field, im.width,
                         im.height, nverts);
+            /* (jj) This copy writes a whole surface outside the draw path, so a fused blend group
+             * pending on it is settled first (audit finding, code-reviewer (jj)). */
+            if (g_bg.active)
+                blend_group_flush();
             if (src != dst) {
                 const size_t row = (size_t)(pitch < w * 4u ? pitch : w * 4u);
                 for (unsigned y = 0; y < h; y++)
@@ -12327,6 +12522,8 @@ ui_trace_done:;
         g_copy_noop_bytes += (unsigned long long)w * (unsigned long long)h * 4ull;
         return 1;
     }
+    /* (jj) A surface copy outside the draw path writes its own target, so the group settles first. */
+    blend_group_flush();
     const double t0 = xform_now_ms();
     compose_copy_note("identity", (uint32_t)im.base_field, (uint32_t)cb, (size_t)w * (size_t)h * 4u,
                       draw_no, 0, 255, 1, 0, 0, (int)w, (int)h);

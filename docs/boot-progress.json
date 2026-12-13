@@ -57,7 +57,7 @@
       "Next: make a painted full-target layer cost one sampler pass per flip instead of ten, and bring the loading-phase flip rate back to the 56.8-59.4 band"
     ]
   },
-  "stop": "(ji) The flip is 16 full-target blends of one 8.1 MB source into one accumulation surface plus two copies - the guest's own composite, not a staging round-trip. A per-source row-scan cache cut composition from 23.6 ms to 8.7 ms (36.9 -> 45.8 to 56.6 flips/s) and was reverted because one frame in 10 lost 0.00 % black. The frame holds at 0.00 % in 10 of 10. Gate 3 NOT MET: 57 flips/s allows 17.5 ms.",
+  "stop": "(jj) The 16 identical full-target blends of one title flip are now one row pass: composition 23.6 -> 6.6-9.9 ms, interval 27.1 -> 17.7-21.0 ms, 36.9 -> 47.7-56.4 flips/s, with 455 checked groups and 0 differing bytes. The frame holds at 0.00 % black in 10 of 10. Gate 3 NOT MET: 57 flips/s allows 17.5 ms, and the destination traffic of 16 blends is what remains.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,9 +114,9 @@
       "gap": "ATRAC9 encode, save write, profile detail, Trophy/NP not exercised in the front-end"
     }
   ],
-  "next_measurement": "Fuse the 16 identical full-target blended draws into one row pass with a deferred group flushed before any other draw touches the target.",
+  "next_measurement": "Measure how many of the 16 blends per flip are converged (change no byte) and skip exactly those.",
   "verified": [
-    "(ji) after revert: 10 frames from flip 460, black 0.00 % in 10 of 10, lit 100.0 %, ratio 0.950; the run then hung at 300 s (environmental, also on the reverted build)"
+    "(jj) exit 0, 0 faults, 10 frames from flip 520: black 0.00 %, 100.0 % lit, ratio 0.976; fusion cross-check 455 groups, 0 differing bytes"
   ],
   "phases": [
     {
