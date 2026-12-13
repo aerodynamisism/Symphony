@@ -57,7 +57,7 @@
       "Next: the PlayLevelState Begin (0x4034e860) is gated on *(front +0x7a8) == 1 at 0x4034e6f1; that write is the only path left to the phase writer 0x40353960."
     ]
   },
-  "stop": "(jk) a guest store clears the profile driver's record word [driver+0x38] after the port writes it. The write watch now reports each watched store's value and chains to pointer+0x38; armed before the first write it shows the port's scene-key store landing there and being kept (reads back equal, same object), then the App reads 0 at 0x40003037, takes 0x400030c3 je 0x40003253 and never runs pump 0x40014030, so the switch holds state 1 and ctor 0x4021c420 / SetMode 0x40226d20 stay at 0 hits.",
+  "stop": "(jl) the driver's record word is cleared at the load-start edge: a per-flip poll reads a non-zero [driver+0x38] at flip 1 and 0 at flip 395 on the same object, so a one-shot guest store clears it; the write watch only ever reported the port's own substitute store. Removing that substitute stalls the run at 0.1 flips/s. Pump 0x40014030 never runs, the switch holds state 1 at 0x403000ed, and ctor 0x4021c420 / SetMode 0x40226d20 stay at 0 hits.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Name the guest store that clears [driver+0x38]: watch the word without stepping the page's other stores, or trap the two guest instructions that can zero a record pointer and print their RIP.",
+  "next_measurement": "Arm a repeating watch on [driver+0x38] only for the flip window 390-400 so the clearing store is trapped without starving the run, and print its RIP and value.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],

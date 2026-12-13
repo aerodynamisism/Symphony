@@ -13,6 +13,10 @@
  *     advances only when the controller's `+0x1c` is 1 (`0x403000ed: cmpl $0x1,0x1c(%rdi)`), and the
  *     other states are not reached yet.
  *
+ *   - `p2_store_src_index()` decodes which register a store instruction's value comes from (or says the
+ *     value is an immediate), so the write watch can print the value a guest store is about to write
+ *     without single-stepping the instruction. Encodings: `REX 89 /r` and `REX C7 /0 imm32`.
+ *
  *   - `p2_chain_target(value, off)` is the address a chained write watch follows a stored pointer to
  *     (`src/boot/boot.c`): the value a pointer field receives plus the field's own offset. It is 0 when
  *     the store wrote a null pointer, which must not arm a watch at `0 + off`.
@@ -31,6 +35,32 @@
 int p2_pump_gate(unsigned b0)
 {
     return (int)(b0 & 1u);
+}
+
+int p2_store_src_index(const unsigned char *b, int *imm_out)
+{
+    if (!b)
+        return -1;
+    int i = 0;
+    while (i < 3 && (b[i] == 0x66 || b[i] == 0x67 || b[i] == 0xf3 || b[i] == 0xf2))
+        i++;
+    int rex = -1;
+    if (b[i] >= 0x40 && b[i] <= 0x4f)
+        rex = b[i++];
+    const unsigned char op = b[i++];
+    if (op == 0xc7) {
+        if (imm_out)
+            *imm_out = 1;
+        return -1; /* immediate form: the value is in the instruction, not a register */
+    }
+    if (op != 0x89)
+        return -1;
+    if (imm_out)
+        *imm_out = 0;
+    const unsigned char m = b[i];
+    if ((m >> 6) == 3)
+        return -1; /* register to register: not a store */
+    return (int)(((m >> 3) & 7) + ((rex > 0 && (rex & 0x4)) ? 8 : 0));
 }
 
 uint64_t p2_chain_target(uint64_t value, int off)

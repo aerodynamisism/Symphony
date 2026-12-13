@@ -20326,3 +20326,72 @@ lit +0.0 pp.
 with hot fields (watch the object's own `+0x38` page after the object is known to be retired from the
 allocator, or trap the two guest instructions that can zero a record pointer and print their RIP), then
 make the port stop writing that word once the app's own publish survives.
+
+## (jl) the record word is cleared at the load-start edge (flip 395), and the port's substitute is load-bearing, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `ctest --test-dir build` (32/32), default runs
+`./build/src/p2boot Game/CUSA00743 --timeout 16` (exit 0, no fault, **55.1-55.6 flips/s**,
+`out/logs/iz1.log`, `out/logs/iw1.log`), capture `P2_FLIP_EVERY=60 P2_FRAME_DIR=out/ja2 ... --timeout 22`
+(exit 0, **36.3 flips/s**, `out/logs/ja3.log`), probe runs `out/logs/is1.log` (`P2_DRIVER_WATCH=1`),
+`out/logs/ix1.log`, `out/logs/iy1.log`.
+
+**New: a store-time hook with no single step.** `store_value_at()` (`src/boot/boot.c`) decodes the faulting
+store at the moment it traps and reads the value from the source register named by the instruction, so the
+watch reports `[writewatch] <tag>: store N at 0x.. value 0x.. (<guest|port> RIP 0x.., guest 0x..)`. The
+encoding work is `p2_store_src_index()` (`src/runtime/modules/p2gate.c`), pinned by ctest `pump_gate` with
+the real bytes of the two forms the image uses for this field: `48 89 73 38` (`mov %rsi,0x38(%rbx)`, the
+app's setter at `0x403b01ff`, value in RSI) and `48 c7 43 38 00 00 00 00` (`movq $0x0,0x38(%rbx)`).
+`p2_watch_write_repeat()` is the opt-in form that re-protects the page after each report (bounded at 64),
+so the whole history of a field can be logged; it is off by default because trapping a live engine page on
+every store starves the run (measured 0.0 flips/s in `out/logs/is1.log`).
+
+**The decisive measurement: a watch-free poll.** `front_switch_watch()` now reads `[driver+0x38]` every flip
+and prints only when it changes (`[driverfield]`), which cannot be blinded by a writable page:
+
+```
+[driverfield] flip 1 driver 0x557364a11f30 +0x38 0x557364fed790 (first read)
+[driverfield] flip 395 driver 0x557364a11f30 +0x38 0x0
+```
+
+The driver object is the same at both reads. The word is non-zero from the first flip and becomes **0 at
+flip 395** - the same edge the load finishes on (`+0xb8e` 0 -> 1, pass (lz)). So the clear is a **single
+event at the load-start edge**, not a per-frame race, and it is the app's own code that performs it.
+
+**What the write watch could and could not name.** In `out/logs/is1.log` (`P2_DRIVER_WATCH=1`) every
+reported store into that word carries a **host RIP** (the port's own `front_manager_start()` write, value
+the scene key, repeated once per deferral); **no guest store into the word was reported in 30 s**, and the
+poll still shows it going to 0 at flip 395. The clearing store is therefore a single guest store the watch
+did not trap (it fires once, at a moment the page had been left writable), while the poll dates it exactly.
+
+**Removing the port's write stalls the run.** With the store removed (`out/logs/iy1.log`): `[driverfield]
+flip 1 ... 0x0` and **0.1 flips/s** - no module begin, no screen switch. The write is load-bearing until the
+app's own scene name exists, so it was restored (default run **55.1 flips/s**, `out/logs/iz1.log`).
+
+**Verdict: `0x40226d20` does not store 1, and `0x40014030` does not run.** The chain is: the port substitutes
+a scene key at `[driver+0x38]` because the app never publishes a scene name; the app clears that word at the
+load-start edge (flip 395); the App's read at `0x40003037` therefore gets 0, takes `0x400030c3 je
+0x40003253`, and the switch holds state 1 at `0x403000ed`. Ctor `0x4021c420`, the `0x401f2b60` call,
+`0x40226d20`, the `0x40226d89` store and the `0x4034e6f1` read are all **0 hits**.
+
+**Per-frame cost.** The driver watches stay opt-in (`P2_DRIVER_WATCH=1`); a default run arms nothing and
+measures **55.1-55.6 flips/s** (`out/logs/iz1.log`, `out/logs/iw1.log`) against **0.0-0.1 flips/s** with the
+repeating watch armed or with the store removed. The new flip poll costs one guest load per flip and prints
+twice per run.
+
+**Frame.** `out/ja2/flip-0444.png`: a black triangle filling the upper left, a grey diagonal gradient to the
+lower right, one small light glyph near the middle - a partially composed surface, 32 colours at 49.8 % lit.
+
+frame diff: `python3 tools/frame_compare.py out/ja2 --against out/lz-settled/flip-0460.png` -> A 32 colours
+at 49.8 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.022, lit +50.2 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'store instruction source register decode value'` and
+`'scene name cleared at load start'` report NOT COVERED by all 20 checkouts: no reference decodes a store to
+report its value, and none models this front-end field. Nothing was copied.
+
+**Reference comparison.** No reference emitter capture is available on this machine (`docs/TOOLING.md`), so
+the comparison is `tools/frame_compare.py` at this run's own dump index: A `out/ja2/flip-0444.png` 32 colours
+at 49.8 % lit, B `out/lz-settled/flip-0460.png` 1,433 colours at 100.0 % lit, ratio 0.022, lit +50.2 pp.
+
+**Next measurement.** Trap the load-start edge: arm a repeating watch on `[driver+0x38]` for the single flip
+window around 392-396 only (arm before flip 390, disarm after 400), so the clearing store is trapped without
+starving the run, and print its RIP and value; that names the guest instruction that clears the app's record.

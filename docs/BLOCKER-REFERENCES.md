@@ -4567,3 +4567,15 @@ by all 20 checkouts (Expanded).
 | B37 | the App's message pump `0x40014030` never runs | **Narrowed again**: the port's scene-key write into `[driver+0x38]` is kept (read-back equal, same object) and the port never writes 0 there; a guest-side store clears the word while the watched page was writable, so the site is still unnamed | the guest clearing store | open, measured | `out/logs/iq1.log` (`reads back 0x…`, `scene(mgr+0x38)=0x0`) |
 | B39 | the watch could not name a value or follow a pointer | **Fixed**: value read-back plus `p2_watch_write_range_chain()` / `p2_chain_target()` | none | `implemented`, `unit-tested`, `integration-tested` | ctest `pump_gate`, `out/logs/iq1.log` |
 | B40 | the driver watches cost guest time | **Fixed**: armed only with `P2_DRIVER_WATCH=1` (23.2 vs 55.2 flips/s measured) | none | `implemented`, `integration-tested` | `out/logs/iq1.log` vs `out/logs/ir1.log` |
+
+
+## (jl) the record word's clear edge, and a store-time value hook
+
+**Pattern.** `python3 tools/ref_search.py 'store instruction source register decode value'` and
+`'scene name cleared at load start'` — **NOT COVERED** by all 20 checkouts.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B37 | the App's message pump `0x40014030` never runs | **Dated**: `[driver+0x38]` is non-zero at flip 1 and 0 at flip 395, the load-start edge; the clearing store is a one-shot guest store the watch did not trap | that guest store's RIP | open, measured | `out/logs/ix1.log` (`[driverfield] flip 1 … / flip 395 … 0x0`) |
+| B41 | the watch could not report a store's value | **Fixed**: `store_value_at()` + `p2_store_src_index()` print RIP, value and side (`guest`/`port`) without single-stepping | none | `implemented`, `unit-tested`, `integration-tested` | ctest `pump_gate`, `out/logs/is1.log` |
+| B42 | the port's substitute at `[driver+0x38]` | it is load-bearing: removing it stalls the run at 0.1 flips/s | the app's own scene name | open, measured | `out/logs/iy1.log` vs `out/logs/iz1.log` |

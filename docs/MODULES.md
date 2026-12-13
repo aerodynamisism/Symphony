@@ -3966,3 +3966,13 @@ field is watched from before the object it names exists. Stores outside the span
 (stepping them starved the guest: 30 s run never reached state 1, `out/logs/in1.log`). The driver watches are
 off by default (`P2_DRIVER_WATCH=1` enables them; 23.2 vs 55.2 flips/s measured). Status: `done`,
 `unit-tested` (`pump_gate`), `integration-tested` (`out/logs/iq1.log`).
+
+
+### Store-time value hook and the driver-field poll (jl)
+
+`store_value_at()` (`src/boot/boot.c`) reads the value a trapped store is about to write from the source
+register the instruction names, using `p2_store_src_index()` (`src/runtime/modules/p2gate.c`, tested in
+ctest `pump_gate` with the real bytes `48 89 73 38` and `48 c7 43 38 00 00 00 00`). `p2_watch_write_repeat()`
+logs every store into a span (bounded at 64, opt-in only). `front_switch_watch()` reads `[driver+0x38]` each
+flip and prints `[driverfield]` on change: measured, it is non-zero at flip 1 and **0 at flip 395**, the
+load-start edge. Status: `implemented`, `unit-tested`, `integration-tested`.

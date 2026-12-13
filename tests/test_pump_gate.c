@@ -16,6 +16,7 @@
  *   0x403000ed  cmpl $0x1,0x1c(%rdi)      (advance only when the controller's phase is 1)
  *   0x40300117  state 2: cmp $0x7,0x48(%rax)
  *
+ *   0x403b01ff  mov %rsi,0x38(%rbx)       (the app's setter: 48 89 73 38, value in RSI)
  *   0x403afda0  mov 0x38(%rdi),%rax       (the profile driver's active record; the chained watch
  *                                          follows a stored driver pointer to pointer+0x38)
  *   0x400030c0  test %r14,%r14 ; je 0x40003253
@@ -43,6 +44,21 @@ int main(void)
     CHECK(p2_pump_gate(0xFF) == 1, "0xff still answers 1");
     CHECK(p2_pump_gate(0xFE) == 0, "other bits do not count");
     CHECK(p2_pump_gate(0x02) == 0, "bit 1 alone does not open it");
+
+    /* The store-time hook reads the value from the register the instruction names, so the watch can
+     * report what a guest store is about to write without single-stepping it. The bytes are the real
+     * encodings of the two forms the image uses for the driver's field: `48 89 73 38` is
+     * `mov %rsi,0x38(%rbx)` (the app's setter at 0x403b01ff) and `48 c7 43 38 00 00 00 00` is
+     * `movq $0x0,0x38(%rbx)`, the clearing form. */
+    {
+        static const unsigned char setter[4] = {0x48, 0x89, 0x73, 0x38};
+        static const unsigned char clear[8] = {0x48, 0xc7, 0x43, 0x38, 0x00, 0x00, 0x00, 0x00};
+        static const unsigned char mov_r8[4] = {0x4c, 0x89, 0x43, 0x38}; /* mov %r8,0x38(%rbx) */
+        int imm = -1;
+        CHECK(p2_store_src_index(setter, &imm) == 6 && imm == 0, "48 89 73 38 reads RSI");
+        CHECK(p2_store_src_index(clear, &imm) == -1 && imm == 1, "48 c7 43 38 is an immediate");
+        CHECK(p2_store_src_index(mov_r8, &imm) == 8 && imm == 0, "REX.R names r8");
+    }
 
     /* The chained write watch follows a stored pointer to the field it names: the measured offset is
      * `+0x38` (the profile driver's active record, `0x403afda0: mov 0x38(%rdi),%rax`). A null store must

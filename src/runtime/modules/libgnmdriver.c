@@ -16237,8 +16237,32 @@ static void front_switch_watch(void)
                     armed_ptr = 1;
             }
             if (!armed_rec && m0 && front_mapped(m0 + 0x38, 8) &&
-                p2_watch_write_range(((uintptr_t)m0 + 0x38) & ~(uintptr_t)7, 8, "driver-active-user"))
+                p2_watch_write_repeat(((uintptr_t)m0 + 0x38) & ~(uintptr_t)7, 8, "driver-active-user"))
                 armed_rec = 1;
+        }
+    }
+    /* Cheap, watch-free history of the one field that decides the pump: read `[driver+0x38]` every
+     * flip and print only when it changes, with the flip index. Unlike the write watch this costs one
+     * load and cannot be blinded by a writable page, so it says exactly when the value the port wrote
+     * stops being there (measured 2026-12-13 (is): the watch could not report the clearing store). */
+    {
+        static unsigned long n;
+        static uint64_t last;
+        static int have;
+        n++;
+        const uint64_t s1 = *(volatile uint64_t *)(uintptr_t)0x40d1d5a8ull;
+        const uint64_t drv = s1 && front_mapped(s1 + 0x40, 8)
+                                 ? *(volatile uint64_t *)(uintptr_t)(s1 + 0x40)
+                                 : 0;
+        const uint64_t f = drv && front_mapped(drv + 0x38, 8)
+                               ? *(volatile uint64_t *)(uintptr_t)(drv + 0x38)
+                               : 0;
+        if (!have || f != last) {
+            fprintf(stderr, "[driverfield] flip %lu driver 0x%llx +0x38 0x%llx%s\n", n,
+                    (unsigned long long)drv, (unsigned long long)f,
+                    have ? "" : " (first read)");
+            have = 1;
+            last = f;
         }
     }
     if (!g_front_switch || !g_front_module)
@@ -16797,6 +16821,12 @@ static void front_manager_start(void)
                     if (!stab_told++)
                         fprintf(stderr, "[frontmgr] key stability: first 0x%llx second 0x%llx\n",
                                 (unsigned long long)key, (unsigned long long)again);
+                    /* The app owns this word, so the port's substitute is visible in the log instead of
+                     * being silent: measured 2026-12-13 (jl), the app publishes its own record before the
+                     * first flip and the guest clears the word at flip 395 when the load starts, and
+                     * removing this store stalls the run (0.1 flips/s, out/logs/iy1.log), so the store
+                     * stays until the app's own scene name is available to its start. The value is read
+                     * back below so the log never claims a value the guest does not see. */
                     *(uint64_t *)(uintptr_t)(fw + 0x38) = key;
                     /* Read the field back at once and say whether the app kept it. The app also owns
                      * this word, so a write that does not survive names the object as either retired or
@@ -16805,6 +16835,7 @@ static void front_manager_start(void)
                      * no later store into it was reported by the write watch. */
                     const uint64_t back =
                         front_mapped(fw + 0x38, 8) ? *(volatile uint64_t *)(uintptr_t)(fw + 0x38) : 0;
+
                     const uint64_t single2 = *(volatile uint64_t *)(uintptr_t)0x40d1d5a8ull;
                     const uint64_t cur2 = single2 && front_mapped(single2 + 0x40, 8)
                                               ? *(volatile uint64_t *)(uintptr_t)(single2 + 0x40)

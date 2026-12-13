@@ -339,6 +339,9 @@ unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag);
 /* Same watch, and the value stored into the range is read back and, when it is a pointer, a second
  * watch is armed at `value + chain_off` (see the report line `[writewatch] <tag>: value 0x...`). */
 unsigned p2_watch_write_range_chain(uintptr_t addr, uint64_t len, const char *tag, int chain_off);
+/* Same watch, reporting every store into the span (the page is protected again after each one, up to 64
+ * reports). Opt-in: a page the engine writes every frame cannot be trapped on every store for free. */
+unsigned p2_watch_write_repeat(uintptr_t addr, uint64_t len, const char *tag);
 void p2_watch_write_range_stop(void);
 int p2_watch_write_stats(unsigned i, unsigned long long *stores, unsigned long long *min_off,
                          unsigned long long *max_off, unsigned long long *first_off,
@@ -520,3 +523,8 @@ int p2_scene_present(uint64_t record);
  * when the stored value is null, because `0 + off` is not an object). Used by the range watch in
  * `src/boot/boot.c` when a watched pointer field has to be followed into the object it names. */
 uint64_t p2_chain_target(uint64_t value, int off);
+
+/* Which register a store instruction's value comes from (`REX 89 /r`), or -1: -1 with `*imm_out` set to 1
+ * means the store writes an immediate (`REX C7 /0 imm32`), and -1 with 0 means the encoding is not one of
+ * the forms a write watch can read. Used by the watch's store-time hook in `src/boot/boot.c`. */
+int p2_store_src_index(const unsigned char *b, int *imm_out);

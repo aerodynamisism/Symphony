@@ -478,6 +478,10 @@ typedef struct {
     /* >= 0: a store whose value lands in this range arms a second watch at `value + chain_off`, so a
      * pointer field can be watched from before the object it points at exists. */
     int chain_off;
+    /* 1: the page is protected again after each reported store (bounded), so the whole history of the
+     * field is logged. Off by default: a page the engine writes every frame cannot be trapped on every
+     * store without starving the guest (measured 2026-12-13 (is): 0.0 flips/s). */
+    int repeat;
 } p2_write_range;
 /* Four spans, not two: the front-end's own two probes (framework-scene-name, mgr-armed) arm at
  * startup, and a GPU probe that arrives later must still get a slot instead of silently failing
@@ -1366,6 +1370,76 @@ void p2_watch_write_page(uintptr_t addr)
     }
 }
 
+
+/* The value a single store instruction is about to write, decoded from its own bytes and the faulting
+ * register file. No single step is used: the store has not run, and the source register already holds
+ * the value. Returns 1 when the encoding is one of the forms below, 0 otherwise (the caller then
+ * prints the value as unknown instead of guessing).
+ *
+ *   REX.W 89 /r      mov  r64 -> r/m64          (value = reg field)
+ *        89 /r        mov  r32 -> r/m32
+ *   REX.W C7 /0 imm  mov  r/m64, imm32          (value = sign-extended imm32)
+ *        C7 /0 imm    mov  r/m32, imm32
+ */
+static int store_value_at(uint64_t ip, const greg_t *g, uint64_t *out)
+{
+    static const int order[16] = {REG_RAX, REG_RBX, REG_RCX, REG_RDX, REG_RSI, REG_RDI,
+                                  REG_RBP, REG_RSP, REG_R8,  REG_R9,  REG_R10, REG_R11,
+                                  REG_R12, REG_R13, REG_R14, REG_R15};
+    unsigned char b[12];
+    for (int i = 0; i < 8; i++) {
+        if (!p2_hle_guest_pointer((uintptr_t)ip + (uintptr_t)i, 1))
+            return 0;
+        b[i] = *(const unsigned char *)(uintptr_t)(ip + (uintptr_t)i);
+    }
+    int i = 0;
+    int rex = -1, op = -1;
+    /* Any legacy prefix byte is skipped; the store encodings below carry none, but a redundant 0x66 is
+     * harmless and skipping it keeps the decoder from refusing an instruction it could read. */
+    while (i < 3 && (b[i] == 0x66 || b[i] == 0x67 || b[i] == 0xf3 || b[i] == 0xf2))
+        i++;
+    if (b[i] >= 0x40 && b[i] <= 0x4f) {
+        rex = b[i];
+        i++;
+    }
+    op = b[i++];
+    if (op != 0x89 && op != 0xc7)
+        return 0;
+    unsigned char m = b[i];
+    if ((m >> 6) == 3) /* register-to-register: not a store into memory */
+        return 0;
+    int imm_form = 0;
+    const int reg = p2_store_src_index(b, &imm_form);
+    if (reg < 0 && !imm_form)
+        return 0;
+    if (imm_form) {
+        int off = i + 1;
+        const int mod = m >> 6;
+        if (mod == 1)
+            off += 1;
+        else if (mod == 2)
+            off += 4;
+        if ((m & 7) == 4) /* SIB present */
+            off += 1;
+        int imm = 0;
+        if (!p2_hle_guest_pointer((uintptr_t)(ip + (uint64_t)off), 4))
+            return 0;
+        memcpy(&imm, (const void *)(uintptr_t)(ip + (uint64_t)off), 4);
+        if (rex > 0 && (rex & 0x8))
+            *out = (uint64_t)(int64_t)imm;
+        else
+            *out = (uint64_t)(uint32_t)imm;
+        return 1;
+    }
+    if (reg < 0 || reg > 15)
+        return 0;
+    if (rex > 0 && (rex & 0x8))
+        *out = (uint64_t)g[order[reg]];
+    else
+        *out = (uint64_t)(uint32_t)g[order[reg]];
+    return 1;
+}
+
 /* Object-precise write watch: protects the page holding [addr, addr+len) and reports only the
  * stores that land inside that span, so a heap page shared with hot neighbours still names the
  * writer of this object's fields. Used to find who writes a chosen front-end field. */
@@ -1395,7 +1469,8 @@ void p2_watch_write_obj(uintptr_t addr, uint64_t len)
  * the first store into each page is reported by the fault handler. Returns 1 when at least one
  * page was protected, 0 when the kernel refused (the caller then has no write log). Used by the
  * GPU watch path to answer "who wrote these bytes" for a guest allocation. */
-static unsigned watch_range_impl(uintptr_t addr, uint64_t len, const char *tag, int chain_off)
+static unsigned watch_range_impl(uintptr_t addr, uint64_t len, const char *tag, int chain_off,
+                                 int repeat)
 {
     if (!addr || !len)
         return 0;
@@ -1414,6 +1489,7 @@ static unsigned watch_range_impl(uintptr_t addr, uint64_t len, const char *tag, 
         g_write_ranges[i].last = addr + len;
         g_write_ranges[i].tag = tag;
         g_write_ranges[i].chain_off = chain_off;
+        g_write_ranges[i].repeat = repeat;
         g_write_ranges[i].reports = 0;
         g_write_ranges[i].armed = 1;
         char line[224];
@@ -1434,12 +1510,19 @@ static unsigned watch_range_impl(uintptr_t addr, uint64_t len, const char *tag, 
  * the object's own field. */
 unsigned p2_watch_write_range_chain(uintptr_t addr, uint64_t len, const char *tag, int chain_off)
 {
-    return watch_range_impl(addr, len, tag, chain_off);
+    return watch_range_impl(addr, len, tag, chain_off, 0);
 }
 
 unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag)
 {
-    return watch_range_impl(addr, len, tag, -1);
+    return watch_range_impl(addr, len, tag, -1, 0);
+}
+
+/* Same watch, but every store into the span is reported: the page is protected again after each one,
+ * up to 64 reports. Opt-in only, because a live page cannot be trapped on every store for free. */
+unsigned p2_watch_write_repeat(uintptr_t addr, uint64_t len, const char *tag)
+{
+    return watch_range_impl(addr, len, tag, -1, 1);
 }
 
 /* Puts every watched span back to read/write, so a late store cannot fault while the harness is
@@ -4060,8 +4143,9 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                 continue;
             if (a >= g_write_ranges[i].first && a < g_write_ranges[i].last) {
                 unsigned long long guest = 0;
-                if (g_image && ip >= (unsigned long long)(uintptr_t)g_image->base)
+                if (g_image && ip >= (unsigned long long)(uintptr_t)g_image->base) {
                     guest = ip - (unsigned long long)(uintptr_t)g_image->base;
+                }
                 unsigned long long caller = 0;
                 if (g_image) {
                     memcpy(&caller, (void *)(uintptr_t)rsp, 8);
@@ -4120,16 +4204,36 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                     write_str(line);
                 }
             }
-            mprotect((void *)page, 4096, PROT_READ | PROT_WRITE);
-            /* Only a store inside the watched span is single-stepped to read its value back (the store
-             * has not run at the fault). Any other store into the same page is resumed straight away and
-             * leaves the page writable, exactly as before: a page of live engine objects is written
-             * every frame, and stepping those stores starved the guest (measured 2026-12-13 (in): a
-             * 30 s run with every page store stepped never reached the switch's state 1). */
+            /* The store has not run yet, so its value is read from the source register the instruction
+             * names (`store_value_at`): no single step, no window in which the page is writable while
+             * guest code runs beside the watch. Measured 2026-12-13 (jk): the stepped form could not see
+             * a store that landed during its own single-step window. */
             if (a >= g_write_ranges[i].first && a < g_write_ranges[i].last) {
-                g_range_step = i;
-                g_range_step_addr = a;
-                uc->uc_mcontext.gregs[REG_EFL] |= 0x100;
+                uint64_t val = 0;
+                const int known = store_value_at(ip, uc->uc_mcontext.gregs, &val);
+                unsigned long long gsite = 0;
+                if (g_image && ip >= (unsigned long long)(uintptr_t)g_image->base)
+                    gsite = ip - (unsigned long long)(uintptr_t)g_image->base;
+                const char *where = (g_image && ip >= (unsigned long long)(uintptr_t)g_image->base)
+                                        ? "guest"
+                                        : "port";
+                char l4[224];
+                snprintf(l4, sizeof(l4),
+                         "[writewatch] %s: store %llu at 0x%llx value %s0x%llx (%s RIP 0x%llx, guest "
+                         "0x%llx)\n",
+                         g_write_ranges[i].tag ? g_write_ranges[i].tag : "range",
+                         (unsigned long long)g_write_ranges[i].stores, (unsigned long long)a,
+                         known ? "" : "?", (unsigned long long)val, where,
+                         (unsigned long long)ip, gsite);
+                write_str(l4);
+                /* Protect the page again so the whole history of the field is reported, up to a cap:
+                 * past it the page stays writable, because a live engine page cannot be trapped
+                 * forever without starving the guest. */
+                if (g_write_ranges[i].repeat && g_write_ranges[i].stores < 64)
+                    mprotect((void *)page, 4096, PROT_READ);
+                else
+                    mprotect((void *)page, 4096, PROT_READ | PROT_WRITE);
+                fs_set(host); /* the guest resumes at the faulting instruction */
             } else {
                 fs_set(host); /* the guest resumes at the faulting instruction */
             }
