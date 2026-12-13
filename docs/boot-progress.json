@@ -5,7 +5,7 @@
   "overall": {
     "label": "layer coverage",
     "note": "unweighted mean of the layers below; this is not a playability figure",
-    "value": 88.11,
+    "value": 87.89,
     "approx": false
   },
   "gates": {
@@ -13,7 +13,7 @@
     "of": 3,
     "list": [
       "entry runs the game's own code (met)",
-      "present path: the frame is the guest's own composite and it is painted edge to edge - 0.00 % pure black in 10 of 10 frames, 100.0 % lit at median 1,394 colours against the reference's 1,361 (ratio 0.976); before the layer placement the same run shape read 0.44 % black at ratio 0.836 (measured (jh))",
+      "present path: the frame is the guest's own composite and it is painted edge to edge - 0.00 % pure black in 10 of 10 frames, 100.0 % lit at median 1,394 colours against the reference's 1,361 (ratio 0.976); before the layer placement the same run shape read 0.44 % black at ratio 0.836 (measured (jh)); a fresh capture of the first settled title frames read 1,300 at 100.0 % lit, ratio 0.955 (measured (kk))",
       "plays a level at 1:1 (not met)"
     ]
   },
@@ -49,15 +49,15 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen, painted edge to edge. Black corners, the diagonal seam and the background wedges are fixed. Gate 3 is NOT MET: the title frame measures a colour ratio of 0.919 against the reference (was 0.836), the loading phase now costs 15.5 flips/s against the 56.8-59.4 band because the background layers it paints are full-target draws, and the PLAY label reads three glyphs because the guest submits three.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen, painted edge to edge at colour ratio 0.955-0.976. Gate 3 is NOT MET because nothing reaches the title screen: the guest reads the pad at ~40 reads/s while it loads and then only every few seconds once the front end is up, so a press is either never delivered or delivered to a screen that does not poll. The measured frame cost is 6.6-9.9 ms of composition per presenting flip, and the title's fade draws still cost 90 ms each in the per-pixel loop.",
     "points": [
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
       "GPU: 100 % - the title screen is the guest's own composite, 0.00 % black, 100.0 % lit at colour ratio 0.976; open defects are the ratio and the 23.6 ms a composed flip costs",
-      "Audio/input/save/profile: pad live, ATRAC9 decodes, save reads work",
-      "Next: make a painted full-target layer cost one sampler pass per flip instead of ten, and bring the loading-phase flip rate back to the 56.8-59.4 band"
+      "Audio/input/save/profile: pad live and read at ~40/s during the load, ATRAC9 decodes, save reads work; the guest stops polling the pad on the front-end screen",
+      "Next: name the caller of the engine's pad poll (guest 0x5efc2d) that runs while the title screen is up, and what stops it"
     ]
   },
-  "stop": "(jj) The 16 identical full-target blends of one title flip are now one row pass: composition 23.6 -> 6.6-9.9 ms, interval 27.1 -> 17.7-21.0 ms, 36.9 -> 47.7-56.4 flips/s, with 455 checked groups and 0 differing bytes. The frame holds at 0.00 % black in 10 of 10. Gate 3 NOT MET: 57 flips/s allows 17.5 ms, and the destination traffic of 16 blends is what remains.",
+  "stop": "(kk) The guest stops reading the pad when the front-end screen appears: 216-499 reads at ~40/s during the load, then a read only every few seconds (12754 ms in a 25 s held-press run; none after 12 s in a 20 s run), so a scripted press after the title is up is either never delivered or arrives at a screen that changes no draw (18,091-18,514 draws, the same title picture). The engine's confirm key is Circle while its input manager's +0x2c0 byte is zero, so Cross maps to cancel. Gate 3 NOT MET: no input can reach the title screen.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -109,14 +109,14 @@
     },
     {
       "name": "Audio, input, save, profile",
-      "value": 84,
-      "detail": "pad live, 561 reads; ATRAC9 clean decode; save read path answers; profile stubs return 0 (measured (iz)).",
-      "gap": "ATRAC9 encode, save write, profile detail, Trophy/NP not exercised in the front-end"
+      "value": 82,
+      "detail": "pad live; 499 reads in a 20 s run, all in the loading span; ATRAC9 clean decode; save read path answers; profile stubs return 0 (measured (kk)).",
+      "gap": "the guest stops polling the pad once the front end is up, so no press reaches the title screen; ATRAC9 encode, save write, profile detail, Trophy/NP not exercised"
     }
   ],
-  "next_measurement": "Measure how many of the 16 blends per flip are converged (change no byte) and skip exactly those.",
+  "next_measurement": "Name the caller of the engine's pad poll (guest 0x5efc2d) that runs while the title screen is up, and what stops it.",
   "verified": [
-    "(jj) exit 0, 0 faults, 10 frames from flip 520: black 0.00 %, 100.0 % lit, ratio 0.976; fusion cross-check 455 groups, 0 differing bytes"
+    "(kk) exit 0, 0 faults: title 1,300 colours at 100.0 % lit vs 1,361 (ratio 0.955); a press at 3000 ms is read, at 6500-12000 ms it is not"
   ],
   "phases": [
     {

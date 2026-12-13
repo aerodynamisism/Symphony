@@ -238,7 +238,10 @@ P2_RSB_TRACE=1 ./build/src/p2boot Game/CUSA00743 --timeout 25           # every 
   entry that answered 0, which is how `recvfrom` (11,301 calls) and `sceAjmBatchErrorDump` (249) were
   identified in (lg) from `third_party/refs/fpPS4/ps4libdoc.pas`.
 - `P2_PAD_SCRIPT="ms:mask,ms:mask,..."` overlays button bits on the pad data from the first guest pad
-  read (Cross = `0x4000`, Options = `0x8`), logging each change. `scePadReadState` logs the first guest
+  read (Cross = `0x4000`, Options = `0x8`), logging each change. A press that no guest read has
+  reported yet is *held* until one does, because the guest polls the pad at ~40 reads/s while it loads
+  and then only every few seconds: a 400 ms step between two polls used to vanish, and (kk) measured
+  four such steps reading 0 button-mask changes. `scePadReadState` logs the first guest
   reads and every button change it sees, so "input was delivered" and "the guest never asked" are told
   apart: in (lg) the scripted run produced no guest read line at all — the guest calls `scePadInit` and
   never `scePadOpen`.

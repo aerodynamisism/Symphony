@@ -643,6 +643,14 @@ gamepads, menus and one level playable end to end.
 Exit (not met): start a game from the menu, finish a level, with sound and a
 gamepad.
 
+Measured (kk): input cannot reach the title screen yet, and the reason is the guest, not the
+library. A scripted press is read 2 times while the game loads (`P2_PAD_SCRIPT="3000:4000,3400:0"`,
+216 reads) and not at all after the front end is up (6500/7500/9500/12000 ms steps: 0 button-mask
+changes), because the guest's calls to `scePadReadState` nearly stop when the front-end screen
+appears. The engine's own mapping sends Cross to key 6 and Circle to key 7 while its input
+manager's `+0x2c0` byte is zero, so Cross is cancel in this build. The next measurement is the
+caller of the pad poll at `guest 0x5efc2d` and what stops it.
+
 State: audio is real. The guest's ATRAC9 payloads decode (163,842 frames in a
 150 s gated run, (er)), and the mixed output reaches an opened ALSA device with
 0 underruns and a clean drain (lb). `libScePad` implements all eight imported

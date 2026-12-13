@@ -3528,3 +3528,16 @@ first two triangles of each fan and dropped the rest, leaving straight-edged tra
 Raised `P2_QUAD_MAX` to 32 (covers observed max 18 with margin). **Status `done`, guest-verified**: wedge metric
 (theta 15 rho 420) iz630 22.67 -> ja-fix6 2.50 (reference 3.17); frame diff port median 1,551 colours at 99.8 %
 lit vs reference 1,361 at 100.0 %, colour ratio 0.877.
+
+**The guest stops polling the pad on the front-end screen (2026-12-13 (kk)).** The read path itself is
+measured as live: `P2_PAD_SCRIPT="3000:4000,3400:0"` reports 216 reads with 2 button-mask changes, so a
+scripted press reaches the guest while it loads. After the front-end screen appears the guest's calls to
+`scePadReadState` nearly stop — 499 reads in a 20 s run with none after the press time, and a single read
+at 12754 ms in a 25 s run whose press was held from 12000 ms — and the press that *is* delivered changes
+no draw and no frame. So the library is not the stop: the guest's own update loop is. Two fixes came out
+of the measurement: a read that changes the mask is now printed (`guest read #N, buttons 0x...`), and a
+scripted press that no read has reported is held until one does, so a 400 ms step between two polls can no
+longer vanish. The engine's own mapping (`0x405efc2d`, `0x405efdcf`) sends Cross to key 6 and Circle to
+key 7 while its input manager's `+0x2c0` byte is zero, which is what this build leaves it at.
+Status: `partial` — the exports are served and input is delivered while the guest polls; nothing reaches
+the title screen because it does not poll.

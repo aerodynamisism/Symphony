@@ -8642,13 +8642,26 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
          * draw, so a draw that misses it says which condition refused (added 2026-12-12 (jg)). */
         if (getenv("P2_GPU_ROW_GATE") && textured && full_target) {
             static unsigned told_gate;
-            if (told_gate++ < 400u)
+            if (told_gate++ < 4000u)
                 fprintf(stderr,
                         "[rowgate] draw #%lu full %d const %d same %d unit %d blend %d tint %.4f %.4f"
                         " %.4f %.4f atlas %ux%u target %ux%u\n",
                         draw_no, full_target, constant_tint, same_size_uv, unit_tint, blend,
                         (double)q.c[0][0], (double)q.c[0][1], (double)q.c[0][2], (double)q.c[0][3],
                         aw, ah, dw, dh);
+            /* Every vertex's tint, so a refusal can be read as "which channel moved" instead of
+             * "the tint is not constant": a fade that moves only alpha is a different repair from
+             * one that moves a colour channel (added 2026-12-13 (kk)). */
+            if (getenv("P2_GPU_ROW_GATE") && textured && full_target && !constant_tint) {
+                static unsigned told_tints;
+                if (told_tints++ < 40u) {
+                    fprintf(stderr, "[rowtint] draw #%lu:", draw_no);
+                    for (unsigned i = 0; i < q.n && i < 6u; i++)
+                        fprintf(stderr, " %u(%.3f,%.3f,%.3f,%.3f)", i, (double)q.c[i][0],
+                                (double)q.c[i][1], (double)q.c[i][2], (double)q.c[i][3]);
+                    fprintf(stderr, "\n");
+                }
+            }
         }
         if (row_path) {
             if (textured && atlas == g_row_last_src && dst == g_row_last_dst)

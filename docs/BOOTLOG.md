@@ -18546,3 +18546,75 @@ above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md
 **Next measurement.** Charge the destination traffic: measure how many of the 16 blends per flip are
 converged (a repetition that changes no byte of the target) and, if any are, skip those exactly by comparing
 the row it produced with the row it started from.
+
+## (kk) the guest stops reading the pad when the front end appears, so no press can reach the title screen
+
+**What was measured first, before anything was changed.** The engine's own input update is the guest
+function at `0x405efc2d`: it calls `scePadReadState(handle at +0x1e4, data at +0x1e8)` and then maps the
+button dword of that data (`P2_PAD_OFF_BUTTONS` = 0, so the offsets agree) onto the engine's key codes —
+`0x10/0x40/0x80/0x20` (d-pad) to keys `0x10..0x13` through `0x405f09b0`, `0x4000` (Cross) to key `7` when
+the byte at `+0x2c0` is non-zero and to key `6` when it is zero, and `0x2000` (Circle) to key `7` on the
+other branch. So the guest's confirm key is Circle while `+0x2c0` is zero, and Cross is cancel:
+`tools/disasm_range.py 0x405efdcf 0x140`. A scripted Cross therefore is not the confirm button in the
+current build; a Circle step is.
+
+**The blocker is upstream of the mapping.** A scripted press reaches the guest while it loads and never
+after `~6-12 s`:
+
+    P2_PAD_SCRIPT="3000:4000,3400:0"  -> 216 read(s), 2 button-mask change(s), last mask 0x0000
+    P2_PAD_SCRIPT="6500:4000,6900:0"  -> 228 read(s), 0 button-mask change(s), last mask 0x0000
+    P2_PAD_SCRIPT="7500:4000,7900:0"  -> 233 read(s), 0 button-mask change(s), last mask 0x0000
+    P2_PAD_SCRIPT="9500:4000,9900:0"  -> 224 read(s), 0 button-mask change(s), last mask 0x0000
+    P2_PAD_SCRIPT="12000:4000,12400:0" (20 s) -> 499 read(s), 0 button-mask change(s), last mask 0x0000
+    P2_PAD_SCRIPT="12000:4000,30000:0" (25 s) -> 539 read(s), 1 button-mask change(s), last mask 0x4000,
+                                                scripted input at 12754 ms
+
+The guest's 216-499 reads are all spent in the loading span (`~40/s`), and after the front-end screen is
+up a read arrives only every few seconds (`12754 ms` in the held-press run; none in the 20 s run). A
+400 ms press after the title is up therefore lands between two polls and is never delivered, and a press
+that *is* delivered (the held one, mask `0x4000` at the last read) changes no draw, no frame and no app
+state: the same 18,091-18,514 draws and the same title picture as a run with no press at all
+(`out/logs/kkA.log`, `out/logs/kkB.log`, `out/kk6`). The title screen is not polled, so it cannot react.
+
+**What was changed.** `src/runtime/modules/libpad.c`:
+
+- `h_pad_read_state()` (`:731`) compared the guest's mask with `g_pad.last_mask` *after* storing it into
+  `g_pad.last_mask`, so `mask != g_pad.last_mask` was always false and the `guest read #N, buttons 0x...`
+  line could never report a change; only the run's summary count moved. The comparison is now taken
+  before the store (`const int changed = ...`), so a run prints the read that carried the press.
+- `P2_PAD_SCRIPT` steps keep their parsed list at file scope (`p2_pad_script_seen()`, `:215`) and the
+  earliest press whose time has come and which no read has reported yet is *held* while the script asks
+  for no other button (`:330-352`). A 400 ms step whose window falls between two polls is then delivered
+  at the next poll instead of vanishing, which is what made the four runs above indistinguishable from
+  "the guest ignores input".
+- `P2_GPU_ROW_GATE` prints every vertex's tint for a full-target textured draw that misses the row path
+  (`[rowtint]`, `libgnmdriver.c:8740`) and its cap is 400 -> 4,000 lines, so a later refusal can be read
+  instead of cut off.
+
+**The title's fade draws, named.** `[rowtint]` shows the six full-target blends that cost 90 ms each
+(`[copy] slow: per-quad draw #290 ... 2074080 pixel(s) in 88.7 ms`): records 0-3 carry the tint
+`(1,1,1,1)` and records 4-5 `(0,0,0,alpha)`, with alpha 0.969, 0.769, 0.600, 0.427, 0.255, 0.082 on
+successive flips. They are 6-record triangle lists whose tint differs across the quad, so the row path's
+`constant_tint` test refuses them and every pixel takes the barycentric loop: `[cost] flip 459-462`
+reports 1,409-1,575 ms of composition, all of it `per-quad`. That is a measured one-time stall, not the
+per-flip cost, and it is left for the pass that can make the interpolated-tint blend exact and cheap.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26 after the pass commit; one fresh 30 s
+guest run of the committed build, `out/logs/kk6.log`, exit 0, 0 fault lines, 20 frames dumped from flip
+430, 7 of them lit.
+
+frame diff: port `out/kk6settled` (frames 0009-0011, the first settled title frames) median 1,300 colours
+at 100.0 % lit against `out/ref-reference/frames` median 1,361 at 100.0 % lit on the common 1280x720 grid,
+colour_ratio 0.955, median_lit +0.0 pp, black 0.00 % on both sides.
+
+**Reference sweep.** `python3 tools/ref_search.py 'pad read stops when the front end screen appears'`:
+**NOT COVERED** by all 20 checkouts, recorded in `docs/BLOCKER-REFERENCES.md` (kk): a hardware pad is
+polled by the guest's own loop, so no reference implements a host-side rule about when a guest stops
+polling.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/kk6settled --against out/ref-reference/frames`,
+quoted above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`).
+
+**Next measurement.** Name the caller of the engine's pad poll (`guest 0x5efc2d`) that runs while the
+title screen is up, and what stops it: the guest reads the pad at ~40/s during the load and only every
+few seconds afterwards, so no press can reach the title.

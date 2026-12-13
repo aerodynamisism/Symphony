@@ -4229,3 +4229,20 @@ The `clear_word0` sweep of (jb) stays the only reference material for the reject
 `opengnm/include/gnm_rendertarget.h:137`, `Kyty/source/emulator/src/Graphics/GraphicsRun.cpp:2022`,
 `ChonkyStation4/GCN/RegisterOffsets.hpp:434`. (jc) read those registers in the running guest and they are
 zero at every presented-chain draw, so bbport's packing has nothing to apply.
+
+## (kk) the guest stops reading the pad on the front-end screen
+
+Sweep `python3 tools/ref_search.py 'pad read stops when the front end screen appears'`: **NOT COVERED** by
+all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). The finding needs no reference: on hardware the guest's own
+loop decides when `scePadReadState` is called, so a host-side rule about a guest that stops polling does
+not exist in any checkout. What the checkouts do cover is the read itself, and that is why the sweep is
+recorded rather than skipped: `shadPS4/src/core/libraries/pad/pad.cpp` (the read and the
+`OrbisPadData` layout), `Kyty/source/emulator/src/Libs/Pad/PadLib.cpp` and
+`fpPS4/ps4libdoc.pas` (the NIDs). The mapping the guest applies afterwards (Cross to key 7 only while
+its input manager's `+0x2c0` byte is non-zero, Circle to key 7 otherwise) is this title's own code at
+`0x405efdcf`, read with `tools/disasm_range.py`, and no reference implements it.
+
+The earlier input sweeps stay in force: (zz) for the sign-in notice's press, (ni) for the pad read path
+and the `P2_PAD_TEST_PRESS` evidence, and (lg) for the scripted-button overlay.

@@ -206,6 +206,34 @@ static int handle_is_open(uint64_t handle)
 
 /* Builds the guest's OrbisPadData view from the current key state. Called with
  * the lock held. */
+/* A scripted press that no guest read has seen yet, so the overlay can hold it instead of losing it
+ * between two polls (see the script block in `p2_pad_build_data()`): set by a read, read by the
+ * overlay builder. `g_pad.lock` guards both. */
+struct p2_script_step {
+    unsigned ms;
+    uint32_t mask;
+};
+static struct p2_script_step g_script[16];
+static unsigned g_script_n;
+static int g_script_parsed;
+static uint64_t g_script_t0;
+static uint32_t g_script_applied = 0xFFFFFFFFu;
+/* Bit i: a guest read has reported step i's mask. Bit `held`: the step whose press is being held for
+ * the guest because no read has reported it yet (-1 for none). */
+static unsigned g_script_seen;
+static int g_script_held = -1;
+
+static void p2_pad_script_seen(uint32_t mask)
+{
+    for (unsigned i = 0; i < g_script_n && i < 16u; i++) {
+        if (!g_script[i].mask || (mask & g_script[i].mask) != g_script[i].mask)
+            continue;
+        g_script_seen |= 1u << i;
+        if (g_script_held == (int)i)
+            g_script_held = -1;
+    }
+}
+
 /* `P2_PAD_TEST_PRESS=<hex mask>` holds the given buttons down for the whole run. It exists so a run
  * can answer one question the platform cannot ask from a script: does the guest react to a press at
  * all? It is a test input, not a controller; a run that uses it says so in docs/BOOTLOG.md. */
@@ -285,19 +313,11 @@ void p2_pad_build_data(uint8_t *data, uint64_t now_us)
      * synthesised pad: it sets the same button bits a real report would, and a run without the
      * variable is untouched. */
     {
-        static int parsed;
-        static struct {
-            unsigned ms;
-            uint32_t mask;
-        } steps[16];
-        static unsigned nsteps;
-        static uint64_t t0;
-        static uint32_t applied = 0xFFFFFFFFu;
-        if (!parsed) {
-            parsed = 1;
+        if (!g_script_parsed) {
+            g_script_parsed = 1;
             const char *v = getenv("P2_PAD_SCRIPT");
-            t0 = now_us;
-            while (v && *v && nsteps < 16u) {
+            g_script_t0 = now_us;
+            while (v && *v && g_script_n < 16u) {
                 char *end = NULL;
                 const unsigned long ms = strtoul(v, &end, 10);
                 if (!end || *end != ':') {
@@ -306,27 +326,51 @@ void p2_pad_build_data(uint8_t *data, uint64_t now_us)
                     break;
                 }
                 const unsigned long mask = strtoul(end + 1, &end, 16);
-                steps[nsteps].ms = (unsigned)ms;
-                steps[nsteps].mask = (uint32_t)mask;
-                nsteps++;
+                g_script[g_script_n].ms = (unsigned)ms;
+                g_script[g_script_n].mask = (uint32_t)mask;
+                g_script_n++;
                 v = end;
                 if (v && *v == ',')
                     v++;
             }
-            if (nsteps)
+            if (g_script_n)
                 fprintf(stderr, "[hle] libScePad: scripted input %u step(s), first at %u ms\n",
-                        nsteps, steps[0].ms);
+                        g_script_n, g_script[0].ms);
         }
-        if (nsteps) {
-            const uint64_t elapsed_ms = now_us > t0 ? (now_us - t0) / 1000ull : 0ull;
+        if (g_script_n) {
+            const uint64_t elapsed_ms =
+                now_us > g_script_t0 ? (now_us - g_script_t0) / 1000ull : 0ull;
             uint32_t overlay = 0;
-            for (unsigned i = 0; i < nsteps; i++)
-                if (elapsed_ms >= steps[i].ms)
-                    overlay = steps[i].mask;
-            if (overlay != applied) {
-                applied = overlay;
+            for (unsigned i = 0; i < g_script_n; i++)
+                if (elapsed_ms >= g_script[i].ms)
+                    overlay = g_script[i].mask;
+            if (overlay != g_script_applied) {
+                g_script_applied = overlay;
                 fprintf(stderr, "[hle] libScePad: scripted input at %llu ms -> buttons 0x%04x\n",
                         (unsigned long long)elapsed_ms, overlay);
+            }
+            /* A press whose whole window falls between two polls is not evidence about the guest:
+             * measured 2026-12-13 (kk), a 400 ms Cross step at 12000 ms was never read, because the
+             * guest's next read came at 12754 ms, so a probe cannot tell "input is ignored" from
+             * "input was never delivered". The earliest press whose time has come and which no read
+             * has reported yet is therefore held while the script asks for no other button, and it
+             * is dropped the moment a read reports it. A held mask is never reported twice. */
+            if (g_script_held < 0) {
+                for (unsigned i = 0; i < g_script_n; i++)
+                    if (g_script[i].mask && elapsed_ms >= g_script[i].ms &&
+                        !(g_script_seen & (1u << i))) {
+                        g_script_held = (int)i;
+                        break;
+                    }
+            }
+            if (!overlay && g_script_held >= 0) {
+                static unsigned long told_hold;
+                overlay = g_script[g_script_held].mask;
+                if (told_hold++ < 8u)
+                    fprintf(stderr,
+                            "[hle] libScePad: holding scripted buttons 0x%04x at %llu ms until a "
+                            "guest read reports them\n",
+                            overlay, (unsigned long long)elapsed_ms);
             }
             uint32_t b = (uint32_t)data[P2_PAD_OFF_BUTTONS] |
                          ((uint32_t)data[P2_PAD_OFF_BUTTONS + 1] << 8) |
@@ -720,12 +764,17 @@ static uint64_t h_pad_read_state(uint64_t handle, uint64_t data, uint64_t c, uin
         memcpy(&mask, (const void *)(uintptr_t)data, sizeof(mask));
         pthread_mutex_lock(&g_pad.lock);
         unsigned long reads = ++g_pad.reads;
-        if (mask != g_pad.last_mask) {
+        const int changed = mask != g_pad.last_mask;
+        if (changed) {
             g_pad.mask_changes++;
             g_pad.last_mask = mask;
         }
+        p2_pad_script_seen(mask);
         pthread_mutex_unlock(&g_pad.lock);
-        if (reads <= 3ul || (mask != g_pad.last_mask && shown < 12u)) {
+        /* Compared before `last_mask` is stored, not after: the old order stored the new mask and
+         * then asked whether it differed from itself, so this line could never print a change and a
+         * press appeared only in the run's summary count (measured 2026-12-13 (kk)). */
+        if (reads <= 3ul || (changed && shown < 12u)) {
             shown++;
             fprintf(stderr, "[hle] libScePad: guest read #%lu, buttons 0x%04x\n", reads,
                     mask & 0xFFFFu);
