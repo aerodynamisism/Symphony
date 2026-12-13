@@ -3875,3 +3875,25 @@ and the run counts them (1,042 slots, `out/logs/gw3.log`). Status: `implemented`
 holds `0x40c26fb0` at that state, so no instance exists and the `+0x7a8` gate at `0x4034e6f1` has
 nothing to read. Ctor `0x4021c420`; callers `0x401f2802`, `0x402e6974`, `0x4033f9a4`. Status: `unknown`
 (the subsystem each caller waits on has not been identified).
+
+
+### A relocation reference finder: which guest slot holds a function (gx)
+
+`p2_dynlib_find_reference()` (`src/loader/dynlib.c`, declared in `src/loader/dynlib.h`) scans the
+module's RELA table for `R_X86_64_RELATIVE` entries whose addend equals a target offset and answers the
+guest slots that hold it. The addends are offsets from the guest image base (measured: `r_offset`
+`0xc51640` has addend `0xd32ed0`, i.e. guest `0x40d32ed0`). The boot probe `P2_RELA_REF=<hex>`
+(`src/boot/boot.c`, the block after `p2_dynlib_apply_rela`) prints the slots and the word they hold;
+`P2_RELA_DUMP=1` prints the first raw records with `relasz`, `relaent`, `image_base` and `base`.
+ctest `rela_ref` (`tests/test_rela_ref.c`) drives it with a measured record. Status: `implemented`,
+`unit-tested`, `guest-verified` (slot `0x40c23170` holds `0x401f2b20`, slot `0x40c26c70` holds
+`0x40226d20`).
+
+### The level-state class is a vtable slot on the app's own object (gx)
+
+The factory `0x401f27f0` calls the ctor `0x4021c420` at `0x401f2802` and writes the vptr
+`0x40c23030+0x10` at `0x401f2807`-`0x401f2812`; the message handler that calls `SetMode` sits at
+`0x40c23170` in that vtable. `P2_CODE_COUNT` counted **0 hits** at `0x4021c420`, `0x401f27f0`,
+`0x401f2b20`, `0x40226d20`, `0x403153f0`, `0x402e6974` and `0x4033f9a4`, with the trap proven in force,
+so no path builds the object at state 1. Status: `guest-verified` (measurement). The owning module's
+creation is `unknown`.

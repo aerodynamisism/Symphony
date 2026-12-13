@@ -4495,3 +4495,14 @@ by all 20 checkouts (Expanded).
 | --- | --- | --- | --- | --- | --- |
 | B31 | what writes guest slot `0x40c26fc0` | **Answered, and not a bug**: `p2_dynlib_apply_data_slots` (`src/loader/dynlib.c:466`) writes the libc import `0x6F257E1569409C1E` (`_ZTVN10__cxxabiv117__class_type_infoE`). The host address is the ABI address point the guest compares with `typeid()` (`tests/test_rtti.cpp:69`); a guest copy was tried and reverted. The loader now names such imports and their guest slots | none | closed, measured | `out/logs/gw1.log` (gdb watchpoint), `out/logs/hb1.log` |
 | B32 | the class that owns `+0x7a8` is never built | No writable mapping holds `0x40c26fb0` at state 1, so ctor `0x4021c420` has not run; its callers `0x401f2802`, `0x402e6974`, `0x4033f9a4` are dormant | the subsystem each caller waits on | open, measured | `out/logs/gx5.log` |
+
+
+## (gx) which code builds the level-state object
+
+**Pattern.** `python3 tools/ref_search.py 'RELATIVE relocation addend image base scan'` and
+`'module create object vtable slot dispatch init'` — **NOT COVERED** by all 20 checkouts.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B32 | the class that owns `+0x7a8` is never built | **Measured, narrowed**: all three ctor paths (`0x401f27f0` from `0x403154db`, `0x402e6974`, `0x4033f9a4`) count 0 hits with the code trap in force; the handler `0x401f2b20` is a vtable slot at `0x40c23170` and `SetMode` `0x40226d20` a slot at `0x40c26c70`, so the app dispatches through its own table and simply never creates the object | the module that owns the class | open, cause measured per path | `out/logs/hd_*.log`, `out/logs/he1.log`, `out/logs/hf_*.log` |
+| B33 | no way to find which slot holds a function | **Fixed**: `p2_dynlib_find_reference()` + `P2_RELA_REF` / `P2_RELA_DUMP` | none | `implemented`, `unit-tested`, `guest-verified` | ctest `rela_ref`; run logs |

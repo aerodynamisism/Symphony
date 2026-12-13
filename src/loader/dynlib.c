@@ -530,3 +530,35 @@ unsigned p2_dynlib_patch_got(p2_dynlib *dl, uint8_t *image, uint64_t span, uint8
     }
     return filled;
 }
+
+/* Which guest slots point at a given code or data address?
+ *
+ * A function with no `call` in the flat disassembly is reached only through a pointer, and the
+ * pointer is written by a relocation, not by a store. Scanning the RELA table for that addend says
+ * which slot holds the address, so the consumer of the table can be found by looking at the slot's
+ * owner instead of guessing. `slots` receives the guest addresses (image base + r_offset) of up to
+ * `cap` slots. Returns the number found. */
+unsigned p2_dynlib_find_reference(const p2_dynlib *dl, uint64_t image_base, uint64_t target,
+                                  uint64_t *slots, unsigned cap)
+{
+    unsigned found = 0;
+    if (!dl || !dl->rela)
+        return 0;
+    for (uint64_t off = 0; off + dl->relaent <= dl->relasz; off += dl->relaent) {
+        uint64_t at = dl->rela + off;
+        if (at + 24 > dl->size)
+            break;
+        const uint8_t *r = dl->data + at;
+        uint64_t r_offset = rd64(r);
+        uint64_t r_info = rd64(r + 8);
+        uint64_t r_addend = rd64(r + 16);
+        if ((uint32_t)(r_info & 0xffffffffu) != R_X86_64_RELATIVE)
+            continue;
+        if (r_addend != target)
+            continue;
+        if (found < cap && slots)
+            slots[found] = image_base + r_offset;
+        found++;
+    }
+    return found;
+}

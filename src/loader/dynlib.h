@@ -102,6 +102,12 @@ unsigned p2_dynlib_apply_data_slots(const p2_dynlib *dl, uint8_t *image, uint64_
  * the import behind them is implemented. Returns the number applied. */
 unsigned p2_dynlib_apply_rela(const p2_dynlib *dl, uint8_t *image, uint64_t span);
 
+/* The guest slots (image base + r_offset) of the RELATIVE relocations whose addend is `target`.
+ * A function with no `call` is reached through a pointer, and the pointer is a relocation, so this
+ * is how such a function's owner is found. Returns the count of matches, filling up to `cap`. */
+unsigned p2_dynlib_find_reference(const p2_dynlib *dl, uint64_t image_base, uint64_t target,
+                                  uint64_t *slots, unsigned cap);
+
 /* Points GOT slots at the import stubs, so an indirect call through the GOT
  * reaches the same dispatcher a direct call to the stub does. `slots` and
  * `stubs` are host addresses (paired) for every patched stub. This runs after

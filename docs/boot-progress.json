@@ -57,7 +57,7 @@
       "Next: the PlayLevelState Begin (0x4034e860) is gated on *(front +0x7a8) == 1 at 0x4034e6f1; that write is the only path left to the phase writer 0x40353960."
     ]
   },
-  "stop": "(gw) the class that owns +0x7a8 is never constructed: no writable mapping holds 0x40c26fb0 at state 1, so ctor 0x4021c420 has not run and 0x40226d20 has never been called. The table's +0x10 word is the ABI address point of _ZTVN10__cxxabiv117__class_type_infoE written by src/loader/dynlib.c:466 (correct by design); the loader now names each data import that resolves outside the image and the guest slot that holds it.",
+  "stop": "(gx) no path builds the level-state object: the ctor 0x4021c420, its factory 0x401f27f0, the handler 0x401f2b20 and SetMode 0x40226d20 all count 0 hits with the code trap in force, and the other two ctor sites 0x402e6974/0x4033f9a4 are 0 too. The handler is vtable slot 0x40c23170 and SetMode slot 0x40c26c70 of the app's own table.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Name who constructs the 0x7d8-byte class of ctor 0x4021c420 - its three callers 0x401f2802, 0x402e6974 and 0x4033f9a4 and the subsystem each waits on - so the object that owns +0x7a8 exists before 0x4034e6f1 reads it.",
+  "next_measurement": "Find the module that owns the class: which update function would call vtable slot 0x40c23170 if an object existed, and what creates that module - the [frontmgr] screen switch path that is still at state 0.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],

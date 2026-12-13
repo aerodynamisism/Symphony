@@ -4921,6 +4921,49 @@ int p2_image_map(const char *game_dir, uint64_t layout_base, p2_image *img, char
         if (p2_dynlib_read(f, container.dynlib, container.dynlib_size, &img->dynlib, err, err_len) == 0) {
             img->has_dynlib = 1;
             img->relocs = p2_dynlib_apply_rela(&img->dynlib, img->base, img->span);
+            /* P2_RELA_REF=<hex> names the slots that hold a given code address: a function with no
+             * `call` is reached through a pointer written by a relocation, and this prints the slot
+             * so its owner can be read. */
+            if (getenv("P2_RELA_DUMP")) {
+                const p2_dynlib *d = &img->dynlib;
+                unsigned shown = 0;
+                for (uint64_t o = 0; d->rela && o + d->relaent <= d->relasz && shown < 5;
+                     o += d->relaent) {
+                    uint64_t at = d->rela + o;
+                    if (at + 24 > d->size)
+                        break;
+                    const uint8_t *r = d->data + at;
+                    uint64_t ro = 0, ri = 0, ra = 0;
+                    memcpy(&ro, r, 8);
+                    memcpy(&ri, r + 8, 8);
+                    memcpy(&ra, r + 16, 8);
+                    fprintf(stderr, "[rela] raw off 0x%llx type %u addend 0x%llx\n",
+                            (unsigned long long)ro, (unsigned)(ri & 0xffffffffu),
+                            (unsigned long long)ra);
+                    shown++;
+                }
+                fprintf(stderr, "[rela] relasz 0x%llx relaent 0x%llx image_base 0x%llx base 0x%llx\n",
+                        (unsigned long long)d->relasz, (unsigned long long)d->relaent,
+                        (unsigned long long)img->image_base,
+                        (unsigned long long)(uintptr_t)img->base);
+            }
+            const char *rela_ref = getenv("P2_RELA_REF");
+            if (rela_ref && rela_ref[0]) {
+                uint64_t target = strtoull(rela_ref, NULL, 16);
+                uint64_t slots[8];
+                /* The RELA addends are offsets from the guest's image base (measured: slot
+                 * 0xc51640 has addend 0xd32ed0, which is guest 0x40d32ed0), so the target is
+                 * converted the same way and the slots come back as offsets too. */
+                uint64_t gbase = (uint64_t)(uintptr_t)img->base;
+                unsigned n = p2_dynlib_find_reference(&img->dynlib, 0, target - gbase, slots, 8);
+                fprintf(stderr, "[rela] %u slot(s) hold 0x%llx\n",
+                        n, (unsigned long long)target);
+                for (unsigned i = 0; i < n && i < 8; i++)
+                    fprintf(stderr, "[rela] slot 0x%llx holds 0x%llx\n",
+                            (unsigned long long)(gbase + slots[i]),
+                            (unsigned long long)*(volatile uint64_t *)(uintptr_t)(img->base +
+                                                                                  slots[i]));
+            }
         } else {
             fprintf(stderr, "[boot] import names unavailable: %s\n", err);
             err[0] = 0;

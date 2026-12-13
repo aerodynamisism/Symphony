@@ -19855,3 +19855,72 @@ copied.
 **Next measurement.** Name who constructs the 0x7d8-byte class of ctor `0x4021c420` - its three
 callers `0x401f2802`, `0x402e6974` and `0x4033f9a4` and the subsystem each waits on - so the object that
 owns `+0x7a8` exists before `0x4034e6f1` reads it.
+
+## (gx) the level-state object's ctor has three call sites and none runs; the class is a vtable slot, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `./build/src/p2boot Game/CUSA00743 --timeout 16`
+(exit 0, **55.8 flips/s**, no fault, `out/logs/hg1.log`), `P2_CODE_COUNT` runs for
+`4021c420`, `401f27f0`, `401f2b20`, `40226d20`, `403153f0`, `402e6974`, `4033f9a4`
+(`out/logs/hd_*.log`, `out/logs/he1.log`, `out/logs/hf_*.log`), `P2_RELA_REF` runs (`out/logs/…`),
+`P2_FLIP_EVERY=60 P2_FRAME_DIR=out/gx1f ... --timeout 24` (exit 0, last dump `flip-0446.png`),
+`ctest --test-dir build` (29/29 green).
+
+**Measured: nothing constructs the object.** Every ctor entry point counts **0 hits** with the code
+trap proven in force (off-target faults on the same page):
+
+| entry | what it is | hits |
+| --- | --- | --- |
+| `0x4021c420` | the 0xa78-byte class' ctor (stores `[+0x7a0]` at `0x4021c651`) | 0 |
+| `0x401f27f0` | the factory that calls it at `0x401f2802` (`edx=5`) | 0 |
+| `0x401f2b20` | the event handler that calls `SetMode` at `0x401f2b60` | 0 |
+| `0x40226d20` | `SetMode` itself | 0 |
+| `0x403153f0` | the init function whose body calls the factory at `0x403154db` | 0 (trap in force, 37 faults on its page) |
+
+The other two ctor call sites are also 0: `0x402e6974` and `0x4033f9a4`. So **none** of the three
+paths that build the object runs in this build: the module that owns it is not created at state 1.
+
+**Measured: where the functions hang in the app's own tables.** New capability `P2_RELA_REF=<hex>`
+(`p2_dynlib_find_reference`, `src/loader/dynlib.c`) prints the guest slots whose RELATIVE relocation
+addend is that address; the addends are offsets from the guest image base (measured: slot `0xc51640`
+has addend `0xd32ed0`, i.e. guest `0x40d32ed0`):
+
+- `0x401f2b20` (the message handler) is in the table slot at **`0x40c23170`**, i.e. the class' own
+  vtable, whose base the factory writes as `0x40c23030+0x10` at `0x401f2807`-`0x401f2812`.
+- `0x40226d20` (`SetMode`) is in the table slot at **`0x40c26c70`**.
+- `0x401f27f0` and `0x403153f0` are in **no** relocation at all, so they are reached only by direct
+  `call`, from code that does not run.
+
+The dispatch is therefore the app's own vtable on its own object, and the missing step is the object's
+creation by the module that owns it - not an import, not a port write, not a read-range limit.
+
+**Shipped code: a relocation reference finder, with a test built from a measured record.**
+`p2_dynlib_find_reference(dl, image_base, target, slots, cap)` (`src/loader/dynlib.c`, declared in
+`src/loader/dynlib.h`) scans the module's RELA table for `R_X86_64_RELATIVE` entries whose addend is the
+target offset and returns the guest slots. `P2_RELA_REF=<hex>` (`src/boot/boot.c:4923` block) prints
+them for a run, and `P2_RELA_DUMP=1` prints the first raw records with `relasz`, `relaent` and the two
+base values - that is how the addend convention was established. Test `tests/test_rela_ref.c` (ctest
+`rela_ref`, 29/29 green) drives it with the real measured record (`r_offset 0xc51640`, type 8,
+addend `0xd32ed0`, plus a second measured slot `0x40c23170`) and checks the counts, the empty and NULL
+cases.
+
+**Verdict: `0x40226d20` cannot store 1 in this build, and it has never been entered.** The object does
+not exist, so neither the message handler nor `SetMode` runs. Value 1 cannot be produced by any path.
+
+**Frame.** `out/gx1f/flip-0446.png`: a grey diagonal gradient over the lower right, a black triangle
+filling the upper left, and one small light glyph near the middle - the presented buffer holds a
+partially composed surface again, 32 colours at 50.2 % lit. No title or level art is on it.
+
+frame diff: `python3 tools/frame_compare.py out/gx1f --against out/lz-settled/flip-0460.png` -> A 32
+colours at 50.2 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.022, lit +50.2 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'RELATIVE relocation addend image base scan'` and
+`python3 tools/ref_search.py 'module create object vtable slot dispatch init'` are NOT COVERED by all
+20 checkouts: the reference runtimes keep the guest's own relocations and vtables intact, so they never
+need to find which slot holds a function. Nothing copied.
+
+**Reference comparison.** No reference-emulator capture can run here (`docs/TOOLING.md`), so this is
+`tools/frame_compare.py` at dump index 446 against `out/lz-settled/flip-0460.png`.
+
+**Next measurement.** Find the module that owns the class: on the boot path, which update function would
+call the vtable slot `0x40c23170` (the message handler) if an object existed, and what creates that
+module - the `[frontmgr] screen switch` path that is still at state 0.
