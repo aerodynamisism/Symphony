@@ -43,6 +43,14 @@ target_link_libraries(test_classname PRIVATE p2core)
 p2_warnings(test_classname)
 add_test(NAME classname COMMAND test_classname)
 
+# The scripted-input overlay, driven by the step list and the read numbers a real run printed
+# (out/logs/gx2.log): the press at 7000 ms, the release, the second press at 12000 ms, and the
+# hold rule that keeps a press no read has reported from being lost.
+add_executable(test_input_script test_input_script.c)
+target_link_libraries(test_input_script PRIVATE p2core)
+p2_warnings(test_input_script)
+add_test(NAME input_script COMMAND test_input_script)
+
 # libSceSaveDataDialog + libSceCommonDialog: the status model the frame tail polls.
 add_executable(test_savedatadialog test_savedatadialog.c)
 target_link_libraries(test_savedatadialog PRIVATE p2core)

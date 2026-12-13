@@ -230,29 +230,15 @@ static int handle_is_open(uint64_t handle)
 /* A scripted press that no guest read has seen yet, so the overlay can hold it instead of losing it
  * between two polls (see the script block in `p2_pad_build_data()`): set by a read, read by the
  * overlay builder. `g_pad.lock` guards both. */
-struct p2_script_step {
-    unsigned ms;
-    uint32_t mask;
-};
-static struct p2_script_step g_script[16];
-static unsigned g_script_n;
+/* The overlay's state machine is `p2_input_script` (`src/runtime/modules/p2input.c`), where
+ * `tests/test_input_script.c` drives it with the step list and the read numbers a real run printed.
+ * This file owns the parse-once flag and the lock only. */
+static p2_input_script g_script_st;
 static int g_script_parsed;
-static uint64_t g_script_t0;
-static uint32_t g_script_applied = 0xFFFFFFFFu;
-/* Bit i: a guest read has reported step i's mask. Bit `held`: the step whose press is being held for
- * the guest because no read has reported it yet (-1 for none). */
-static unsigned g_script_seen;
-static int g_script_held = -1;
 
 static void p2_pad_script_seen(uint32_t mask)
 {
-    for (unsigned i = 0; i < g_script_n && i < 16u; i++) {
-        if (!g_script[i].mask || (mask & g_script[i].mask) != g_script[i].mask)
-            continue;
-        g_script_seen |= 1u << i;
-        if (g_script_held == (int)i)
-            g_script_held = -1;
-    }
+    p2_input_report(&g_script_st, mask);
 }
 
 /* `P2_PAD_TEST_PRESS=<hex mask>` holds the given buttons down for the whole run. It exists so a run
@@ -337,61 +323,33 @@ void p2_pad_build_data(uint8_t *data, uint64_t now_us)
         if (!g_script_parsed) {
             g_script_parsed = 1;
             const char *v = getenv("P2_PAD_SCRIPT");
-            g_script_t0 = now_us;
-            while (v && *v && g_script_n < 16u) {
-                char *end = NULL;
-                const unsigned long ms = strtoul(v, &end, 10);
-                if (!end || *end != ':') {
-                    if (end)
-                        v = end;
-                    break;
-                }
-                const unsigned long mask = strtoul(end + 1, &end, 16);
-                g_script[g_script_n].ms = (unsigned)ms;
-                g_script[g_script_n].mask = (uint32_t)mask;
-                g_script_n++;
-                v = end;
-                if (v && *v == ',')
-                    v++;
-            }
-            if (g_script_n)
-                fprintf(stderr, "[hle] libScePad: scripted input %u step(s), first at %u ms\n",
-                        g_script_n, g_script[0].ms);
+            const unsigned n = p2_input_parse(&g_script_st, v);
+            p2_input_begin(&g_script_st, now_us);
+            if (n)
+                fprintf(stderr, "[hle] libScePad: scripted input %u step(s), first at %u ms\n", n,
+                        g_script_st.steps[0].ms);
         }
-        if (g_script_n) {
-            const uint64_t elapsed_ms =
-                now_us > g_script_t0 ? (now_us - g_script_t0) / 1000ull : 0ull;
-            uint32_t overlay = 0;
-            for (unsigned i = 0; i < g_script_n; i++)
-                if (elapsed_ms >= g_script[i].ms)
-                    overlay = g_script[i].mask;
-            if (overlay != g_script_applied) {
-                g_script_applied = overlay;
+        if (g_script_st.count) {
+            const unsigned long long elapsed_ms = p2_input_elapsed_ms(&g_script_st, now_us);
+            int holding = -1;
+            uint32_t overlay = p2_input_mask(&g_script_st, now_us, &holding);
+            if (p2_input_changed(&g_script_st, overlay))
                 fprintf(stderr, "[hle] libScePad: scripted input at %llu ms -> buttons 0x%04x\n",
-                        (unsigned long long)elapsed_ms, overlay);
-            }
+                        elapsed_ms, overlay);
+            (void)holding;
             /* A press whose whole window falls between two polls is not evidence about the guest:
              * measured 2026-12-13 (kk), a 400 ms Cross step at 12000 ms was never read, because the
              * guest's next read came at 12754 ms, so a probe cannot tell "input is ignored" from
              * "input was never delivered". The earliest press whose time has come and which no read
              * has reported yet is therefore held while the script asks for no other button, and it
              * is dropped the moment a read reports it. A held mask is never reported twice. */
-            if (g_script_held < 0) {
-                for (unsigned i = 0; i < g_script_n; i++)
-                    if (g_script[i].mask && elapsed_ms >= g_script[i].ms &&
-                        !(g_script_seen & (1u << i))) {
-                        g_script_held = (int)i;
-                        break;
-                    }
-            }
-            if (!overlay && g_script_held >= 0) {
+            if (holding >= 0) {
                 static unsigned long told_hold;
-                overlay = g_script[g_script_held].mask;
                 if (told_hold++ < 8u)
                     fprintf(stderr,
                             "[hle] libScePad: holding scripted buttons 0x%04x at %llu ms until a "
                             "guest read reports them\n",
-                            overlay, (unsigned long long)elapsed_ms);
+                            overlay, elapsed_ms);
             }
             uint32_t b = (uint32_t)data[P2_PAD_OFF_BUTTONS] |
                          ((uint32_t)data[P2_PAD_OFF_BUTTONS + 1] << 8) |

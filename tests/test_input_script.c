@@ -1,0 +1,107 @@
+/* The scripted-input overlay (`src/runtime/modules/p2input.c`), driven by a measured record.
+ *
+ * The step list is the one a real guest run used (`out/logs/gx2.log`, `P2_PAD_SCRIPT=
+ * "7000:4000,7400:0,12000:4000,12400:0,..."`): a Cross press at 7.0 s, released at 7.4 s, a second
+ * press at 12.0 s, released at 12.4 s. The times below are the ones that run printed
+ * (`scripted input at 7006/7400/12313/13612 ms`) and the read numbers it reported
+ * (`guest read #421 buttons 0x4000`, `#445 0x0000`, `#540 0x4000`).
+ *
+ * The rules under test are the two the overlay exists for: a press is held until a read reports
+ * it, and a press a read has reported is not applied a second time.
+ */
+
+#include "runtime/modules.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int g_failures;
+
+#define CHECK(cond, what)                                                                          \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            fprintf(stderr, "input_script: FAILED: %s (line %d)\n", what, __LINE__);               \
+            g_failures++;                                                                          \
+        }                                                                                          \
+    } while (0)
+
+#define US(ms) ((uint64_t)(ms) * 1000ull)
+
+int main(void)
+{
+    p2_input_script s;
+    memset(&s, 0, sizeof(s));
+
+    /* The measured spec, parsed with the parser the pad module uses. */
+    unsigned n = p2_input_parse(&s, "7000:4000,7400:0,12000:4000,12400:0");
+    CHECK(n == 4, "four steps parse");
+    CHECK(s.steps[0].ms == 7000 && s.steps[0].mask == 0x4000u, "step 0 is Cross at 7000 ms");
+    CHECK(s.steps[1].ms == 7400 && s.steps[1].mask == 0u, "step 1 is the release at 7400 ms");
+    CHECK(s.steps[2].ms == 12000 && s.steps[2].mask == 0x4000u, "step 2 is Cross at 12000 ms");
+    CHECK(s.steps[3].ms == 12400 && s.steps[3].mask == 0u, "step 3 is the release at 12400 ms");
+
+    /* A malformed spec stops at the bad field; the good prefix still counts. */
+    p2_input_script bad;
+    memset(&bad, 0, sizeof(bad));
+    CHECK(p2_input_parse(&bad, "100:1,nonsense") == 1, "a malformed field ends the parse");
+    CHECK(p2_input_parse(&bad, "") == 0, "an empty spec has no steps");
+
+    p2_input_begin(&s, US(1000));
+    CHECK(p2_input_elapsed_ms(&s, US(1000)) == 0, "elapsed is zero at the start");
+    CHECK(p2_input_elapsed_ms(&s, US(500)) == 0, "an earlier clock does not go negative");
+
+    int holding = 0;
+    /* Before the first step: nothing, and nothing held yet. */
+    uint32_t m = p2_input_mask(&s, US(1000 + 6999), &holding);
+    CHECK(m == 0 && holding == -1, "no overlay before the first step");
+    CHECK(p2_input_changed(&s, m) == 1, "the first mask is a change");
+    CHECK(p2_input_changed(&s, m) == 0, "the same mask is not a change");
+
+    /* The press: 7006 ms is what the run printed. */
+    m = p2_input_mask(&s, US(1000 + 7006), &holding);
+    CHECK(m == 0x4000u && holding == -1, "the press applies at its time");
+    CHECK(p2_input_changed(&s, m) == 1, "the press is a change");
+
+    /* A read reports it: it stops being "held for the guest". */
+    p2_input_report(&s, 0x4000u);
+    CHECK((s.seen & 1u) != 0, "the press step is marked reported");
+    CHECK(s.held == -1, "nothing is held once a read reported the press");
+
+    /* The release at 7400 ms, as the run printed. */
+    m = p2_input_mask(&s, US(1000 + 7404), &holding);
+    CHECK(m == 0 && holding == -1, "the release clears the overlay");
+    CHECK(p2_input_changed(&s, m) == 1, "the release is a change");
+
+    /* The second press, measured at 12313 ms: it is delivered, which the guest's own read #540
+     * reported. This is the case that matters - the front end needs a second press. */
+    m = p2_input_mask(&s, US(1000 + 12313), &holding);
+    CHECK(m == 0x4000u, "the second press applies");
+    CHECK(p2_input_changed(&s, m) == 1, "the second press is a change");
+    p2_input_report(&s, 0x4000u);
+
+    /* A press whose window falls between two reads is held, not lost. Time 17,000 ms is past
+     * every step, so the script asks for no button; step 2 has been reported, so the first
+     * unreported press is none - the overlay is 0. */
+    m = p2_input_mask(&s, US(1000 + 17000), &holding);
+    CHECK(m == 0 && holding == -1, "a reported press is not held again");
+
+    /* A fresh script where the guest never read during the press window: the press is held. */
+    p2_input_script late;
+    memset(&late, 0, sizeof(late));
+    p2_input_parse(&late, "300:4000,3400:0");
+    p2_input_begin(&late, 0);
+    m = p2_input_mask(&late, US(9000), &holding);
+    CHECK(m == 0x4000u && holding == 0, "a press no read reported is held");
+    CHECK(p2_input_changed(&late, m) == 1, "the held press is a change");
+    p2_input_report(&late, 0x4000u);
+    CHECK(late.held == -1, "the held press is released by a read");
+    m = p2_input_mask(&late, US(9500), &holding);
+    CHECK(m == 0 && holding == -1, "after the report the overlay is empty again");
+
+    if (g_failures) {
+        fprintf(stderr, "input_script: %d failure(s)\n", g_failures);
+        return 1;
+    }
+    printf("input_script: ok\n");
+    return 0;
+}

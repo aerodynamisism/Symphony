@@ -437,6 +437,28 @@ int p2_vformat(char *dst, size_t cap, const char *fmt, p2_va *va);
  * same code serves the mapped image and a test's array. Both return 1 on success; a name is
  * only produced when it is non-empty ASCII. Read-only. */
 typedef int (*p2_rtti_read)(void *ctx, uint64_t guest_addr, void *dst, size_t n);
+/* Scripted input (`P2_PAD_SCRIPT`), as a value type (src/runtime/modules/p2input.c): the pad
+ * module hands it the clock and gets the overlay back, and a test drives it with a measured step
+ * list. A press no guest read has reported is held rather than lost, and a reported press is not
+ * applied twice. */
+typedef struct {
+    unsigned ms;
+    uint32_t mask;
+} p2_input_step;
+typedef struct {
+    p2_input_step steps[16];
+    unsigned count;
+    uint64_t t0_us;
+    uint32_t applied; /* the last mask handed out; 0xFFFFFFFF before the first */
+    unsigned seen;    /* bit i: a guest read reported step i's mask */
+    int held;         /* the step whose press is held for the guest, or -1 */
+} p2_input_script;
+unsigned p2_input_parse(p2_input_script *s, const char *spec);
+void p2_input_begin(p2_input_script *s, uint64_t t0_us);
+unsigned long long p2_input_elapsed_ms(const p2_input_script *s, uint64_t now_us);
+uint32_t p2_input_mask(p2_input_script *s, uint64_t now_us, int *holding);
+int p2_input_changed(p2_input_script *s, uint32_t mask);
+void p2_input_report(p2_input_script *s, uint32_t mask);
 int p2_rtti_type_info(p2_rtti_read read, void *ctx, uint64_t vtable, uint64_t *type_info);
 int p2_rtti_class_name(p2_rtti_read read, void *ctx, uint64_t vtable, uint64_t *type_info,
                        char *out, size_t cap);

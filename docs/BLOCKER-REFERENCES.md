@@ -4439,3 +4439,15 @@ from a live image.
 | --- | --- | --- | --- | --- | --- |
 | B12 | `[switch+0x88]+0x1c` stays 0 | **Re-scoped and answered**: `0x40353900`/`0x40353960` are methods of `14PlayLevelState` (vtable `0x40c36c30`, ctor `0x4034d100`, size `0x740`), which exists only after a play level begins. Its producer is `0x4034e860`, called from `0x4034e6fd` when `*(+0x7a8) == 1` | a level must start | open, producer named, 0 fetches measured (control 72) | `P2_CODE_COUNT` at `0x4034d100`, `0x4034e860`, `0x4034e6fd` = 0 |
 | B24 | `[ctlvt]` read `[vt-8]` with no mapping check | **Fixed**: the read is now `p2_rtti_class_name()` with a mapping-checked reader | none | `implemented`, `unit-tested`, `guest-verified` | ctest `classname`; `[ctlvt] vtable 0x40c36c30 ... "14PlayLevelState"` |
+
+
+## (go) the level-state gate `+0x7a8` and the scripted input overlay
+
+**Pattern.** `python3 tools/ref_search.py 'RTTI type_info vtable class name resolve'` — **NOT COVERED** by
+all 20 checkouts (recorded in (ge); no reference models a guest-side level-record flag).
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B25 | `PlayLevelState` Begin never runs | the gate `cmpl $0x1,0x7a8(%rax)` at `0x4034e6f1`; the field has **no immediate 1 writer** in the image - two ctors write 0/-1, one setter `0x40226d89` takes a virtual call's out-parameter, one store `0x406ba9fd` is a countdown in another class | the value 1 from the `[+0x7a0]` virtual call at `0x40226d76` | open, writers enumerated | `out/disasm/load0.txt` grep of `,0x7a8(%r...)` |
+| B26 | "no screen consumes the key" | **Measured false**: the guest's own `scePadReadState` reports two separate Cross presses (`guest read #421`, `#541`, both `0x4000`) and the switch answers the first only | none | closed as a blocker | `out/logs/gx2.log`, `out/logs/gx3.log` |
+| B27 | the overlay state machine was inline and untested | **Fixed**: `src/runtime/modules/p2input.c` + ctest `input_script` | none | `implemented`, `unit-tested`, `guest-verified` | ctest 28/28; same step prints as before |

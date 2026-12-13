@@ -53,11 +53,11 @@
     "points": [
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
       "GPU: 100 % - the title page is the guest's own composite. The flip capture is repaired (au): it reads the guest's recorded composed page instead of the usually-unwritten flip buffer, so captures are no longer black. The visible fidelity defect is the PLAY label losing its first two glyphs (LAY).",
-      "Audio/input/save/profile: the pad is polled at 43.8 reads/s for the whole run and a press reaches the guest's key event; ATRAC9 decodes, save reads work; no screen consumes the key",
+      "Audio/input/save/profile: the pad is polled every frame (53.1 reads/s) and two scripted Cross presses reach the app's own reads (#421, #541); the app answers the first and ignores the second, so input delivery is no longer the blocker. Save reads work, ATRAC9 decodes.",
       "Next: the PlayLevelState Begin (0x4034e860) is gated on *(front +0x7a8) == 1 at 0x4034e6f1; that write is the only path left to the phase writer 0x40353960."
     ]
   },
-  "stop": "(ge) The +0x330/+0x338 owner is named: 14PlayLevelState (vtable 0x40c36c30, ctor 0x4034d100, size 0x740), and its only producer 0x4034e860 has 0 fetches against a control of 72. The shared RTTI name reader ships with its test. The switch stays at state 1.",
+  "stop": "(go) The app's own pad path delivers two Cross presses (guest reads #421 and #541) and the switch answers only the first; the PlayLevelState gate cmpl $0x1,0x7a8(%rax) at 0x4034e6f1 has no immediate-1 writer in the image. The scripted-input state machine ships as a tested module (ctest input_script).",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Find who writes +0x7a8 on the object *0xd8(*(+0x730(front_manager))) that gates the PlayLevelState Begin at 0x4034e6f1, and whether that writer runs before a level is chosen.",
+  "next_measurement": "Read the virtual call at 0x40226d76 (call *0x8(%rax) on [+0x7a0]): which function that slot resolves to, what makes it return 1, and whether the level-record loader reaches it.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],

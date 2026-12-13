@@ -3799,3 +3799,16 @@ It owns `+0x330`/`+0x338` (a vector of 0x58-byte records, ctor zeroes them at `0
 `0x4034d148`; `0x4034eab0` walks it). It is built only by its Begin handler `0x4034e860`, which has
 one caller (`0x4034e6fd`) gated on `*(+0x7a8) == 1`. Measured: 0 fetches at all three, 72 at the
 control `0x403000a0`, so no instance exists in a title-screen run.
+
+
+### The scripted input overlay is a tested module (go)
+
+`src/runtime/modules/p2input.c` holds the `P2_PAD_SCRIPT` overlay as a value type
+(`p2_input_script`, declared in `src/runtime/modules.h`): `p2_input_parse()` reads
+`"ms:mask,ms:mask,..."` (16 steps, a malformed field ends the parse), `p2_input_begin()` takes the
+clock of the first guest read, `p2_input_mask()` returns the overlay and applies the hold rule (a press
+no read has reported is held; a reported press is not re-applied), `p2_input_changed()` reports a mask
+change once, and `p2_input_report()` marks what a read returned. `libpad.c` keeps only the parse-once
+flag and calls it. Status: `implemented`, `unit-tested` (ctest case `input_script`,
+`tests/test_input_script.c`, driven by the step list and read numbers in `out/logs/gx2.log`),
+`guest-verified` as behaviour-preserving (`scripted input at 7009/7401/12360/13612 ms`, switch 0 -> 1).

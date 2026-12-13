@@ -19507,3 +19507,76 @@ is `tools/frame_compare.py` above, at guest flip 456 against `out/lz-settled/fli
 **Next measurement.** Find the `PlayLevelState` state-1 gate source: who writes `+0x7a8` on the object
 `*0xd8(*(+0x730(front_manager)))` that `0x4034e6f1` tests, and whether that writer runs before a level
 is chosen - that is the only path left to `0x40353960`.
+
+## (go) the app's own pad path delivers two presses and the front end ignores both; +0x7a8 has no writer of 1, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `P2_PAD_SCRIPT="7000:4000,7400:0,12000:4000,12400:0"
+P2_FLIP_EVERY=40 P2_FRAME_DIR=out/gx3 ./build/src/p2boot Game/CUSA00743 --timeout 30` (exit 0),
+default `./build/src/p2boot Game/CUSA00743 --timeout 16` (exit 0, **55.9 flips/s**, no fault),
+`ctest --test-dir build` (28/28).
+
+**The `+0x7a8` question, answered by the image.** The object is
+`*0xd8(*(+0x730(front_manager)))` (`0x4034e713` `mov 0x730(%r14),%rdi`, `0x4034e716` `call
+*0xd8(%rax)`), and the gate on it is `cmpl $0x1,0x7a8(%rax)` at **`0x4034e6f1`**, which is the only
+branch that reaches the `PlayLevelState` Begin `0x4034e860` (`0x4034e6fd`, pass (ge)). Every store to
+`+0x7a8` in the loaded image:
+
+| store | kind | value |
+| --- | --- | --- |
+| `0x4021c658` | constructor of a 0x7d8-byte class (`+0x770`, `+0x780`, `+0x788`, `+0x7a0`, `+0x7b0`, `+0x7d8` are initialised around it) | `movl $0x0` |
+| `0x406b8caf` | constructor (`+0x98 = 0xffffffff`, `+0x6a8 = 0`, `+0x7b0 = 0xffffffff`) | `movl $0x0` |
+| `0x4021c8de` | the same 0x7d8-byte class, second constructor | `movl $0xffffffff` |
+| `0x40226d89` | a setter on that class: the value is the out-parameter of the virtual call at `0x40226d76` (`call *0x8(%rax)` with `&out` in `%rsi`), then `mov %eax,0x7a8(%rbx)` | computed |
+| `0x406ba9fd` | **another class** (the loop at `0x406ba940`, called from `0x406b991c`, walks ids `0xd6..0xf4`): `dec %r8d` then `mov %r8d,0x7a8(%r13)` | a countdown, not this object |
+
+No store anywhere loads `0x1` into that field as an immediate; the immediates are `0`, `0xffffffff`,
+and one decrement in a different class. So the gate at `0x4034e6f1` can pass only when the setter `0x40226d89` is given 1 by
+the virtual function it calls through `[+0x7a0]`'s vtable slot 1 - a value that comes from data this
+run never produces. **The missing producer is that value, not an object.** The reachability chain is
+`front_manager +0x730 -> vt[0xd8] -> object -> vt[+0x8] -> 0x7a8`; the branch is
+`0x4034e6f1` `cmpl $0x1` / `0x4034e8ae` (skip) - i.e. a *level* state, which no front-end selection
+sets.
+
+**Input is delivered twice and the app ignores both.** The port's pad overlay is the app's own input
+entry point: the guest polls `scePadReadState` each frame (53.1 reads/s in `out/logs/gx2.log`), and the
+scripted Cross press is reported to the guest's own read **twice**:
+`guest read #421, buttons 0x4000` (7.0 s) and `guest read #541, buttons 0x4000` (12.3 s) in
+`out/logs/gx3.log`. The screen switch answers the first press (state 0 -> 1 at the press) and stays at
+**1** after the second, with `+0x88+0x1c = 0` unchanged (`[frontmgr] screen switch ... state(0x220)=1
+...+0x1c=0`). So the blocker is not input delivery: the state-1 screen consumes the key only through a
+level begin that `+0x7a8` never selects.
+
+**Shipped code (this pass's meaningful fix): the scripted-input state machine, as a tested module.**
+`src/runtime/modules/p2input.c` now holds the `P2_PAD_SCRIPT` overlay that used to be inline in
+`libpad.c`: `p2_input_parse()` ("ms:mask,...", 16 steps), `p2_input_begin()`, `p2_input_elapsed_ms()`,
+`p2_input_mask()` (with the hold rule: a press no read has reported is held, a reported press is not
+re-applied), `p2_input_changed()` and `p2_input_report()`. `libpad.c` keeps only the parse-once flag
+and calls the module (`p2_pad_script_seen()` is now one line). Declared in `src/runtime/modules.h`.
+Guest-verified as behaviour-preserving: the same run shape prints the same steps at the same times
+(`scripted input at 7009/7401/12360/13612 ms`) and the switch still moves 0 -> 1 on the first press.
+Test: `tests/test_input_script.c`, ctest case `input_script`, driven by the **measured** step list and
+read numbers of `out/logs/gx2.log`; it covers parse/stop-on-malformed, the press and release times the
+run printed, the second press, the hold rule, and that a reported press is not held again. `ctest`:
+28/28.
+
+**Frame.** `out/gx3/flip-0454.png` (guest time of the 30 s scripted run, second press already
+delivered): **50.2 % lit, 32 colours**. Opened (`cloud_read_image`): a black triangle filling the
+upper-left half, a grey diagonal gradient in the lower-right half, and one small light glyph near the
+centre - a **partially composed surface**, not a screen. It is the presented buffer at a flip where the
+composition had written only part of the target, so it shows the frame path mid-write; the switch is
+still at 1 and the app's own page is not in this image.
+
+frame diff: `python3 tools/frame_compare.py out/gx3 --against out/lz-settled/flip-0460.png` -> A 32
+colours at 50.2 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.022, lit +50.2 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'RTTI type_info vtable class name resolve'` and
+`'virtual slot dispatch by message field index handler'` (recorded in (ge)): **NOT COVERED** by all 20
+checkouts for this question too - none of them models a guest-side "level record ready" flag. Nothing
+copied.
+
+**Reference comparison.** No emulator capture on this machine (`docs/TOOLING.md`); the comparison is
+`tools/frame_compare.py` above, at guest flip 454 against `out/lz-settled/flip-0460.png`.
+
+**Next measurement.** Read the virtual call at `0x40226d76` (`call *0x8(%rax)` on `[+0x7a0]`): find
+which function that slot resolves to and what makes it return 1, then whether that function is reached
+from the level-record loader rather than from the front end.
