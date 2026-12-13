@@ -18023,3 +18023,81 @@ context 0x320/0x321 beside the target's first write, and check whether 0x01f8890
 clear colour on the console (copy bbport's packing of the two words). If the guest writes a non-zero
 clear, paint it into a presented-chain surface before that surface's first write of the flip and measure
 the frame's black fraction.
+
+## (jc) the title's left corners are painted by the background layers' own placement; black 0.44 % -> 0.00 %
+
+**What was changed.** One rule in `quad_draw_first()` (`src/runtime/modules/libgnmdriver.c:6909-6941`).
+(fj)/(im) allowed the shared head scaffold - full-target positions, UV `0..1` - only when the draw
+samples a surface the presented frame is built from. It is now also used when the draw's **own window
+already spans (nearly) the whole target** (`quad_prepare_from()` at `:6934`, at least 90 % of the target in
+both axes, and the target is a presented-chain surface via `xform_scanout_of()`/`xf_present_paints()`).
+Such a draw is a background layer: the scaffold changes the covered area only by the strip the guest's
+own rectangle misses, which is exactly the two left-edge corner triangles. A sprite, a glyph cell or a UI
+badge spans less and keeps its own window, unchanged from (fj). `P2_GPU_HEAD_KEEP_WINDOW=1` restores
+(fj)'s rule for an A/B.
+
+**Root cause.** The corners are outside every background triangle the port paints: the layer draws that
+cover them have a readable *window* (geometry) but no readable UV rect, and (fj)'s rule then drew them at
+their own inset rectangles, leaving `x 0..84` at `y 0..100` and `x 0..80` at `y 960..1080` black. The guest's
+clear words are zero (`out/logs/ctxregs.log`: `reg 0x320 = 0x00000000`, `reg 0x321 = 0x00000000` at draws
+0, 8 and 46, 13 writes, all zero), so no clear can paint them; the paint must come from the layers.
+
+**Measured.** One fresh guest run, `out/logs/jc12.log`, exit 0, 0 fault lines, 10 frames from flip 430:
+
+    out/jb1  (before)  black 0.43-0.44 %, lit 99.7 %, median 1,628 colours, ratio 0.836
+    out/jc12 (after)   black 0.00 % in 10 of 10 frames, lit 100.00 %, median 1,481 colours, ratio 0.919
+
+Every non-black sample is painted: the metric counts `max(r,g,b) < 6` on a 2 px grid, and all 10 frames
+read 0 samples of 518,400. `out/jc12/frame-0000.png`, viewed, is the title screen edge to edge: sky from
+corner to corner, sunburst, wordmark, rainbow and the PLAY pill, with no black corner.
+
+**Two arms were tried and rejected in this pass.**
+
+1. Writing an unblended draw's alpha-0 texels (the hardware rule, `p2_texel_writes()` at `:6810`): black
+   0.43 % -> 0.11 % when applied alone, but the flip rate falls 57 -> 20 flips/s, because every full-target
+texture quad then writes all 2,073,600 pixels. The head placement above is what reaches 0.00 %, so the
+rule stays as (dg) set it and `tests/test_compose_quad.c` keeps expecting 0.
+2. The head for *every* rejected window (`out/jc10`): the title reaches 0.00 % but the guest's menu screen
+is painted as fragmented glyph runs over black with white wedges, and the cost is the same 4x. Restricting
+to the 4096 scene atlas (`out/jc11`) leaves the menu broken, so the size split is not the discriminator;
+the window span is.
+
+**Regression, recorded.** `scripts/headless_probe.sh --seconds 20` reads **15.5 flips/s** against the
+recorded band 56.8-59.4, so the probe exits 1. The cause is the work this pass added, not a slow path in
+it: the loading screen's background layers were previously dropped and are now painted, at 2.7-3.5 ms for
+each 8.3 MB full-target layer (`out/logs/jc8.log`, `[copy] slow: row-tex draw #49 ... 4.1 ms`), about ten
+of them per flip. Gate 3's 60 fps floor therefore stays open, and the next step is that cost, not a new
+pixel rule.
+
+**One run faulted and is recorded here.** `out/logs/jc9.log` exited 139 with
+`SIGSEGV: address 0x6` inside `libc.__dynamic_cast` from guest `0x185020`, right after an
+`sceAjmBatchJobRunSplitBufferRa` return, and its dumped frames were 51 % black (the guest had already
+left the title). The same fault did not recur in `out/logs/jc10.log` (exit 0) or `out/logs/jc12.log`
+(exit 0), and the path is the audio/RTTI side, not the composition this entry changes, so it is recorded
+as intermittent and open rather than attributed.
+
+frame diff: port `out/jc12` median 1,481 colours at 100.0 % lit (last frame 1,312) against
+`out/ref-reference/frames` median 1,361 at 100.0 % lit, on the common 1280x720 grid; colour_ratio 0.919
+(reference over port 1.088), median_lit +0.0 pp. Before this change, `out/jb1` read 1,628 colours at
+99.7 % lit for the same run shape, ratio 0.836, so the ratio moves +0.083 and the lit fraction +0.3 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'VGT_INDX_OFFSET firstVertex window quad placement'` and
+`python3 tools/ref_search.py 'quad window UV rect unreadable fallback scaffold'`: **NOT COVERED** by all
+20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). A hardware rasteriser has no unreadable-UV fallback, which
+is why no reference implements one. (jb)'s `clear_word0` hits - `bbport/gpu/render/gcn_to_vk.cpp:627`,
+`shadPS4/src/video_core/amdgpu/regs_color.h:204` and the other six - stayed the only reference material
+for the rejected clear-word hypothesis.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/jc12 --against out/ref-reference/frames`,
+quoted above. `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`), so the
+emulator comparison is unavailable and the reference capture is the comparison.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26; `out/logs/jc12.log` exit 0, 0 fault
+lines, 10 frames dumped from flip 430 (`P2_FRAME_AFTER=430`, timeout 300 s).
+
+**Next measurement.** Cut the cost of a painted full-target layer: profile one such draw in the loading
+phase (`P2_GPU_COPY_TRACE=1`, `[copy] slow: row-tex ...`) and make it pay the sampler once per flip
+instead of ten times, to bring `scripts/headless_probe.sh` back to the 56.8-59.4 flips/s band without
+losing the painted background.

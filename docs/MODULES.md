@@ -3459,12 +3459,34 @@ painted the page over the presented composite.
 
 The head is now used only when the draw **samples a surface the presented frame is built from** - `T#`
 0x01f9bf80, 0x01f88900, 0x01fc7680, or a surface the presenter recorded (`xf_present_paints()`, `:4705`).
-Any other draw keeps its own window and covers only what its records place. `P2_GPU_HEAD_ANY=1` restores
-the old rule; the two arms were captured at the same flips (400-402): old 230,400 of 230,400 samples
-non-black, 55,295-56,465 colours, the page covering everything; new 222,023-222,623 non-black,
-79,839-81,030 colours, the guest's own composite. **Status `done`, guest-verified.** The `[place]` trace
-now also prints `indxoff` and `head` beside `first`, because `first 0` alone cannot be told apart between
-"the guest names record 0" and "the port threw the window away".
+Any other draw keeps its own window and covers only what its records place. The two arms were captured at
+the same flips (400-402): old rule 230,400 of 230,400 samples non-black, 55,295-56,465 colours, the page
+covering everything; new 222,023-222,623 non-black, 79,839-81,030 colours, the guest's own composite.
+**Status `done`, guest-verified.** The `[place]` trace now also prints `indxoff` and `head` beside `first`,
+because `first 0` alone cannot be told apart between "the guest names record 0" and "the port threw the
+window away".
+
+### The head is also a layer placement (jc)
+
+`quad_draw_first()` (`libgnmdriver.c:6909`) now uses the head scaffold for one more class: a draw on a
+presented-chain surface whose **own window spans at least 90 % of the target in both axes**
+(`quad_prepare_from()` at `:6934`). Such a draw is a background layer, and the scaffold changes only the
+strip its own rectangle misses - the title's two left-edge corner triangles, which no background triangle
+covers and which no clear word paints (`reg 0x320 = reg 0x321 = 0`, `out/logs/ctxregs.log`). Measured
+2026-12-12 (jc): the title frame's pure-black fraction moves 0.44 % -> **0.00 %** in 10 of 10 frames, lit
+99.7 % -> 100.0 %, colour ratio 0.836 -> 0.919 (`out/jc12` against `out/jb1`). A sprite, a glyph cell or a
+UI badge spans less and keeps its own window, so the menu screen is unchanged. `P2_GPU_HEAD_KEEP_WINDOW=1`
+restores (fj)'s rule. **Status `done`, guest-verified.** The cost is recorded in `docs/BOOTLOG.md` (jc):
+the loading-phase flip rate falls to 15.5/s from the 56.8-59.4 band, because ten full-target layers per
+flip are now painted at 2.7-3.5 ms each.
+
+### An unblended draw does not write its alpha-0 texels (dg, re-checked jc)
+
+`p2_texel_writes()` (`libgnmdriver.c:6810`) returns 0 for an unblended textured draw's alpha-0 texel, as
+(dg) set it. (jc) implemented the opposite (hardware) rule and measured it: black 0.43 % -> 0.11 %, but 57
+-> 20 flips/s, because a full-target texture quad then writes all 2,073,600 pixels. The painted corners
+come from the layer placement above instead, so the rule is unchanged and `tests/test_compose_quad.c`
+pins it.
 
 ### One owner for "which record is this draw's" (io)
 

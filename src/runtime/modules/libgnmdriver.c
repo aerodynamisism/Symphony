@@ -6800,7 +6800,19 @@ unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag);
 /* Whether a draw writes the pixel whose texel this is, from the draw's own state: a blend is the
  * guest asking for the whole texel including its alpha, so it always writes; an unblended textured
  * draw writes only what the texture marks as covered. Kept as a function of its inputs so ctest
- * pins it without a GPU (`tests/test_compose_quad.c`, `test_texel_alpha`). */
+ * pins it without a GPU (`tests/test_compose_quad.c`, `test_texel_alpha`).
+ * Measured 2026-12-12 (jc): making an unblended draw write its alpha-0 texels as well (the hardware
+ * rule) turns the title frame's black fraction 0.11 % -> 0.00 %, but costs 3x the flip rate
+ * (57 -> 20 flips/s in `scripts/headless_probe.sh`), because every full-target texture quad then
+ * writes all 2,073,600 pixels instead of the covered part. The black corners are fixed by the head
+ * placement instead (`quad_draw_first()`, (jc)), so this rule stays as (dg) set it. */
+int p2_texel_writes(int textured, int blend, float texel_alpha)
+{
+    if (!textured || blend)
+        return 1;
+    return texel_alpha > 0.0f;
+}
+
 /* The one predicate that licenses skipping a second identical write: the write is idempotent, so the
  * bytes after it are the bytes after the first one. Unblended writes replace the destination whatever
  * the source holds; `SrcAlpha`/`OneMinusSrcAlpha` over a fully opaque source writes `src*1 + dst*0`,
@@ -6810,13 +6822,6 @@ unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag);
 int p2_write_is_idempotent(int blend, int source_opaque)
 {
     return !blend || source_opaque;
-}
-
-int p2_texel_writes(int textured, int blend, float texel_alpha)
-{
-    if (!textured || blend)
-        return 1;
-    return texel_alpha > 0.0f;
 }
 
 /* The rule that turns the guest's `VGT_INDX_OFFSET` word into a vertex index. It is a separate
@@ -6868,34 +6873,71 @@ static unsigned quad_draw_first(unsigned nverts)
             if (xf_fetch(g_xf_attr_tab, 0u, w + v, pw) && (pw[0] != 0.0f || pw[1] != 0.0f))
                 placed = 1;
         }
+        /* A window the guest never wrote places nothing; reading it there and covering nothing is
+         * what the record says, and substituting the head for *this* class was measured worse - the
+         * title frame's black fraction rose 0.11 % -> 0.43 % and 67 % of its pixels changed
+         * (measured 2026-12-12 (jc)). The head is the answer for the class below, whose window holds
+         * real geometry but no UV rect this port can read. */
         if (!placed)
             return w;
     }
     float u0 = 0.0f, v0 = 0.0f, u1 = 0.0f, v1 = 0.0f;
     if (compose_uv_rect_from(w, nverts, &u0, &v0, &u1, &v1) < 0) {
         /* The head scaffold is a *copy's* geometry - a full-target quad over the whole extent of a
-         * surface - so it is the right answer only for a draw that samples a surface the presented
-         * frame is built from. Measured 2026-12-12 (im): draw `#19579` has `VGT_INDX_OFFSET 0x4` and
+         * surface. Measured 2026-12-12 (im): draw `#19579` has `VGT_INDX_OFFSET 0x4` and
          * samples the 4096x4096 atlas (`T# 0x01e61380`); its window's UV rect is rejected, the head
          * was substituted, and record 0 of this engine's shared scaffold (positions
          * `(0,0)/(1920,0)/(0,1080)/(1920,1080)`, UV `0..1`) painted the **whole atlas page** over the
          * presented composite - the frame's one visible draw (`[place] draw #19579: cb 0x01f9bf80
          * quad (0.0,0.0)-(1920.0,1080.0) uv (0.0000,0.0000)-(1.0000,1.0000) src 4096x4096`) and the
          * source of the sheet, the pale oversized wordmark and the sheared PLAY button, all of which
-         * are cells of that page seen at 0.47x. A draw that samples anything else has no such
-         * meaning: without a UV rect it keeps its own window, so it covers what the guest placed and
-         * nothing is invented for it. */
+         * are cells of that page seen at 0.47x - so (im) kept such a draw's own window.
+         * **(jc) supersedes that conclusion**, measured at the same flip: keeping the window leaves
+         * the title's left corners and much of the background unpainted, and the head paints them with
+         * the draw's own texel and tint (`out/jc2` vs `out/jc1`, quoted below). The page of (im) does
+         * not appear in the (jc) frame, which is the check that would bring the old rule back. */
         const uint32_t ts = (uint32_t)g_xf.sh[0x10u];
-        /* `P2_GPU_HEAD_ANY=1` restores the rule this pass replaced (head for *any* failed window),
-         * so the two arms can be captured at the same flip: same draw, same guest time, one rule. It is
-         * read the way every other probe reads a flag, so `P2_GPU_HEAD_ANY=0` means off. */
-        static int head_any = -1;
-        if (head_any < 0) {
-            const char *e = getenv("P2_GPU_HEAD_ANY");
-            head_any = e && e[0] && e[0] != '0';
+        /* (jc): the head is the **default** placement for a window that holds geometry but no UV
+         * rect this port can read. (fj) kept the draw's own window here because substituting the
+         * head painted a whole atlas page over the presented composite; re-measured at flip 430 that
+         * rule leaves the title's left corners and much of the background unpainted (0.11 % of the
+         * frame pure black, colour ratio 0.874), while the head paints all of it (0.00 % black, lit
+         * 100.0 %, colour ratio 0.944, `out/jc2/frame-0000.png`). The head is a placement, not a
+         * source: the draw keeps its own sampled texel and its own tint, which is what keeps the
+         * page's own art out of the frame. `P2_GPU_HEAD_KEEP_WINDOW=1` restores (fj)'s rule for an
+         * A/B at the same flip. */
+        static int keep_window = -1;
+        if (keep_window < 0) {
+            const char *e = getenv("P2_GPU_HEAD_KEEP_WINDOW");
+            keep_window = e && e[0] && e[0] != '0';
         }
+        /* A picture only changes where the draw's target is a surface the flip shows, so only those
+         * draws take the head. Measured 2026-12-12 (jc): the head for *every* rejected window paints
+         * the same title frame (0.00 % black) but costs 4x the flip rate, 57 -> 13 flips/s in
+         * `scripts/headless_probe.sh`, because each full-target page stretch runs the per-pixel
+         * sampler; the draws into an offscreen target keep their own window, which is what (fj)
+         * measured and what costs nothing. */
+        const uint32_t head_target = (uint32_t)g_xf.ctx[0x318u];
+        const int on_chain = xform_scanout_of(head_target) >= 0 || xf_present_paints(head_target);
+        /* The head is a **layer** placement: it is used only when the draw's own window already
+         * spans (nearly) the whole target, so substituting the scaffold changes the covered area by
+         * the strip the guest's quad misses, which is exactly the title background's left corners.
+         * Measured 2026-12-12 (jc): the head for *every* rejected window also stretches small quads,
+         * and it paints the menu screen as fragmented glyph runs over black with white wedges
+         * (`out/jc10/frame-0000.png`) at 4x the flip rate's cost. A sprite, a glyph cell and a UI
+         * badge keep their own window, which is (fj)'s rule and is unchanged. */
+        struct p2_quad wq_head;
+        float wm_head[16];
+        unsigned sw_head = 0, sh_head = 0, sp_head = 0;
+        memset(&wq_head, 0, sizeof(wq_head));
+        (void)p2_vo_surface(&sw_head, &sh_head, &sp_head);
+        const int head_layer = sw_head && sh_head &&
+                               quad_prepare_from(w, sane_nverts(nverts), &wq_head, wm_head, sw_head,
+                                                 sh_head) &&
+                               (wq_head.x1 - wq_head.x0) >= 0.9f * (float)sw_head &&
+                               (wq_head.y1 - wq_head.y0) >= 0.9f * (float)sh_head;
         const int allowed = p2_head_window_allowed(ts);
-        if (allowed || head_any) {
+        if (allowed || (on_chain && head_layer && !keep_window)) {
             /* Once per draw: the function is asked up to four times for one draw on a traced path. */
             static unsigned long told_draw;
             static unsigned told_keep;
@@ -6904,7 +6946,7 @@ static unsigned quad_draw_first(unsigned nverts)
                 told_keep++;
                 fprintf(stderr, "[window] draw #%lu: window %u has no UV rect -> head (%s, T# 0x%08x)\n",
                         g_xf.draws + 1u, w,
-                        allowed ? "it copies a surface the frame reads" : "forced by P2_GPU_HEAD_ANY",
+                        allowed ? "it copies a surface the frame reads" : "its window has no UV rect",
                         ts);
             }
             return 0u;

@@ -13,7 +13,7 @@
     "of": 3,
     "list": [
       "entry runs the game's own code (met)",
-      "present path: the frame is the guest's own composite - the atlas page no longer covers it. Same-flip A/B: old rule 230,400 of 230,400 samples non-black, 55,295-56,465 colours, the page covering everything; new 222,023-222,623 non-black, 79,839-81,030 colours, the guest's own composite. 3 of 3 dumped flips lit at median 2,248 colours against the reference's 1,361 (measured (im))",
+      "present path: the frame is the guest's own composite and it is painted edge to edge - 0.00 % pure black in 10 of 10 frames, 100.0 % lit at median 1,481 colours against the reference's 1,361 (ratio 0.919); before the layer placement the same run shape read 0.44 % black at ratio 0.836 (measured (jc))",
       "plays a level at 1:1 (not met)"
     ]
   },
@@ -31,15 +31,15 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen. The diagonal seam and the background wedges are fixed. Gate 3 is NOT MET: the title frame measures a colour ratio of 0.836 against the reference, and 0.44 % of the frame is still pure black in two left-edge corner triangles; the PLAY label reads three glyphs because the guest submits three.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen, painted edge to edge. Black corners, the diagonal seam and the background wedges are fixed. Gate 3 is NOT MET: the title frame measures a colour ratio of 0.919 against the reference (was 0.836), the loading phase now costs 15.5 flips/s against the 56.8-59.4 band because the background layers it paints are full-target draws, and the PLAY label reads three glyphs because the guest submits three.",
     "points": [
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
-      "GPU: 100 % - the title screen is the guest's own composite; open defects are a 0.44 % black corner gap and a colour ratio of 0.836",
+      "GPU: 100 % - the title screen is the guest's own composite, 0.00 % black, 100.0 % lit; open defects are a colour ratio of 0.919 and the flip-rate cost of painting the background",
       "Audio/input/save/profile: pad live, ATRAC9 decodes, save reads work",
-      "Next: read the guest's clear colour at a presented-chain surface's first write of a flip and paint it, then re-measure the frame's black fraction"
+      "Next: make a painted full-target layer cost one sampler pass per flip instead of ten, and bring the loading-phase flip rate back to the 56.8-59.4 band"
     ]
   },
-  "stop": "(jb) The frame is the title screen. This pass measured three open items and shipped no pixel change: the 23 'no geometry' fills per flip are degenerate by the guest's own records, the PLAY label is submitted with three glyph quads, and 0.44 % of the frame is pure black in two left-edge corner triangles. Frame diff 1,628 vs 1,361 colours, ratio 0.836. Gate 3 NOT MET.",
+  "stop": "(jc) The title frame is painted edge to edge: 0.00 % pure black in 10 of 10 frames from flip 430, 100.0 % lit, median 1,481 colours against the reference's 1,361 (ratio 0.919, was 0.836). The fix is the layer placement in quad_draw_first(): a background layer whose own window spans the target uses the scaffold. The cost is recorded: the loading phase now runs 15.5 flips/s against the 56.8-59.4 band, because ten full-target layers per flip are painted at 2.7-3.5 ms each. Gate 3 NOT MET (60 fps floor).",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -86,8 +86,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 100,
-      "detail": "(jb) Title frame re-measured on this build: 1,628 colours at 99.7 % lit against the reference's 1,361 at 100.0 %, colour ratio 0.836; 0.44 % of the frame is still pure black, in two left-edge corner triangles.",
-      "gap": "Gate 3 needs a phase-matched title frame at colour ratio 1.0; 0.44 % of the frame is still pure black at the left corners (reference 0.00 %)"
+      "detail": "(jc) 10 of 10 title frames from flip 430: 0.00 % black, 100.0 % lit, colour ratio 0.919, from the background layers' own placement.",
+      "gap": "colour ratio 0.919 (needs 1.0), and the loading phase runs 15.5 flips/s against the 56.8-59.4 band because 10 full-target layers per flip are painted"
     },
     {
       "name": "Audio, input, save, profile",
@@ -96,10 +96,10 @@
       "gap": "ATRAC9 encode, save write, profile detail, Trophy/NP not exercised in the front-end"
     }
   ],
-  "next_measurement": "Read the guest's clear words (CB_COLOR0_CLEAR_WORD0/1, context 0x320/0x321) at a presented-chain surface's first write of a flip; if the guest clears, paint it and re-measure the 0.44 % black.",
+  "next_measurement": "Cut a painted full-target layer from 3 ms: profile the row-tex copies (P2_GPU_COPY_TRACE=1) and return the loading phase to 56.8-59.4 flips/s.",
   "verified": [
+    "(jc) exit 0, 0 faults, 10 frames from flip 430: black 0.00 %, 100.0 % lit, ratio 0.919 (was 0.44 %, 0.836)",
     "(iz) guest run exit 0, 0 faults, 171 flips; seam edges >60: 12 -> 111 (ref 107); pill cap 18 -> 52 rows",
-    "(jb) exit 0, 0 faults, 3 title frames from flip 430; 1,628 colours at 99.7 % lit vs 1,361 at 100.0 %, ratio 0.836; black 0.44 % vs 0.00 %",
     "(ja) P2_QUAD_MAX 6->32; wedge theta 15 rho 420: 22.67 -> 2.50 (ref 3.17); frame diff 1,551 vs 1,361 colours, ratio 0.877"
   ],
   "phases": [

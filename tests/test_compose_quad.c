@@ -152,9 +152,12 @@ static int test_uv_subrect(void)
     return 0;
 }
 
-/* Texel coverage (2026-12-11 (dg)). An unblended textured draw covers only the texels its own
- * texture marks as covered; a blend writes the whole texel, alpha included. Without this the page's
- * 33.5 % alpha-0 texels are painted as opaque, which is the frame's white band. */
+/* Texel coverage (2026-12-11 (dg), re-checked (jc)). An unblended textured draw covers only the
+ * texels its own texture marks as covered; a blend writes the whole texel, alpha included. (jc)
+ * measured the opposite rule - write every texel, as the hardware does - and it moves the title's
+ * black fraction 0.11 % -> 0.00 % but costs 3x the flip rate (57 -> 20 flips/s), because a
+ * full-target texture quad then writes all 2,073,600 pixels; the frame's black corners are fixed by
+ * the head placement instead, so this rule stays as (dg) set it. */
 static int test_texel_alpha(void)
 {
     /* an alpha-0 texel of an unblended textured draw is not painted */

@@ -4116,4 +4116,23 @@ uplift, vulkan-ps4.
 | --- | --- | --- | --- | --- |
 | 23 untextured fills per title flip write no pixel | the guest's own six records collapse to a 0-width or 0-area quad (`(960,950)-(960,952)`, all-zero windows); the paint's `fabsf(area) < 1e-6` test refuses them as the records say | none | **rejected as a defect (jb)** | `out/logs/jb8.log` `[filltrace]`, matrix and position V# both resolving |
 | the pill's label reads "LAY" because the port drops the P | the guest submits twelve label draws at three x positions only, four passes each; no fourth position exists in its stream | the label's source is upstream of the composition | **open (jb)**, not a composition drop | `out/logs/jb7.log` `[census]` #24579..#24590 |
-| 0.44 % of the presented frame is pure black, in two left-edge corner triangles | the two corners lie outside every background triangle (background reaches `x 0` only at `y 215..989`); the console covers them, and the mechanism is the guest's clear colour or a differently placed background quad | `CB_COLOR0_CLEAR_WORD0/1` read, or the background quad's placement | **open (jb)** | black mask on `out/jb1/frame-0000.png`; `[corner]`/`[area]` in `out/logs/jb9.log` |
+| 0.44 % of the presented frame is pure black, in two left-edge corner triangles | the two corners lie outside every background triangle (background reaches `x 0` only at `y 215..989`); the console covers them, and the mechanism is the guest's clear colour or a differently placed background quad | `CB_COLOR0_CLEAR_WORD0/1` read, or the background quad's placement | **fixed (jc)** | clear words are zero (`out/logs/ctxregs.log`); the layers' own placement paints them: black 0.44 % -> 0.00 % in 10 of 10 frames, ratio 0.836 -> 0.919 (`out/jb1` vs `out/jc12`) |
+| the loading-phase flip rate fell to 15.5/s from the 56.8-59.4 band | the background layers this pass stopped dropping are full-target draws, each 8.3 MB sampled in 2.7-3.5 ms, about ten per flip | composition cost of a painted full-target layer | **open (jc)**, measured, not yet worked | `scripts/headless_probe.sh --seconds 20` exits 1; `P2_GPU_COPY_TRACE=1` `[copy] slow` lines in `out/logs/jc8.log` |
+
+## (jc) the title's left corners: the layer's own placement, not a clear
+
+Sweep `python3 tools/ref_search.py 'VGT_INDX_OFFSET firstVertex window quad placement'`: **NOT COVERED** by all
+20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4,
+uplift, vulkan-ps4). Retried as `python3 tools/ref_search.py 'quad window UV rect unreadable fallback scaffold'`,
+which is **NOT COVERED** by the same 20: a hardware rasteriser has no unreadable-UV fallback, so no reference
+implements one. The placement rule is therefore derived from the port's own measurement and recorded in
+`docs/BOOTLOG.md` (jc), not copied.
+
+The `clear_word0` sweep of (jb) stays the only reference material for the rejected clear-word hypothesis:
+`bbport/gpu/render/gcn_to_vk.cpp:627`, `bbport/gpu/render/gcn_to_vk.h:64`,
+`shadPS4/src/core/devtools/gcn/gcn_context_regs.cpp:54`, `shadPS4/src/video_core/amdgpu/regs_color.h:204`,
+`resogun-recomp/gpu/shadps4/video_core/renderer_vulkan/liverpool_to_vk.cpp:842`,
+`opengnm/include/gnm_rendertarget.h:137`, `Kyty/source/emulator/src/Graphics/GraphicsRun.cpp:2022`,
+`ChonkyStation4/GCN/RegisterOffsets.hpp:434`. (jc) read those registers in the running guest and they are
+zero at every presented-chain draw, so bbport's packing has nothing to apply.
