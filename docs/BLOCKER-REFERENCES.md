@@ -1686,7 +1686,7 @@ reference file was changed or vendored.
 
 Copied: nothing.
 
-### 2026-12-09 (aw) - the profile request flag
+### 2026-12-09 (do) - the profile request flag
 
 | Pattern | Hits in the tree | NOT COVERED |
 | --- | --- | --- |
@@ -4415,3 +4415,15 @@ COVERED** by all 20 checkouts.
 | --- | --- | --- | --- | --- | --- |
 | B12 | `[switch+0x88]+0x1c` stays 0 | **No dispatcher exists in the image.** The ten `call *0x1c8(%r…)` sites were enumerated; each dispatches its own class (`0x40014218` CPopNetOrbis, `0x4031143b` a `+0x680` front-end object on `msg[+0x14]`, `0x4038ba2a` a parameterised helper, plus seven own sites). None targets `TitleStateController`, so `0x40353900`/`0x40353960` are dead code for this object | needs the controller-list table the front end would walk, or a dispatcher the image does not contain | open, exhaustively enumerated | `out/disasm/load0.txt` sites; trap at `0x353900` no hit |
 | B21 | `[ctldump]` read past the 0xa8 controller | **Fixed**: the block is deleted; the log no longer describes a neighbouring heap block as a "container" | none | closed | `grep -c ctldump out/logs/nr2.log` = 0; frame sha unchanged |
+
+
+## (do) the flip capture wrote cleared surfaces
+
+**Pattern.** `python3 tools/ref_search.py 'capture presented frame fallback composed surface dump'` — **NOT
+COVERED** by all 20 checkouts: no reference captures a frame out of a flip buffer it has not verified.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B22 | `flip-NNNN.png` was pure black | **Fixed**: the flip dump read the registered flip buffer, which holds the present copy only on some flips; it now falls back to the guest's recorded composed page (`p2_gnm_present_source()`) and never writes an empty surface | none | `implemented`, `guest-verified` | before: 46/46 PNGs 1 colour `00000000` (`out/tm1`); after: `out/au6/flip-0444.png` 100.0 % lit, 161 colours, viewed |
+| B23 | PLAY label reads `LAY` | the guest submits the label as more than one draw and the first glyphs are not in the composed page at flip 444 | not investigated | open, new (now visible through B22's fix) | `out/au6/flip-0444.png`, viewed |
+| B12 | `[switch+0x88]+0x1c` stays 0 | no dispatcher for slot `0x1c8` exists in the image (ten sites enumerated, pass (at)) | none | open | `out/disasm/load0.txt`; trap at `0x353900` no hit |

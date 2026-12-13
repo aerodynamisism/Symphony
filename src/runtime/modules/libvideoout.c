@@ -81,6 +81,9 @@ static double g_first_flip_ms;
 /* Flips presented on every port since start: the driver's late-window instrument needs
  * to know when the guest has finished loading, and that is measured in presented frames. */
 static unsigned long g_flips_total;
+/* A flip-dump sample that landed on an empty buffer is retried on the next flip
+ * (`P2_FLIP_EVERY`), so `flip-NNNN.png` never holds a cleared surface. */
+static int g_flip_retry_empty;
 /* The longest interval between two presented flips, and the flip that ended it. This is the frame
  * path's own stall measured where the picture reaches the screen: a decode or a copy inside one
  * frame shows up as a gap of the same size, and no accounting the composition does of itself can
@@ -4208,6 +4211,14 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
         else if (every && every[0] && every[0] != '0') {
             unsigned long n = (unsigned long)strtoul(every, NULL, 0);
             take = n && g_flips_total % n == 0;
+            /* `P2_FLIP_EVERY` samples the flip *index*, not the guest's composed buffer: the
+             * next flip of an index that lands on an empty buffer writes a PNG of nothing. Every
+             * flip at or after a requested index is therefore retried until one presents bytes,
+             * and `flip-NNNN.png` always names flip NNNN and always shows a frame. Measured
+             * 2026-12-13 (au): `P2_FLIP_EVERY=1` wrote 46 PNGs, all of them 1 colour `00000000`,
+             * so a capture could report "frame unchanged" about a black surface. */
+            if (g_flip_retry_empty)
+                take = 1;
         }
         /* `P2_GPU_COVER_MAP`: the map of the flip that just ended, analysed against this flip's own
          * bytes. Reading the surface from the next draw instead answered for a surface the new flip
@@ -4244,6 +4255,7 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
             }
             char tag[96];
             unsigned long nb = 0;
+            unsigned sampled = (unsigned)buffer_index;
             {
                 unsigned long pd[8], pw[8];
                 p2_gnm_present_per_buffer(pd, pw, 8u);
@@ -4259,15 +4271,70 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
                 snprintf(tag + used, sizeof(tag) - used, "); registered flip buffer");
             }
             measure_surface(tag, (unsigned)buffer_index, buf, p->width, p->height, pitch, &nb);
+            /* The registered buffer a flip names is not the surface the frame is in: the port's
+             * composition writes the guest's composited page, and only some flips land on a
+             * buffer that holds it. Read the buffer the last composition presented instead of
+             * writing a cleared surface, which is how `P2_FLIP_EVERY=1` produced 46 PNGs of
+             * 1 colour `00000000` (measured 2026-12-13 (au)). */
+            if (nb == 0) {
+                /* The guest's own composed page, as the presenter recorded it: the surface its
+                 * present copy sampled. This is the frame's picture even on a flip whose
+                 * registered buffer never received the copy. */
+                uint32_t cw = 0, ch = 0;
+                const void *composed = p2_gnm_present_source((unsigned)buffer_index, &cw, &ch);
+                if (composed && cw == p->width && ch == p->height) {
+                    unsigned long nb3 = 0;
+                    snprintf(tag, sizeof(tag), "flip #%lu: composed page %ux%u", g_flips_total, cw, ch);
+                    measure_surface(tag, (unsigned)buffer_index, (const uint8_t *)composed, cw, ch,
+                                    cw * 4u, &nb3);
+                    if (nb3) {
+                        buf = (const uint8_t *)composed;
+                        pitch = cw * 4u;
+                        nb = nb3;
+                        sampled = (unsigned)buffer_index;
+                    }
+                }
+                const int pb = (nb == 0) ? p2_gpu_present_buffer() : -1;
+                if (pb >= 0 && pb < (int)P2_VO_MAX_PORTS && pb != (int)buffer_index && p->buffers[pb]) {
+                    uint32_t aw = 0, ah = 0;
+                    const void *alias = p2_gnm_present_alias((unsigned)pb, &aw, &ah);
+                    const uint8_t *b2 = (const uint8_t *)(uintptr_t)p->buffers[pb];
+                    uint32_t p2pitch = p->pitch ? p->pitch : p->width * 4u;
+                    if (alias && aw == p->width && ah == p->height) {
+                        b2 = (const uint8_t *)alias;
+                        p2pitch = aw * 4u;
+                    }
+                    unsigned long nb2 = 0;
+                    snprintf(tag, sizeof(tag), "flip #%lu: composed buffer %d", g_flips_total, pb);
+                    measure_surface(tag, (unsigned)pb, b2, p->width, p->height, p2pitch, &nb2);
+                    if (nb2) {
+                        buf = b2;
+                        pitch = p2pitch;
+                        nb = nb2;
+                        sampled = (unsigned)pb;
+                    }
+                }
+            }
             const char *dir = getenv("P2_FRAME_DIR");
             if (!dir || !dir[0])
                 dir = "out/frames";
             mkdir(dir, 0777);
             char path[512];
             snprintf(path, sizeof(path), "%s/flip-%04lu.png", dir, g_flips_total);
-            if (write_png(path, p->width, p->height, buf, pitch) == 0)
+            if (nb == 0) {
+                /* An empty buffer is not a presented frame, and writing it is how a capture
+                 * claimed "unchanged" over a black surface (2026-12-13 (au)). Retry the next
+                 * flip instead and write nothing now. */
+                static int noted;
+                g_flip_retry_empty = 1;
+                if (!noted) {
+                    noted = 1;
+                    fprintf(stderr, "[hle] flip #%lu: buffer %u empty, retrying next flip\n",
+                            g_flips_total, (unsigned)buffer_index);
+                }
+            } else if ((g_flip_retry_empty = 0), write_png(path, p->width, p->height, buf, pitch) == 0)
                 fprintf(stderr, "[hle] flip #%lu -> %s (%ux%u buffer %u, %lu non-black)\n",
-                        g_flips_total, path, p->width, p->height, (unsigned)buffer_index, nb);
+                        g_flips_total, path, p->width, p->height, sampled, nb);
             /* `P2_SURFACE_DUMP=<cb>[,<cb>]` (2026-12-12 (hc)): the same flip's copy of a guest surface,
              * so a layer that is missing from the presented frame can be looked for where it would be
              * composed instead of being inferred from the frame. */

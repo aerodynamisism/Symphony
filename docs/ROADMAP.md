@@ -12,7 +12,13 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (at): **Gate 3 is NOT MET, and the front-end route is now closed by evidence.** All ten
+- Current stop (do): **the verification instrument is repaired; Gate 3 is NOT MET.** `P2_FLIP_EVERY`
+  used to write the registered flip buffer without checking it holds a frame, so captures were pure black
+  (46 of 46 PNGs of 1 colour `00000000`, `out/tm1`). It now reads the guest's own recorded composed page
+  (`p2_gnm_present_source()`), and the first honest capture (`out/au6/flip-0444.png`, 100.0 % lit, 161
+  colours, viewed) shows the title's white page, a faint sunburst and the blue PLAY pill with its label
+  clipped to `LAY` — a new, now-visible fidelity blocker. The switch is still at state 1.
+- Previous stop (at): **Gate 3 is NOT MET, and the front-end route is now closed by evidence.** All ten
   `call *0x1c8(%r…)` sites in the image were enumerated; each dispatches its own class and none is a
   `Sexy::TitleStateController`, so slot `0x1c8` (`0x40353900`, the only caller of the phase writer
   `0x40353960`) is dead code for the object the app built at `0x402fa73b`. The `[ctldump]` block that read
@@ -482,8 +488,8 @@ State legend: **done**, **in progress**, **queued**.
   apply `0x403aef20`; only state 2 (SignedIn) stores `+0xbc = 2`. The port delivers SignedOut. With
   `P2_NP_STATE=2` the gate opens (breakpoint `0x2f7dd1` hit) and the parent then waits on
   `OrbisProfileData vt[0xc0]` in its `+0x48` cycle without calling the screen allocation `0x402f7be0`;
-  that slot is `[+0xb0] & 1`, measured `+0xb0 = 0xd`, and the bit is set at `0x403b154a` (aw).
-- Current stop (au): the front-end screen is never selected because no profile is marked active. The
+  that slot is `[+0xb0] & 1`, measured `+0xb0 = 0xd`, and the bit is set at `0x403b154a` (do).
+- Current stop (do): the front-end screen is never selected because no profile is marked active. The
   creation body `0x402f7d80` runs (from `0x402f7444`) and returns at `0x402f7ec5`, because
   `GameProfile->vt[0x88]` -> `OrbisProfileData vt[0x48]` (`return [+0xbc] == 2`) is false. `+0xb8 = 2`
   proves the `PROFILE`/`DATA` load succeeded, a write watch over `prof+0xb0..+0xe0` sees no store at

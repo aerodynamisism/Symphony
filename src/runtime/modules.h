@@ -251,6 +251,9 @@ void p2_gnm_present_per_buffer(unsigned long *draws, unsigned long *writes, unsi
 /* Fills a presented flip buffer from the last source this runtime copied into it, when no copy has
  * run into it since the previous flip. Returns 1 when it wrote. */
 int p2_gnm_present_repair(unsigned buffer, void *dst, unsigned w, unsigned h, unsigned pitch);
+/* The guest's own last composed page recorded for a flip buffer (the surface its present copy
+ * sampled). Read-only; NULL when none was recorded. */
+const void *p2_gnm_present_source(unsigned buffer, uint32_t *w, uint32_t *h);
 /* The surface a presented buffer's bytes came from when the copy into it was skipped, or NULL: the flip
  * reads that surface instead of the buffer. Cleared by any other write into the buffer. */
 const void *p2_gnm_present_alias(unsigned buffer, uint32_t *w, uint32_t *h);

@@ -1548,7 +1548,7 @@ integer trampoline and its continuation are unchanged.
 | `P2_IMPORT_RING=1` | last 16 384 imports as `(library, nid, guest call site, tid)`; the fault and timeout reports print the **entry thread's** tail (the thread that made the run's first import) |
 | `P2_CODE_PROBE=<hex guest>` | one-shot fetch breakpoint: `mprotect(PROT_NONE)` on the guest function's page, caller logged from the pushed return address, page restored immediately. No guest byte is patched |
 | `P2_FIOS_TRACE=<n>` | handle-level trace (`open`/`read`/`seek` with handle, want, got, offset); `<n>` is the line cap, so `200000` reaches the reads that matter. Off by default |
-| `P2_INT3_NULLKEY=1` | the record-gate filters: five one-byte `INT3` sites (guest `0x471601` record gate, `0x47163b` key result, `0x371470` formatter entry, `0x47193b` insert result, `0x471636` key build), each logged with the bytes it replaces and the two instructions after it, restored before the guest's own byte runs, re-armed from the guest's log line (one sample per line). Opt-in only: a `P2_TRIE_DBG` run touches no byte (arming during it measured exit 139); `P2_INT3_NULLKEY=0` disables. `P2_INT3_NULLKEY_SITE=<n>` arms one, `_MAX=<n>` caps reports (default 4), `_HITS=<n>` samples (default 20 000). Measured: the null key skips the record gate; the failed insert's name held `"(null)|0"` (docs/BOOTLOG.md (au)). Resolved in (aw): the key was `(null)|0` because `h_vsnprintf` handed the guest's own `va_list` to the host's `vsnprintf`, which consumed it, so the helper's second (formatting) pass read past the arguments; the list is now copied per call and the keys carry their real names |
+| `P2_INT3_NULLKEY=1` | the record-gate filters: five one-byte `INT3` sites (guest `0x471601` record gate, `0x47163b` key result, `0x371470` formatter entry, `0x47193b` insert result, `0x471636` key build), each logged with the bytes it replaces and the two instructions after it, restored before the guest's own byte runs, re-armed from the guest's log line (one sample per line). Opt-in only: a `P2_TRIE_DBG` run touches no byte (arming during it measured exit 139); `P2_INT3_NULLKEY=0` disables. `P2_INT3_NULLKEY_SITE=<n>` arms one, `_MAX=<n>` caps reports (default 4), `_HITS=<n>` samples (default 20 000). Measured: the null key skips the record gate; the failed insert's name held `"(null)|0"` (docs/BOOTLOG.md (au)). Resolved in (do): the key was `(null)|0` because `h_vsnprintf` handed the guest's own `va_list` to the host's `vsnprintf`, which consumed it, so the helper's second (formatting) pass read past the arguments; the list is now copied per call and the keys carry their real names |
 Method (2026-12-05, ax): the references spell a NID as an 11-character symbol id —
 `base64(nid)[:11]` — so decoding every `LIB_FUNCTION`/`LIB_OBJ` id in `third_party/refs/shadPS4/src` names 4 343
 exports without a guess (verified on `sceVideoOutSubmitFlip`: `U46NwOiJpys` == `0x538E8DC0E889A72B`). New exports
@@ -3105,7 +3105,7 @@ allocation `0x402f7be0`, which was never hit in a 70 s run. That predicate and t
 **Status.** `partial`: registration and one delivery are implemented from the reference's model, the
 state value is measured, and the title's own use of it is documented here rather than assumed.
 
-**Follow-up (aw).** The two slots the parent's wait branch calls are bit tests on the same dword:
+**Follow-up (do).** The two slots the parent's wait branch calls are bit tests on the same dword:
 `vt[0xc0]` (`0x40849c40`) is `[+0xb0] & 1` and `vt[0xe0]` (`0x40849c80`) is `[+0xb0] & 0x20 >> 5`.
 Measured with `P2_NP_STATE=2`: `OrbisProfileData+0xb0 = 0xd`, so the parent takes the wait path. The
 bit is set by `orb $0x1,0xb0(%r14)` at `0x403b154a`, in the profile completion routine that also calls
@@ -3763,3 +3763,17 @@ Supersedes the `+0x308` container model of (am)-(ao).
 `0x4038bac2`/`0x403bf42e`/`0x404b130b`/`0x405d7f5a`/`0x406f3152`/`0x406fb3fd`/`0x406fbaea`. **None** of
 them dispatches a `Sexy::TitleStateController` (`0x40c37300`); a trap at `0x40353900` has never hit. The
 `[ctldump]` block that read `ctl+0x310`/`ctl+0x318` past the 0xa8-byte object is deleted.
+
+
+### The flip capture reads the guest's composed page, not the flip buffer (do)
+
+`P2_FLIP_EVERY=<n> P2_FRAME_DIR=<dir>` wrote `p->buffers[buffer_index]` for every nth flip without
+checking it held a frame, so a default run produced PNGs of 1 colour `00000000` (measured: 46 of 46 in
+`out/tm1`). The guest's page is composited into the surface its present copy *samples*
+(`g_present_src_buf[buffer]`, written by `compose_try()`), not into the registered flip buffer on most
+flips. `libvideoout.c` now, in order: reads the registered buffer (`libvideoout.c`, flip-dump block),
+else the guest's recorded composed page through the new `p2_gnm_present_source()` accessor
+(`libgnmdriver.c`, beside `p2_gnm_present_repair()`; declared in `src/runtime/modules.h`), else the
+buffer the last composition presented (`p2_gpu_present_buffer()`), else writes nothing and retries the
+next flip (`g_flip_retry_empty`). Status: `implemented`, `guest-verified` (`out/au6/flip-0444.png`, 100.0
+% lit, 161 colours, viewed).

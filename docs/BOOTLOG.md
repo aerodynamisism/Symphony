@@ -7509,7 +7509,7 @@ exports - at or above the 52.3 flips/s baseline.
 `OrbisProfileData vt[0xc0]` predicate (its slot address, then its branch), to name why the parent keeps
 waiting instead of calling `0x402f7be0`.
 
-## 2026-12-09 (aw) - the wait is a flag bit in OrbisProfileData+0xb0, and its writer is named
+## 2026-12-09 (do) - the wait is a flag bit in OrbisProfileData+0xb0, and its writer is named
 
 **Correction to (av).** The (av) sweep record names `tools/ref_search.py` here so the pass record is
 complete: `python3 tools/ref_search.py "sceNpRegisterStateCallback"`, `"NpState SignedIn"` and
@@ -19370,3 +19370,58 @@ constructor: nothing in this image calls slot `0x1c8` on a `TitleStateController
 **Next measurement.** Treat the `TitleStateController`'s phase as driven by data the port cannot see: look
 for the *table* the front end would walk (a controller list built from an asset), rather than for a caller
 of slot `0x1c8`.
+
+## (do) `P2_FLIP_EVERY` wrote cleared surfaces as "frames"; it now shows the guest's own composed page, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `P2_FLIP_EVERY=1 P2_FRAME_DIR=out/tm1
+./build/src/p2boot Game/CUSA00743 --timeout 14` (before), `P2_FLIP_EVERY=37 P2_FRAME_DIR=out/au6 ...
+--timeout 40` (after), `ctest --test-dir build` (26/26).
+
+**Root cause, measured.** The flip dump in `src/runtime/modules/libvideoout.c` wrote
+`p->buffers[buffer_index]` at every `P2_FLIP_EVERY`-th flip without checking that the buffer holds a
+frame. In a default run the registered flip buffer that a flip names is usually the *unwritten* one:
+the guest's page is composited into the surface its present copy **samples**
+(`g_present_src_buf[buffer]`, recorded by `compose_try()`), and the copy into the registered buffer runs
+only on some flips. Measured before: `P2_FLIP_EVERY=1` wrote 46 PNGs and **every one of them was 1
+colour `00000000`, 0.00 % lit** (`out/tm1`, `np.unique((a>>3))`); `P2_FLIP_EVERY=260` (`out/nr2`) is
+the same. A capture of that kind can report "frame unchanged" about a black surface, which is how the
+previous pass's `sha256 a2f5c083…` was read.
+
+**Fix.**
+1. `libgnmdriver.c`: new read-only accessor `p2_gnm_present_source(buffer, &w, &h)` (`:15728` region)
+   returns the guest's own last composed page for a flip buffer (`g_present_src_buf[]` ->
+   `xf_resolve_gcn`), declared in `src/runtime/modules.h`.
+2. `libvideoout.c` flip dump: a sample whose registered buffer holds no pixel is (a) re-pointed at
+   that composed page, (b) else at the buffer the last composition presented
+   (`p2_gpu_present_buffer()`), (c) else **not written at all** and retried on the next flip
+   (`g_flip_retry_empty`). `flip-NNNN.png` therefore always holds a frame or is absent.
+
+**Measured, after.** `P2_FLIP_EVERY=37 P2_FRAME_DIR=out/au6 ./build/src/p2boot Game/CUSA00743
+--timeout 40`: exit **0**, no fault, **15.3 flips/s while dumping** (54.0 flips/s with no dump), one PNG
+written only where a frame exists: `out/au6/flip-0444.png`, **100.0 % lit, 161 colours** (was 1 colour,
+0.0 % lit). The image was opened (`cloud_read_image`, 900x900): a white page with a faint pale-green
+swirl (the title's sunburst) and, at the bottom centre, a blue pill button whose label reads **`LAY`** —
+the guest's PLAY pill with its first two glyphs missing. The wordmark and the rainbow are not in this
+flip's picture.
+
+frame diff: `tools/frame_compare.py out/au6 --against out/lz-settled` -> A 161 colours at 100.0 % lit,
+B 1,433 colours at 100.0 % lit, colour ratio 0.112, lit +0.0 pp. Both sides hold a rendered image.
+
+**What this does *not* change.** The switch is still at state 1 and `[switch+0x88]+0x1c` is still 0. The
+owner of `+0x330`/`+0x338` is still unnamed: no in-image producer or dispatcher for slot `0x1c8` exists
+(pass (at)'s ten-site enumeration stands). The front end does not advance from this change.
+
+**New, now-visible defect on the record.** The PLAY label loses its first two glyphs (`LAY`), which is a
+fidelity blocker that the earlier black captures could not show.
+
+**Reference sweep.** `python3 tools/ref_search.py 'capture presented frame fallback composed surface
+dump'` -> **NOT COVERED** by all 20 checkouts: no reference has this problem, because none of them
+captures a frame from a flip buffer it has not verified. Nothing copied.
+
+**Reference comparison.** `tools/frame_compare.py out/au6 --against out/lz-settled` as above. The
+colour ratio fell from 0.960 to 0.112 **only because the two captures are at different guest times**
+(lz-settled is an earlier, fuller page), not because of a rendering regression: the same build with the
+dump off presents the same bytes it did before this change.
+
+**Next measurement.** Trace the three text runs the guest submits for the PLAY label and find which one
+carries the `P`, `L` glyphs, at the draw number where `out/au6/flip-0444.png` was taken.

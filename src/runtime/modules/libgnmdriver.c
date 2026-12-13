@@ -15728,6 +15728,25 @@ unsigned long p2_gnm_present_composed(void)
     return g_present_composed_any;
 }
 
+/* The guest's own last composed page for a flip buffer: the surface the presenter's copy
+ * sampled, as `compose_try()` recorded it. The registered flip buffer itself holds the copy
+ * only on the flips the copy ran into it, so a capture that wants the frame's picture has to
+ * read this surface. Read-only: it returns the bytes the guest's own draws wrote. */
+const void *p2_gnm_present_source(unsigned buffer, uint32_t *w, uint32_t *h)
+{
+    if (buffer >= 8u || !g_present_src_buf[buffer])
+        return NULL;
+    const uint64_t need = (uint64_t)g_present_src_w * (uint64_t)g_present_src_h * 4u;
+    const uint8_t *src = xf_resolve_gcn((uint32_t)g_present_src_buf[buffer], need);
+    if (!src)
+        return NULL;
+    if (w)
+        *w = g_present_src_w;
+    if (h)
+        *h = g_present_src_h;
+    return src;
+}
+
 /* Fills a presented buffer from the last source this runtime copied into it, when no copy has run
  * into it since the previous flip. Returns 1 when it wrote. The bytes are the guest's own: the
  * source is the surface the guest's own present draw named, and the copy is the one this pass

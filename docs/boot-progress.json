@@ -52,12 +52,12 @@
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.960-0.967. Gate 3 is NOT MET. The front end's screen controller is a 0xa8-byte TitleStateController the app builds; every slot-0x1c8 dispatch site in the image was enumerated and none targets it, so its phase is dead code and the front end cannot advance through that route.",
     "points": [
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
-      "GPU: 100 % - the title screen is the guest's own composite, 100.0 % lit at colour ratio 0.960 after the switch left state 0 (0.967 in (lz)); the title fade's longest submission fell 1493.0 -> 1260.9 ms when the per-pixel stage rules were inlined",
+      "GPU: 100 % - the title page is the guest's own composite. The flip capture is repaired (au): it reads the guest's recorded composed page instead of the usually-unwritten flip buffer, so captures are no longer black. The visible fidelity defect is the PLAY label losing its first two glyphs (LAY).",
       "Audio/input/save/profile: the pad is polled at 43.8 reads/s for the whole run and a press reaches the guest's key event; ATRAC9 decodes, save reads work; no screen consumes the key",
       "Next: name the owner that should dispatch an update into the controller [switch+0x88] (class 0x40c37300, whose own vtable holds no writer of +0x1c), so its phase reaches 1 and the switch leaves state 1"
     ]
   },
-  "stop": "(at) All ten slot-0x1c8 dispatch sites are enumerated and none targets the 0xa8 TitleStateController, so its phase writer is dead code here. The [ctldump] read past the object is deleted. Frame unchanged (a2f5c083...), 54.2 flips/s.",
+  "stop": "(do) The flip capture wrote cleared surfaces as frames; it now reads the guest's own composed page. out/au6/flip-0444.png: 100.0 % lit, 161 colours, viewed (white page, faint sunburst, PLAY pill reading LAY). The switch is still at state 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Look for the controller-list table the front end would walk (built from an asset), not for a caller of slot 0x1c8; the dispatcher for this class is not in the image.",
+  "next_measurement": "Trace the text runs the guest submits for the PLAY label and find the draw that carries the missing P and L glyphs at the draw number of out/au6/flip-0444.png.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],
