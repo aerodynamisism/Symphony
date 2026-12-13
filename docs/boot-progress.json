@@ -57,7 +57,7 @@
       "Next: the PlayLevelState Begin (0x4034e860) is gated on *(front +0x7a8) == 1 at 0x4034e6f1; that write is the only path left to the phase writer 0x40353960."
     ]
   },
-  "stop": "(hg) no scene is pushed: [[0x40d1d5a8]+0x40]+0x38 is 0 all run, so the App update takes 0x400030c3 je 0x40003253 and its message pump 0x40014030 never runs (0 hits); the switch holds state(0x220)=1 because 0x403000ed cmpl $0x1,0x1c(%rdi) reads 0, and ctor 0x4021c420 / SetMode 0x40226d20 stay at 0 hits.",
+  "stop": "(hi) the profile driver's active record is empty when the App asks. [0x40d1d5a8]+0x40 is Sexy::OrbisProfileDriver (vtable 0x40c3b490); the App update reads its +0x38 through slot 0x70 (0x403afda0) and takes 0x400030c3 je 0x40003253 when it is 0, so pump 0x40014030 never runs and the switch holds state 1 at 0x403000ed. The app's own setter 0x403b01f0 (slot 0x78) runs once, yet the word reads 0 and a 24 s write watch saw no store. Ctor 0x4021c420 and SetMode 0x40226d20 stay at 0 hits.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Find the scene manager method that stores +0x38 (manager = [[0x40d1d5a8]+0x40], vtable 0x40c3b490) and its caller, then check whether the port's shadow instance built by front_manager_start() prevents the app from creating its own scene.",
+  "next_measurement": "Arm the driver-active-user write watch before the first guest submit and record every store to [driver+0x38] with its guest address, so the publish at 0x403b01ff and whoever clears it are named; then make the port stop writing that word at all.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],

@@ -13,6 +13,11 @@
  *     advances only when the controller's `+0x1c` is 1 (`0x403000ed: cmpl $0x1,0x1c(%rdi)`), and the
  *     other states are not reached yet.
  *
+ *   - `p2_scene_present(record)` is the App update's own test at `0x400030c0`: `test %r14,%r14;
+ *     je 0x40003253`, where r14 is the value the profile driver's slot 0x70 (`0x403afda0`, itself
+ *     `mov 0x38(%rdi),%rax`) returned. A zero here skips the message pump `0x40014030` where input
+ *     reaches the screen controller.
+ *
  * Encoding the branches here keeps one copy of each rule, so the log line, the test and the reading
  * of the image cannot drift apart. Nothing writes guest memory.
  */
@@ -22,6 +27,11 @@
 int p2_pump_gate(unsigned b0)
 {
     return (int)(b0 & 1u);
+}
+
+int p2_scene_present(uint64_t record)
+{
+    return record != 0 ? 1 : 0;
 }
 
 int p2_switch_wait_reason(unsigned state, int ctl_phase, int gate)

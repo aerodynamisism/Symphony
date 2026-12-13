@@ -16054,10 +16054,16 @@ static void front_gate_terms_watch(void)
     static uint64_t cached;
     static double rescan_ms;
     uint64_t module = 0;
-    if (now < rescan_ms && cached && front_mapped(cached, 0x40) &&
+    /* The cache is used for as long as the object it points at is still the module: a pointer, a
+     * mapping check and one word. The old form also required `now < rescan_ms`, so the 500 ms timer
+     * forced a full walk of `/proc/self/maps` and an 8-byte-stride scan of every writable region every
+     * half second, for the whole run, to re-find an object it had already found. That sweep is the
+     * per-frame cost removed in this pass; the rescan still happens when the word stops matching, so a
+     * guest that retires its module object is still noticed. */
+    if (cached && front_mapped(cached, 0x40) &&
         *(volatile uint64_t *)(uintptr_t)cached == 0x40c2ef80ull) {
         module = cached;
-    } else {
+    } else if (now >= rescan_ms) {
     FILE *maps = fopen("/proc/self/maps", "r");
     char line[512];
     while (maps && fgets(line, sizeof(line), maps) && !module) {
@@ -16224,6 +16230,20 @@ static void front_switch_watch(void)
     /* State 1 (`0x40300108`) decides the next state from `[switch+0x90]+0x48`: 7 stays, 2 goes to
      * state 3, 3 to 4, 1 to 5, 6 to 6 (`0x40300120`-`0x40300210`). Read it beside the state so the
      * next wait is named by the field the guest itself tests. */
+    /* Arm a range watch on the profile driver's own `+0x38` as soon as the driver is known, not only
+     * once the switch moves: the app itself stores there (`0x403b01f0: cmp %rsi,0x38(%rbx); je;
+     * mov %rsi,0x38(%rbx)`, vtable slot 0x78), and this run's end state is 0, so the writer and any
+     * later writer that clears it have to be named rather than guessed. Read-only, one shot. */
+    {
+        const uint64_t s0 = *(volatile uint64_t *)(uintptr_t)0x40d1d5a8ull;
+        const uint64_t m0 = s0 && front_mapped(s0 + 0x40, 8)
+                                ? *(volatile uint64_t *)(uintptr_t)(s0 + 0x40)
+                                : 0;
+        static int armed0;
+        if (m0 && front_mapped(m0 + 0x38, 8) && !armed0 &&
+            p2_watch_write_range(((uintptr_t)m0 + 0x38) & ~(uintptr_t)7, 8, "driver-active-user"))
+            armed0 = 1;
+    }
     /* Once, when the switch first reaches a state above 0: the App's own message pump runs only when the
      * scene manager's current scene exists and that scene's `Sexy::OrbisProfileData` answers 1 from its
      * vtable slot 0xc0 (`0x40849c40`: bit 0 of `+0xb0`). The App update asks in this order: `0x40003026`
@@ -16258,14 +16278,33 @@ static void front_switch_watch(void)
             const unsigned b0 = prof && front_mapped(prof + 0xb0, 1)
                                     ? *(volatile unsigned char *)(uintptr_t)(prof + 0xb0)
                                     : 0;
+            /* The manager's own class and slot table: the push that would fill `+0x38` is one of its
+             * methods, so the class is named and its table printed instead of guessing which function
+             * stores the field. Read-only, once. */
+            if (mvt && front_mapped(mvt, 8)) {
+                uint64_t ti = 0;
+                char nm[96];
+                if (!p2_rtti_class_name(gnm_rtti_read, NULL, mvt, &ti, nm, sizeof(nm)))
+                    snprintf(nm, sizeof(nm), "?");
+                fprintf(stderr, "[mgrvt] mgr=0x%llx vtable=0x%llx rtti=0x%llx name \"%s\"\n",
+                        (unsigned long long)mgr, (unsigned long long)mvt, (unsigned long long)ti, nm);
+                for (unsigned slot = 0; slot < 0x30; slot++) {
+                    const uint64_t at = mvt + (uint64_t)slot * 8;
+                    if (!front_mapped(at, 8))
+                        break;
+                    fprintf(stderr, "[mgrvt] slot 0x%03x = 0x%llx\n", slot * 8,
+                            (unsigned long long)*(volatile uint64_t *)(uintptr_t)at);
+                }
+            }
             const unsigned gate = p2_pump_gate(b0);
             fprintf(stderr,
                     "[pump] singleton=0x%llx [singleton+0x40]=0x%llx vt=0x%llx scene-slot(0x70)=0x%llx "
                     "scene(mgr+0x38)=0x%llx profile(scene+0x58)=0x%llx +0xb0=0x%02x pump_gate=%u "
-                    "wait=%s (state %u, ctl+0x1c=%d)\n",
+                    "pump_would=%d wait=%s (state %u, ctl+0x1c=%d)\n",
                     (unsigned long long)single, (unsigned long long)mgr,
                     (unsigned long long)mvt, (unsigned long long)slot70,
                     (unsigned long long)scene, (unsigned long long)prof, b0, gate,
+                    p2_scene_present(scene),
                     p2_switch_wait_reason(st, f1c, 1) == P2_SWITCH_WAIT_CTL_PHASE ? "ctl+0x1c==1"
                                                                                   : "other",
                     st, f1c);

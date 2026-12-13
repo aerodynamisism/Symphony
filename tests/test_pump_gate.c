@@ -15,6 +15,9 @@
  *   0x403000e6  state 1: mov 0x88(%rbx),%rdi
  *   0x403000ed  cmpl $0x1,0x1c(%rdi)      (advance only when the controller's phase is 1)
  *   0x40300117  state 2: cmp $0x7,0x48(%rax)
+ *
+ *   0x403afda0  mov 0x38(%rdi),%rax       (the profile driver's active record)
+ *   0x400030c0  test %r14,%r14 ; je 0x40003253
  */
 
 #include "runtime/modules.h"
@@ -39,6 +42,12 @@ int main(void)
     CHECK(p2_pump_gate(0xFF) == 1, "0xff still answers 1");
     CHECK(p2_pump_gate(0xFE) == 0, "other bits do not count");
     CHECK(p2_pump_gate(0x02) == 0, "bit 1 alone does not open it");
+
+    /* The App update's own scene test (`0x400030c0 test %r14,%r14` / `je 0x40003253`): the driver's
+     * getter `0x403afda0` returns the field verbatim, so only a zero skips the pump. */
+    CHECK(p2_scene_present(0) == 0, "no record skips the pump");
+    CHECK(p2_scene_present(1) == 1, "any non-zero pointer reaches the pump");
+    CHECK(p2_scene_present(0x5566276d1f30ull) == 1, "a guest heap pointer reaches the pump");
 
     /* State 0 advances on the app's gate (`0x403000ce`), and only then. */
     CHECK(p2_switch_wait_reason(0, 0, 0) == P2_SWITCH_WAIT_GATE, "state 0 waits for the gate");

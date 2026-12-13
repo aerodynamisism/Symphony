@@ -4542,3 +4542,16 @@ by all 20 checkouts (Expanded).
 | B36 | the controller's phase `[switch+0x88]+0x1c` stays 0 | consequence of B37: the raiser `0x40353960` is reached only from the pump's message handler `0x40353900`, and both count 0 hits | B37 | open, measured | `out/logs/hm3.log`, `P2_CODE_COUNT` |
 | B35 | the guest's module begin was lost | **Fixed** in (hf) | none | `implemented`, `unit-tested`, `guest-verified` | ctest `front_retry`, `out/logs/hm3.log` |
 | — | stale framework pointer fault | **Fixed**: the scene-name write is mapping-guarded | none | `implemented`, `integration-tested` | gdb run before/after |
+
+
+## (hi) the profile driver's active record
+
+**Pattern.** `python3 tools/ref_search.py 'active user record setter notification profile driver'` and
+`'proc maps rescan module cache per frame'` — **NOT COVERED** by all 20 checkouts.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B37 | the App's message pump `0x40014030` never runs | **Narrowed**: the chain's input is the profile driver's `+0x38` (`0x403afda0`), which reads 0 although the app's own setter `0x403b01f0` (slot 0x78) runs once; the clearing path is still unknown | the record publish/clear | open, measured | `out/logs/ig3.log`, `out/logs/ih1.log`, `out/logs/ii1.log` |
+| B38 | 500 ms full-memory sweep in the gate watch | **Fixed**: the module cache is kept while the pointer, mapping and vtable word match | none | `implemented`, `integration-tested` | `out/logs/ie1.log` vs `if1.log`/`if2.log` |
+| B36 | the controller's phase stays 0 | unchanged: a consequence of B37 | B37 | open | `P2_CODE_COUNT` |
+| B35 | the guest's module begin was lost | **Fixed** in (hf) | none | `implemented`, `unit-tested`, `guest-verified` | ctest `front_retry` |

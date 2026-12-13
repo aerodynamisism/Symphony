@@ -20158,3 +20158,87 @@ ratio 0.112, lit +0.0 pp. The dump index is 439, not 460, because the capture st
 (vtable 0x40c3b490) and its current scene is `+0x38`. Find the manager method that stores `+0x38`
 (scan for stores in the class's own code), then the caller of that push, and check whether the port's
 shadow instance built by `front_manager_start()` is what prevents the app from creating its own scene.
+
+## (hi) the profile driver named: its active record is set once, yet the App's pump still skips, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `ctest --test-dir build` (32/32), default run
+`./build/src/p2boot Game/CUSA00743 --timeout 16` (exit 0, no fault, **55.2 flips/s**, `out/logs/ig1.log`),
+capture run `P2_FLIP_EVERY=60 P2_FRAME_DIR=out/ig2 ... --timeout 22` (exit 0, **35.6 flips/s**,
+`out/logs/ig3.log`), probes `out/logs/ie1.log` (20 s baseline before the cost fix, 43.6 flips/s),
+`out/logs/if1.log` / `out/logs/if2.log` (after, 44.6 and 43.5 flips/s), `out/logs/ih1.log`,
+`out/logs/ii1.log`, write watch `out/logs/ib1.log`. Supersedes (hg)'s next measurement, not its facts.
+
+**The object at `[0x40d1d5a8]+0x40` is `Sexy::OrbisProfileDriver`.** Measured once at runtime
+(`out/logs/ig3.log`): `vtable=0x40c3b490 rtti=0x40c3b650 name "N4Sexy18OrbisProfileDriverE"`, slots
+`0x000=0x40849c90 0x008=0x40849ce0 0x010=0x403aeca0 0x018=0x403af850 0x020=0x403afc50 0x028=0x403afc60
+0x030=0x403afca0 0x038=0x403afd90 0x040=0x403b0190 0x048=0x403b0240 0x050=0x403afe10 0x058=0x403b00c0
+0x060=0x403b00d0 0x068=0x403b00e0 0x070=0x403afda0 0x078=0x403b01f0 ...`. So the App update's chain
+`0x40003026 [singleton+0x40] -> vt[0x70] -> 0x403afda0 (mov 0x38(%rdi),%rax)` reads the **driver's own
+active record**, its `+0x38`, and `[record+0x58]` is that record's `Sexy::OrbisProfileData`
+(vtable 0x40c3b540, the object whose slot 0xc0 = `0x40849c40` the pump gate asks).
+
+**The writer and its single hit.** The only store of a register into that word in the class is
+`0x403b01ff: mov %rsi,0x38(%rbx)`, inside `0x403b01f0` (vtable slot **0x78**):
+
+```
+0x403b01f0  push %rbp / mov %rsp,%rbp / push %rbx / push %rax
+0x403b01f6  mov %rdi,%rbx
+0x403b01f9  cmp %rsi,0x38(%rbx)
+0x403b01fd  je 0x403b0234              ; same record -> nothing to do
+0x403b01ff  mov %rsi,0x38(%rbx)        ; the active record is published here
+0x403b0203  ... [0x40d1d5a8] -> [0x900] -> call 0x40447c50 ; the change is announced
+0x403b0232  jmp *0x8(%rcx)             ; edx = 8: the announcement carries the new record
+```
+
+`P2_CODE_COUNT=403b01f0` measures **1 hit** in a 20 s run (`out/logs/ih1.log`): the app does call this
+setter. The Np per-user apply `0x403aef20` also runs **1 hit** and the get-or-create user record
+`0x403af350` runs **2 hits**, so the app's own profile records exist. Yet the live read at the moment the
+switch first leaves state 0 is `[driver+0x38]=0x0` (`out/logs/ig3.log`: `scene(mgr+0x38)=0x0
+profile=0x0 +0xb0=0x00 pump_would=0`), and a 24 s range watch armed on exactly that word
+(`out/logs/ii1.log`, `[writewatch] ... driver-active-user`) reports **no store at all**, so the one set
+happened before the watch was armed (early boot) and the value is not there when the App asks. What
+clears or replaces it is not yet named; the watch is in place for the next run.
+
+**Why the port's own write into that word stays.** Pass (hg) removed the port's store of the scene-name
+key into `fw+0x38`, which is the same word: measured here, that removal makes the run **lose the front
+manager entirely** (`out/logs/id1.log`: no `[frontmgr] module begin`, no `[frontmgr] screen switch`, 32.6
+flips/s), because the port's own shadow manager start (`front_manager_start()`'s `0x40178c30(app)` name
+check) is what consumes that key. The write was restored (`out/logs/ie1.log`: state 1 back, 43.6
+flips/s). It is a port-side guest write, and it is recorded here as a defect to remove only when the app
+publishes its own record through `0x403b01f0` at the right time.
+
+**Port-side per-frame cost removed this pass.** `front_gate_terms_watch()` (`src/runtime/modules/libgnmdriver.c`,
+the module-cache branch) used to require `now < rescan_ms` before accepting its cache, so every 500 ms it
+re-walked `/proc/self/maps` and scanned **every writable region at an 8-byte stride** to re-find an object
+it had already found. The cache is now accepted for as long as the pointer, its mapping and its vtable
+word still match, and the rescan happens only when that check fails. Measured on the same 20 s run shape:
+**43.6 flips/s before** (`out/logs/ie1.log`), **44.6 and 43.5 flips/s after** (`out/logs/if1.log`,
+`out/logs/if2.log`) - the sweep was not a measurable share of the frame time on this machine, and the
+change is kept because it removes a full-memory walk from the run, not because it moved the number.
+
+**Verdict: `0x40226d20` does not store 1.** It is still never entered (0 hits). The app's own path stops
+at `0x400030c3 je 0x40003253` with `r14 = [driver+0x38] = 0`, so `0x40014030` never runs, so
+`0x403000ed cmpl $0x1,0x1c(%rdi)` holds the switch at state 1 and neither the ctor `0x4021c420` nor
+`SetMode` runs.
+
+**Frame.** `out/ig2/flip-0442.png`: a black triangle filling the upper left, a grey diagonal gradient to
+the lower right, and one small light glyph near the middle - a partially composed surface, 32 colours at
+49.8 % lit.
+
+frame diff: `python3 tools/frame_compare.py out/ig2 --against out/lz-settled/flip-0460.png` -> A 32
+colours at 49.8 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.022, lit +50.2 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'active user record setter notification profile driver'`
+and `python3 tools/ref_search.py 'proc maps rescan module cache per frame'` report NOT COVERED by all 20
+checkouts: no reference models this profile driver or a port-side module cache, so nothing was copied and
+both fixes are local, measured against the image.
+
+**Reference comparison.** No reference emitter capture is available on this machine
+(`docs/TOOLING.md`), so the comparison is `tools/frame_compare.py` at this run's own dump index: A
+`out/ig2/flip-0442.png` 32 colours at 49.8 % lit, B `out/lz-settled/flip-0460.png` 1,433 colours at
+100.0 % lit, ratio 0.022, lit +50.2 pp.
+
+**Next measurement.** Arm the `driver-active-user` write watch before the first guest submit (it was
+armed too late here) and record every store to `[driver+0x38]` with its guest address, so the value the
+setter publishes at `0x403b01ff` and whoever clears it are both named; then make the port stop writing
+that word at all.

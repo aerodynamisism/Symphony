@@ -3935,3 +3935,22 @@ table (`0x403000a0`, table `0x40300220`, state 1 gate `0x403000ed: cmpl $0x1,0x1
 run, so `0x400030c3 je 0x40003253` skips the pump and the controller's phase stays 0. Tests: ctest
 `pump_gate`, `front_retry`. Tags: `implemented`, `unit-tested`, `integration-tested` (the `[pump]` line
 prints the live chain), not `guest-verified` for the pump itself (it never runs).
+
+
+### `Sexy::OrbisProfileDriver` (hi)
+
+`[0x40d1d5a8]+0x40` is the profile driver: vtable 0x40c3b490, RTTI 0x40c3b650, name
+`N4Sexy18OrbisProfileDriverE`, 0x98+ bytes with slots 0x000..0x090 recorded in `docs/BOOTLOG.md` (hi). Its
+`+0x38` is the active record, published by vtable slot **0x78** (`0x403b01f0`: `cmp %rsi,0x38(%rbx)` /
+`mov %rsi,0x38(%rbx)` / announce through `0x40447c50`), read by slot 0x70 (`0x403afda0`:
+`mov 0x38(%rdi),%rax`), and the record's `+0x58` is its `Sexy::OrbisProfileData` (vtable 0x40c3b540).
+Measured 2026-12-13: the setter runs once, `0x403aef20` (per-user apply) once, `0x403af350` (get-or-create
+record) twice, yet the field reads 0 when the App asks and a 24 s write watch sees no store. Status:
+`partial` (behaviour measured, the clearing path is `unknown`).
+
+### Per-frame module cache (hi)
+
+`front_gate_terms_watch()` used to force a `/proc/self/maps` walk plus an 8-byte-stride scan of every
+writable region every 500 ms; it now keeps its cached module pointer while the pointer, its mapping and
+its vtable word still match. Status: `done` (warning-clean, ctest green, measured 43.6 -> 43.5-44.6
+flips/s, i.e. no regression).

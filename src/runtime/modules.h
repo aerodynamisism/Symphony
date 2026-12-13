@@ -507,3 +507,8 @@ int p2_pump_gate(unsigned b0);
  * otherwise the field the app is still waiting for. `state` is `[switch+0x220]`, `ctl_phase` is
  * `[switch+0x88]->+0x1c`, `gate` is the app's gate answer (1 when the switch may leave state 0). */
 int p2_switch_wait_reason(unsigned state, int ctl_phase, int gate);
+
+/* The App update's scene test at `0x400030c0` (`test %r14,%r14; je 0x40003253`): 1 when the profile
+ * driver's own `+0x38` (returned by its vtable slot 0x70, `0x403afda0: mov 0x38(%rdi),%rax`) is set.
+ * A 0 means the App skips its message pump `0x40014030` for that frame. */
+int p2_scene_present(uint64_t record);
