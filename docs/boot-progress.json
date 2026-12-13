@@ -49,7 +49,7 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.960-0.967. Gate 3 is NOT MET. The front end's screen controller is a 0xa8-byte TitleStateController that the app builds itself; the phase writer it waits on belongs to a larger class the guest does not construct on this path, and the port's out-of-bounds pokes at that object are removed.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.960-0.967. Gate 3 is NOT MET. The front end's screen controller is a 0xa8-byte TitleStateController the app builds; every slot-0x1c8 dispatch site in the image was enumerated and none targets it, so its phase is dead code and the front end cannot advance through that route.",
     "points": [
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
       "GPU: 100 % - the title screen is the guest's own composite, 100.0 % lit at colour ratio 0.960 after the switch left state 0 (0.967 in (lz)); the title fade's longest submission fell 1493.0 -> 1260.9 ms when the per-pixel stage rules were inlined",
@@ -57,7 +57,7 @@
       "Next: name the owner that should dispatch an update into the controller [switch+0x88] (class 0x40c37300, whose own vtable holds no writer of +0x1c), so its phase reaches 1 and the switch leaves state 1"
     ]
   },
-  "stop": "(as) The [switch+0x88] controller is a 0xa8-byte TitleStateController built by the app at 0x402fa74b; it has no +0x308/+0x330/+0x338. The port's out-of-bounds container calls are deleted. The phase writer lives in a larger class the guest does not build. Frame unchanged (a2f5c083...), 54.6 flips/s.",
+  "stop": "(at) All ten slot-0x1c8 dispatch sites are enumerated and none targets the 0xa8 TitleStateController, so its phase writer is dead code here. The [ctldump] read past the object is deleted. Frame unchanged (a2f5c083...), 54.2 flips/s.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Find the larger class that owns +0x330/+0x338 (its RTTI name) and where the app constructs it; 0x40353900 must be dispatched on that instance.",
+  "next_measurement": "Look for the controller-list table the front end would walk (built from an asset), not for a caller of slot 0x1c8; the dispatcher for this class is not in the image.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],

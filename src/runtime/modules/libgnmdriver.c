@@ -1026,23 +1026,6 @@ static void xf_watch_footprint(unsigned long draw_no)
     char who[384];
     p2_direct_describe(watch, bytes, who, sizeof(who));
     {
-        static int dumped;
-        if (!dumped) {
-            dumped = 1;
-            unsigned n = p2_direct_region_count();
-            for (unsigned i = 0; i < 16u && i < n + 16u; i++) {
-                uint32_t g = 0;
-                uint64_t h = 0, l = 0;
-                int kind = -1;
-                if (!p2_direct_region_snapshot(i, &g, &h, &l, &kind))
-                    continue;
-                fprintf(stderr,
-                        "[region] %u: guest word %08x -> host 0x%llx end 0x%llx len 0x%llx (%s)\n",
-                        i, g, (unsigned long long)h, (unsigned long long)(h + l),
-                        (unsigned long long)l,
-                        kind == 0 ? "mapped allocation" : "pool reservation");
-            }
-        }
     }
     /* The first sixteen words of the footprint, verbatim: enough to tell a uniform fill from
      * content without an O(n^2) scan over two million words. */

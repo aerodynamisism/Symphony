@@ -19322,3 +19322,51 @@ lines any more. `ctest` 26/26, build warning-clean.
 **Next measurement.** Find the larger class that owns `+0x330`/`+0x338` (its `type_info` names it) and
 where the app constructs *that* instance; `0x40353900` must be dispatched on it, not on the 0xa8
 `TitleStateController`.
+
+## (at) every slot-`0x1c8` dispatch site is enumerated; none of them is a `TitleStateController`, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `P2_FLIP_EVERY=260 P2_FRAME_DIR=out/nr2
+./build/src/p2boot Game/CUSA00743 --timeout 16` (exit 0), `ctest --test-dir build` (26/26).
+
+**The question of (as) is answered with a negative that is now enumerated, not assumed.** `grep 'call
+*0x1c8(%r'` over `out/disasm/load0.txt` finds **ten** sites, and each dispatches on its own object:
+
+| Site | Selector | Object |
+| --- | --- | --- |
+| `0x40014218` | fixed order in the pump | `CPopNetOrbis` (RTTI, (aq)) |
+| `0x4031143b` | `msg[+0x14] == 1` (`0x40311430`), with `msg[+8] == 0` | a large front-end object (`+0x548`, `+0x590`, `+0x638`, `+0x680` are used at `0x403113b9`-`0x40311454`) |
+| `0x4038ba2a` | a call parameter (`-0x30(%rbp)` compared at `0x4038b9ed`) | any object handed to the helper at `0x4038b960` |
+| `0x4038bac2`, `0x403bf42e`, `0x404b130b`, `0x405d7f5a`, `0x406f3152`, `0x406fb3fd`, `0x406fbaea` | own selector per site | their own classes |
+
+None of them is a `Sexy::TitleStateController` (`0x40c37300`): a trap at `0x353900` has never hit in any run
+((ap), (aq)). The dispatcher for this class therefore **does not exist in the loaded image**, and step 2 of
+the brief has no positive answer to find: the class is constructed (`0x402fa73b`) but never ticked through
+slot `0x1c8` by anything the image contains.
+
+**The class that owns `+0x330`/`+0x338` is not a sibling that is merely un-constructed.** Those fields are
+written by the same code family (`0x40353546: mov %rax,0x330(%r12)`, `0x4035345c: mov %rax,0x338(%rbx)`), so
+`0x40353900`/`0x40353960` are plain functions of a larger class in the same translation unit. They are
+reached only through vtable slots, and no site dispatches them on the 0xa8 object, so the front end cannot
+advance through this route with the code that is loaded.
+
+**Shipped fix (real, verified).** The `[ctldump]` block in `front_switch_watch()`
+(`src/runtime/modules/libgnmdriver.c`) still read `o88+0x310` and `o88+0x318` — 0x268 bytes past the end of
+the 0xa8-byte `TitleStateController` — and printed them as a "container". It is deleted: the port no longer
+reads past that object anywhere, and the log no longer shows a fabricated table. Measured:
+`out/nr2/flip-0260.png` keeps `sha256
+a2f5c083ace2cfed008fd148d32c12f1febc5b5e9b1fa6481fe2e7677c1fee6f` (byte-identical), 16 s default run
+**54.2 flips/s**, exit 0, no fault; `grep -c ctldump out/logs/nr2.log` = 0.
+
+**What stays empty.** `[switch+0x88]+0x1c` (phase). The missing producer is a *dispatcher*, not a
+constructor: nothing in this image calls slot `0x1c8` on a `TitleStateController`, so `0x40353900` and
+`0x40353960` are dead code for this object.
+
+**Reference sweep.** `python3 tools/ref_search.py 'virtual slot dispatch by message field index handler'`:
+**NOT COVERED** by all 20 checkouts. Nothing copied.
+
+**Reference comparison.** Not run: no frame changed, so `tools/frame_compare.py` has no new pair
+(`scripts/reference_probe.sh` needs hardware this machine does not have, `docs/TOOLING.md`).
+
+**Next measurement.** Treat the `TitleStateController`'s phase as driven by data the port cannot see: look
+for the *table* the front end would walk (a controller list built from an asset), rather than for a caller
+of slot `0x1c8`.

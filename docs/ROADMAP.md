@@ -12,7 +12,13 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (as): **Gate 3 is NOT MET.** The controller's real size is known now: `0x402fa700`
+- Current stop (at): **Gate 3 is NOT MET, and the front-end route is now closed by evidence.** All ten
+  `call *0x1c8(%r…)` sites in the image were enumerated; each dispatches its own class and none is a
+  `Sexy::TitleStateController`, so slot `0x1c8` (`0x40353900`, the only caller of the phase writer
+  `0x40353960`) is dead code for the object the app built at `0x402fa73b`. The `[ctldump]` block that read
+  `ctl+0x310`/`ctl+0x318` past that 0xa8-byte object is deleted. Frame unchanged (`a2f5c083…`), 54.2
+  flips/s.
+- Previous stop (as): **Gate 3 is NOT MET.** The controller's real size is known now: `0x402fa700`
   allocates it (`0x402fa73b: mov $0xa8,%edi`, ctor `0x40350980`) and stores it at `[switch+0x88]`, so it is
   a **0xa8-byte** `Sexy::TitleStateController` that has no `+0x308`/`+0x330`/`+0x338`. The port had been
   calling the "container ctor/loader" on `ctl+0x308` — out of bounds — and reading a neighbouring heap

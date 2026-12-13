@@ -3753,3 +3753,13 @@ its callee `0x40353960` read `+0x330`, `+0x338` and `+0x88`, so they belong to a
 guest has not constructed on this path. The port no longer calls any of them, and the `P2_CTRL_ADVANCE`
 step and `front_controller_advance()` are deleted (they wrote past the 0xa8-byte object).
 Supersedes the `+0x308` container model of (am)-(ao).
+
+
+### Every slot-`0x1c8` dispatch site (at)
+
+`grep 'call *0x1c8(%r' out/disasm/load0.txt` yields ten sites: `0x40014218` (CPopNetOrbis's pump),
+`0x4031143b` (a front-end object with `+0x548/+0x590/+0x638/+0x680`, selected by `msg[+0x14] == 1` with
+`msg[+8] == 0`), `0x4038ba2a` (a helper at `0x4038b960` that selects by a parameter), and
+`0x4038bac2`/`0x403bf42e`/`0x404b130b`/`0x405d7f5a`/`0x406f3152`/`0x406fb3fd`/`0x406fbaea`. **None** of
+them dispatches a `Sexy::TitleStateController` (`0x40c37300`); a trap at `0x40353900` has never hit. The
+`[ctldump]` block that read `ctl+0x310`/`ctl+0x318` past the 0xa8-byte object is deleted.
