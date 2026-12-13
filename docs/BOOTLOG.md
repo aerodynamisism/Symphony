@@ -19631,9 +19631,16 @@ unchanged by either press.
 frame diff: `python3 tools/frame_compare.py out/gp1 --against out/lz-settled/flip-0460.png` -> A 423
 colours at 100.0 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.112, lit +0.0 pp.
 
-**Reference sweep.** `python3 tools/ref_search.py 'state setter guard mode lock in out parameter'`:
-**NOT COVERED** by all 20 checkouts - no reference reimplements this engine's guarded state holder.
-Nothing copied.
+**Reference sweep.** Two patterns were run for this blocker. `python3 tools/ref_search.py 'state
+setter guard mode lock in out parameter'`: **NOT COVERED** by all 20 checkouts (ChonkyStation4, EmuFive,
+GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries,
+opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4) - no
+reference reimplements this engine's guarded state holder, because each of them runs the guest's own
+holder. `python3 tools/ref_search.py 'level state gate flag wait begin record'`: also **NOT COVERED** by
+all 20 checkouts: a port that recompiles the guest's own code never needs a model of a guest-side "level
+record ready" flag, so there is no upstream implementation to copy for either. Nothing was copied and no
+licence is involved; the (gp) change is this port's own code, derived from the disassembly at
+`0x40226d20`-`0x40226db9` and the real run log `out/logs/gp1.log`.
 
 **Reference comparison.** No emulator capture here (`docs/TOOLING.md`); the comparison is
 `tools/frame_compare.py` above at guest flip 443 against `out/lz-settled/flip-0460.png`.
