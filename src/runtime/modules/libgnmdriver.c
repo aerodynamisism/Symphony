@@ -21,6 +21,9 @@
  * the remaining gap recorded in docs/MODULES.md, not something this file hides.
  */
 #include "runtime/modules.h"
+
+#include <fcntl.h>
+#include <unistd.h>
 #include "boot/boot.h"
 #include <sched.h>
 #include <unistd.h>
@@ -16319,6 +16322,43 @@ static void front_switch_watch(void)
              * `0x40c26fa0 + 0x10` (`0x4021c5ca`-`0x4021c5ec`, stored at `0x4021c651`), and its own
              * `+0x8` word is what `SetMode` calls at `0x40226d76`. Those words are in the RW segment
              * and are filled by load-time relocations, so the file holds zeros: print them here. */
+            /* The whole static table, and the words the guest reaches through it: the value at
+             * +0x10 is the libc data import `_ZTVN10__cxxabiv117__class_type_infoE`, so print the
+             * first words of that host vtable and the string the +0x18 word points at. */
+            /* `SetMode` passes its own object in rdi, so the forwarder's `mov 0x10(%rdi),%rdi`
+             * reads a *member* of the level-state class, not this table. The class is the object
+             * that holds `[+0x7a0] == 0x40c26fb0`, so scan the writable mappings for that word.
+             * The scan reads through `/proc/self/mem`, so a hole inside a mapping answers EIO
+             * instead of faulting the run (measured 2026-12-13: a direct scan of the guest heap
+             * ended the run with SIGSEGV, exit 139). */
+            /* `SetMode` passes its own object in rdi, so the forwarder's `mov 0x10(%rdi),%rdi`
+             * reads a member of the level-state class, not a word of this table: a scan of every
+             * writable mapping for a word holding 0x40c26fb0 finds no instance at this state
+             * (out/logs/gx5.log), i.e. the class is not constructed yet. */
+            for (int i = 0; i < 6; i++)
+                fprintf(stderr, "[ctlvt] table 0x40c26fb0+0x%x = 0x%llx\n", i * 8,
+                        (unsigned long long)*(volatile uint64_t *)(uintptr_t)(0x40c26fb0ull +
+                                                                           (uint64_t)i * 8u));
+            {
+                uint64_t vt = *(volatile uint64_t *)(uintptr_t)0x40c26fc0ull;
+                for (int i = 0; i < 6 && vt && front_mapped(vt + (uint64_t)i * 8u, 8); i++)
+                    fprintf(stderr, "[ctlvt] abi vtable 0x%llx+0x%x = 0x%llx\n",
+                            (unsigned long long)vt, i * 8,
+                            (unsigned long long)*(volatile uint64_t *)(uintptr_t)(vt +
+                                                                               (uint64_t)i * 8u));
+                uint64_t nm = *(volatile uint64_t *)(uintptr_t)0x40c26fd0ull;
+                if (nm) {
+                    const char *str = (const char *)(uintptr_t)nm;
+                    char out[64] = {0};
+                    for (int i = 0; i < 63 && front_mapped(nm + (uint64_t)i, 1); i++) {
+                        out[i] = str[i];
+                        if (!out[i])
+                            break;
+                    }
+                    fprintf(stderr, "[ctlvt] table name at 0x%llx: \"%s\"\n",
+                            (unsigned long long)nm, out);
+                }
+            }
             for (int i = 0; i < 4; i++)
                 fprintf(stderr, "[ctlvt] holder 0x40c26fb0+0x%x = 0x%llx\n", i * 8,
                         (unsigned long long)*(volatile uint64_t *)(uintptr_t)(0x40c26fb0ull +

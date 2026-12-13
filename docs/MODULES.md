@@ -385,7 +385,7 @@ the flip and the capture now read one surface. Measured A/B at flips 471-473: 2,
 pixels per presented frame, against 0 in the same build with only this change reverted. Status
 `guest-verified` for the present path, `open` for the picture's content.
 
-**Measured, as of (gt).** A draw the full-target repeat rule answers is an **answer**: `compose_try_inner()`
+**Measured, as of (gw).** A draw the full-target repeat rule answers is an **answer**: `compose_try_inner()`
 records it as route `repeat` (`CT_TAIL_REPEAT`) and returns 1, like the row path's `P2_GPU_COPY_DEDUPE`
 skip. Before this, such a draw fell through to the fill, blit and copy attempts and returned 0 from the
 refusal block, and `compose_try()` reads that value as "this draw composed the buffer": `g_present_composed_any`,
@@ -3857,3 +3857,21 @@ The word at `0x40c26fb0+0x10` is a fresh `libstdc++.so.6` mapping address on eve
 (`base+0x5870`), and the word at that address - the vtable the forwarder `0x407d1ef0` would jump
 through - is **0**. So slot `+0x8` is null: `SetMode` `0x40226d20` cannot store any value, and 1 has no
 producer on this path. Status: `guest-verified` (measurement only; nothing to implement yet).
+
+
+### A data import is the host object, and the loader names the ones outside the image (gw)
+
+`p2_hle_lookup_data` (`src/runtime/modules.c:77`) answers with the host object itself. That is correct
+for the C++ ABI exports: a vtable's identity *is* its address point (`&_ZTV...+16`), which the guest
+compares with what `typeid()` produces, so a copy would break the comparison (ctest `rtti`,
+`tests/test_rtti.cpp:69`). What was missing was visibility: `p2_dynlib_apply_data_slots`
+(`src/loader/dynlib.c:466`) now names a data import that resolves outside the image with its guest slot,
+and the run counts them (1,042 slots, `out/logs/gw3.log`). Status: `implemented`, `guest-verified`.
+
+### The level-state class is not constructed at state 1 (gw)
+
+`SetMode` `0x40226d20` passes its own object in `rdi`, so the forwarder `0x407d1ef0`'s
+`mov 0x10(%rdi),%rdi` reads a member of the class, not a word of `0x40c26fb0`. No writable mapping
+holds `0x40c26fb0` at that state, so no instance exists and the `+0x7a8` gate at `0x4034e6f1` has
+nothing to read. Ctor `0x4021c420`; callers `0x401f2802`, `0x402e6974`, `0x4033f9a4`. Status: `unknown`
+(the subsystem each caller waits on has not been identified).

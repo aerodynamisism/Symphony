@@ -429,7 +429,7 @@ static unsigned symbol_type(const p2_dynlib *dl, uint64_t sym)
 unsigned p2_dynlib_apply_data_slots(const p2_dynlib *dl, uint8_t *image, uint64_t span,
                                     p2_dynlib_data_lookup lookup, unsigned *unresolved)
 {
-    unsigned resolved = 0, missed = 0;
+    unsigned resolved = 0, missed = 0, named_host = 0;
     unsigned named[64], named_count = 0;
     if (unresolved)
         *unresolved = 0;
@@ -463,6 +463,18 @@ unsigned p2_dynlib_apply_data_slots(const p2_dynlib *dl, uint8_t *image, uint64_
         if (lookup(lib, nid, &address) && address) {
             *(uint64_t *)(image + r_offset) = address;
             resolved++;
+            /* A data import that resolves outside the guest image is a *host* object: the port's own
+             * C object, handed to guest code, which will read it and call through it as if it lived
+             * in the guest. Name the first few, with the guest slot that holds them, so a host object
+             * that the guest later treats as a guest one is in the log instead of in a fault. */
+            if ((address < 0x40000000ull || address >= 0x40000000ull + span) && named_host < 4000) {
+                fprintf(stderr,
+                        "[reloc] data import %s 0x%016llx (%s) -> host object 0x%llx at guest slot "
+                        "0x%llx\n",
+                        lib, (unsigned long long)nid, nid_text, (unsigned long long)address,
+                        (unsigned long long)(0x40000000ull + r_offset));
+                named_host++;
+            }
             continue;
         }
         missed++;

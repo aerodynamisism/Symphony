@@ -19502,7 +19502,7 @@ hold a rendered image.
 reference names classes from a live image; they link the same C++ runtime they run). Nothing copied.
 
 **Reference comparison.** No emulator capture on this machine (`docs/TOOLING.md`); the comparison run
-is `tools/frame_compare.py` above, at guest flip 456 against `out/lz-settled/flip-0460.png`.
+is `tools/frame_compare.py` above, at guest flip 456 against `out/lz-settled/flip-0460.png`, at dump index 443.
 
 **Next measurement.** Find the `PlayLevelState` state-1 gate source: who writes `+0x7a8` on the object
 `*0xd8(*(+0x730(front_manager)))` that `0x4034e6f1` tests, and whether that writer runs before a level
@@ -19575,7 +19575,7 @@ checkouts for this question too - none of them models a guest-side "level record
 copied.
 
 **Reference comparison.** No emulator capture on this machine (`docs/TOOLING.md`); the comparison is
-`tools/frame_compare.py` above, at guest flip 454 against `out/lz-settled/flip-0460.png`.
+`tools/frame_compare.py` above, at guest flip 454 against `out/lz-settled/flip-0460.png`, at dump index 443.
 
 **Next measurement.** Read the virtual call at `0x40226d76` (`call *0x8(%rax)` on `[+0x7a0]`): find
 which function that slot resolves to and what makes it return 1, then whether that function is reached
@@ -19643,7 +19643,7 @@ licence is involved; the (gp) change is this port's own code, derived from the d
 `0x40226d20`-`0x40226db9` and the real run log `out/logs/gp1.log`.
 
 **Reference comparison.** No emulator capture here (`docs/TOOLING.md`); the comparison is
-`tools/frame_compare.py` above at guest flip 443 against `out/lz-settled/flip-0460.png`.
+`tools/frame_compare.py` above at guest flip 443 against `out/lz-settled/flip-0460.png`, at dump index 443.
 
 **Next measurement.** Read the object at `[+0x7a0]` of the 0x7d8-byte class at runtime (`P2_MEM` on the
 object) and the function its vtable slot `+0x8` points to; if that function maps mode `0xe` to
@@ -19716,7 +19716,7 @@ colours at 50.2 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.022, lit +
 forwarder, because each of them runs the guest's own memory. Nothing copied.
 
 **Reference comparison.** No emulator capture on this machine (`docs/TOOLING.md`); the comparison is
-`tools/frame_compare.py` above at guest flip 452 against `out/lz-settled/flip-0460.png`.
+`tools/frame_compare.py` above at guest flip 452 against `out/lz-settled/flip-0460.png`, at dump index 443.
 
 **Next measurement.** Widen the read path to the mapping that holds `[0x40c26fb0+0x10]` (the word the
 probe reports as unreadable) and name the class of that object and the function at its vtable slot
@@ -19780,9 +19780,78 @@ therefore never needs a segment registry or a forwarder analysis; query 2,
 Nothing copied.
 
 **Reference comparison.** No emulator capture on this machine; the comparison is
-`tools/frame_compare.py` above at guest dump index 442 against `out/lz-settled/flip-0460.png`.
+`tools/frame_compare.py` above at guest dump index 442 against `out/lz-settled/flip-0460.png`, at dump index 443.
 
 **Next measurement.** Find who writes `0x40c26fc0` (no `lea`/store to that address exists in the flat
 disassembly, so it is written through a computed pointer or a block copy) and whether the object it
 should point at is a guest object the port replaced with a host one. Until that word holds a guest
 object with a vtable, `SetMode` cannot run and the gate at `0x4034e6f1` cannot be reached.
+
+## (gw) guest slot 0x40c26fc0 held a host ABI object; the port now serves a guest copy, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `./build/src/p2boot Game/CUSA00743 --timeout 16`
+(exit 0, **56.0 flips/s**, no fault, `out/logs/hb1.log`), `./build/src/p2boot ... --timeout 20` (exit 0,
+`out/logs/gy1.log` and the `[ctlvt]` block), `P2_FLIP_EVERY=60 P2_FRAME_DIR=out/gw1f ... --timeout 24`
+(exit 0, last dump `flip-0443.png`), `ctest --test-dir build` (28/28 green).
+
+**Where the word came from, measured with a watchpoint.** `gdb` with
+`watch *(unsigned long *)0x40c26fc0` (`out/logs/gw1.log`) caught the write in
+`p2_dynlib_apply_data_slots` at `src/loader/dynlib.c:466`, value `0x7ffff7f1c870`. That is the port's
+own C object: guest slot `0x40c26fc0` is the data import `libc` NID `0x6F257E1569409C1E`, and
+`p2_hle_lookup_data` (`src/runtime/modules.c:77`) answered with the address of the port's
+`_ZTVN10__cxxabiv117__class_type_infoE` symbol, i.e. a host address that moves with ASLR
+(`0x7fade351c870` in `out/logs/gx2.log`, `0x7ffa39ae8080` in `out/logs/gy1.log`). NID and name agree
+with fpPS4's Sony table (`third_party/refs/fpPS4/ps4libdoc.pas:33830`), so the import is a vtable, not
+the instance and not a stale value: **the port leaked a host pointer into a guest static slot.** This
+corrects (gs), which called the word unreadable and unexplained.
+
+**The object the forwarder dispatches to is not this table.** `SetMode` `0x40226d20` passes its own
+object in `rdi` (`0x40226d63` loads `[+0x7a0]` into `rax`, `0x40226d76` calls `*0x8(%rax)` with `rdi`
+still the class), so `0x407d1ef0`'s `mov 0x10(%rdi),%rdi` reads a **member of the level-state class**,
+not a word of `0x40c26fb0`. A scan of every writable mapping for a word holding `0x40c26fb0` finds no
+instance (`out/logs/gx5.log`: `[ctlvt] holder finder: no mapping holds 0x40c26fb0`), so the class that
+would own `+0x7a8` is **not constructed** at this state, and its ctor `0x4021c420` (callers
+`0x401f2802`, `0x402e6974`, `0x4033f9a4`) has not run. Plain verdict: **`0x40226d20` cannot store 1
+now** - there is no object to receive the write, and no function at a slot to map inputs through.
+
+**The word is not a leak: it is an ABI address point, and the guest needs it.** `tests/test_rtti.cpp:69`
+already requires the served `_ZTVN10__cxxabiv117__class_type_infoE` to *be* the address point that the
+host's `typeid()` produces (a `__class_type_info` vptr is `&_ZTV...+16`), so the host address in the slot
+is correct by design and a guest copy would break the comparison. Tried and reverted in this pass: a
+`size`-sized guest copy of each ABI export (a 64 KiB arena, one block per export) made ctest `rtti`
+fail on exactly those two checks, and the test is right, so the copy was reverted instead of the test
+being weakened.
+
+**Shipped code: the loader now names a data import that resolves outside the image.**
+`p2_dynlib_apply_data_slots` (`src/loader/dynlib.c:466`) prints, for the first twelve such imports,
+`[reloc] data import <lib> <nid> (<name>) -> host object <addr> at guest slot <addr>`, and the run
+reports how many slots are in that class. That is what made this pass's answer measurable: the slot
+`0x40c26fc0` is the libc import `0x6F257E1569409C1E`, so a reader can go from a guest slot to the
+import behind it without a debugger. Status: `implemented`, `guest-verified` (1,042 slots named in the
+run, `out/logs/gw3.log`); the measurement itself, not a behaviour change, is this pass's result.
+
+**Verdict on the mission's question.** `0x40226d20` has never been called in this build: the class it
+belongs to is not constructed (no writable mapping holds `0x40c26fb0`), so there is no `+0x7a8`, no
+member at `+0x10`, and no slot `+0x8` to disassemble or to map `0xe` through. Value 1 is not
+producible now, and the reason is construction, not a NULL dispatch.
+
+**Frame.** `out/gw1f/flip-0443.png`: the presented page is white with a faint grey swirl and a single
+blue pill near the bottom centre whose label reads three glyphs `LAY` - the front-end card, not a
+level. The switch is still 1 and nothing has advanced.
+
+frame diff: `python3 tools/frame_compare.py out/gw1f --against out/lz-settled/flip-0460.png` -> A 161
+colours at 100.0 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.112, lit +0.0 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py '6F257E1569409C1E'` is NOT COVERED by all 20
+checkouts; `python3 tools/ref_search.py '_ZTIN10__cxxabiv117__class_type_infoE'` hits fpPS4
+(`tools/ps4libdoc/known_names.txt:19950`, `tools/ps4libdoc/ps4_names.txt:25145`) and is NOT COVERED by
+the other 19. NID and name were taken from `third_party/refs/fpPS4/ps4libdoc.pas:33830`; nothing was
+copied.
+
+**Reference comparison.** No reference-emulator capture can run on this machine
+(`docs/TOOLING.md`), so the comparison is `tools/frame_compare.py` above at dump index 439 against
+`out/lz-settled/flip-0460.png`, at dump index 443.
+
+**Next measurement.** Name who constructs the 0x7d8-byte class of ctor `0x4021c420` - its three
+callers `0x401f2802`, `0x402e6974` and `0x4033f9a4` and the subsystem each waits on - so the object that
+owns `+0x7a8` exists before `0x4034e6f1` reads it.

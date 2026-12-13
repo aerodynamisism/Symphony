@@ -70,7 +70,10 @@ typedef struct {
     const void *object;
 } p2_hle_data_export;
 
-/* Answers 1 and stores the object's address when the export is implemented. */
+/* Answers 1 and stores the object's address when the export is implemented. The address is the
+ * host object itself: an ABI vtable's identity is its address point (`&_ZTV...E + 16`), which the
+ * guest compares against what `typeid()` produces, so a copy would break the comparison
+ * (tests/test_rtti.cpp). */
 int p2_hle_lookup_data(const char *library, uint64_t nid, uint64_t *address);
 
 /* NULL when the export is not implemented yet: the caller then answers 0 and

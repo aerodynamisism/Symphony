@@ -4484,3 +4484,14 @@ by all 20 checkouts (Expanded).
 | --- | --- | --- | --- | --- | --- |
 | B25 | the gate at `0x4034e6f1` wants mode 1 | **Resolved as unreachable on this path**: `[[0x40c26fb0+0x10]]` is 0, so `0x407d1ef0` jumps to address `0x8` instead of calling a mapping. The word `+0x10` is a `libstdc++.so.6` address (`base+0x5870`) that changes each run | whoever writes `0x40c26fc0` | open, cause measured | `out/logs/gs2.log`, `out/logs/gs3.log` |
 | B30 | three separate `/proc/self/maps` parsers | **Fixed**: `p2_map_regions`/`p2_mem_readable`/`p2_mem_read` and `front_mapped` -> one call | none | `implemented`, `unit-tested`, `guest-verified` | ctest `classname`; `[ctlvt] holder object map:` line |
+
+
+## (gw) the host pointer in guest slot 0x40c26fc0
+
+**Pattern.** `python3 tools/ref_search.py '6F257E1569409C1E'` (NOT COVERED, all 20) and
+`'p2_hle_data_export'`-style searches for ABI data objects: fpPS4 carries Sony's NID table.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B31 | what writes guest slot `0x40c26fc0` | **Answered, and not a bug**: `p2_dynlib_apply_data_slots` (`src/loader/dynlib.c:466`) writes the libc import `0x6F257E1569409C1E` (`_ZTVN10__cxxabiv117__class_type_infoE`). The host address is the ABI address point the guest compares with `typeid()` (`tests/test_rtti.cpp:69`); a guest copy was tried and reverted. The loader now names such imports and their guest slots | none | closed, measured | `out/logs/gw1.log` (gdb watchpoint), `out/logs/hb1.log` |
+| B32 | the class that owns `+0x7a8` is never built | No writable mapping holds `0x40c26fb0` at state 1, so ctor `0x4021c420` has not run; its callers `0x401f2802`, `0x402e6974`, `0x4033f9a4` are dormant | the subsystem each caller waits on | open, measured | `out/logs/gx5.log` |
