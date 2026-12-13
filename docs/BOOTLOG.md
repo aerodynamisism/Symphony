@@ -19034,3 +19034,64 @@ was copied.
 **Next measurement.** Find what sets the name string at `[ctl+0x20]` (data `+0x28`, size `+0x40`) — the
 widget the object asks for — and run that producer; then `0x40353470` returns a real widget, `+0x48` is
 non-zero and `0x40353960` can run instead of being skipped.
+
+## (ao) the `+0x88` object is a tutorial director, not a scene controller: the name has no producer in the image, 2026-12-13
+
+**What the strings prove.** `0x40353470`'s failure tail at `0x403536bb` prints
+`0x40968c0c` = `"[ERROR] Couldn't find tutorial by name: %s\n"`, and `0x40353850`'s name write uses
+`0x40968c38` = `""`. So the table behind `+0x308` is the **tutorial list** (its 10 records are the tutorial
+names) and `0x40353470` is *find tutorial by name*. The object at `[switch+0x88]` is a tutorial director,
+not `TitleStateController`; the (am) reading of it as a "widget table" is narrowed, and the older "scene
+registry" reading stays superseded.
+
+**The key, re-derived from the stores (not from a guess).** The lookup is `lea 0x20(%r12),%rsi` at
+`0x403534b3` into `0x403598a0`, and the same member is printed at `0x403536a2`-`0x403536af`:
+`lea 0x28(%r12),%rsi; cmpq $0x10,0x40(%r12)`. So the name is a `std::string`-shaped member at
+`ctl+0x20`: **buffer at `ctl+0x28`, length at `ctl+0x40`, small-string form below 16 bytes** — which matches
+what the port measured (`+0x28 = 0`, `+0x40 = 0`, both empty).
+
+**Who writes it.** Exactly one function in the image, `0x40353850(this)`: it resets
+`rdi = [this+0x50]->[+0x28]` (`0x40353859`-`0x40353861`, lock), drops `[this+0x338]` (`0x402d5770`), assigns
+the **empty** literal `0x40968c38` into `&this->name` (`0x40353872`-`0x4035387f`, `0x40764970`), zeroes
+`+0x48`, clears the list at `+0x88` (`0x402e5e50`) and sets `+0x1c = -1`. It is a **reset**, and it is the
+only writer; nothing in the image writes a non-empty tutorial name.
+
+**Who reaches the driver.** There is **no `call 0x40353470`, no `call 0x40353850` and no
+`call 0x40353960` anywhere in the image**, and no `call *0x1c8(%r…)` vtable dispatch either (slot `0x1c8`
+of vtable `0x40c37300` is `0x40353900`, the only caller of `0x40353960`). The producer of the name is
+therefore **outside this image's reachable code** — it is the caller that picks a tutorial, and that caller
+is not present: not the type-1 message, and not the state-1 update.
+
+**The type-1 message is a countdown tick, not the name.** `0x403514a0` decrements `[ctl+0x34]` at
+`0x403514ce` only while it is positive, and returns while it is `-1`. The only writers of `-1` are the two
+teardown paths `0x40350fb8` (in the destructor-shaped body that releases `+0x98`) and `0x40351230` (which
+releases `+0x90` and `+0x98`); `-1` is the **idle** value, not a gate that a delivered message could open.
+Setting it from the port would be a port-written field, so it was not done.
+
+**Shipped code change (small, real).** `front_controller_advance()` (`src/runtime/modules/libgnmdriver.c`)
+no longer calls `0x40353470` while the name length at `ctl+0x40` is 0: that call can only run
+`0x403598a0` over 10 records and print the error above, and a guest call that cannot succeed is not a step.
+Measured with `P2_CTRL_ADVANCE=1` (`out/logs/mx7.log`):
+
+    [frontmgr] controller container load 0x40359150 -> flag(+0x20)=1 n=10
+    [frontmgr] tutorial name at ctl+0x20 is empty (buffer +0x28, size +0x40): 0x40353470/0x403598a0 not run, n=10 phase=0
+
+**Default run, unchanged.** Exit 0, no fault; flip-260 dump
+`sha256 a2f5c083ace2cfed008fd148d32c12f1febc5b5e9b1fa6481fe2e7677c1fee6f` — the same bytes as (ai)–(am)
+(`out/mx-d260b`), 55.2 flips/s on the 16 s capture run. `ctest` **26/26**, build warning-clean.
+
+**What is empty, exactly.** `[ctl+0x40]` (length) and the buffer at `[ctl+0x28]` of the tutorial director
+`[switch+0x88]`. The missing producer is the caller of `0x40353470` that would first assign a tutorial name
+into that member — it does not exist in this image, so the switch cannot reach state 2 from the tutorial
+gate. State 2 waits on phase `3` (`0x403538d0`: `cmpl $0x3,0x1c(%rdi)`), which only `0x403534e7` sets, and
+that instruction is inside `0x40353470`.
+
+**Reference sweep.** `python3 tools/ref_search.py 'tutorial director find tutorial by name registry 0x150'`:
+**NOT COVERED** by all 20 checkouts. Engine content; nothing copied.
+
+**Reference comparison.** Not run — no frame changed, so `tools/frame_compare.py` has no new pair, and
+`scripts/reference_probe.sh` needs hardware this machine does not have (`docs/TOOLING.md`).
+
+**Next measurement.** The switch's state-1 gate reads `[switch+0x88]`; read the caller of the *switch*
+update and find whether another object (the app's front-end flow) holds the tutorial name it wants. If the
+name is meant to come from a resource (a level or tutorial descriptor), load that resource.

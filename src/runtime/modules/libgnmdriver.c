@@ -16308,7 +16308,7 @@ static void front_controller_advance(void)
      * and its loader. They run on every build (a table that is never built is the defect this pass
      * fixes). The later stages — resolving the service, the name lookup and the phase raiser — stay
      * behind `P2_CTRL_ADVANCE=1`, because the lookup key `[ctl+0x20]` is empty on this path and nothing
-     * reads the table yet (measured, see the (an) BOOTLOG entry). */
+     * reads the table yet (measured, see the (am) and (ao) BOOTLOG entries). */
     if (g_ctrl_stage >= 2) {
         const char *on = getenv("P2_CTRL_ADVANCE");
         if (!on || strcmp(on, "1") != 0) {
@@ -16407,6 +16407,18 @@ static void front_controller_advance(void)
         const uint64_t scene = *(volatile uint64_t *)(uintptr_t)(ctl + 0x48);
         if (scene && front_mapped(scene, 0x118)) {
             g_ctrl_stage = 4;
+            return;
+        }
+        /* `0x40353470` runs `0x403598a0(&this+0x20, …)` and prints `"[ERROR] Couldn't find tutorial by
+         * name: %s"` (`0x40968c0c`) when it finds nothing. The name is the buffer at `+0x28` whose length
+         * sits at `+0x40` (both read by `0x403536a7`/`0x403536af`); while it is empty the search cannot
+         * match any of the 10 records, so do not run it — a guest call that can only fail is not a step. */
+        if (*(volatile uint64_t *)(uintptr_t)(ctl + 0x40) == 0) {
+            fprintf(stderr,
+                    "[frontmgr] tutorial name at ctl+0x20 is empty (buffer +0x28, size +0x40): "
+                    "0x40353470/0x403598a0 not run, n=%ld phase=%d\n",
+                    n, *(volatile int *)(uintptr_t)(ctl + 0x1c));
+            g_ctrl_stage = 5;
             return;
         }
         p2_hle_call_guest(fill_lookup, ctl, 0);

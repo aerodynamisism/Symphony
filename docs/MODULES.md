@@ -3662,3 +3662,19 @@ The table is `this+0x308` of the controller with vtable `0x40c37300`, and it hol
 The port's `front_controller_advance()` (`src/runtime/modules/libgnmdriver.c`) runs the ctor and the loader
 on every build; the resolver, the lookup and `0x40353960` stay behind `P2_CTRL_ADVANCE=1` and are skipped
 while `+0x48` is 0, so no path can draw a stand-in.
+
+### `[switch+0x88]` is a tutorial director (ao, supersedes the "widget" wording of (am))
+
+| Address | Role | Evidence |
+| --- | --- | --- |
+| `0x40359130(container)` | ctor of the record table at `+0x308` | `[+0x20]=0`, `[+8/0x10/0x18]=0` |
+| `0x40359150(container)` | loader of that table, 10 records | `n=10`, names `Aim`…`SpeedUp` (guest-verified) |
+| `0x403598a0(container, key)` | linear scan, 0x150 stride, `strcmp` | `0x403598f4` |
+| `0x40353470(this)` | *find tutorial by name*; sets `+0x48`, phase `3` on success | `0x403534e7`; error text `0x40968c0c` |
+| `0x40353850(this)` | reset: name := `""` (`0x40968c38`), `+0x48=0`, `+0x1c=-1` | `0x40353872`-`0x40353898` |
+| `0x403538d0(this)` | predicate `phase == 3` | `cmpl $0x3,0x1c(%rdi)` |
+| `0x40353960(this)` | phase raiser; **no caller in the image** | only `0x40353952` calls it |
+
+Name member: `std::string`-shaped at `ctl+0x20`, **buffer `+0x28`, length `+0x40`**, small-string below 16.
+Only writer: `0x40353850`, and it writes the empty literal. No producer of a non-empty name exists in the
+image — see the (ao) BOOTLOG entry.

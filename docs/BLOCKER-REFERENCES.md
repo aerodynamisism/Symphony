@@ -4347,3 +4347,15 @@ file system but never the table. The layout is read from this image (`0x40359130
 | --- | --- | --- | --- | --- | --- |
 | B11 | The table at `[ctl+0x308]` was empty, so the name lookup returned 0 | **Fixed**: no ctor had run on this path, so `[container+0x20]` held a stale non-zero byte and `0x40359150` returned at `0x40359173` before loading. Running `0x40359130` then `0x40359150` (the app's own order) fills it | none | **closed** | guest-verified: `n = 10`, names readable (`out/logs/mx3.log`, `mx4.log`); frame and rate unchanged |
 | B12 | The lookup key `&[ctl+0x20]` is empty, so `+0x48` stays 0 and the phase raiser `0x40353960` is skipped | Nothing sets the name string (data `+0x28`, size `+0x40`) on this path; it is the widget name the object asks for | needs the producer of that name (a message or a resource binding) | open | `[frontmgr] controller lookup 0x40353470 -> +0x48=0x0 n=10 phase=0` (`out/logs/mx6.log`) |
+
+## (ao) tutorial director name: no producer in the image
+
+**Pattern.** `python3 tools/ref_search.py 'tutorial director find tutorial by name registry 0x150'` — **NOT
+COVERED** by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4).
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B12 | The switch cannot reach state 2: the tutorial director's name (`ctl+0x28` buffer, `ctl+0x40` length) is empty, so `0x40353470` finds nothing and phase never becomes 3 | **No producer exists in the image.** The only writer of the name is `0x40353850`, which assigns the empty literal `0x40968c38`; there is no `call 0x40353470`/`0x40353850`/`0x40353960` and no `call *0x1c8(%r…)` anywhere, so the caller that would pick a tutorial is absent | needs the front-end flow owner that selects a tutorial (a level or tutorial descriptor resource) | open | `[frontmgr] tutorial name at ctl+0x20 is empty … n=10 phase=0` (`out/logs/mx7.log`); frame sha unchanged |
+| B13 | The type-1 message is dropped at `0x403514c9` while `[ctl+0x34] == -1` | **Not a blocker for the name**: `0x403514a0` is a countdown tick (decrement at `0x403514ce` while positive); `-1` is the idle value written only by the teardowns `0x40350fb8`/`0x40351230` | none | closed as a wrong lead | disassembly of `0x403514a0`, `0x40350fb8`, `0x40351230` |

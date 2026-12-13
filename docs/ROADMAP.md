@@ -12,7 +12,16 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (am): **Gate 3 is NOT MET. The controller's widget table is real now; its name key is
+- Current stop (ao): **Gate 3 is NOT MET. The `+0x88` object is a tutorial director, and its tutorial
+  name has no producer in the image.** The name member (`ctl+0x20`: buffer `+0x28`, length `+0x40`) is
+  written by exactly one function, the reset `0x40353850`, and only with the empty literal
+  `0x40968c38`. `0x40353470` is *find tutorial by name* (its error text is
+  "[ERROR] Couldn't find tutorial by name: %s"); it sets phase `3`, which is the value the switch's
+  state-1 gate tests (`0x403538d0`). No code in the image calls `0x40353470`, `0x40353850`, `0x40353960`
+  or vtable slot `0x1c8`, so the caller that picks a tutorial is missing. The port now skips the lookup
+  while the name is empty (a call that can only fail), keeps the 10-record table loaded, and holds
+  55.2 flips/s with the frame byte-identical (`a2f5c083…`).
+- Previous stop (am): **Gate 3 is NOT MET. The controller's widget table is real now; its name key is
   empty.** The table at `[switch+0x88]+0x308` was empty because its constructor had never run: the flag
   at `+0x20` held a stale byte and the loader `0x40359150` returned at `0x40359173`. The port now runs
   the class's ctor `0x40359130` then the loader, and a fresh run reports **10 named records** (`Aim`,

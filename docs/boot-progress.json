@@ -49,7 +49,7 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.960-0.967. Gate 3 is NOT MET. The front-end controller's widget table at [ctl+0x308] was empty because its constructor never ran and the loader returned at its flag test; the port now runs the class's own ctor and loader and a fresh run reports 10 named widget records where it had none. The next wait is the lookup key at [ctl+0x20], which is still empty, so +0x48 stays 0 and the phase raiser is skipped.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.960-0.967. Gate 3 is NOT MET. The front-end controller's table at [ctl+0x308] now holds its 10 tutorial records, guest-verified. The object is a tutorial director: its tutorial name (ctl+0x28 buffer, ctl+0x40 length) is written only by the reset 0x40353850, and only with an empty string, so the name lookup 0x40353470 cannot run, phase never becomes 3, and the switch stays at state 1. No producer of a tutorial name is reachable in the image.",
     "points": [
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
       "GPU: 100 % - the title screen is the guest's own composite, 100.0 % lit at colour ratio 0.960 after the switch left state 0 (0.967 in (lz)); the title fade's longest submission fell 1493.0 -> 1260.9 ms when the per-pixel stage rules were inlined",
@@ -57,7 +57,7 @@
       "Next: name the owner that should dispatch an update into the controller [switch+0x88] (class 0x40c37300, whose own vtable holds no writer of +0x1c), so its phase reaches 1 and the switch leaves state 1"
     ]
   },
-  "stop": "(am) The widget table at [ctl+0x308] is built now: 10 named records (Aim, Fire, BallCounter, FreeBallBucket, Multiplier, FreeBallMeter, Nudge, SlowAim, PauseMenu, SpeedUp), 44.5 flips/s, frame unchanged. Still open: the lookup key &[ctl+0x20] is empty (B12), so +0x48 = 0 and 0x40353960 is skipped.",
+  "stop": "(ao) The +0x88 object is a tutorial director; its name member (ctl+0x28/+0x40) is written only by the reset 0x40353850 with an empty literal. 0x40353470 = find tutorial by name, sets phase 3, and has no caller. Table: 10 records. 55.2 flips/s, frame sha unchanged.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Find what sets the name string at [ctl+0x20] (data +0x28, size +0x40) and run that producer; then 0x40353470 returns a real widget and the phase raiser can run.",
+  "next_measurement": "Find the front-end flow owner that selects a tutorial (a level or tutorial descriptor resource) and load that resource; then a real name reaches ctl+0x20 and 0x40353470 can set phase 3.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],
