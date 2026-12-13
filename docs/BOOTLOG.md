@@ -18900,3 +18900,69 @@ cannot run on this machine (`docs/TOOLING.md`).
 **Next measurement.** Find who builds the scene registry `0x40353470` looks its key up in (`0x403598a0` on
 the container at `+0x308`), and which framework message carries the screen name; then the advance's
 `+0x330` is a real scene instead of `0x40cb09a0`, and `P2_CTRL_ADVANCE=1` can become the default.
+
+## (ak) the scene lookup fails because its registry is empty: `[ctl+0x310] == [ctl+0x318]`, 2026-12-13
+
+**What (aj) left, re-measured first.** With `P2_CTRL_ADVANCE=1` the switch reaches `state(0x220)=2` with
+`+0x1c=1` and the frame blanks (`out/logs/mw2.log`); by flip 600 the title is back (`out/mv-cap2`). The
+scene pointer `+0x330` is `0x40cb09a0`, an address inside the guest's own data segment.
+
+**Read from the image: what `0x403598a0` and its container are.** Disassembled at `0x403598a0`:
+
+    0x403598ab  r14 = key
+    0x403598ae  r15 = key + 8
+    0x403598b2  rbx = [container + 8]        begin
+    0x403598b6  r12 = [container + 0x10]     end
+    0x403598c2  if begin == end -> return 0   (0x403598c5 -> 0x4035990e, rax = 0)
+    0x403598c7  per element at rbx, stride 0x150: element string is at rbx+8 with its size at rbx+0x20
+                (SSO: data in place when the size is under 16), the key's in the same shape
+    0x403598f4  strcmp (0x40914fb0); equal -> return rbx - 0x150 (0x40359904); else rbx += 0x150
+
+So the container is an **array of 0x150-byte records walked linearly by name**, not a hash map, and its
+element is `{ std::string at +8, ... }`. The caller is `0x40353470` at `0x403534b3`-`0x403534bb`:
+`0x403598a0(&[this+0x308], &[this+0x20])`, stored into `+0x48`; the same method initialises the container
+through `0x40359150(&[this+0x308])` at `0x4035349b`, and `0x40359150` is an **asset load** (it calls
+`0x403ea810`, `0x404ba910`, `0x40486300`, `0x4048e790`, `0x4048e4c0`, `0x4048b730`, then a virtual
+`[rax+0x20]`), i.e. the record list comes from a loaded resource, not from code. `0x40359410` is the
+container's clear, walking the same 0x150 stride.
+
+**Measured: the registry is empty.** A new read-only line, `[ctldump]`, samples the controller once when
+the switch first leaves state 0 (`libgnmdriver.c`, `front_switch_watch()`), with the container's own
+`begin`/`end` at `+0x310`/`+0x318` (`0x403598a0` reads `[container+8]`/`[container+0x10]`):
+
+    [ctldump] ctl 0x55635c0a4cd0 +0x20..0x58 = 0 0 ffffffff00000000 … vec(+0x310)=0x55635c507b5c..0x55635c507b5c n=0 q40=140682277754272
+
+`begin == end`, so **n = 0**: `0x403598a0` returns 0 at its first test and `0x40353470` stores `+0x48 = 0`.
+That is the exact broken field: the record list at `[switch+0x88]+0x308`, entries `+0x310..+0x318`, is
+empty, so no scene can be found under any key and the advance builds a stand-in (`+0x330 = 0x40cb09a0`)
+whose draws blank the frame. The key question does not arise yet: with `n = 0` the key is never compared.
+
+**What ships, and what does not.** The broken opt-in path is **removed**: `front_controller_advance()` and
+its call are gone, because it cannot draw a real scene (it blanks the frame and costs 4x the rate) and the
+pass must not leave an opt-in that pretends to work. What stays is the read-only `[ctldump]` probe, which
+names the field. The default build is unchanged in behaviour: 31.5-55.1 flips/s across runs (host noise;
+44.4 on the quiet runs), switch state 1, title drawn, exit 0, and the flip-260 dump is byte-identical
+(`sha256 a2f5c083ace2cfed008fd148d32c12f1febc5b5e9b1fa6481fe2e7677c1fee6f`, `out/mv-d260`).
+
+**Where the fix has to go next.** The producer of the records: `0x40359150` is the only thing that fills
+`[this+0x308]`, it runs from `0x40353470` at `0x4035349b`, and after it runs the list is still empty — so
+the asset it loads (or the resource layer that serves it) is the remaining link. The name it asks for is
+the third argument at `0x403591a2` (`0x40c56968`); that address holds bytes `43 01 01`, not a C string
+(measured), so it is a structured descriptor and the next pass has to read it as one.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` **26/26**; every run in this pass exits 0 with no
+`SIGSEGV` and no fault line; no frame changed.
+
+**Reference sweep.** `python3 tools/ref_search.py 'scene registry record table linear name lookup'`:
+NOT COVERED by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The scene table is engine content, not an OS
+service, so nothing was copied.
+
+**Reference comparison.** Not run: no frame changed in this pass (the captured flip-260 dump is the same
+bytes as (ai) and (aj)), so `tools/frame_compare.py` has nothing new to compare and
+`scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`).
+
+**Next measurement.** Read `0x40c56968` as a descriptor (it is not a C string), find which asset it names,
+and check whether the port's resource layer answers that request; that is what would put one 0x150-byte
+record into `[ctl+0x308]`, make `0x403598a0` return a real scene, and let the advance draw it.

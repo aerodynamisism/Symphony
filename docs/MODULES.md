@@ -3621,3 +3621,23 @@ on, a guest run reaches `+0x1c = 1` and switch state 2 (`out/logs/mv9.log`) but 
 (`out/mv-cap/flip-0320.png`, 1 colour) and the flip rate falls to 10/s, because the scene it builds
 (`+0x330 = 0x40cb09a0`) is not the title scene. Default runs are unchanged: 44.4 flips/s, state 1, title
 drawn. Status of the phase advance: **partial** (reaches the phase, wrong scene).
+
+### The scene registry behind `+0x48`, measured empty, 2026-12-13 (ak)
+
+`0x40353470` (TitleStateController, vtable slot 0x1b8) fills `[this+0x48]` from
+`0x403598a0(&[this+0x308], &[this+0x20])`. Disassembled, `0x403598a0` is a **linear scan of an array of
+0x150-byte records**: `begin = [container+8]` (`0x403598b2`), `end = [container+0x10]` (`0x403598b6`),
+`return 0` when they are equal (`0x403598c2`-`0x403598c5`), then per record a `strcmp` (`0x40914fb0`) of
+the record's `std::string` at `+8` (size at `+0x20`, SSO data in place under 16 bytes) against the key, and
+`return record` on a match (`0x40359904`).
+
+The array is filled by `0x40359150(&[this+0x308])`, called from the same method at `0x4035349b`; that
+function is an asset load (`0x403ea810`, `0x404ba910`, `0x40486300`, `0x4048e790`, `0x4048e4c0`,
+`0x4048b730`, then a virtual `[rax+0x20]` call), so the records come from a resource, not from code.
+`0x40359410` clears the array with the same 0x150 stride.
+
+Measured on this build (`[ctldump]` in `libgnmdriver.c`, once per run): `[ctl+0x310] == [ctl+0x318]`, so
+the array holds **0 records**. `0x403598a0` therefore returns 0, `+0x48` stays 0, and the phase raiser
+`0x40353960` builds a stand-in scene (`+0x330 = 0x40cb09a0`, a data-segment address) whose draws blank the
+frame. The broken field is the empty range `[ctl+0x310]..[ctl+0x318]`; the missing producer is the asset
+`0x40359150` loads (the descriptor argument at `0x40c56968` is not a C string: bytes `43 01 01`).

@@ -4306,3 +4306,23 @@ guest run; no code is copied.
 | # | Blocker | Root cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 | B10 | Screen switch sits in state 1 (`[switch+0x88]+0x1c != 1`) | The phase raiser `0x40353960` has one caller, the message tail `0x40353952` in `0x40353900`, which no dispatch in a run reaches; the class's own initialisers (`0x40353d80`, `0x40353420`, `0x40353470`) never run, so `+0x338` is `0x10` and `+0x48` is 0 | state 0 -> 1 works ((ai)); the port can run the initialisers and the raiser (`P2_CTRL_ADVANCE=1`) and then reaches `+0x1c=1` / state 2, but `+0x330` becomes `0x40cb09a0` (a data address, not the title scene), the frame blanks and the rate falls 44 -> 10 flips/s | open (phase reachable, scene wrong) | `guest-verified` for `+0x1c=1` and state 2 (`out/logs/mv9.log`); the blank frame and the 10/s rate are measured in `mv10`/`mv11` |
+
+## (ak) the scene registry behind the TitleStateController's `+0x48`
+
+**Pattern.** `python3 tools/ref_search.py 'scene registry record table linear name lookup'`
+
+**Hits.** None.
+
+**NOT COVERED.** ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4.
+
+**Why the gap is real.** A title's scene table is engine content loaded from the game's own assets; an HLE
+checkout supplies the file system but never the table. The layout used here is read from this image
+(`0x403598a0`) and measured in a guest run; no code is copied.
+
+## B11, opened 2026-12-13 (ak)
+
+| # | Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B11 | The TitleStateController's scene lookup returns 0, so the phase raiser builds a stand-in scene (`+0x330 = 0x40cb09a0`) and the frame blanks | The record array at `[ctl+0x308]` (`begin` `+0x310`, `end` `+0x318`) holds **0 records** (`[ctldump]`, measured): `0x40359150`, the asset load that fills it from `0x4035349b`, leaves it empty, and `0x403598a0` returns 0 at `0x403598c2` before any name compare | needs the asset behind `0x40c56968` (a descriptor, not a C string) to load through the port's resource layer; B10's message delivery is separate (the type-1 message does arrive at `0x403514a0` but is dropped by `[ctl+0x34] = -1`) | open | `[ctldump]` in a live run: `vec(+0x310)=0x…7b5c..0x…7b5c n=0`; with the (aj) opt-in the switch reached state 2 and the frame drew black, which is the consequence measured |

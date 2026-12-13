@@ -49,7 +49,7 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.960-0.967. Gate 3 is NOT MET. The screen switch leaves state 0 and sits in state 1, waiting for the TitleStateController's phase +0x1c. That phase is reachable: with P2_CTRL_ADVANCE=1 the port runs the class's own initialisers and its phase raiser 0x40353960, and a fresh run reaches +0x1c=1 and state 2 - but the scene it builds is a data-segment address, the frame blanks and the flip rate falls 44 -> 10 per second, so the switch stays off by default.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.960-0.967. Gate 3 is NOT MET. The screen switch sits in state 1 because the TitleStateController's scene lookup has nothing to find: its record array at [ctl+0x308] holds 0 records (begin == end, measured), so +0x48 stays 0 and the phase raiser can only build a stand-in scene that blanks the frame.",
     "points": [
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
       "GPU: 100 % - the title screen is the guest's own composite, 100.0 % lit at colour ratio 0.960 after the switch left state 0 (0.967 in (lz)); the title fade's longest submission fell 1493.0 -> 1260.9 ms when the per-pixel stage rules were inlined",
@@ -57,7 +57,7 @@
       "Next: name the owner that should dispatch an update into the controller [switch+0x88] (class 0x40c37300, whose own vtable holds no writer of +0x1c), so its phase reaches 1 and the switch leaves state 1"
     ]
   },
-  "stop": "(aj) State 1 waits for the TitleStateController phase +0x1c. Its raiser 0x40353960 is reached only through a message tail that no dispatch takes, and the class's initialisers never run. P2_CTRL_ADVANCE=1 runs them and reaches phase 1 and switch state 2, but +0x330 becomes a data address, the frame blanks and the rate falls to 10/s, so it is off by default. Gate 3 NOT MET.",
+  "stop": "(ak) The TitleStateController's scene registry is empty: [ctl+0x310] == [ctl+0x318], n=0, so 0x403598a0 returns 0, +0x48 stays 0 and the switch waits in state 1. The asset that fills the array (0x40359150, from 0x4035349b) leaves it empty. Gate 3 NOT MET.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Find who fills the scene registry 0x40353470 looks its key up in (0x403598a0 on +0x308) and which message carries the screen name, so the advance builds the real scene.",
+  "next_measurement": "Read 0x40c56968 as a descriptor, find the asset it names, and check the port's resource layer answer; one record in [ctl+0x308] makes 0x403598a0 return a real scene.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],

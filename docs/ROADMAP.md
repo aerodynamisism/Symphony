@@ -12,7 +12,13 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (aj): **Gate 3 is NOT MET. State 1 waits on the TitleStateController's phase, and the
+- Current stop (ak): **Gate 3 is NOT MET. The scene registry is empty.** The TitleStateController's
+  lookup `0x403598a0` scans an array of 0x150-byte records at `[ctl+0x308]` (begin `+0x310`, end
+  `+0x318`); a run measures `begin == end` — **0 records** — so it returns 0 before any name compare,
+  `+0x48` stays 0, and the phase raiser builds a stand-in scene (`+0x330 = 0x40cb09a0`). The (aj)
+  opt-in that reached state 2 is removed because it blanked the frame at 10 flips/s; the default
+  build is unchanged (state 1, title drawn, flip-260 `sha256 a2f5c083…`, exit 0).
+- Previous stop (aj): **Gate 3 is NOT MET. State 1 waits on the TitleStateController's phase, and the
   port can raise it — at a cost.** The phase raiser `0x40353960` has one caller, the message tail
   `0x40353952` in `0x40353900` (vtable slot 0x1c8), which no dispatch in a run reaches; the class's own
   initialisers (`0x40353d80`, `0x40353420`, `0x40353470`) never run, so `+0x338` holds `0x10` and `+0x48`
