@@ -528,3 +528,9 @@ uint64_t p2_chain_target(uint64_t value, int off);
  * means the store writes an immediate (`REX C7 /0 imm32`), and -1 with 0 means the encoding is not one of
  * the forms a write watch can read. Used by the watch's store-time hook in `src/boot/boot.c`. */
 int p2_store_src_index(const unsigned char *b, int *imm_out);
+
+/* The `disp8` field offset of a store instruction with a one-byte displacement, or -1. The image
+ * writes the driver's record field with two such forms: `48 89 73 38` (`mov %rsi,0x38(%rbx)`, the
+ * app's setter at 0x403b01ff) and `48 c7 43 38 ...` (`movq $0,0x38(%rbx)`, the constructor at
+ * 0x402f6152). Both report 0x38. */
+int p2_store_disp8(const unsigned char *b);

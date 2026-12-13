@@ -16236,9 +16236,11 @@ static void front_switch_watch(void)
                 if (a)
                     armed_ptr = 1;
             }
-            if (!armed_rec && m0 && front_mapped(m0 + 0x38, 8) &&
-                p2_watch_write_repeat(((uintptr_t)m0 + 0x38) & ~(uintptr_t)7, 8, "driver-active-user"))
-                armed_rec = 1;
+            /* The record word is not trapped from flip 1: trapping it there costs the whole run
+             * (measured 2026-12-13 (is), 0.0 flips/s), and the store that matters fires once at the
+             * load-start edge. The flip-window arm below traps exactly that window instead. */
+            (void)armed_rec;
+            (void)m0;
         }
     }
     /* Cheap, watch-free history of the one field that decides the pump: read `[driver+0x38]` every
@@ -16258,11 +16260,37 @@ static void front_switch_watch(void)
                                ? *(volatile uint64_t *)(uintptr_t)(drv + 0x38)
                                : 0;
         if (!have || f != last) {
-            fprintf(stderr, "[driverfield] flip %lu driver 0x%llx +0x38 0x%llx%s\n", n,
-                    (unsigned long long)drv, (unsigned long long)f,
+            const uint64_t vt = drv && front_mapped(drv, 8)
+                                    ? *(volatile uint64_t *)(uintptr_t)drv
+                                    : 0;
+            fprintf(stderr, "[driverfield] flip %lu driver 0x%llx vt 0x%llx +0x38 0x%llx%s\n", n,
+                    (unsigned long long)drv, (unsigned long long)vt, (unsigned long long)f,
                     have ? "" : " (first read)");
             have = 1;
             last = f;
+        }
+        /* Bounded trap of the store that clears the field. The watch re-protects the page after every
+         * store, which starves a live run (0.0 flips/s, pass (is)), so it is armed only for the window
+         * the poll dates the clear to (flip 390-400, the load-start edge, pass (jl)) and disarmed at
+         * 400. Opt-in with P2_DRIVER_WATCH=1, like the other driver watches. */
+        static int dw2 = -1;
+        if (dw2 < 0) {
+            const char *e = getenv("P2_DRIVER_WATCH");
+            dw2 = e && *e && *e != '0';
+        }
+        static int win; /* 0 not yet, 1 armed, 2 disarmed */
+        if (dw2 && drv && !win && n >= 395 &&
+            p2_watch_write_repeat((uintptr_t)drv & ~(uintptr_t)0xfff, 4096,
+                                  "driver-page-window")) {
+            win = 1;
+            fprintf(stderr, "[driverfield] window armed at flip %lu on 0x%llx +0x38 (value 0x%llx)\n",
+                    n, (unsigned long long)drv, (unsigned long long)f);
+        }
+        if (dw2 && win == 1 && n >= 430) {
+            win = 2;
+            p2_watch_write_range_stop();
+            fprintf(stderr, "[driverfield] window disarmed at flip %lu; +0x38 0x%llx\n", n,
+                    (unsigned long long)f);
         }
     }
     if (!g_front_switch || !g_front_module)

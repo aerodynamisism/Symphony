@@ -3976,3 +3976,14 @@ ctest `pump_gate` with the real bytes `48 89 73 38` and `48 c7 43 38 00 00 00 00
 logs every store into a span (bounded at 64, opt-in only). `front_switch_watch()` reads `[driver+0x38]` each
 flip and prints `[driverfield]` on change: measured, it is non-zero at flip 1 and **0 at flip 395**, the
 load-start edge. Status: `implemented`, `unit-tested`, `integration-tested`.
+
+
+### Range-watch page handling and the measured clear of `[driver+0x38]` (jm)
+
+The range write watch no longer leaves a watched page read-only when a store lands outside the span: it
+restores `PROT_READ|PROT_WRITE`, and a repeat watch lets that one store through with `TF` set and takes the
+page back on the trap (`src/boot/boot.c`, `g_range_page_step`). Measured: a run with the driver watches went
+from **0.0 flips/s** to **32.5 flips/s**; a default run is **55.6 flips/s**. With the driver's whole page
+protected across flips 395-430 and no store reported, `[driver+0x38]` still reads 0 while the object's vtable
+stays `0x40c3b490`, so the clear is not a store through that mapping. `p2_store_disp8()` reports the field
+offset a store instruction names. Status: `implemented`, `unit-tested`, `integration-tested`.

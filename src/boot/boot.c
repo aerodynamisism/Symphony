@@ -492,6 +492,11 @@ static p2_write_range g_write_ranges[P2_WRITE_RANGES];
  * destination word is read and printed, and the page is protected again so later stores are seen. */
 static int g_range_step = -1;
 static uintptr_t g_range_step_addr;
+/* The page a repeat watch re-protects after a store that is *outside* its span: that store is let
+ * through by a one-instruction window (page read/write, TF set) and the page goes read-only again on
+ * the trap, so the watched field keeps its traps while the page's other fields still run. */
+static int g_range_page_step = -1;
+static uintptr_t g_range_page_addr;
 unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag);
 void p2_watch_write_range_stop(void);
 
@@ -4082,6 +4087,16 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
         mprotect((void *)g_code_count_page, 0x1000, PROT_READ);
         return;
     }
+    if (sig == SIGTRAP && g_range_page_step >= 0) {
+        const int i = g_range_page_step;
+        g_range_page_step = -1;
+        uc->uc_mcontext.gregs[REG_EFL] &= ~0x100;
+        if (g_write_ranges[i].armed && g_write_ranges[i].repeat && g_write_ranges[i].stores < 64)
+            mprotect((void *)g_range_page_addr, 4096, PROT_READ);
+        else if (g_write_ranges[i].armed)
+            mprotect((void *)g_range_page_addr, 4096, PROT_READ | PROT_WRITE);
+        return;
+    }
     if (sig == SIGTRAP && g_range_step >= 0) {
         const int i = g_range_step;
         const uintptr_t a = g_range_step_addr;
@@ -4217,14 +4232,15 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                 const char *where = (g_image && ip >= (unsigned long long)(uintptr_t)g_image->base)
                                         ? "guest"
                                         : "port";
-                char l4[224];
+                char l4[256];
+                const int disp = p2_store_disp8((const unsigned char *)(uintptr_t)ip);
                 snprintf(l4, sizeof(l4),
                          "[writewatch] %s: store %llu at 0x%llx value %s0x%llx (%s RIP 0x%llx, guest "
-                         "0x%llx)\n",
+                         "0x%llx, field +0x%x of the store's base)\n",
                          g_write_ranges[i].tag ? g_write_ranges[i].tag : "range",
                          (unsigned long long)g_write_ranges[i].stores, (unsigned long long)a,
                          known ? "" : "?", (unsigned long long)val, where,
-                         (unsigned long long)ip, gsite);
+                         (unsigned long long)ip, gsite, disp < 0 ? 0 : disp);
                 write_str(l4);
                 /* Protect the page again so the whole history of the field is reported, up to a cap:
                  * past it the page stays writable, because a live engine page cannot be trapped
@@ -4235,9 +4251,24 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                     mprotect((void *)page, 4096, PROT_READ | PROT_WRITE);
                 fs_set(host); /* the guest resumes at the faulting instruction */
             } else {
+                /* A store into the same page but outside the watched span: the page must go back to
+                 * read/write, or the guest retries this store and faults forever. Measured 2026-12-13
+                 * (jm): the page-holding watch on one field left the page read-only here and the run
+                 * took 0 flips in 26 s (out/logs/jm1.log), because the driver's other fields share the
+                 * page with the watched word. */
+                if (g_write_ranges[i].repeat && g_write_ranges[i].stores < 64) {
+                    /* Let this one store through and take the page back on the trap, so the watched
+                     * field keeps trapping while the page's other fields keep running. */
+                    mprotect((void *)page, 4096, PROT_READ | PROT_WRITE);
+                    uc->uc_mcontext.gregs[REG_EFL] |= 0x100;
+                    g_range_page_step = i;
+                    g_range_page_addr = page;
+                    fs_set(host);
+                    return;
+                }
+                mprotect((void *)page, 4096, PROT_READ | PROT_WRITE);
                 fs_set(host); /* the guest resumes at the faulting instruction */
             }
-            return;
             return;
         }
     }

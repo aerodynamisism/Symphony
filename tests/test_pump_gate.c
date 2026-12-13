@@ -58,6 +58,11 @@ int main(void)
         CHECK(p2_store_src_index(setter, &imm) == 6 && imm == 0, "48 89 73 38 reads RSI");
         CHECK(p2_store_src_index(clear, &imm) == -1 && imm == 1, "48 c7 43 38 is an immediate");
         CHECK(p2_store_src_index(mov_r8, &imm) == 8 && imm == 0, "REX.R names r8");
+        /* The field offset both forms name, from the image: +0x38 of the store's base object. */
+        CHECK(p2_store_disp8(setter) == 0x38, "48 89 73 38 stores to +0x38");
+        CHECK(p2_store_disp8(clear) == 0x38, "48 c7 43 38 stores to +0x38");
+        static const unsigned char nodisp[3] = {0x48, 0x89, 0x03}; /* mov %rax,(%rbx) */
+        CHECK(p2_store_disp8(nodisp) == -1, "no displacement form reports -1");
     }
 
     /* The chained write watch follows a stored pointer to the field it names: the measured offset is

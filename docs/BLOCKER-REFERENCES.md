@@ -4579,3 +4579,14 @@ by all 20 checkouts (Expanded).
 | B37 | the App's message pump `0x40014030` never runs | **Dated**: `[driver+0x38]` is non-zero at flip 1 and 0 at flip 395, the load-start edge; the clearing store is a one-shot guest store the watch did not trap | that guest store's RIP | open, measured | `out/logs/ix1.log` (`[driverfield] flip 1 … / flip 395 … 0x0`) |
 | B41 | the watch could not report a store's value | **Fixed**: `store_value_at()` + `p2_store_src_index()` print RIP, value and side (`guest`/`port`) without single-stepping | none | `implemented`, `unit-tested`, `integration-tested` | ctest `pump_gate`, `out/logs/is1.log` |
 | B42 | the port's substitute at `[driver+0x38]` | it is load-bearing: removing it stalls the run at 0.1 flips/s | the app's own scene name | open, measured | `out/logs/iy1.log` vs `out/logs/iz1.log` |
+
+
+## (jm) the record word's clear is not a store through its own mapping
+
+**Pattern.** `python3 tools/ref_search.py 'page protection watch misses unmapped zeroed field'` — **NOT
+COVERED** by all 20 checkouts.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B37 | the App's pump `0x40014030` never runs | **Narrowed**: `[driver+0x38]` goes to 0 with its page protected for the whole window and no store reported, same object and vtable | the mapping change (allocator / alias) | open, measured | `out/logs/jm12.log` (`[driverfield] flip 399 … 0x0`, no `store` line) |
+| B43 | a watched page left read-only stalled a run at 0 flips/s | **Fixed**: the out-of-span branch restored read/write, and a repeat watch passes one store through with `TF` | none | `implemented`, `unit-tested`, `integration-tested` | `out/logs/jm1.log` (0.0) vs `out/logs/jm12.log` (32.5) |

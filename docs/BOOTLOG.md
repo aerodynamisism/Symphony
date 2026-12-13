@@ -20395,3 +20395,73 @@ at 49.8 % lit, B `out/lz-settled/flip-0460.png` 1,433 colours at 100.0 % lit, ra
 **Next measurement.** Trap the load-start edge: arm a repeating watch on `[driver+0x38]` for the single flip
 window around 392-396 only (arm before flip 390, disarm after 400), so the clearing store is trapped without
 starving the run, and print its RIP and value; that names the guest instruction that clears the app's record.
+
+## (jm) the record word is not cleared by a store through its own mapping, and the write watch no longer stalls a run, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `ctest --test-dir build` (32/32), default runs
+`./build/src/p2boot Game/CUSA00743 --timeout 16` (exit 0, no fault, **55.6 flips/s**, `out/logs/jm11.log`),
+probe runs `P2_DRIVER_WATCH=1 ... --timeout 24` (exit 0, **32.5 flips/s**, `out/logs/jm12.log`), the window
+experiments `out/logs/jm3.log` .. `out/logs/jm8.log`, capture `P2_FLIP_EVERY=60 P2_FRAME_DIR=out/jm9 ...
+--timeout 22` (exit 0, **36.2 flips/s**, `out/logs/jm10.log`), gdb runs `/tmp/gdb1.log`, `/tmp/gdb2.log`.
+
+**Fixed: a watched page left read-only stalled the run.** The range-watch SIGSEGV branch handled a store
+*inside* the span but, for a store into the same page outside it, resumed the guest with the page still
+read-only (`src/boot/boot.c`, the else branch before this pass). The guest then re-executed the same store
+and faulted forever: measured **0.0 flips/s in 26 s** (`out/logs/jm1.log`). The branch now restores
+`PROT_READ|PROT_WRITE`. A repeat watch additionally lets one out-of-span store through with `TF` set and
+takes the page back on the trap (`g_range_page_step` in `src/boot/boot.c`), so the watched field keeps its
+traps while the page's other fields keep running. Measured after the fix: **32.5 flips/s** with the driver
+watches on, against **0.0** before; a default run arms nothing and stays at **55.6 flips/s**.
+
+**The window trap, bounded.** `front_switch_watch()` now arms `p2_watch_write_repeat()` on the driver's page
+only for flips 395-430 (opt-in with `P2_DRIVER_WATCH=1`) and disarms with `p2_watch_write_range_stop()`, so
+a live run is not starved by a page the engine writes every frame.
+
+**Measured: the field goes to 0 with the whole page protected and no store reported.** With the page
+read-only for the entire window the poll still reads:
+
+```
+[driverfield] flip 1 driver 0x55ea9f57af30 vt 0x40c3b490 +0x38 0x55ea9fb56790 (first read)
+[driverfield] window armed at flip 395 on 0x55ea9f57af30 +0x38 (value 0x55ea9fb56790)
+[driverfield] flip 399 driver 0x55ea9f57af30 vt 0x40c3b490 +0x38 0x0
+```
+
+The vtable stays `0x40c3b490` (`Sexy::OrbisProfileDriver`) and the object address is unchanged, so this is
+the same object, and **no `[writewatch] driver-page-window: store` line exists in the run**: no instruction
+stored into that page while it was protected. A store through the same mapping cannot do that. The field is
+therefore cleared by something the page protection does not cover - a mapping change (the port's allocator /
+`munmap`+`mmap` path) or an alias of the same memory - not by a guest `mov` into `+0x38`. Stated plainly: the
+clearing store is **not named**; the measurement rules out a store through the object's own mapping.
+
+**New decode helper.** `p2_store_disp8()` (`src/runtime/modules/p2gate.c`) reports the field offset a store
+instruction names, and the write-watch line now carries it; ctest `pump_gate` pins the image's own bytes
+`48 89 73 38` (the setter at `0x403b01ff`) and `48 c7 43 38 ..` (the constructor store at `0x402f6152`) to
+`+0x38`.
+
+**The object `0x403af350` returns.** Disassembled from the image (`out/disasm/load0.txt`): `0x403af350`
+searches the list at `[this+0x20]` for an entry whose `[entry+0x58]` object returns the requested id from
+vtable slot `0x18`, and otherwise creates one through `0x40447c70` with the app singleton. The entry it
+returns is the app's screen object, not the profile record.
+
+**Verdict: `0x40226d20` does not store 1, and `0x40014030` does not run.** Ctor `0x4021c420`, the
+`0x401f2b60` call, `0x40226d20`, the `0x40226d89` store and the `0x4034e6f1` read are all 0 hits; the switch
+still holds state 1 at `0x403000ed`.
+
+**Frame.** `out/jm9/flip-0442.png`: a black triangle filling the upper left, a grey diagonal gradient to the
+lower right with a soft bright spot at the right edge, and one small light glyph near the middle - a partly
+composed surface, 32 colours at 49.8 % lit.
+
+frame diff: `python3 tools/frame_compare.py out/jm9 --against out/lz-settled/flip-0460.png` -> A 32 colours
+at 49.8 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.022, lit +50.2 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'page protection watch misses unmapped zeroed field'`
+reports NOT COVERED by all 20 checkouts: no reference traps a field through a protected page, so nothing was
+copied.
+
+**Reference comparison.** No reference emitter capture is available on this machine (`docs/TOOLING.md`), so
+the comparison is `tools/frame_compare.py` at this run's own dump index: A `out/jm9/flip-0442.png` 32 colours
+at 49.8 % lit, B `out/lz-settled/flip-0460.png` 1,433 colours at 100.0 % lit, ratio 0.022, lit +50.2 pp.
+
+**Next measurement.** Name the mapping change: log `munmap`/`mmap`/`sceKernelReleaseDirectMemory` in the port
+for the frame range around flip 396 with the released address, and check whether it covers the driver's page;
+that decides between the allocator path and an alias of the same memory.

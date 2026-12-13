@@ -63,6 +63,24 @@ int p2_store_src_index(const unsigned char *b, int *imm_out)
     return (int)(((m >> 3) & 7) + ((rex > 0 && (rex & 0x4)) ? 8 : 0));
 }
 
+int p2_store_disp8(const unsigned char *b)
+{
+    if (!b)
+        return -1;
+    int i = 0;
+    while (i < 3 && (b[i] == 0x66 || b[i] == 0x67 || b[i] == 0xf3 || b[i] == 0xf2))
+        i++;
+    if (b[i] >= 0x40 && b[i] <= 0x4f)
+        i++;
+    const unsigned char op = b[i++];
+    if (op != 0x89 && op != 0xc7)
+        return -1;
+    const unsigned char m = b[i];
+    if ((m >> 6) != 1)
+        return -1; /* not a disp8 form: the field offset is not in one byte */
+    return (int)b[i + 1];
+}
+
 uint64_t p2_chain_target(uint64_t value, int off)
 {
     if (!value)
