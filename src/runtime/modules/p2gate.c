@@ -63,6 +63,16 @@ int p2_store_src_index(const unsigned char *b, int *imm_out)
     return (int)(((m >> 3) & 7) + ((rex > 0 && (rex & 0x4)) ? 8 : 0));
 }
 
+uint64_t p2_hw_store_site(uint64_t sample_ip, unsigned insn_len)
+{
+    /* A hardware write breakpoint reports the instruction pointer *after* the store it trapped, so the
+     * store's own address is the sample minus the store's length. The driver's field is written by a
+     * 4-byte `mov %rsi,0x38(%rbx)` at 0x403b01ff (`48 89 73 38`), which a sample at 0x403b0203 names. */
+    if (!sample_ip || insn_len == 0 || insn_len > sample_ip)
+        return 0;
+    return sample_ip - insn_len;
+}
+
 int p2_store_disp8(const unsigned char *b)
 {
     if (!b)

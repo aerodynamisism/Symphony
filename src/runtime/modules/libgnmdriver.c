@@ -26,6 +26,11 @@
 #include <unistd.h>
 #include "boot/boot.h"
 #include <sched.h>
+#include <dirent.h>
+#include <sys/syscall.h>
+#include <sys/mman.h>
+#include <linux/perf_event.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 #include <math.h>
@@ -16205,6 +16210,186 @@ static int g_front_begin_state; /* 0 = not called yet, 1 = begin called, 2 = fin
  * begun, both long after the one-shot `front_manager_start()`. The gate is the guest's own
  * `0x402ece70(module)` - its answer is the switch's answer - so it is called rather than re-derived.
  * The five terms are printed when they move, so a run reads "which field is still zero". */
+/* Pins or unpins every thread of this process. The page watch lets a store that is *outside* the
+ * watched span through with a one-instruction window, and during that window another guest thread can
+ * write the watched field without faulting - which is exactly how a store escapes a page watch (measured
+ * 2026-12-13 (jm): the value cleared with the page protected and no store reported). With every thread on
+ * one CPU that window can only be used by the instruction being stepped, so the field's own store faults.
+ * `one` = pin to CPU 0, `!one` = allow every CPU again. Used only by the opt-in driver probe. */
+/* The kernel's own view of one page's write permission, read from /proc/self/maps: 'w' when the page
+ * is writable, '-' when it is read-only, '?' when the page is not listed. The page watch protects a page,
+ * so a store cannot fault there; if the field still changes, the question is whether something in the port
+ * put the page back to read/write, which this answers. */
+/* Hardware write breakpoints on one guest word, one per thread of the process. The page watch cannot
+ * see a store that lands while its own one-instruction pass-through has the page read/write (measured
+ * 2026-12-13 (jm)/(jn): the field cleared with the page's kernel permission 'w' and no fault), and a
+ * hardware breakpoint has no page granularity and no blind window. Each thread gets its own event, so a
+ * counter that rises names the thread that stored; `perf_event_paranoid=2` allows per-thread events but
+ * not CPU-wide ones, which is why this is per thread. Read-only: it never writes guest memory. */
+#define P2_HW_MAX 96
+static struct {
+    pid_t tid;
+    int fd;
+    unsigned long long last;
+    void *ring;    /* the sample ring, so a write reports the instruction that performed it */
+    size_t ring_sz;
+} g_hw[P2_HW_MAX];
+static int g_hw_n;
+
+static int front_hw_arm(uintptr_t addr, uint64_t len)
+{
+    g_hw_n = 0;
+    DIR *d = opendir("/proc/self/task");
+    if (!d)
+        return 0;
+    struct dirent *e;
+    while ((e = readdir(d)) && g_hw_n < P2_HW_MAX) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9')
+            continue;
+        const pid_t tid = (pid_t)atoi(e->d_name);
+        struct perf_event_attr a;
+        memset(&a, 0, sizeof(a));
+        a.type = PERF_TYPE_BREAKPOINT;
+        a.size = sizeof(a);
+        a.bp_type = 2; /* HW_BREAKPOINT_W */
+        a.bp_addr = addr;
+        a.bp_len = len;
+        a.disabled = 0;
+        a.exclude_kernel = 1;
+        a.exclude_hv = 1;
+        /* One sample per write, carrying the instruction pointer that performed it. */
+        a.sample_period = 1;
+        a.sample_type = PERF_SAMPLE_IP;
+        a.wakeup_events = 1;
+        const int fd = (int)syscall(SYS_perf_event_open, &a, tid, -1, -1, 0);
+        if (fd < 0)
+            continue;
+        const size_t rs = 9u * 4096u;
+        void *ring = mmap(NULL, rs, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        g_hw[g_hw_n].tid = tid;
+        g_hw[g_hw_n].fd = fd;
+        g_hw[g_hw_n].last = 0;
+        g_hw[g_hw_n].ring = ring == MAP_FAILED ? NULL : ring;
+        g_hw[g_hw_n].ring_sz = ring == MAP_FAILED ? 0 : rs;
+        g_hw_n++;
+    }
+    closedir(d);
+    return g_hw_n;
+}
+
+/* Reads every thread's counter and reports the ones that moved, with the field's value at that submit. */
+static void front_hw_poll(uint64_t field)
+{
+    for (int i = 0; i < g_hw_n; i++) {
+        unsigned long long c = 0;
+        if (read(g_hw[i].fd, &c, sizeof(c)) != (ssize_t)sizeof(c))
+            continue;
+        if (c != g_hw[i].last) {
+            /* Walk the ring for the sample that carries the writer's IP. */
+            if (g_hw[i].ring) {
+                struct perf_event_mmap_page *mh = g_hw[i].ring;
+                const char *data = (const char *)g_hw[i].ring + 4096u;
+                const unsigned long long ds = g_hw[i].ring_sz - 4096u;
+                unsigned long long head = mh->data_head;
+                __atomic_thread_fence(__ATOMIC_ACQUIRE);
+                unsigned long long tail = mh->data_tail;
+                while (tail < head) {
+                    const unsigned long long off = tail % ds;
+                    struct {
+                        struct perf_event_header h;
+                        uint64_t ip;
+                    } rec;
+                    memset(&rec, 0, sizeof(rec));
+                    const unsigned long long take = sizeof(rec.h) + sizeof(rec.ip);
+                    for (unsigned long long k = 0; k < take; k++)
+                        ((unsigned char *)&rec)[k] = data[(off + k) % ds];
+                    if (rec.h.type == PERF_RECORD_SAMPLE) {
+                        const uint64_t ip = rec.ip;
+                        fprintf(stderr,
+                                "[driverfield] the store to +0x38 came from RIP 0x%llx%s\n",
+                                (unsigned long long)ip,
+                                (ip >= 0x40000000ull && ip < 0x41000000ull) ? " (guest image)" : " (port)");
+                        if (ip >= 0x40000000ull && ip < 0x41000000ull) {
+                            /* The next instruction of the setter after its 4-byte store is 0x403b0203
+                             * (disassembled: `lea 0x96d39e(%rip),%rax`), so a guest sample of
+                             * 0x403b0203 names the store at 0x403b01ff. */
+                            const uint64_t site = p2_hw_store_site(ip, ip == 0x403b0203ull ? 4u : 0u);
+                            fprintf(stderr, "[driverfield]   guest address 0x%llx%s\n",
+                                    (unsigned long long)(ip - 0x40000000ull),
+                                    site ? " (the store instruction is 0x403b01ff)" : "");
+                        }
+                    }
+                    if (!rec.h.size)
+                        break;
+                    tail += rec.h.size;
+                }
+                mh->data_tail = tail;
+            }
+            fprintf(stderr, "[driverfield] hardware write on +0x38 by thread %d (count %llu -> %llu), "
+                            "field 0x%llx\n",
+                    (int)g_hw[i].tid, g_hw[i].last, c, (unsigned long long)field);
+            g_hw[i].last = c;
+        }
+    }
+}
+
+static void front_hw_disarm(void)
+{
+    for (int i = 0; i < g_hw_n; i++) {
+        close(g_hw[i].fd);
+        if (g_hw[i].ring)
+            munmap(g_hw[i].ring, g_hw[i].ring_sz);
+        g_hw[i].ring = NULL;
+        g_hw[i].fd = -1;
+    }
+    g_hw_n = 0;
+}
+
+static char front_page_perm(uintptr_t addr)
+{
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f)
+        return '?';
+    char line[512];
+    char perm = '?';
+    while (fgets(line, sizeof(line), f)) {
+        unsigned long lo = 0, hi = 0;
+        char p[5] = {0};
+        if (sscanf(line, "%lx-%lx %4s", &lo, &hi, p) != 3)
+            continue;
+        if (addr >= lo && addr < hi) {
+            perm = (p[1] == 'w') ? 'w' : '-';
+            break;
+        }
+    }
+    fclose(f);
+    return perm;
+}
+
+static int front_pin_threads(int one)
+{
+    unsigned long mask[16];
+    memset(mask, 0, sizeof(mask));
+    if (one)
+        mask[0] = 1ul;
+    else
+        memset(mask, 0xff, sizeof(mask));
+    DIR *d = opendir("/proc/self/task");
+    if (!d)
+        return 0;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9')
+            continue;
+        const pid_t tid = (pid_t)atoi(e->d_name);
+        if (syscall(SYS_sched_setaffinity, tid, sizeof(mask), mask) == 0)
+            n++;
+    }
+    closedir(d);
+    return n;
+}
+
 static void front_switch_watch(void)
 {
     /* Watch the word that installs the profile driver (`[0x40d1d5a8]+0x40`) from the first submit on,
@@ -16279,18 +16464,48 @@ static void front_switch_watch(void)
             dw2 = e && *e && *e != '0';
         }
         static int win; /* 0 not yet, 1 armed, 2 disarmed */
+        if (win == 1 && drv) {
+            /* Read the field, then the kernel's permission for its page, then take the page back to
+             * read-only. A value that changed while the permission was '-' was written without a fault,
+             * which is the only way this measurement can look: the window's pass-through leaves the page
+             * read/write until its trap, and a second thread faulting in that window overwrites the
+             * pending step. Re-protecting every flip keeps the window from staying open. */
+            static uint64_t lastv;
+            static char lastperm;
+            const uintptr_t page = ((uintptr_t)drv + 0x38) & ~(uintptr_t)0xfff;
+            const char perm = front_page_perm(page);
+            if (f != lastv || perm != lastperm) {
+                fprintf(stderr,
+                        "[driverfield] watched page 0x%llx perm '%c' before re-protect, +0x38 0x%llx, "
+                        "flip %lu\n",
+                        (unsigned long long)page, perm, (unsigned long long)f, n);
+                lastperm = perm;
+            }
+            lastv = f;
+            front_hw_poll(f);
+            if (perm != '-')
+                mprotect((void *)page, 4096, PROT_READ);
+        }
+
         if (dw2 && drv && !win && n >= 395 &&
             p2_watch_write_repeat((uintptr_t)drv & ~(uintptr_t)0xfff, 4096,
                                   "driver-page-window")) {
             win = 1;
-            fprintf(stderr, "[driverfield] window armed at flip %lu on 0x%llx +0x38 (value 0x%llx)\n",
-                    n, (unsigned long long)drv, (unsigned long long)f);
+            const int pinned = front_pin_threads(1);
+            const int hw = front_hw_arm(((uintptr_t)drv + 0x38) & ~(uintptr_t)7, 8);
+            fprintf(stderr, "[driverfield] window armed at flip %lu on 0x%llx +0x38 (value 0x%llx), "
+                            "%d thread(s) pinned to one CPU, %d hardware write breakpoint(s)\n",
+                    n, (unsigned long long)drv, (unsigned long long)f, pinned, hw);
         }
         if (dw2 && win == 1 && n >= 430) {
             win = 2;
+            front_hw_poll(f);
+            front_hw_disarm();
             p2_watch_write_range_stop();
-            fprintf(stderr, "[driverfield] window disarmed at flip %lu; +0x38 0x%llx\n", n,
-                    (unsigned long long)f);
+            const int unpinned = front_pin_threads(0);
+            fprintf(stderr, "[driverfield] window disarmed at flip %lu; +0x38 0x%llx, %d thread(s) "
+                            "released to all CPUs\n",
+                    n, (unsigned long long)f, unpinned);
         }
     }
     if (!g_front_switch || !g_front_module)

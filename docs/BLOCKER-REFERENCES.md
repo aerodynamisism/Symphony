@@ -4590,3 +4590,14 @@ COVERED** by all 20 checkouts.
 | --- | --- | --- | --- | --- | --- |
 | B37 | the App's pump `0x40014030` never runs | **Narrowed**: `[driver+0x38]` goes to 0 with its page protected for the whole window and no store reported, same object and vtable | the mapping change (allocator / alias) | open, measured | `out/logs/jm12.log` (`[driverfield] flip 399 … 0x0`, no `store` line) |
 | B43 | a watched page left read-only stalled a run at 0 flips/s | **Fixed**: the out-of-span branch restored read/write, and a repeat watch passes one store through with `TF` | none | `implemented`, `unit-tested`, `integration-tested` | `out/logs/jm1.log` (0.0) vs `out/logs/jm12.log` (32.5) |
+
+
+## (jn) the named writer of `[driver+0x38]`
+
+**Pattern.** `python3 tools/ref_search.py 'hardware breakpoint perf_event_open write watch'` — **NOT
+COVERED** by all 20 checkouts.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B37 | the App's pump `0x40014030` never runs | **Named**: the app's own setter `0x403b01ff` (`48 89 73 38`) stores 0 into `+0x38` at the load-start edge, announced through slot `0x8`; the App's read then sees 0 | why the app detaches the record, and what should re-publish it | open, measured | `out/logs/jn12.log` (`the store to +0x38 came from RIP 0x403b0203`, `field 0x0`) |
+| B44 | a page watch cannot report a store that lands in its own pass-through window | **Answered**: use a hardware write breakpoint, which has no page granularity | none | `implemented`, `unit-tested`, `guest-verified` | `out/logs/jn12.log`, ctest `pump_gate` |

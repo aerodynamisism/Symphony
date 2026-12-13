@@ -534,3 +534,8 @@ int p2_store_src_index(const unsigned char *b, int *imm_out);
  * app's setter at 0x403b01ff) and `48 c7 43 38 ...` (`movq $0,0x38(%rbx)`, the constructor at
  * 0x402f6152). Both report 0x38. */
 int p2_store_disp8(const unsigned char *b);
+
+/* The store's own address from a hardware-breakpoint sample: x86 reports the instruction pointer after
+ * the trapped store, so `p2_hw_store_site(0x403b0203, 4)` is `0x403b01ff`, the `mov %rsi,0x38(%rbx)`
+ * that writes the profile driver's active-record field. */
+uint64_t p2_hw_store_site(uint64_t sample_ip, unsigned insn_len);

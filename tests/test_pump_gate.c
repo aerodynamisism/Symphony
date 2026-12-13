@@ -63,6 +63,10 @@ int main(void)
         CHECK(p2_store_disp8(clear) == 0x38, "48 c7 43 38 stores to +0x38");
         static const unsigned char nodisp[3] = {0x48, 0x89, 0x03}; /* mov %rax,(%rbx) */
         CHECK(p2_store_disp8(nodisp) == -1, "no displacement form reports -1");
+        /* A hardware write breakpoint reports the pointer *after* the store: the image's 4-byte
+         * `mov %rsi,0x38(%rbx)` at 0x403b01ff samples at 0x403b0203, the next instruction there. */
+        CHECK(p2_hw_store_site(0x403b0203ull, 4u) == 0x403b01ffull, "sample 0x403b0203 is the store at 0x403b01ff");
+        CHECK(p2_hw_store_site(0x403b0203ull, 0u) == 0, "no length, no site");
     }
 
     /* The chained write watch follows a stored pointer to the field it names: the measured offset is

@@ -20465,3 +20465,76 @@ at 49.8 % lit, B `out/lz-settled/flip-0460.png` 1,433 colours at 100.0 % lit, ra
 **Next measurement.** Name the mapping change: log `munmap`/`mmap`/`sceKernelReleaseDirectMemory` in the port
 for the frame range around flip 396 with the released address, and check whether it covers the driver's page;
 that decides between the allocator path and an alias of the same memory.
+
+## (jn) the store that clears `[driver+0x38]` is named: the app's own setter `0x403b01ff` with `rsi=0`, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `ctest --test-dir build` (32/32), default run
+`./build/src/p2boot Game/CUSA00743 --timeout 16` (exit 0, no fault, **55.4 flips/s**, `out/logs/jn9.log`),
+probe runs `P2_DRIVER_WATCH=1 ... --timeout 24/26` (exit 0, **32.6 flips/s**, `out/logs/jn12.log`; earlier
+`out/logs/jn1.log` .. `out/logs/jn8.log`), capture `P2_FLIP_EVERY=60 P2_FRAME_DIR=out/jn10 ... --timeout 22`
+(exit 0, **36.1 flips/s**, `out/logs/jn11.log`).
+
+**The store is named, from measurement.** The page watch could not see it because its own one-instruction
+pass-through leaves the page read/write (`[driverfield] watched page ... perm 'w' ... +0x38 0x0`), so the
+last pass's "no store reported" was the watch, not the guest. A hardware write breakpoint has no page
+granularity: one `perf_event_open` breakpoint per thread of the process (`front_hw_arm()` in
+`src/runtime/modules/libgnmdriver.c`, counting with `PERF_SAMPLE_IP` on a ring buffer) reports exactly one
+write in the whole window:
+
+```
+[driverfield] the store to +0x38 came from RIP 0x403b0203 (guest image)
+[driverfield]   guest address 0x3b0203 (the store instruction is 0x403b01ff)
+[driverfield] hardware write on +0x38 by thread 225562 (count 0 -> 1), field 0x0
+```
+
+x86 reports the pointer after the trapped store, so the writer is **`0x403b01ff`, `mov %rsi,0x38(%rbx)`
+(`48 89 73 38`), inside the app's own setter `0x403b01f0`, with `rsi = 0`** - the guest image, not the port.
+The disassembly of that function (`out/disasm/load0.txt`) shows why the null write is the interesting one:
+`0x403b01f9 cmp %rsi,0x38(%rbx)` / `0x403b01fd je 0x403b0234` is an early return when the value would not
+change, so the app *deliberately* replaced a non-null record with NULL and then called
+`[[0x40d1d5a8]+0x900]` slot `0x8` (`0x403b0203 lea ... ; call 0x40447c50`) to announce it. That is a
+guest-side reset, at the load-start edge (flip ~396-404), not a port store.
+
+**Responsible party: the guest's own reset path.** The port does not write the word (it writes the scene
+key into a different object); no port memory helper touches it; the page's permission at the moment of the
+write was `'w'` only because the port's page watch had let an unrelated store through. The measured
+disagreement of the previous pass is resolved with addresses and values: store `0x403b01ff`, value `0x0`,
+guest image, one occurrence.
+
+**Why removing the port's write stalls the run (0.1 flips/s) is still open.** The setter's own early return
+means the app's call with NULL would be skipped if the field were already NULL, so removing the port's value
+changes which branch of `0x403b01fd` the app takes; that is recorded as the next question rather than
+explained.
+
+**New capability (used for the measurement, off by default).** `front_hw_arm`/`front_hw_poll`/
+`front_hw_disarm` and `front_pin_threads` in `src/runtime/modules/libgnmdriver.c`; `p2_hw_store_site()`
+in `src/runtime/modules/p2gate.c` maps a hardware sample back to the store's own address. The default build
+arms none of it: **55.4 flips/s**.
+
+**The object `0x403af350` returns.** From the image (`out/disasm/load0.txt`, `0x403af350`): it walks the
+array at `[this+0x20]` (count from `[this]->vt[0x20]`), takes each entry's `[entry+0x58]` object and asks its
+`vt[0x18]` for the requested id; on a miss it creates one through `0x40447c70` with the app singleton
+`[0x40d1d5a8]+0x900`. The object is the app's screen/entry record, not the profile driver's `+0x38` field.
+
+**Verdict: `0x40226d20` does not store 1, and `0x40014030` does not run.** Ctor `0x4021c420`, the
+`0x401f2b60` call, `0x40226d20`, the `0x40226d89` store and the `0x4034e6f1` read are all 0 hits; the switch
+holds state 1 at `0x403000ed`. The word at the App's read is 0 because the app itself set it to 0.
+
+**Frame.** `out/jn10/flip-0443.png`: a white page with a faint grey oval halo and a soft grid texture, one
+blue pill button near the bottom centre whose label reads "LAY" (a clipped "PLAY"). 161 colours, 100.0 % lit.
+
+frame diff: `python3 tools/frame_compare.py out/jn10 --against out/lz-settled/flip-0460.png` -> A 161
+colours at 100.0 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.112, lit +0.0 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'hardware breakpoint perf_event_open write watch'` reports
+NOT COVERED by all 20 checkouts: no reference names a writer with a hardware breakpoint, so nothing was
+copied.
+
+**Reference comparison.** No reference emitter capture is available on this machine (`docs/TOOLING.md`), so
+the comparison is `tools/frame_compare.py` at this run's own dump index: A `out/jn10/flip-0443.png` 161
+colours at 100.0 % lit, B `out/lz-settled/flip-0460.png` 1,433 colours at 100.0 % lit, ratio 0.112, lit
++0.0 pp.
+
+**Next measurement.** Name the caller of the setter at the load-start: print the guest return address of
+`0x403b01f0` from the thread that writes it (the same hardware breakpoint, reading `[rsp]` in the sample),
+and decide from that call site why the app detaches the record and what should re-publish it.

@@ -3987,3 +3987,15 @@ from **0.0 flips/s** to **32.5 flips/s**; a default run is **55.6 flips/s**. Wit
 protected across flips 395-430 and no store reported, `[driver+0x38]` still reads 0 while the object's vtable
 stays `0x40c3b490`, so the clear is not a store through that mapping. `p2_store_disp8()` reports the field
 offset a store instruction names. Status: `implemented`, `unit-tested`, `integration-tested`.
+
+
+### Hardware write breakpoints and the named writer of `[driver+0x38]` (jn)
+
+`front_hw_arm()` / `front_hw_poll()` / `front_hw_disarm()` (`src/runtime/modules/libgnmdriver.c`) put one
+`perf_event_open` hardware write breakpoint on a guest word for each thread of the process, with
+`PERF_SAMPLE_IP` so a write reports its instruction; `perf_event_paranoid=2` allows per-thread events and not
+CPU-wide ones, which is why it is per thread. `p2_hw_store_site()` (`src/runtime/modules/p2gate.c`, tested in
+`pump_gate`) turns the reported pointer back into the store's own address. Measured: the single write to
+`[driver+0x38]` in the load-start window is guest `0x403b01ff` (`mov %rsi,0x38(%rbx)`) with `rsi = 0`, inside
+the app's own setter `0x403b01f0`. Opt-in with `P2_DRIVER_WATCH=1`; a default run arms nothing and measures
+55.4 flips/s. Status: `implemented`, `unit-tested`, `guest-verified` (the write was observed).

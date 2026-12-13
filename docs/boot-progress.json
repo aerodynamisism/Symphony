@@ -57,7 +57,7 @@
       "Next: the PlayLevelState Begin (0x4034e860) is gated on *(front +0x7a8) == 1 at 0x4034e6f1; that write is the only path left to the phase writer 0x40353960."
     ]
   },
-  "stop": "(jm) the record word is not cleared by a store through its own mapping: with the driver's page protected for flips 395-430 the field still goes to 0 while its vtable stays 0x40c3b490 and no store into the page is reported, so a mapping change or an alias clears it. The range watch no longer stalls a run (0.0 -> 32.5 flips/s with the watches on). Pump 0x40014030 never runs; the switch holds state 1 at 0x403000ed.",
+  "stop": "(jn) the store that clears [driver+0x38] is named: the app's own setter 0x403b01ff (mov %rsi,0x38(%rbx), bytes 48 89 73 38) writes 0 at the load-start edge, found with a per-thread hardware write breakpoint; the page watch could not see it because its own pass-through leaves the page writable. Pump 0x40014030 still does not run; the switch holds state 1 at 0x403000ed.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Log munmap/mmap and sceKernelReleaseDirectMemory around flip 396 with the released address to decide between the allocator path and an alias of the same memory.",
+  "next_measurement": "Print the guest return address of the setter 0x403b01f0 from the thread that writes it, from the same hardware breakpoint, to name the caller that detaches the record.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],
