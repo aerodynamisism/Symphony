@@ -14,7 +14,9 @@
 
 #include "runtime/modules.h"
 
+#include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 int p2_rtti_type_info(p2_rtti_read read, void *ctx, uint64_t vtable, uint64_t *type_info)
 {
@@ -85,5 +87,70 @@ int p2_guest_slot_target(p2_rtti_read read, void *ctx, uint64_t object, uint64_t
         return 0;
     if (fn)
         *fn = target;
+    return 1;
+}
+
+/* ---- the mapped-segment registry ------------------------------------------------------------
+ *
+ * The port asked /proc/self/maps the same question in several places (`front_mapped()` in
+ * libgnmdriver.c, `p2_hle_guest_pointer()` and `p2_hle_guest_writable()` in modules.c) and each copy
+ * parsed the file itself. The guest's address space is exactly the set of readable mappings the
+ * process has, so one table answers all of them: every readable segment with its bounds and its
+ * permission letter, rebuilt when the caller says the maps may have changed.
+ *
+ * Measured 2026-12-13 from the loaded image (`readelf -lW analysis/eboot.elf`): the code segment is
+ * guest 0x40000000-0x40c02940 (file offset 0x270, filesz 0xc02940) and the read-write segment is
+ * guest 0x40c04000-0x412486d8 (file offset 0xc02bb0, filesz 0x4e868, memsz 0x9446d8). The word at
+ * `0x40c26fb0+0x10` - the object the level-state holder forwards through - was 0x7f021ad1c870 in one
+ * run and 0x7fa548b1c870 in another, inside a library mapping, so it is not an image address at all
+ * and no image range may be assumed for it. */
+#define P2_SEG_MAX 512
+
+int p2_map_regions(p2_map_region *out, int cap)
+{
+    FILE *maps = fopen("/proc/self/maps", "r");
+    if (!maps)
+        return 0;
+    int n = 0;
+    char line[512];
+    while (fgets(line, sizeof(line), maps)) {
+        unsigned long long lo = 0, hi = 0;
+        char perms[8] = {0};
+        if (sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) != 3)
+            continue;
+        if (perms[0] != 'r' || hi <= lo)
+            continue;
+        if (out && n < cap) {
+            out[n].lo = (uint64_t)lo;
+            out[n].hi = (uint64_t)hi;
+            out[n].writable = perms[1] == 'w';
+        }
+        n++;
+    }
+    fclose(maps);
+    return n;
+}
+
+int p2_mem_readable(uint64_t addr, uint64_t len)
+{
+    if (!addr || addr < 0x10000ull || len > UINT64_MAX - addr)
+        return 0;
+    if (!len)
+        len = 1;
+    p2_map_region segs[P2_SEG_MAX];
+    int n = p2_map_regions(segs, P2_SEG_MAX);
+    for (int i = 0; i < n && i < P2_SEG_MAX; i++)
+        if (addr >= segs[i].lo && addr + len <= segs[i].hi)
+            return 1;
+    return 0;
+}
+
+int p2_mem_read(uint64_t addr, void *dst, size_t n)
+{
+    if (!dst || !n)
+        return 0;
+    if (!p2_mem_readable(addr, (uint64_t)n))
+        return 0;
+    memcpy(dst, (const void *)(uintptr_t)addr, n);
     return 1;
 }

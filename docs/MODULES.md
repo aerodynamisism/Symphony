@@ -3838,3 +3838,22 @@ in/out word. `p2_guest_slot_target()` (`src/runtime/modules/p2rtti.c`) resolves 
 shapes. Status: `implemented`, `unit-tested` (`tests/test_classname.c`, measured holder words),
 `guest-verified` for the readings (`[ctlvt] holder ...` in `out/logs/gq2.log`); the inner object's
 class is still **unknown** (its word is outside the port's read range).
+
+
+### One mapped-segment registry for the guest address space (gs)
+
+`src/runtime/modules/p2rtti.c` now owns the port's answer to "is this address readable?":
+`p2_map_regions()` (every readable mapping with bounds and write bit, from `/proc/self/maps`),
+`p2_mem_readable()` (a span must fit inside one segment) and `p2_mem_read()` (copy only after that
+check). `front_mapped()` in `src/runtime/modules/libgnmdriver.c:15982` is a one-line call to it, so the
+vtable/RTTI reader, the gate probe and the holder probe share one answer. Test: ctest `classname`
+(`tests/test_classname.c:133`) uses the table's own segment ends, the test's own `main` address, and
+the real refused address `0x7fa548b1c870`. Status: `implemented`, `unit-tested`, `guest-verified` (the
+holder's map line and its `vtable 0x0` are printed by a real run, `out/logs/gs3.log`).
+
+### The holder's forward target is null (gs)
+
+The word at `0x40c26fb0+0x10` is a fresh `libstdc++.so.6` mapping address on every run
+(`base+0x5870`), and the word at that address - the vtable the forwarder `0x407d1ef0` would jump
+through - is **0**. So slot `+0x8` is null: `SetMode` `0x40226d20` cannot store any value, and 1 has no
+producer on this path. Status: `guest-verified` (measurement only; nothing to implement yet).

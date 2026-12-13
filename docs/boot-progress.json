@@ -57,7 +57,7 @@
       "Next: the PlayLevelState Begin (0x4034e860) is gated on *(front +0x7a8) == 1 at 0x4034e6f1; that write is the only path left to the phase writer 0x40353960."
     ]
   },
-  "stop": "(gr) [+0x7a0] is the static table 0x40c26fb0; its slot +0x8 is the forwarder 0x407d1ef0, which jumps to [[0x40c26fb0+0x10]] slot +0x8. The app sets mode 0xe once and the forwarder cannot turn it into 1; the inner object's word is outside the port's read range. p2_guest_slot_target() ships with a measured-layout test.",
+  "stop": "(gs) the holder 0x40c26fb0 forwards through [[+0x10]], whose word is a libstdc++.so.6 address (base+0x5870) with a null vtable, so slot +0x8 is 0 and SetMode 0x40226d20 cannot store any value: mode 1 has no producer. Shipped p2_map_regions/p2_mem_readable/p2_mem_read, now backing front_mapped(), with a measured-range test.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Widen the read path to the mapping that holds [0x40c26fb0+0x10] and name that object's class and the function at its vtable slot +0x8 - the only producer of the value SetMode stores.",
+  "next_measurement": "Find who writes 0x40c26fc0 (no direct lea/store in the flat disassembly) and whether the object it should point at is a guest object the port replaced with a host address.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],

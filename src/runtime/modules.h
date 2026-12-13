@@ -467,6 +467,21 @@ int p2_rtti_class_name(p2_rtti_read read, void *ctx, uint64_t vtable, uint64_t *
 int p2_guest_slot_target(p2_rtti_read read, void *ctx, uint64_t object, uint64_t slot_off,
                          int via_vtable, uint64_t *fn);
 
+/* The port's mapped-segment table: every readable mapping of the process, measured from
+ * /proc/self/maps, with the bounds and write bit. One reader for the guest address space - the
+ * image's own segments and the port's host mappings alike - so a read either lands inside one
+ * readable segment or is refused. `p2_map_regions` returns the number of readable segments (filling
+ * up to `cap`), `p2_mem_readable` answers for a span, and `p2_mem_read` copies only from a span the
+ * table accepts. */
+typedef struct {
+    uint64_t lo, hi;
+    int writable;
+} p2_map_region;
+
+int p2_map_regions(p2_map_region *out, int cap);
+int p2_mem_readable(uint64_t addr, uint64_t len);
+int p2_mem_read(uint64_t addr, void *dst, size_t n);
+
 int p2_format_snprintf(char *dst, size_t cap, const char *fmt, uint64_t a, uint64_t b, uint64_t c);
 /* sprintf: rdi is the buffer and rsi the format, so four integer registers of
  * varargs follow (rdx, rcx, r8, r9). */

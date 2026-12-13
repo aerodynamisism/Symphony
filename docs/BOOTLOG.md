@@ -19721,3 +19721,68 @@ forwarder, because each of them runs the guest's own memory. Nothing copied.
 **Next measurement.** Widen the read path to the mapping that holds `[0x40c26fb0+0x10]` (the word the
 probe reports as unreadable) and name the class of that object and the function at its vtable slot
 `+0x8`; that function is the only producer of the value `SetMode` stores.
+
+## (gs) the holder's forward target is a null object: `0x40226d20` cannot store 1, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `./build/src/p2boot Game/CUSA00743 --timeout 16`
+(exit 0, **55.7 flips/s**, no fault), `P2_FLIP_EVERY=60 P2_FRAME_DIR=out/gs1 ... --timeout 24`
+(exit 0, 30.9 flips/s while dumping, last dump `flip-0442.png`), `./build/tests/test_classname`,
+`ctest --test-dir build` (28/28).
+
+**The previous pass's claim was wrong, and this pass corrects it.** The word at `0x40c26fb0+0x10` is
+not "outside the port's read range": the read works. The word is **not an image address at all**. Four
+runs gave four different values, always `base + 0x5870` inside the host's libstdc++ mapping
+(`out/logs/gs2.log`: `7f021ad17000-7f021ad28000 r--p 00317000 103:02 57806646
+/usr/lib/libstdc++.so.6.0.36`, object `0x7f021ad1c870`; `out/logs/gs3.log` the same with
+`0x7fd04cf1c870`). So nothing in the image computed it from a guest address.
+
+**The object behind the forwarder is unconstructed.** Reading its first word, which the forwarder
+treats as a vtable pointer, gives **0** (`[ctlvt] holder +0x10 object 0x7fd04cf1c870 vtable 0x0`), so
+`[[that]+0x8]` - the slot `0x407d1ef0` jumps through - is **`0x0`** as well. There is no function
+there to read, disassemble or map inputs through.
+
+**Answer to the question of this pass: `0x40226d20` cannot store 1 through this holder in this
+build.** `0x40226d20` loads `[+0x7a0]` = `0x40c26fb0` (`0x40226d63`), calls `*0x8(%rax)` =
+`0x407d1ef0` (`0x40226d76`), and that forwarder does `mov 0x10(%rdi),%rdi` / `test %rdi,%rdi` /
+`je ret` / `mov (%rdi),%rax` / `mov 0x8(%rax),%rax` / `jmp *%rax` (`0x407d1ef0`-`0x407d1f00`).
+With `[holder+0x10]` non-null and `[[holder+0x10]]` zero, the branch at `0x407d1ef7` is *not taken*
+and the jump at `0x407d1f00` goes to address `0x8`. It cannot return a value at all - the inputs
+(`0xe` from `0x401f2b5b`, or any other) never reach a mapping. **Value 1 has no producer on this
+path**; there is no "input word to output" table to state, because slot `+0x8` is null. Action (c).
+
+**Shipped code: one mapped-segment registry for the guest address space.**
+`p2_map_regions()`, `p2_mem_readable()` and `p2_mem_read()` in `src/runtime/modules/p2rtti.c`
+(declared in `src/runtime/modules.h`): the table of every readable mapping with its bounds and write
+bit, built from `/proc/self/maps`, and a read that only copies from a span that fits wholly inside one
+segment. `front_mapped()` in `src/runtime/modules/libgnmdriver.c` is now a one-line call to it
+(`front_mapped` -> `p2_mem_readable`), so the vtable/RTTI reader, the gate probe and the holder probe
+all use one answer instead of three separate parsers. That is why the table above could be read at
+all: the same address that used to print "unreadable" now prints its map line.
+
+**Test, driven by real ranges.** `tests/test_classname.c` (ctest `classname`): the table must list the
+segment that holds the test's own `main`; `p2_mem_read()` must return the bytes at that address; the
+real address that was refused, `0x7fa548b1c870`, must be refused (`p2_mem_readable` 0); the first
+64 KiB must be refused; and, using two neighbouring segments *from the table*, the last 4 bytes of a
+segment must be readable while the 8 bytes crossing its end must not.
+
+**Frame.** `out/gs1/flip-0442.png`: **50.2 % lit, 32 colours**. Opened: a black triangle filling the
+upper-left half, a grey diagonal gradient from the centre to the lower-right corner, and one small
+white glyph near the middle - the presented buffer again holds a **partially composed surface**. The
+switch is still 0 (`[frontmgr] screen switch ... state(0x220)=0`), so gameplay has not started.
+
+frame diff: `python3 tools/frame_compare.py out/gs1 --against out/lz-settled/flip-0460.png` -> A 32
+colours at 50.2 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.022, lit +50.2 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'vtable slot forwarder null object guard'` reports
+NOT COVERED by all 20 checkouts, because each reference runtime keeps the guest's memory intact and
+therefore never needs a segment registry or a forwarder analysis; query 2,
+`python3 tools/ref_search.py 'guest mapping registry readable range table'`, is NOT COVERED as well.
+Nothing copied.
+
+**Reference comparison.** No emulator capture on this machine; the comparison is
+`tools/frame_compare.py` above at guest dump index 442 against `out/lz-settled/flip-0460.png`.
+
+**Next measurement.** Find who writes `0x40c26fc0` (no `lea`/store to that address exists in the flat
+disassembly, so it is written through a computed pointer or a block copy) and whether the object it
+should point at is a guest object the port replaced with a host one. Until that word holds a guest
+object with a vtable, `SetMode` cannot run and the gate at `0x4034e6f1` cannot be reached.

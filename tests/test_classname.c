@@ -9,6 +9,7 @@
 #include "runtime/modules.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static unsigned char g_mem[0x4000];
@@ -127,6 +128,43 @@ int main(void)
           "an instance's vtable slot resolves");
     CHECK(fn == 0x4034d100, "the slot target is the ctor address that was stored there");
     CHECK(p2_guest_slot_target(fake_read, NULL, 0, 0x8, 1, &fn) == 0, "a null object is refused");
+
+    /* The mapped-segment registry, against the process it runs in - real ranges, no mock. */
+    p2_map_region region[256];
+    int regions = p2_map_regions(region, 256);
+    CHECK(regions > 0, "the process has readable segments");
+    uint64_t here = (uint64_t)(uintptr_t)&main;
+    int in_region = 0;
+    for (int i = 0; i < regions && i < 256; i++)
+        if (here >= region[i].lo && here < region[i].hi)
+            in_region = 1;
+    CHECK(in_region, "the test's own code address is inside a segment the table lists");
+    CHECK(p2_mem_readable(here, 8) == 1, "the test's own code is readable");
+    unsigned char a[8], b[8];
+    memcpy(b, (const void *)(uintptr_t)here, 8);
+    CHECK(p2_mem_read(here, a, 8) == 1 && memcmp(a, b, 8) == 0,
+          "a read through the table returns the bytes at that address");
+    /* The address a real run refused to resolve (`out/logs/gq3.log`: the word at
+     * `0x40c26fb0+0x10`, inside a library mapping). It is not mapped in this process either, so the
+     * table must refuse it - the read path never assumes an image range for it. */
+    CHECK(p2_mem_readable(0x7fa548b1c870ull, 8) == 0, "an unmapped address is refused");
+    CHECK(p2_mem_readable(0, 8) == 0 && p2_mem_readable(0x1000, 1) == 0,
+          "the first 64 KiB are refused");
+    /* A span that starts inside one segment and runs past its end is refused. The ends come from
+     * the table itself: two neighbouring regions with a gap between them, so the last word of the
+     * lower one is readable and the eight bytes that cross its end are not. */
+    int gap = -1;
+    for (int i = 0; i + 1 < regions && i + 1 < 256; i++)
+        if (region[i].hi <= region[i + 1].lo && region[i].hi - region[i].lo >= 8) {
+            gap = i;
+            break;
+        }
+    CHECK(gap >= 0, "the table has two neighbouring segments with a gap between them");
+    if (gap >= 0) {
+        uint64_t tail = region[gap].hi - 4ull;
+        CHECK(p2_mem_readable(tail, 4) == 1, "the last 4 bytes of a segment are readable");
+        CHECK(p2_mem_readable(tail, 8) == 0, "a span that runs past the segment is refused");
+    }
 
     if (g_failures) {
         fprintf(stderr, "classname: %d failure(s)\n", g_failures);

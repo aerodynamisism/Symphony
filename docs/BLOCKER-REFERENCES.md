@@ -4473,3 +4473,14 @@ COVERED** by all 20 checkouts.
 | --- | --- | --- | --- | --- | --- |
 | B25 | the gate at `0x4034e6f1` wants mode 1 | **Narrowed to one hop**: `[+0x7a0]` is the static table `0x40c26fb0`; its `+0x8` word is the forwarder `0x407d1ef0` (`0x407d1ef0`-`0x407d1f00`), which dispatches to `[[0x40c26fb0+0x10]]` slot `+0x8`. The app sets mode `0xe` once (`0x401f2b5b`) and the forwarder cannot change it | the inner object's class (word `0x7fa548b1c870` outside the port's read range) | open, one hop from resolution | `out/logs/gq2.log` holder words; `out/logs/gq3.log` |
 | B29 | no shared reader for a virtual slot | **Fixed**: `p2_guest_slot_target()` with a measured-layout test | none | `implemented`, `unit-tested`, `guest-verified` | ctest `classname`; `[ctlvt] holder slot +8 = 0x407d1ef0` |
+
+
+## (gs) the holder's forward target and the segment registry
+
+**Pattern.** `python3 tools/ref_search.py 'vtable slot forwarder null object guard'` — **NOT COVERED**
+by all 20 checkouts (Expanded).
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B25 | the gate at `0x4034e6f1` wants mode 1 | **Resolved as unreachable on this path**: `[[0x40c26fb0+0x10]]` is 0, so `0x407d1ef0` jumps to address `0x8` instead of calling a mapping. The word `+0x10` is a `libstdc++.so.6` address (`base+0x5870`) that changes each run | whoever writes `0x40c26fc0` | open, cause measured | `out/logs/gs2.log`, `out/logs/gs3.log` |
+| B30 | three separate `/proc/self/maps` parsers | **Fixed**: `p2_map_regions`/`p2_mem_readable`/`p2_mem_read` and `front_mapped` -> one call | none | `implemented`, `unit-tested`, `guest-verified` | ctest `classname`; `[ctlvt] holder object map:` line |

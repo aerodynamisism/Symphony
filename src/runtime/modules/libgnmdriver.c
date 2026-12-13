@@ -15981,27 +15981,7 @@ static int gnm_rtti_read(void *ctx, uint64_t addr, void *dst, size_t n)
 
 static int front_mapped(uint64_t a, uint64_t n)
 {
-    if (a < 0x10000ull || a + n < a)
-        return 0;
-    FILE *maps = fopen("/proc/self/maps", "r");
-    if (!maps)
-        return 0;
-    char line[512];
-    int ok = 0;
-    while (fgets(line, sizeof(line), maps)) {
-        unsigned long long lo = 0, hi = 0;
-        char perms[8] = {0};
-        if (sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) != 3)
-            continue;
-        if (perms[0] != 'r')
-            continue;
-        if (a >= lo && a + n <= hi) {
-            ok = 1;
-            break;
-        }
-    }
-    fclose(maps);
-    return ok;
+    return p2_mem_readable(a, n);
 }
 
 static uint64_t front_manager_realm(void)
@@ -16353,12 +16333,37 @@ static void front_switch_watch(void)
                 uint64_t inner = 0;
                 if (ok && front_mapped(0x40c26fc0ull, 8)) {
                     uint64_t obj = *(volatile uint64_t *)(uintptr_t)0x40c26fc0ull;
-                    if (obj && p2_guest_slot_target(gnm_rtti_read, NULL, obj, 0x8u, 1, &inner))
-                        fprintf(stderr, "[ctlvt] holder +0x10 object 0x%llx slot +8 = 0x%llx\n",
-                                (unsigned long long)obj, (unsigned long long)inner);
-                    else
-                        fprintf(stderr, "[ctlvt] holder +0x10 object 0x%llx slot +8 unreadable\n",
-                                (unsigned long long)obj);
+                    if (obj) {
+                        uint64_t vt = 0, slot8 = 0;
+                        int vt_ok = front_mapped(obj, 8);
+                        if (vt_ok)
+                            vt = *(volatile uint64_t *)(uintptr_t)obj;
+                        int slot_ok = vt && front_mapped(vt + 8, 8);
+                        if (slot_ok)
+                            slot8 = *(volatile uint64_t *)(uintptr_t)(vt + 8);
+                        {
+                            FILE *m = fopen("/proc/self/maps", "r");
+                            char ln[512];
+                            while (m && fgets(ln, sizeof(ln), m)) {
+                                unsigned long long lo = 0, hi = 0;
+                                if (sscanf(ln, "%llx-%llx", &lo, &hi) == 2 && obj >= lo &&
+                                    obj < hi) {
+                                    fprintf(stderr, "[ctlvt] holder object map: %s", ln);
+                                    break;
+                                }
+                            }
+                            if (m)
+                                fclose(m);
+                        }
+                        fprintf(stderr,
+                                "[ctlvt] holder +0x10 object 0x%llx vtable 0x%llx (readable %d) "
+                                "slot +8 = 0x%llx (readable %d)\n",
+                                (unsigned long long)obj, (unsigned long long)vt, vt_ok,
+                                (unsigned long long)slot8, slot_ok);
+                        if (p2_guest_slot_target(gnm_rtti_read, NULL, obj, 0x8u, 1, &inner))
+                            fprintf(stderr, "[ctlvt] holder inner slot +8 target 0x%llx\n",
+                                    (unsigned long long)inner);
+                    }
                 }
                 fprintf(stderr, "[ctlvt] holder slot +8 = 0x%llx (forwarder)\n",
                         ok ? (unsigned long long)target : 0ull);
