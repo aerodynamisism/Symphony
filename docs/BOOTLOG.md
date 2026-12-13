@@ -18344,3 +18344,66 @@ quoted above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOO
 **Next measurement.** Name the geometry of the three 115-124 ms draws before changing a path: print each
 one's `full_target` inputs (quad bounds, UV rect, atlas size, blend and tint) at the draw that costs
 more than 10 ms, so the next change targets the branch they actually take.
+
+## (jh) the flip-rate baseline was contaminated by concurrent runs: a quiet host reads 36.9 flips/s, and the repeat skip has nothing legal to skip
+
+**What was changed.** The repeat licence in the full-target row path is now exact instead of consecutive.
+`src/runtime/modules/libgnmdriver.c:6910` adds a per-surface generation table and a table of copy pairs
+(`surf_gen_bump()`, `pair_repeat_is_exact()`, `pair_repeat_note()`); every draw that writes a surface bumps
+its generation (`compose_try()`, `:9975`), and a repeated copy of the same source and target is skipped
+when neither generation moved since the earlier copy. The old rule needed the copy to be the immediately
+previous draw. Because it was wrong to compute `im->base_field` for an untextured fill, the first build
+faulted at address `0x10` in host code (`out/logs/jh3.log:588`) and was fixed before any number below.
+`P2_GPU_DRAW_COST`'s flip index is corrected to `p2_vo_flips() + 1` (`:9960`), because the uncorrected
+index read 0-5 for every draw and made per-flip attribution impossible.
+
+**Measured: the 14.9-17.2 baseline of (jg) was my own load, not the build.** Six 20 s runs on a quiet host,
+same session, same command:
+
+    this build      38.1 / 37.9 / 34.4 flips/s
+    reverted build  39.6 / 38.4 / 37.3 flips/s   (git stash, rebuilt, same runs)
+
+Every earlier flips/s pair in (jf)/(jg) was measured while another guest run of mine was in progress; those
+runs drop the rate to 10.7-17.2. The two builds are the same within the spread, so this change is neutral
+on this content and the honest statement is that no speed was won, not that 24 flips/s were lost.
+
+**Measured: what a quiet flip costs.** `P2_GPU_FLIP_COST=2`, `out/logs/jh5.log`: **327** flips, mean
+interval **27.1 ms** wall, 25.8 ms on this thread, composition **23.6 ms** - 87 % of the flip. The remaining
+3.5 ms is the guest and off-thread work. Against the 17.5 ms that 57 flips/s allows, composition has to fall
+by ~14 ms.
+
+**Measured: why it is memory, and why the repeats do not help.** `P2_GPU_COMPOSE_STATS=1`
+(`out/logs/jh4.log`): 4,426 full-target row writes of **7.9 MB** each in 20 s, **35,010 MB**, 4,165 by the
+row path and 5 by the per-pixel loop; **3,904** of the writes repeated the previous source and target and
+**0** were skipped. The skip is refused because these repeats are alpha blends: `p2_write_is_idempotent()`
+is false for a partly transparent blended write (it composites over its own result), so skipping would change
+the frame. The new generation table is the exact test for the unblended and fully-opaque cases and skipped
+**0** of them here, which says this content has none to skip. The cost is therefore not a redundant copy
+that can be removed: it is 35 GB of writes at ~4.5 GB/s, about 1.8 ms per full-target draw.
+
+**What would reach the band, measured.** Composition is 23.6 ms of 27.1, and each full-target draw is
+~1.8 ms of memory traffic over ~13 draws per flip. No local edit removes that: a copy that must happen
+costs one read and one write of 7.9 MB, which is the irreducible part, and the frame needs ~13 of them.
+Reaching 17.5 ms needs the composition to stop doing about ten of those per flip - either deferred
+composition (the guest presents at its own rate while the composition trails) or chain collapsing where a
+surface is written only to be copied. Both change ownership of surfaces and are the next pass's work.
+
+**Measured: the title frame still holds.** One fresh run, `out/logs/jh6.log`: exit 0, 0 fault lines,
+10/10 frames from flip 430 at black 0.00 % with lit 100.00 % (see the frame diff below).
+
+frame diff: port `out/jh6` median 1,394 colours at 100.0 % lit against `out/ref-reference/frames` median
+1,361 at 100.0 % lit on the common 1280x720 grid, colour_ratio 0.976 (reference over port 1.025),
+median_lit +0.0 pp, black 0.00 % on both sides.
+
+**Reference sweep.** `python3 tools/ref_search.py 'copy pair generation redundancy skip unchanged surface'`:
+**NOT COVERED** by all 20 checkouts - a GPU has no software copy chain to deduplicate. Recorded in
+`docs/BLOCKER-REFERENCES.md` (jh).
+
+**Reference comparison.** `python3 tools/frame_compare.py out/jh6 --against out/ref-reference/frames`,
+quoted above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`).
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26; `out/logs/jh6.log` exit 0, 0 fault lines.
+
+**Next measurement.** Collapse a copy chain: find a full-target copy whose source surface is itself the
+target of the previous kept copy with no intervening write, and measure whether the guest ever reads the
+intermediate surface afterwards, so the copy can be dropped instead of repeated.

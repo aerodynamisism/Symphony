@@ -6853,6 +6853,74 @@ static unsigned quad_first_vertex(void)
  * offset. Both the route classification and `quad_exec()` call this, so they cannot disagree. */
 static unsigned quad_draw_first(unsigned nverts);
 
+/* (jh) Which surfaces have been written since a given copy, so a repeated full-target copy can be
+ * skipped when nothing has changed either side of it. The repeat licence used to require the copy to
+ * be the *immediately* previous draw, because "any other draw in between can write either surface";
+ * measured (jh) that left **765 of 869** row writes copying a pair that had already been copied with
+ * 0 skipped (`[compose-stats]`, `out/logs/jh2.log`, 6,873 MB of full-target writes in 2,000 draws).
+ * A per-surface generation makes the same test exact instead of consecutive: a copy is redundant when
+ * neither its source nor its target has been written since the earlier copy of that same pair. */
+#define P2_SURF_GEN_MAX 16
+#define P2_PAIR_MAX 8
+static uint32_t g_surf_addr[P2_SURF_GEN_MAX];
+static unsigned g_surf_gen[P2_SURF_GEN_MAX];
+static unsigned g_surf_n;
+static uint32_t g_pair_src[P2_PAIR_MAX], g_pair_dst[P2_PAIR_MAX];
+static unsigned g_pair_sgen[P2_PAIR_MAX], g_pair_dgen[P2_PAIR_MAX];
+static unsigned g_pair_n;
+
+static unsigned surf_gen_of(uint32_t addr)
+{
+    for (unsigned i = 0; i < g_surf_n; i++)
+        if (g_surf_addr[i] == addr)
+            return g_surf_gen[i];
+    return 0u;
+}
+
+/* Every draw this runtime composes into a surface makes its previous bytes stale, whatever the copy
+ * pair, so one bump invalidates every pair that names it. */
+static void surf_gen_bump(uint32_t addr)
+{
+    for (unsigned i = 0; i < g_surf_n; i++)
+        if (g_surf_addr[i] == addr) {
+            g_surf_gen[i]++;
+            return;
+        }
+    if (g_surf_n < P2_SURF_GEN_MAX) {
+        g_surf_addr[g_surf_n] = addr;
+        g_surf_gen[g_surf_n] = 1u;
+        g_surf_n++;
+    } else {
+        /* The table is full: forget every pair, so the licence fails closed. */
+        g_pair_n = 0;
+    }
+}
+
+static int pair_repeat_is_exact(uint32_t src, uint32_t dst)
+{
+    for (unsigned i = 0; i < g_pair_n; i++)
+        if (g_pair_src[i] == src && g_pair_dst[i] == dst)
+            return g_pair_sgen[i] == surf_gen_of(src) && g_pair_dgen[i] == surf_gen_of(dst);
+    return 0;
+}
+
+static void pair_repeat_note(uint32_t src, uint32_t dst)
+{
+    for (unsigned i = 0; i < g_pair_n; i++)
+        if (g_pair_src[i] == src && g_pair_dst[i] == dst) {
+            g_pair_sgen[i] = surf_gen_of(src);
+            g_pair_dgen[i] = surf_gen_of(dst);
+            return;
+        }
+    if (g_pair_n < P2_PAIR_MAX) {
+        g_pair_src[g_pair_n] = src;
+        g_pair_dst[g_pair_n] = dst;
+        g_pair_sgen[g_pair_n] = surf_gen_of(src);
+        g_pair_dgen[g_pair_n] = surf_gen_of(dst);
+        g_pair_n++;
+    }
+}
+
 /* (jd) The margin a layer's own window misses, in pixels on the presented-chain target, set by
  * `quad_draw_first()` and painted from the scaffold by `paint_head_margin()` when the draw runs. */
 static unsigned g_head_ml, g_head_mt, g_head_mr, g_head_mb;
@@ -8414,9 +8482,15 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
              * opaque source, writes the source bytes and a repeat of it is the same bytes. */
             const int opaque_src_row =
                 textured ? present_source_opaque(atlas, (size_t)aw * (size_t)ah) : 0;
+            /* (jh) A copy of the same pair is redundant when neither surface has been written since
+             * the earlier copy, not only when it is the immediately previous draw. */
+            const uint32_t pair_src = textured ? (uint32_t)im->base_field : 0u;
+            const uint32_t pair_dst = (uint32_t)g_xf.ctx[0x318u];
             if (dedupe && p2_write_is_idempotent(blend, opaque_src_row) && textured &&
-                atlas == g_row_last_src && dst == g_row_last_dst && draw_no > 0ul &&
-                g_row_last_draw + 1ul == draw_no) {
+                draw_no > 0ul &&
+                ((atlas == g_row_last_src && dst == g_row_last_dst &&
+                  g_row_last_draw + 1ul == draw_no) ||
+                 pair_repeat_is_exact(pair_src, pair_dst))) {
                 /* The draw number moves on from the copy that was kept, so a run of identical
                  * copies skips all but its first one (the first version of this rule left
                  * g_row_last_draw behind and skipped only every other draw). */
@@ -8428,6 +8502,8 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             g_row_last_src = textured ? atlas : NULL;
             g_row_last_dst = dst;
             g_row_last_draw = draw_no;
+            if (textured)
+                pair_repeat_note(pair_src, pair_dst);
             g_row_writes++;
             if (textured && !blend &&
                 surface_copy_is_noop((uint32_t)im->base_field, (uint32_t)g_xf.ctx[0x318])) {
@@ -9965,11 +10041,18 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
         if (dcost < 0)
             dcost = getenv("P2_GPU_DRAW_COST") != NULL;
         if (dcost)
-            fprintf(stderr, "[dcost] flip %lu draw #%lu %.2f ms rc %d\n", p2_vo_flips(), draw_no,
-                    composed_ms, rc);
+            /* The flip being composed is the next one: `p2_vo_flips()` counts the flips the present
+             * path has finished, and this draw is composed before the count moves (corrected 2026-12-12
+             * (jh); the uncorrected index read 0-5 for every draw). */
+            fprintf(stderr, "[dcost] flip %lu draw #%lu %.2f ms rc %d\n", p2_vo_flips() + 1ul,
+                    draw_no, composed_ms, rc);
     }
     t_retire_compose_ms += composed_ms;
     g_all_compose_ms += composed_ms;
+    /* (jh) Anything this draw wrote makes every earlier copy of that surface stale, which is what
+     * licenses the repeat skip in the row path. `rc == 2` wrote nothing (the present alias). */
+    if (rc == 1)
+        surf_gen_bump((uint32_t)g_xf.ctx[0x318u]);
     /* Every draw, composed or not: a draw this runtime skipped is still a draw the guest issued to
      * that surface, and leaving it out of the record hid the writers that come after the last one
      * we composed (measured (fh): the first record named #17890 as last, with 2000 unlisted draws
