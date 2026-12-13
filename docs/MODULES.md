@@ -3476,9 +3476,16 @@ covers and which no clear word paints (`reg 0x320 = reg 0x321 = 0`, `out/logs/ct
 2026-12-12 (jc): the title frame's pure-black fraction moves 0.44 % -> **0.00 %** in 10 of 10 frames, lit
 99.7 % -> 100.0 %, colour ratio 0.836 -> 0.919 (`out/jc12` against `out/jb1`). A sprite, a glyph cell or a
 UI badge spans less and keeps its own window, so the menu screen is unchanged. `P2_GPU_HEAD_KEEP_WINDOW=1`
-restores (fj)'s rule. **Status `done`, guest-verified.** The cost is recorded in `docs/BOOTLOG.md` (jc):
-the loading-phase flip rate falls to 15.5/s from the 56.8-59.4 band, because ten full-target layers per
-flip are now painted at 2.7-3.5 ms each.
+restores (fj)'s rule. **Status `done`, guest-verified.** (jd) re-measured the cost on a quiet machine and
+found none: three 20 s runs of this build read 26.1/23.7/22.8 flips/s against `d7acd05`'s 23.5/25.0/24.3,
+and six fresh frames read 0.00 % black (`out/jd9`). The probe's 56.8-59.4 band is stale (it predates (ja)'s
+background fan); see `docs/BOOTLOG.md` (jd).
+
+The **margin** variant is in the code and off by default (`P2_GPU_HEAD_MARGIN=1`):
+`paint_head_margin()` (`libgnmdriver.c:7771`) keeps the layer's own window and paints only the four bands
+it misses, sampled from the scaffold's own mapping. Measured (jd): at the title the class never matches,
+because the corner-painting draws take the old `allowed` clause, so the frame returns to 0.32-0.80 % black
+(`out/jd6`); `P2_GPU_MARGIN_TRACE=1` prints the class's numbers where it does fire.
 
 ### An unblended draw does not write its alpha-0 texels (dg, re-checked jc)
 

@@ -13,7 +13,7 @@
     "of": 3,
     "list": [
       "entry runs the game's own code (met)",
-      "present path: the frame is the guest's own composite and it is painted edge to edge - 0.00 % pure black in 10 of 10 frames, 100.0 % lit at median 1,481 colours against the reference's 1,361 (ratio 0.919); before the layer placement the same run shape read 0.44 % black at ratio 0.836 (measured (jc))",
+      "present path: the frame is the guest's own composite and it is painted edge to edge - 0.00 % pure black in 6 of 6 frames, 100.0 % lit at median 1,393 colours against the reference's 1,361 (ratio 0.976); before the layer placement the same run shape read 0.44 % black at ratio 0.836 (measured (jd))",
       "plays a level at 1:1 (not met)"
     ]
   },
@@ -34,12 +34,12 @@
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen, painted edge to edge. Black corners, the diagonal seam and the background wedges are fixed. Gate 3 is NOT MET: the title frame measures a colour ratio of 0.919 against the reference (was 0.836), the loading phase now costs 15.5 flips/s against the 56.8-59.4 band because the background layers it paints are full-target draws, and the PLAY label reads three glyphs because the guest submits three.",
     "points": [
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
-      "GPU: 100 % - the title screen is the guest's own composite, 0.00 % black, 100.0 % lit; open defects are a colour ratio of 0.919 and the flip-rate cost of painting the background",
+      "GPU: 100 % - the title screen is the guest's own composite, 0.00 % black, 100.0 % lit at colour ratio 0.976; open defects are the ratio and the 23.7 flips/s loading phase",
       "Audio/input/save/profile: pad live, ATRAC9 decodes, save reads work",
       "Next: make a painted full-target layer cost one sampler pass per flip instead of ten, and bring the loading-phase flip rate back to the 56.8-59.4 band"
     ]
   },
-  "stop": "(jc) The title frame is painted edge to edge: 0.00 % pure black in 10 of 10 frames from flip 430, 100.0 % lit, median 1,481 colours against the reference's 1,361 (ratio 0.919, was 0.836). The fix is the layer placement in quad_draw_first(): a background layer whose own window spans the target uses the scaffold. The cost is recorded: the loading phase now runs 15.5 flips/s against the 56.8-59.4 band, because ten full-target layers per flip are painted at 2.7-3.5 ms each. Gate 3 NOT MET (60 fps floor).",
+  "stop": "(jd) The title frame is painted edge to edge at no measurable cost: 0.00 % black in 6 of 6 frames from flip 430, 100.0 % lit, median 1,393 colours against the reference's 1,361 (ratio 0.976), and three 20 s runs read 26.1/23.7/22.8 flips/s against the pre-fix commit's 23.5/25.0/24.3. The probe still exits 1 because its 56.8-59.4 band predates the background fan: the pre-fix build fails it too. Gate 3 NOT MET (60 fps floor).",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -86,8 +86,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 100,
-      "detail": "(jc) 10 of 10 title frames from flip 430: 0.00 % black, 100.0 % lit, colour ratio 0.919, from the background layers' own placement.",
-      "gap": "colour ratio 0.919 (needs 1.0), and the loading phase runs 15.5 flips/s against the 56.8-59.4 band because 10 full-target layers per flip are painted"
+      "detail": "(jd) 6 of 6 title frames from flip 430: 0.00 % black, 100.0 % lit, colour ratio 0.976; flip rate 23.7 median against the pre-fix commit's 24.3.",
+      "gap": "colour ratio 0.976 (needs 1.0); the loading phase runs 23.7 flips/s, and the probe's 56.8-59.4 band predates the background fan"
     },
     {
       "name": "Audio, input, save, profile",
@@ -96,9 +96,9 @@
       "gap": "ATRAC9 encode, save write, profile detail, Trophy/NP not exercised in the front-end"
     }
   ],
-  "next_measurement": "Cut a painted full-target layer from 3 ms: profile the row-tex copies (P2_GPU_COPY_TRACE=1) and return the loading phase to 56.8-59.4 flips/s.",
+  "next_measurement": "Re-record the probe's band from three runs of d7acd05 (24.3 flips/s median), then cut the 33 ms per-flip per-quad composition cost.",
   "verified": [
-    "(jc) exit 0, 0 faults, 10 frames from flip 430: black 0.00 %, 100.0 % lit, ratio 0.919 (was 0.44 %, 0.836)",
+    "(jd) exit 0, 0 faults, 6 frames from flip 430: black 0.00 %, 100.0 % lit, ratio 0.976; flip rate 23.7 median vs 24.3 pre-fix",
     "(iz) guest run exit 0, 0 faults, 171 flips; seam edges >60: 12 -> 111 (ref 107); pill cap 18 -> 52 rows",
     "(ja) P2_QUAD_MAX 6->32; wedge theta 15 rho 420: 22.67 -> 2.50 (ref 3.17); frame diff 1,551 vs 1,361 colours, ratio 0.877"
   ],

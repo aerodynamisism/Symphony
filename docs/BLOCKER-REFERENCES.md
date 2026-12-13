@@ -4117,7 +4117,23 @@ uplift, vulkan-ps4.
 | 23 untextured fills per title flip write no pixel | the guest's own six records collapse to a 0-width or 0-area quad (`(960,950)-(960,952)`, all-zero windows); the paint's `fabsf(area) < 1e-6` test refuses them as the records say | none | **rejected as a defect (jb)** | `out/logs/jb8.log` `[filltrace]`, matrix and position V# both resolving |
 | the pill's label reads "LAY" because the port drops the P | the guest submits twelve label draws at three x positions only, four passes each; no fourth position exists in its stream | the label's source is upstream of the composition | **open (jb)**, not a composition drop | `out/logs/jb7.log` `[census]` #24579..#24590 |
 | 0.44 % of the presented frame is pure black, in two left-edge corner triangles | the two corners lie outside every background triangle (background reaches `x 0` only at `y 215..989`); the console covers them, and the mechanism is the guest's clear colour or a differently placed background quad | `CB_COLOR0_CLEAR_WORD0/1` read, or the background quad's placement | **fixed (jc)** | clear words are zero (`out/logs/ctxregs.log`); the layers' own placement paints them: black 0.44 % -> 0.00 % in 10 of 10 frames, ratio 0.836 -> 0.919 (`out/jb1` vs `out/jc12`) |
-| the loading-phase flip rate fell to 15.5/s from the 56.8-59.4 band | the background layers this pass stopped dropping are full-target draws, each 8.3 MB sampled in 2.7-3.5 ms, about ten per flip | composition cost of a painted full-target layer | **open (jc)**, measured, not yet worked | `scripts/headless_probe.sh --seconds 20` exits 1; `P2_GPU_COPY_TRACE=1` `[copy] slow` lines in `out/logs/jc8.log` |
+| the loading-phase flip rate is 23.7/s against the probe's recorded 56.8-59.4 band | the band was recorded when the loading phase did 1,432 buffers and 51,550 draws in 20 s; every build since (ja) does 145-190 buffers and 2,800-4,600 draws because the background is painted rather than skipped. The newest pre-fix commit measures 24.3/s, so the band is stale, not a regression | re-recording the probe's band and `--min-flips`, then the composition cost (33 ms/flip, per-quad) | **open (jd)**, measured on both binaries | 3 runs each: (jd) 26.1/23.7/22.8, `d7acd05` 23.5/25.0/24.3; `out/logs/jd5.log` `[copy] slow: per-quad draw #210 ... 117 ms` |
+| the title's left corner bands are black again if the layer keeps its own window | the draws that paint the corners take the **old** head clause (they copy a surface the frame reads), so the margin path never matches at the title: 0.32-0.80 % black, `P2_GPU_MARGIN_TRACE=1` silent | none while the (jc) placement is the default | **rejected (jd)**; the (jc) replacement is kept | `out/jd6` six frames at 0.32-0.80 % black; `out/jd9` six frames at 0.00 % with the default |
+
+## (jd) the corner fix's cost: none measurable, and a stale probe band
+
+Sweep `python3 tools/ref_search.py 'full target layer margin strip scissors clamp'`: **NOT COVERED** by all
+20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4,
+uplift, vulkan-ps4). Retried as `python3 tools/ref_search.py 'scissor rect per draw render pass tile'`:
+**NOT COVERED** by the same 20. A rasteriser clips with a scissor rectangle in hardware, so no reference
+implements a margin repaint; the mechanism is the port's own and is off by default
+(`P2_GPU_HEAD_MARGIN=1`, `docs/ENVIRONMENT.md`).
+
+Flip-rate comparison, three 20 s runs of each binary on a quiet machine (the same `flips: X/s` line the
+probe reads): this build 26.1 / 23.7 / 22.8 (median 23.7); `d7acd05` in `/tmp/sym-jb` 23.5 / 25.0 / 24.3
+(median 24.3). The probe's built-in 56.8-59.4 band was recorded on a loading phase that did 1,432 command
+buffers and 51,550 draws in 20 s; every build since (ja) does 145-190 buffers and 2,800-4,600 draws.
 
 ## (jc) the title's left corners: the layer's own placement, not a clear
 

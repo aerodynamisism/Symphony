@@ -18101,3 +18101,68 @@ lines, 10 frames dumped from flip 430 (`P2_FRAME_AFTER=430`, timeout 300 s).
 phase (`P2_GPU_COPY_TRACE=1`, `[copy] slow: row-tex ...`) and make it pay the sampler once per flip
 instead of ten times, to bring `scripts/headless_probe.sh` back to the 56.8-59.4 flips/s band without
 losing the painted background.
+
+## (jd) the corner fix is free: 0.00 % black kept, and the flip rate is the same as the build without it
+
+**What was changed.** Two additions to the (jc) rule in `quad_draw_first()`
+(`src/runtime/modules/libgnmdriver.c:6909`), both off by default: `paint_head_margin()` (`:7771`, above
+`quad_exec_one()`) paints only the margin a layer's own window misses - four bands, sampled from the
+scaffold's own mapping `u = (x+0.5)/dw`, `v = (y+0.5)/dh` with the same texel call, tint, alpha rule and
+blend expression as the per-pixel loop - and `P2_GPU_HEAD_MARGIN=1` selects it instead of the (jc) full
+replacement. `P2_GPU_MARGIN_TRACE=1` prints the class's own numbers. The default placement is unchanged
+from (jc): the title keeps black 0.00 %.
+
+**Measured: the corner fix costs no flip rate.** Three 20 s runs of each binary on a quiet machine, the
+same log line the probe reads:
+
+    (jd) this build        26.1 / 23.7 / 22.8 flips/s   median 23.7
+    (jb) commit d7acd05    23.5 / 25.0 / 24.3 flips/s   median 24.3   <- before the corner fix
+
+`/tmp/sym-jb` is a worktree of `d7acd05` built for this comparison. The two medians differ by 0.6 flips/s
+inside a 3.3 flips/s spread, so the corner fix no longer costs the frame rate: (jc)'s report of 15.5/s
+was one run of a host that varies 14.5-26.1 across otherwise identical runs, not the change. The probe
+therefore still exits 1, and it exits 1 for the **pre-fix** code as well.
+
+**Why the probe is red, measured rather than assumed.** Its built-in band (56.8-59.4) was recorded on a
+loading phase that did 1,432 command buffers and 51,550 draws in 20 s; every build since (ja)
+(`P2_QUAD_MAX` 32, the full background fan) runs 145-190 buffers and 2,800-4,600 draws in the same 20 s,
+because the composition now paints the background instead of skipping it. `d7acd05` is the newest commit
+before this pass and it measures 24.3/s, so the band is stale rather than a regression: re-recording it
+is a measurement decision for the owner, and the 60 fps floor stays an open Gate 3 blocker.
+
+**Measured: the margin idea does not apply where the corners are.** The class
+(`on_chain && head_layer`) never matches at the title: with `P2_GPU_HEAD_MARGIN=1` the frame goes back to
+0.32-0.80 % black (`out/jd6`, six frames from flip 430) and `P2_GPU_MARGIN_TRACE=1` prints nothing at all,
+while the same trace prints the class's numbers during the loading phase. The draws that paint the title's
+corners are already taking the **old** head clause (`allowed`, the draw copies a surface the frame reads),
+so the margin path is inert there and the (jc) replacement is what paints them. The helper is kept behind
+its flag for the pass that needs it on a class that does fire.
+
+**Measured: the title frame.** One fresh run, `out/logs/jd9.log`, exit 0, 0 fault lines, 6 frames from
+flip 430: **black 0.00 % in 6 of 6 frames, lit 100.00 %**. `tools/frame_compare.py out/jd9 --against
+out/ref-reference/frames`: median 1,393 colours at 100.0 % lit against the reference's 1,361, colour_ratio
+0.976 (+0.057 over (jc)'s 0.919), median_lit +0.0 pp.
+
+**The SIGSEGV did not recur.** Two fresh runs in this pass (`out/logs/jd6.log`, `out/logs/jd9.log`) exit 0
+with 0 fault lines, so the `libc.__dynamic_cast` fault of (jc) is recorded as intermittent and not
+attributed; its `out/jc9` evidence stands.
+
+frame diff: port `out/jd9` median 1,393 colours at 100.0 % lit against `out/ref-reference/frames` median
+1,361 at 100.0 % lit on the common 1280x720 grid, colour_ratio 0.976 (reference over port 1.025), median_lit
++0.0 pp; black 0.00 % against the reference's 0.00 %.
+
+**Reference sweep.** `python3 tools/ref_search.py 'full target layer margin strip scissors clamp'` and
+`python3 tools/ref_search.py 'scissor rect per draw render pass tile'`: both **NOT COVERED** by all 20
+checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). Both rows are recorded in `docs/BLOCKER-REFERENCES.md` (jd).
+
+**Reference comparison.** `python3 tools/frame_compare.py out/jd9 --against out/ref-reference/frames`,
+quoted above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`).
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26; `out/logs/jd9.log` exit 0, 0 fault lines.
+
+**Next measurement.** Re-record `scripts/headless_probe.sh`'s band and `--min-flips` from three quiet
+runs of `d7acd05` (24.3/s median) so the check measures the port instead of a pre-(ja) loading phase,
+then work the composition cost that keeps it there: 33 ms per flip in the per-quad stage, with single
+draws of 117 ms (`out/logs/jd5.log`, `[copy] slow: per-quad draw #210 ... blend 1 ... 2,074,080 pixel(s)`).

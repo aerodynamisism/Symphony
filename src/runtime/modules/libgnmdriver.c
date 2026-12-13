@@ -6853,6 +6853,12 @@ static unsigned quad_first_vertex(void)
  * offset. Both the route classification and `quad_exec()` call this, so they cannot disagree. */
 static unsigned quad_draw_first(unsigned nverts);
 
+/* (jd) The margin a layer's own window misses, in pixels on the presented-chain target, set by
+ * `quad_draw_first()` and painted from the scaffold by `paint_head_margin()` when the draw runs. */
+static unsigned g_head_ml, g_head_mt, g_head_mr, g_head_mb;
+static int g_head_margin_set;
+static unsigned long g_head_margin_pixels;
+
 static unsigned quad_draw_first(unsigned nverts)
 {
     const unsigned w = quad_first_vertex();
@@ -6937,7 +6943,27 @@ static unsigned quad_draw_first(unsigned nverts)
                                (wq_head.x1 - wq_head.x0) >= 0.9f * (float)sw_head &&
                                (wq_head.y1 - wq_head.y0) >= 0.9f * (float)sh_head;
         const int allowed = p2_head_window_allowed(ts);
-        if (allowed || (on_chain && head_layer && !keep_window)) {
+        if (getenv("P2_GPU_MARGIN_TRACE")) {
+            static unsigned told_cls;
+            if (told_cls++ < 24u)
+                fprintf(stderr,
+                        "[margin] draw #%lu window %u: title-clause %d (on_chain %d layer %d) quad"
+                        " %.1f,%.1f - %.1f,%.1f target %ux%u\n",
+                        g_xf.draws + 1u, w, allowed, on_chain, head_layer, (double)wq_head.x0,
+                        (double)wq_head.y0, (double)wq_head.x1, (double)wq_head.y1, sw_head,
+                        sh_head);
+        }
+        /* (jd) The layer class keeps its own quad and has only its margin painted from the scaffold
+         * (`P2_GPU_HEAD_MARGIN=1`, `paint_head_margin()`): measured 2026-12-12 (jd) at the title, the
+         * window kept alone leaves the left corner bands black again (0.32-0.80 %, `out/jd6`), and
+         * the margin branch did not fire there, so the head below stays the default and the margin is
+         * off until its trace shows the class. */
+        static int head_margin_on = -1;
+        if (head_margin_on < 0) {
+            const char *e = getenv("P2_GPU_HEAD_MARGIN");
+            head_margin_on = e && e[0] && e[0] != '0';
+        }
+        if (allowed || (on_chain && head_layer && !keep_window && !head_margin_on)) {
             /* Once per draw: the function is asked up to four times for one draw on a traced path. */
             static unsigned long told_draw;
             static unsigned told_keep;
@@ -6945,11 +6971,57 @@ static unsigned quad_draw_first(unsigned nverts)
                 told_draw = g_xf.draws + 1u;
                 told_keep++;
                 fprintf(stderr, "[window] draw #%lu: window %u has no UV rect -> head (%s, T# 0x%08x)\n",
-                        g_xf.draws + 1u, w,
-                        allowed ? "it copies a surface the frame reads" : "its window has no UV rect",
-                        ts);
+                        g_xf.draws + 1u, w, "it copies a surface the frame reads", ts);
             }
             return 0u;
+        }
+        /* (jd): a layer whose own window spans the target keeps its own window and paints only the
+         * **margin the window misses** from the scaffold. (jc) substituted the scaffold for the
+         * whole layer, which paints the same picture but runs the full-target sampler over 2,073,600
+         * pixels for each of about ten layers per flip: the loading phase fell 24.1 -> 14.5 flips/s
+         * (`out/logs/jd3-jb.log` against `out/logs/jd4.log`). The margin is the strip the guest's own
+         * rectangle does not reach - the title's two left-edge corner triangles - so the pixels are
+         * the same and only the work differs. */
+        if (head_margin_on && on_chain && head_layer && !keep_window) {
+            const float fx0 = wq_head.x0 < 0.0f ? 0.0f : wq_head.x0;
+            const float fy0 = wq_head.y0 < 0.0f ? 0.0f : wq_head.y0;
+            const float fx1 = wq_head.x1 > (float)sw_head ? (float)sw_head : wq_head.x1;
+            const float fy1 = wq_head.y1 > (float)sh_head ? (float)sh_head : wq_head.y1;
+            const unsigned ml = (unsigned)(fx0 < 0.5f ? 0.0f : fx0 + 0.5f);
+            const unsigned mt = (unsigned)(fy0 < 0.5f ? 0.0f : fy0 + 0.5f);
+            const unsigned mr = sw_head - (unsigned)(fx1 + 0.5f);
+            const unsigned mb = sh_head - (unsigned)(fy1 + 0.5f);
+            /* A margin wider than half the target is not a layer's edge but a small quad, so it is
+             * left to its own window (which (fj) measured as painting nothing to lose). */
+            /* `P2_GPU_MARGIN_TRACE=1`: every draw of this class with the numbers the decision used,
+             * so a class that exists but paints nothing is visible (added 2026-12-12 (jd)). */
+            if (getenv("P2_GPU_MARGIN_TRACE")) {
+                static unsigned told_trace;
+                if (told_trace++ < 24u)
+                    fprintf(stderr,
+                            "[margin] draw #%lu flip %lu window %ux%u quad %.1f,%.1f - %.1f,%.1f"
+                            " margins l/t/r/b %u/%u/%u/%u target %ux%u chain %d\n",
+                            g_xf.draws + 1u, p2_vo_flips(), w, nverts, (double)wq_head.x0,
+                            (double)wq_head.y0, (double)wq_head.x1, (double)wq_head.y1, ml, mt, mr,
+                            mb, sw_head, sh_head, on_chain);
+            }
+            if ((ml || mt || mr || mb) && ml <= sw_head / 2u && mt <= sh_head / 2u &&
+                mr <= sw_head / 2u && mb <= sh_head / 2u) {
+                g_head_ml = ml;
+                g_head_mt = mt;
+                g_head_mr = mr;
+                g_head_mb = mb;
+                g_head_margin_set = 1;
+                static unsigned long told_layer;
+                static unsigned told_layer_n;
+                if (told_layer != g_xf.draws + 1u && told_layer_n++ < 8u) {
+                    told_layer = g_xf.draws + 1u;
+                    fprintf(stderr,
+                            "[window] draw #%lu: window %u keeps its quad, margin l/t/r/b %u/%u/%u/%u"
+                            " of %ux%u is painted from the scaffold (T# 0x%08x)\n",
+                            g_xf.draws + 1u, w, ml, mt, mr, mb, sw_head, sh_head, ts);
+                }
+            }
         }
         /* Reading *every* such window was tried and reverted (measured 2026-12-11 (fj): 1 colour,
          * 0.0 % lit) because the present-chain copies were in that set with a 2x2 patch. They are
@@ -7768,10 +7840,84 @@ static int quad_exec(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned 
  * instead of printing `refused` with no cause (2026-12-11 (gf)). */
 static const char *g_quad_why = "not called";
 
+/* (jd) Paint the margin a layer's own window misses, from the head scaffold's own placement: a
+ * full-target quad with UV `0..1` reads texel `(u*aw, v*ah)` at `u = (x+0.5)/dw`, `v = (y+0.5)/dh`,
+ * which is the interpolation `quad_texel()` gets for that quad's corners. The four bands are written
+ * with the same texel, tint, alpha rule and blend expression as the per-pixel loop, so a pixel here
+ * is the byte the whole-target scaffold would have written. Cost is the bands only: the title's
+ * left margin is 25 of 1920 columns (measured 2026-12-12 (jc): 0.44 % of the frame, two corner
+ * triangles). */
+static void paint_head_margin(uint8_t *dst, unsigned dw, unsigned dh, unsigned dpitch,
+                              const struct xf_image *im, const float tint[4], int blend)
+{
+    if (!dst || !im || !dw || !dh)
+        return;
+    const int idx = compose_atlas_prepare(im);
+    if (idx < 0)
+        return;
+    const uint8_t *atlas = g_atlas[idx].rgba;
+    const unsigned aw = g_atlas[idx].w, ah = g_atlas[idx].h;
+    if (!atlas || !aw || !ah)
+        return;
+    unsigned long painted = 0;
+    for (unsigned band = 0; band < 4u; band++) {
+        int x0 = 0, x1 = (int)dw, y0 = 0, y1 = (int)dh;
+        if (band == 0u) {
+            x1 = (int)g_head_ml;
+        } else if (band == 1u) {
+            x0 = (int)(dw - g_head_mr);
+        } else if (band == 2u) {
+            y1 = (int)g_head_mt;
+        } else {
+            y0 = (int)(dh - g_head_mb);
+        }
+        if (x1 <= x0 || y1 <= y0)
+            continue;
+        for (int y = y0; y < y1; y++) {
+            uint8_t *row = dst + (size_t)y * dpitch;
+            const float v = ((float)y + 0.5f) / (float)dh;
+            for (int x = x0; x < x1; x++) {
+                const float u = ((float)x + 0.5f) / (float)dw;
+                float tex[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+                quad_texel(atlas, aw, ah, u, v, tex);
+                if (!p2_texel_writes(1, blend, tex[3]))
+                    continue;
+                float combined[4];
+                p2_tint_times_sample(combined, tex, tint);
+                float r = combined[0], g = combined[1], b = combined[2], a = combined[3];
+                if (r > 1.0f)
+                    r = 1.0f;
+                if (g > 1.0f)
+                    g = 1.0f;
+                if (b > 1.0f)
+                    b = 1.0f;
+                if (a > 1.0f)
+                    a = 1.0f;
+                uint8_t *o = row + (size_t)x * 4u;
+                if (blend) {
+                    o[0] = (uint8_t)(r * a * 255.0f + (float)o[0] * (1.0f - a));
+                    o[1] = (uint8_t)(g * a * 255.0f + (float)o[1] * (1.0f - a));
+                    o[2] = (uint8_t)(b * a * 255.0f + (float)o[2] * (1.0f - a));
+                    o[3] = (uint8_t)(a * 255.0f + (float)o[3] * (1.0f - a));
+                } else {
+                    o[0] = (uint8_t)(r * 255.0f);
+                    o[1] = (uint8_t)(g * 255.0f);
+                    o[2] = (uint8_t)(b * 255.0f);
+                    o[3] = (uint8_t)(a * 255.0f);
+                }
+                painted++;
+            }
+        }
+    }
+    g_head_margin_pixels += painted;
+}
+
 static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned dh,
                          unsigned dpitch, const struct xf_image *im, unsigned first,
                          unsigned nverts)
 {
+    const int head_margin_pending = g_head_margin_set;
+    g_head_margin_set = 0;
     struct p2_quad q;
     float mat[16];
     float uv0 = 0.0f;
@@ -8177,6 +8323,10 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             quad_dump_const(draw_no, full_target, full_target && im && im->width > dw);
         }
     }
+    /* (jd) The margin this layer's own window misses, painted from the scaffold before the layer's
+     * own quad. The bands lie outside the window's geometry, so the two never write the same pixel. */
+    if (head_margin_pending && textured)
+        paint_head_margin(dst, dw, dh, dpitch, im, q.c[0], blend);
     if (full_target) {
         /* A constant tint is what makes the row path exact: the interpolated tint is then the
          * same float on every pixel of the quad. The solid fill's colour is its tint, so it takes
