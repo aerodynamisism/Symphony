@@ -4285,3 +4285,24 @@ guest run. No code is copied; the sweep only records that the question has no up
 | # | Blocker | Root cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 | B10 | Screen switch `0x403000a0` sits in state 1: `[switch+0x88]+0x1c` never becomes 1 | The controller `[switch+0x88]` (class `0x40c37300`) is built and then never updated or messaged; nothing in a whole run writes any of its 0x220 bytes (`P2_WATCH_CTLOBJ`, `out/logs/ma7.log`), and its own class holds no writer of `+0x1c` at all. The phase store that exists (`0x40327274`, `movl $0x1,0x1c(%rbx)`) is in another class's method and gets 0 hits (`P2_CODE_COUNT`, `out/logs/ma12.log`) | state 0 -> 1 now works (this pass); needs the owner that should dispatch an update into `0x40c37300`; B2's `+0x1c` writer (`0x40352410`) targets a *different* class (`0x40352xxx`, the model state 1 reads through `0x40352660`), so B2 and B10 are separate objects | open | `guest-verified` for the state-0 gate (state now 1, `p1=p2=1`, exit 0); B10 itself `implemented` only as a probe |
+
+## (aj) the TitleStateController's phase and its initialisers
+
+**Pattern.** `python3 tools/ref_search.py 'state controller scene map initialiser owner dispatch'`
+
+**Hits.** None.
+
+**NOT COVERED.** ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4.
+
+**Why the gap is real.** The initialiser order of an engine's state controller and the scene registry its
+`+0x48` slot is filled from are game-engine behaviour that an HLE checkout does not model. The order used
+here is read from this image (`0x40353d80`, `0x40353420`, `0x40353470`, `0x40353960`) and measured in a
+guest run; no code is copied.
+
+## B10 update, 2026-12-13 (aj)
+
+| # | Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B10 | Screen switch sits in state 1 (`[switch+0x88]+0x1c != 1`) | The phase raiser `0x40353960` has one caller, the message tail `0x40353952` in `0x40353900`, which no dispatch in a run reaches; the class's own initialisers (`0x40353d80`, `0x40353420`, `0x40353470`) never run, so `+0x338` is `0x10` and `+0x48` is 0 | state 0 -> 1 works ((ai)); the port can run the initialisers and the raiser (`P2_CTRL_ADVANCE=1`) and then reaches `+0x1c=1` / state 2, but `+0x330` becomes `0x40cb09a0` (a data address, not the title scene), the frame blanks and the rate falls 44 -> 10 flips/s | open (phase reachable, scene wrong) | `guest-verified` for `+0x1c=1` and state 2 (`out/logs/mv9.log`); the blank frame and the 10/s rate are measured in `mv10`/`mv11` |

@@ -16244,6 +16244,140 @@ static void front_switch_watch(void)
             (unsigned long long)o90, v48);
 }
 
+/* Runs one step of the TitleStateController's own state machine, `0x40353960(this)` (2026-12-13
+ * (mv-2)). The switch's state 1 (`0x403000e6`) is `if ([switch+0x88] + 0x1c != 1) return 1;` so the
+ * controller at `[switch+0x88]` (vtable 0x40c37300) has to reach phase 1 before the front end can
+ * move at all. `0x40353960` is the function that sets it, disassembled:
+ *
+ *     ready = 0x402d6680([this+0x338])          (pure data, see (cg): p18/p10 terms)
+ *     phase 0 : ready -> build the scene into +0x330, init the member at +0x88, movl $1,0x1c  (0x403539ec)
+ *               not ready -> fall through to the +1 / +2 branches and return
+ *     phase 2 : ready -> phase = 3              (0x40353990)
+ *     phase 1 : +0x58's service idle and the scene's vt[0x20] idle -> jmp 0x40353ae0, which sets phase 2
+ *     other   : return
+ *
+ * It is reached in the original build only through the message handler `0x40353900` (vtable slot
+ * 0x1c8) when a message with `type == 1 && [+0x10] == 0` arrives (`0x4035393a`-`0x40353952`). The
+ * controller's *message entry* `0x40351370` does receive type-1 messages in this build (measured
+ * (cg)), but its own branch `0x403514a0` returns at `[this+0x34] == -1` before doing any work, and
+ * nothing in the image ever writes that field except -1 (`0x40350fb8`, `0x40351230`, both teardown
+ * paths), so the phase raiser is never reached. Calling the raiser itself, with the same `this` the
+ * switch passes to the gate, is the guest's own transition and not a phase write: every field it sets
+ * (the scene at +0x330, the member at +0x88, +0x1c) comes from its own body, and when it is not ready
+ * it simply returns. One-shot; retried while the phase stays 0 so the object has time to be built.
+ * `P2_CTRL_ADVANCE=0` turns it off. */
+static void front_controller_advance(void)
+{
+    static int stage;      /* 0 = not started, 1 = running the class's own initialisers, 2 = done */
+    static unsigned waits; /* flips spent waiting for one guard to clear */
+    if (stage >= 2 || !g_front_switch)
+        return;
+    if (!front_mapped(g_front_switch + 0x88, 8))
+        return;
+    const uint64_t ctl = *(volatile uint64_t *)(uintptr_t)(g_front_switch + 0x88);
+    if (!ctl || !front_mapped(ctl, 0x340))
+        return;
+    /* Opt-in: `P2_CTRL_ADVANCE=1`. Enabling it does reach the phase (1) and the switch's state 2, but
+     * the frame then goes through a black transitional frame and the flip rate falls from 43 to 10 per
+     * second (measured 2026-12-13 (mv), `out/logs/mv10.log`), so it stays off until the scene it builds
+     * is the right one. See the (mv) BOOTLOG entry. */
+    const char *on = getenv("P2_CTRL_ADVANCE");
+    if (!on || strcmp(on, "1") != 0) {
+        stage = 2;
+        return;
+    }
+    const uint64_t vt = *(volatile uint64_t *)(uintptr_t)ctl;
+    if (vt != 0x40c37300ull) {
+        static int noted;
+        if (!noted++)
+            fprintf(stderr,
+                    "[frontmgr] controller advance skipped: [switch+0x88] vtable 0x%llx is not "
+                    "0x40c37300\n",
+                    (unsigned long long)vt);
+        stage = 2;
+        return;
+    }
+    const int phase = *(volatile int *)(uintptr_t)(ctl + 0x1c);
+    if (phase != 0) {
+        stage = 2;
+        return;
+    }
+    if (!*(volatile uint64_t *)(uintptr_t)(ctl + 0x10)) {
+        if (waits++ < 200u)
+            return;
+        fprintf(stderr, "[frontmgr] controller 0x%llx has no realm at +0x10; not advanced\n",
+                (unsigned long long)ctl);
+        stage = 2;
+        return;
+    }
+    /* Four initialisers of the class itself, each `void f(this)`, in the order its own code implies.
+     * The framework that would call them in the original build never runs them on this dump, and the
+     * advance `0x40353960` needs every one of their fields:
+     *
+     *   0x40353d80  +0x20 = lookup(realm, 0x40c19318), +0x30 = lookup(realm, 0x40c1f1f8)
+     *   0x40353420  +0x58 = lookup(realm, 0x40c1f1f8), +0x50 = lookup(realm, 0x40c19318),
+     *               +0x338 = [[+0x50]+0x108]+0x40   the object `0x402d6680` reads
+     *   0x40353470  init the container at +0x308, then +0x48 = 0x403598a0(&+0x308, &+0x20); phase 0/3
+     *   0x40353960  phase 0 and ready -> build the scene into +0x330, init +0x88, phase = 1
+     *
+     * `waits` bounds each guard so a class that cannot be filled does not spin for the whole run. */
+    struct step {
+        int field;          /* offset that must hold a pointer once the step has run */
+        uint64_t fn;        /* the class's own initialiser */
+        const char *name;
+    };
+    static const struct step steps[3] = {
+        {0x20, 0x40353d80ull, "services"},
+        {0x338, 0x40353420ull, "resource"},
+        {0x48, 0x40353470ull, "scene map"},
+    };
+    static unsigned tries[3];
+    for (unsigned i = 0; i < 3; i++) {
+        const uint64_t v = *(volatile uint64_t *)(uintptr_t)(ctl + (uint64_t)steps[i].field);
+        if (v && front_mapped(v, 0x20))
+            continue;
+        if (tries[i] >= 200u)
+            continue; /* this step cannot be filled: the next ones still run */
+        tries[i]++;
+        (void)waits;
+        p2_hle_call_guest(steps[i].fn, ctl, 0);
+        fprintf(stderr,
+                "[frontmgr] controller 0x%llx %s step 0x%llx -> +0x%x=0x%llx phase=%d\n",
+                (unsigned long long)ctl, steps[i].name, (unsigned long long)steps[i].fn,
+                steps[i].field,
+                (unsigned long long)*(volatile uint64_t *)(uintptr_t)(ctl + (uint64_t)steps[i].field),
+                *(volatile int *)(uintptr_t)(ctl + 0x1c));
+        return; /* one step per flip: each one's fields are read by the next */
+    }
+    /* The build path is `rdi = [this+0x48] + 0x110; call 0x40352ae0`, which faults at `0x40352b4a`
+     * with `rdi = 0x110` when that field is still empty (measured 2026-12-13 (mv),
+     * exit 139). So the advance runs only once the scene object exists. */
+    const uint64_t scene = *(volatile uint64_t *)(uintptr_t)(ctl + 0x48);
+    if (!scene || !front_mapped(scene, 0x118)) {
+        if (waits++ < 400u)
+            return;
+        fprintf(stderr,
+                "[frontmgr] controller 0x%llx: +0x48 never became a scene object (0x%llx); advance "
+                "skipped\n",
+                (unsigned long long)ctl, (unsigned long long)scene);
+        stage = 2;
+        return;
+    }
+    stage = 1;
+    const uint64_t ret = p2_hle_call_guest(0x40353960ull, ctl, 0);
+    const int after = *(volatile int *)(uintptr_t)(ctl + 0x1c);
+    fprintf(stderr,
+            "[frontmgr] controller advance 0x40353960(ctrl 0x%llx) -> phase %d -> %d "
+            "+0x330=0x%llx +0x88[0x1c]=%d ret 0x%llx\n",
+            (unsigned long long)ctl, phase, after,
+            (unsigned long long)(front_mapped(ctl + 0x330, 8)
+                                     ? *(volatile uint64_t *)(uintptr_t)(ctl + 0x330)
+                                     : 0),
+            (front_mapped(ctl + 0x88 + 0x1c, 4) ? *(volatile int *)(uintptr_t)(ctl + 0x88 + 0x1c) : -1),
+            (unsigned long long)ret);
+    stage = 2;
+}
+
 /* The module's own begin, `0x402ecff0(module)` (disassembled 2026-12-13 (ma)):
  *
  *     0x402ecfe0: cmpl $0x1,0x8(%rsi) / jne ret      the wrapper: only a message of type 1 enters
@@ -16734,6 +16868,7 @@ static uint64_t h_gnm_submit_and_flip(uint64_t count, uint64_t dcbs, uint64_t dc
 {
     front_manager_start();
     front_module_begin();
+    front_controller_advance();
     p2_guest_call_lock(1);
     const int retired_flip = gnm_retire(count, dcbs, dcb_sizes, ccbs, ccb_sizes);
     p2_guest_call_lock(0);

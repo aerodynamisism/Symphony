@@ -3596,3 +3596,28 @@ The next wait is state 1 (`0x403000e6`): `[switch+0x88]` is a controller of clas
 needs its phase byte `+0x1c` to be 1 before it calls `0x40352660` and moves on. No store into that object happens
 in a whole run (a write watch over its 0x220 bytes records zero), so the gap is a missing *update call*, not a
 missing write.
+
+### The TitleStateController's phase: one message, four initialisers, 2026-12-13 (aj)
+
+`[switch+0x88]` is the controller with vtable `0x40c37300` (`TitleStateController`). The screen switch's
+state 1 (`0x403000e6`) returns while `[ctl+0x1c] != 1`, so that phase is the front end's gate.
+
+* Writers of `+0x1c`, read at every `0x1c(%r…)` in `0x40350000`-`0x40360000`: `0x403509a6` (0),
+  `0x403533ac` (-1), `0x403534e7` (3), `0x403534f5` (0), `0x40353a18` (1), `0x40353a65` (1),
+  `0x40353b7f` (2), `0x40353990` (3). Only `0x40353a18`/`0x40353a65` set the phase the switch waits for.
+* `0x40353960(this)` is the body: `ready = 0x402d6680([this+0x338])`; phase 0 and ready builds the scene
+  (`[this+0x330]`, `[this+0x48]+0x110` via `0x40352ae0`), initialises the member at `this+0x88` and sets
+  `+0x1c = 1`. Its only caller is the tail jump `0x40353952` in the message handler `0x40353900` (vtable
+  slot 0x1c8), taken only for a message with `[+8] == 1 && [+0x10] == 0`. `0x40353a30` is a dead copy
+  (`P2_SCAN_FN` finds no slot holding it).
+* The fields that body needs come from three more methods of the same class, each `void f(this)`:
+  `0x40353d80` fills `+0x20`/`+0x30` (realm services `0x40c19318`, `0x40c1f1f8`); `0x40353420` fills
+  `+0x50`/`+0x58`/`+0x338`; `0x40353470` fills `+0x48` from `0x403598a0(&+0x308, &+0x20)` and sets phase 0
+  or 3.
+
+The port runs those three and then `0x40353960`, one per flip, in `front_controller_advance()`
+(`src/runtime/modules/libgnmdriver.c:16269`, called at `:16871`), **only** with `P2_CTRL_ADVANCE=1`. With it
+on, a guest run reaches `+0x1c = 1` and switch state 2 (`out/logs/mv9.log`) but the frame blanks
+(`out/mv-cap/flip-0320.png`, 1 colour) and the flip rate falls to 10/s, because the scene it builds
+(`+0x330 = 0x40cb09a0`) is not the title scene. Default runs are unchanged: 44.4 flips/s, state 1, title
+drawn. Status of the phase advance: **partial** (reaches the phase, wrong scene).

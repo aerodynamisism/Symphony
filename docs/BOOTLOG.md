@@ -18810,3 +18810,93 @@ on this machine (`docs/TOOLING.md`), so the reference side is the recorded `out/
 class `0x40c37300` (its vtable holds no writer of `+0x1c` at all), run it from the guest's own frame path, and
 watch state 1 -> 2/3. State 2 then reads `[switch+0x90]+0x48` (measured 0, `MainMenuStateController`
 `0x40c2f8f0`), which is the screen that would take the PLAY press.
+
+## (aj) the screen switch's state 1 waits on the TitleStateController's own phase, and running that class's own advance reaches state 2 but blanks the frame, 2026-12-13
+
+**What (ai) left, re-measured first.** A 20 s run of the committed build reproduces it: 44.4 flips/s,
+exit 0, `[frontmgr] screen switch … state(0x220)=0 … p2=1` then `state(0x220)=1 p1=1 p2=1`, and the
+flip-260 dump is byte-identical (`sha256 a2f5c083…`, `out/mv-d260`). So the switch is in state 1 with the
+title drawn, and the wait is `[switch+0x88]+0x1c == 1`.
+
+**Read from the image: who raises that phase.** `[switch+0x88]` is the controller with vtable `0x40c37300`
+(`[title] vt 0x40c37300`, and the class's RTTI is `TitleStateController`, recorded (cg)). Its phase `+0x1c`
+is written at only four places in the whole image, all in this class's own code range (a scan of every
+`0x1c(%r…)` instruction between `0x40350000` and `0x40360000`: `0x403509a6` = 0, `0x403533ac` = -1,
+`0x403534e7` = 3, `0x403534f5` = 0, `0x40353a18` = 1, `0x40353a65` = 1, `0x40353b7f` = 2, `0x40353990` = 3).
+The one that matters is `0x40353a18`, inside `0x40353960`, whose full body is:
+
+    0x40353969  ready = 0x402d6680([this+0x338])          (null-deref without a test at 0x402d6686)
+    0x4035397c  phase 0 and ready -> 0x403539ec: rdi=[this+0x48]+0x110; 0x40352ae0 -> [this+0x330];
+                init the member at this+0x88; movl $1,0x1c(this)
+    0x40353990  phase 2 and ready -> phase 3
+    0x4035399c  phase 1 -> service +0x58 idle and scene vt[0x20] idle -> 0x40353ae0, which sets phase 2
+    otherwise   return
+
+`0x40353960` has exactly one caller: the tail jump at `0x40353952` inside the message handler
+`0x40353900` (vtable slot 0x1c8), which forwards the message to `[this+0x330]` and `this+0x88` first and
+takes that tail only for `[msg+8] == 1 && [msg+0x10] == 0` (`0x4035393a`, `0x40353940`). Nothing in the
+image calls `0x40353960` or `0x40353900` directly, and neither entry is dispatched in a run ((cg)
+measured `0x40353900` at 0 hits). `0x40353a30` is a second copy of the phase-1 raiser that is dead code:
+`P2_SCAN_FN=40353a30` reports **0 live slots** (`out/logs/mv1.log`).
+
+**Read from the image: the class's own initialisers.** The advance needs three fields the framework would
+fill, and each has a method of the same class that fills it (`this` in `rdi`, nothing returned):
+
+| field | written by | what it is |
+|---|---|---|
+| `+0x20`, `+0x30` | `0x40353d80` (`0x40353d89`-`0x40353dad`) | `lookup(realm, 0x40c19318)` and `lookup(realm, 0x40c1f1f8)` |
+| `+0x50`, `+0x58`, `+0x338` | `0x40353420` (slot 0x1a8) | the two services again, and `[[+0x50]+0x108]+0x40` — the object `0x402d6680` reads |
+| `+0x48` | `0x40353470` (slot 0x1b8) | `0x403598a0(&+0x308, &+0x20)`, the scene the build path forwards to; phase 0 or 3 |
+
+Measured on this build: `+0x338` starts at `0x10` (not a pointer), `+0x48` at 0, and nothing in a whole run
+fills either, so `0x40353960` cannot run: (cg) had already shown its *message* never gets there
+(`0x403514a0` returns at `[this+0x34] == -1`, a field the class only ever writes as -1 at `0x40350fb8` and
+`0x40351230`).
+
+**What ships: the class's own initialisers and advance, wired into the port's lifecycle behind one
+switch.** `front_controller_advance()` (`src/runtime/modules/libgnmdriver.c:16269`, called at `:16871`
+from the flip path after the module begin) reads `[switch+0x88]`, checks its vtable is `0x40c37300`, and
+then runs, one per flip and each guarded by the field it must produce, `0x40353d80`, `0x40353420`,
+`0x40353470` and finally `0x40353960` — every one a guest function of that class with `this` only, no field
+written by the port. It does nothing unless `P2_CTRL_ADVANCE=1`, because of what it measured (below).
+
+**Measured consequence, with the switch on** (`out/logs/mv9.log`, 24 s, exit 0, no fault):
+
+    [frontmgr] controller 0x… services step 0x40353d80 -> +0x20=0x…
+    [frontmgr] controller 0x… resource step 0x40353420 -> +0x338=0x…
+    [frontmgr] controller 0x… scene map step 0x40353470 -> +0x48=0x0    (repeated)
+    [frontmgr] controller advance 0x40353960(ctrl 0x…) -> phase 0 -> 1 +0x330=0x40cb09a0 +0x88[0x1c]=0
+    [frontmgr] screen switch 0x… state(0x220)=2 p1(app+0x6ee)=1 p2(module+0x3c)=1 … +0x1c=1
+
+So the switch **reaches state 2** (observed, three runs: `mv9`, `mv10`, `mv11`) and the controller's phase
+is 1. Three things stop it from shipping on by default:
+
+1. **The picture blanks.** The captured `out/mv-cap/flip-0320.png` is pure black — 1 colour, 0.0 % lit —
+   while the frame is rebuilt (`out/logs/mv10.log`), and the title returns only later: `out/mv-cap2/flip-0600.png`
+   is the title again, rainbow sky, wordmark, PLAY pill and the 2014 line, with the frame diff against
+   `out/lz-settled` at 1,380 colours / 100.0 % lit, colour ratio 0.960 — i.e. the *same* screen, no new
+   content. The scene the advance builds is `+0x330 = 0x40cb09a0`, an address inside the guest's own data
+   segment rather than a heap object, so the screen the class thinks it has is not the title scene.
+2. **The scene map never fills reliably.** `0x40353470` left `+0x48 = 0` in one 20 s run
+   (`out/logs/mv14.log`, 200 attempts) and filled it in others, so the advance depends on timing.
+3. **It costs 4x the frame rate.** Same 20 s shape: 44.4 flips/s by default (`out/logs/mv15.log`),
+   23.8/s with the initialisers alone (`mv14`), 10.1-10.8/s once the advance has run (`mv10`, `mv11`).
+   The guest is doing a second scene's work per frame for a picture that is still the title.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` **26/26**; default runs exit 0 with no fault at
+44.4 flips/s; the one 24 s opt-in run used for the numbers above also exits 0.
+
+**Reference sweep.** `python3 tools/ref_search.py 'state controller scene map initialiser owner dispatch'`:
+**NOT COVERED** by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). No reference models an engine state
+controller or its initialiser order, so nothing was copied; the ordering is read from this image.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/mv-cap2 --against out/lz-settled` — 1,380
+colours at 100.0 % lit against 1,433 at 100.0 % on the common 1280x720 grid, colour ratio 0.960; the
+mid-transition frame `out/mv-cap/flip-0320.png` is 1 colour at 0.0 % lit. `scripts/reference_probe.sh`
+cannot run on this machine (`docs/TOOLING.md`).
+
+**Next measurement.** Find who builds the scene registry `0x40353470` looks its key up in (`0x403598a0` on
+the container at `+0x308`), and which framework message carries the screen name; then the advance's
+`+0x330` is a real scene instead of `0x40cb09a0`, and `P2_CTRL_ADVANCE=1` can become the default.

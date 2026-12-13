@@ -12,7 +12,16 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (ai): **Gate 3 is NOT MET. The screen switch advances from 0 to 1 on its own gate; it now
+- Current stop (aj): **Gate 3 is NOT MET. State 1 waits on the TitleStateController's phase, and the
+  port can raise it — at a cost.** The phase raiser `0x40353960` has one caller, the message tail
+  `0x40353952` in `0x40353900` (vtable slot 0x1c8), which no dispatch in a run reaches; the class's own
+  initialisers (`0x40353d80`, `0x40353420`, `0x40353470`) never run, so `+0x338` holds `0x10` and `+0x48`
+  holds 0. With `P2_CTRL_ADVANCE=1` the port runs those four guest functions and a fresh run reaches
+  `[ctl+0x1c] = 1` and switch state 2 (`out/logs/mv9.log`), but the scene built into `+0x330` is
+  `0x40cb09a0` (a data-segment address, not the title scene), the frame blanks
+  (`out/mv-cap/flip-0320.png`, 1 colour at 0.0 % lit) and the flip rate falls 44.4 -> 10.8/s. So the
+  switch stays on by default and the frame is the title at 44.4 flips/s.
+- Previous stop (ai): **Gate 3 is NOT MET. The screen switch advances from 0 to 1 on its own gate; it now
   waits in state 1 on a controller that is never updated.** The front-manager module is begun through the
   guest's own begin `0x402ecff0` (`src/runtime/modules/libgnmdriver.c:16266`, `front_module_begin()`), so
   `module+0x3c = 1`, `record+0x6ee = 1` and gate `0x402ece70` answers true: a fresh 20 s run shows
