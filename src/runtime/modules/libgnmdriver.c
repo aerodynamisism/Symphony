@@ -16511,10 +16511,18 @@ static void front_module_begin(void)
             return;
         const uint64_t rec = p2_hle_call_guest(0x402df5d0ull, realm, 0x40c19318ull);
         if (!rec) {
+            /* A 0 from the map lookup is a reason to wait, not to give up: the record is registered by
+             * the guest's own per-frame code (the same code that builds the module object), so giving
+             * up on the first 0 loses the app's own begin for the rest of the run even when the record
+             * appears on a later flip. The budget is the one the module wait already uses. */
+            static unsigned no_record;
+            if (p2_front_wait(no_record++, 200u))
+                return;
             g_front_begin_state = 2;
             fprintf(stderr,
-                    "[frontmgr] module begin 0x402ecff0 skipped: realm 0x%llx resolves no loading record\n",
-                    (unsigned long long)realm);
+                    "[frontmgr] module begin 0x402ecff0 skipped after %u flips: realm 0x%llx resolves "
+                    "no loading record\n",
+                    no_record, (unsigned long long)realm);
             return;
         }
         g_front_begin_state = 1;

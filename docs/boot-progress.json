@@ -57,7 +57,7 @@
       "Next: the PlayLevelState Begin (0x4034e860) is gated on *(front +0x7a8) == 1 at 0x4034e6f1; that write is the only path left to the phase writer 0x40353960."
     ]
   },
-  "stop": "(he) init is not the missing stage: DT_INIT is guest 0x40000020 (an init-array runner) and runs once per run, DT_INIT_ARRAY is 0x40c52868 with size 0, and the loader now reads and logs all three values. The 0xa78-byte class is still built by no path: ctor 0x4021c420, factory 0x401f27f0, handler 0x401f2b20 and SetMode 0x40226d20 all count 0 hits.",
+  "stop": "(hf) the switch leaves state 0: the guest's own module begin 0x402ecff0 now runs (+0x3c=1) because the port waits 200 flips for the loading record instead of giving up on the first 0, and state(0x220)=1 p1=1 p2=1, with App::startLoad 0x40178c70 running 457 times. Ctor 0x4021c420 and SetMode 0x40226d20 still count 0 hits and [switch+0x88]+0x1c still reads 0.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "The title state's own creation path: which [frontmgr] screen switch condition still reads state 0, and which guest function it would call to create the module that owns the 0xa78-byte class (0x403153f0's guard is [r15+0x28]+0xb8).",
+  "next_measurement": "Why [switch+0x88]+0x1c stays 0 after state(0x220)=1: disassemble the title controller's own update slots (0x40353420/0x40353470/0x40353850) and find the condition that asks [0x90]+0x48.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],

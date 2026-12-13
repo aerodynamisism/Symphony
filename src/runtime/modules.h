@@ -489,3 +489,8 @@ int p2_format_snprintf(char *dst, size_t cap, const char *fmt, uint64_t a, uint6
 /* sprintf: rdi is the buffer and rsi the format, so four integer registers of
  * varargs follow (rdx, rcx, r8, r9). */
 int p2_format_sprintf(char *dst, const char *fmt, uint64_t a, uint64_t b, uint64_t c, uint64_t d);
+
+/* 1 while a front-manager wait has flips left, 0 when the budget is spent: `attempts` is the number
+ * of flips already spent, `limit` the budget. The module object and its loading record are both built
+ * by the guest's own per-frame code, so both are waited for, never assumed. */
+int p2_front_wait(unsigned attempts, unsigned limit);

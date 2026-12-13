@@ -19986,3 +19986,75 @@ itself. Nothing copied.
 **Next measurement.** The title state's own creation path: which `[frontmgr] screen switch` condition
 still reads state 0, and which guest function it would call to create the module that owns the
 0xa78-byte class (`0x403153f0`'s guard is `[r15+0x28]+0xb8`).
+
+## (hf) the app's own module begin now runs: the front manager's switch leaves state 0, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `./build/src/p2boot Game/CUSA00743 --timeout 16`
+(exit 0, **55.6 flips/s**, no fault, `out/logs/hm1.log`), `... --timeout 20` (exit 0, **43.6-43.8
+flips/s**, `out/logs/hm3.log`, `out/logs/hm6.log`, the run where the switch reaches state 1),
+`P2_CODE_COUNT=40178c70 ... --timeout 22` (`out/logs/hl1.log`), `ctest --test-dir build` (31/31 green).
+
+**Root cause of the missed begin.** `front_module_begin()` (`src/runtime/modules/libgnmdriver.c:16495`)
+runs the guest's own module begin `0x402ecff0` once the switch's gate is ready. Before running it, it
+resolves the loading record with `p2_hle_call_guest(0x402df5d0, realm, 0x40c19318)` - a map lookup
+(`0x402df5d0`: a tree walk comparing `[rsi+8]`, returns 0 when the key is absent). The **record is
+registered by the guest's own per-frame code**, so on the first flip this runs the key is not there yet,
+and the old code gave up **permanently** on that first 0 (`g_front_begin_state = 2`), printing
+`[frontmgr] module begin 0x402ecff0 skipped: realm … resolves no loading record`. The begin then never
+ran for the rest of the run, so `[module+0x3c]` stayed 0, `p1`/`p2` stayed 0, and the switch stayed at
+`state(0x220)=0`.
+
+**The fix.** Wait for the record with the same bounded budget the module wait already uses, instead of
+losing the begin: a new one-line policy module `p2_front_wait(attempts, limit)`
+(`src/runtime/modules/p2front.c`, declared in `src/runtime/modules.h`) is used at
+`src/runtime/modules/libgnmdriver.c:16519`; the begin is reported and abandoned only after 200 flips.
+Test `tests/test_front_retry.c` (ctest `front_retry`) holds the measured budget (flips 0-199 wait, 200
+gives up).
+
+**Measured after the fix (same port, no guest write):**
+
+```
+[frontmgr] module begin 0x402ecff0(module 0x561f1b374920) ret 0x53594d5048ff2a10 ->
+    +0x38=1 +0x3c=1 +0x28=0x561f1b9e0dd0 +0x30=0x561f1b61d7e0 record 0x561f1b03ed50
+[frontmgr] screen switch 0x561f1b0daf00 state(0x220)=1 p1(app+0x6ee)=1 p2(module+0x3c)=1
+    +0x88=0x561f1b4b5cd0 +0x1c=0 +0x90=0x561f1b37f700 [0x90]+0x48=0
+```
+
+- The guest's own begin ran (`+0x3c=1`, `+0x38=1`, realm and record non-zero) - `out/logs/hm3.log`.
+- The switch advanced from `state(0x220)=0 p1=0 p2=0` to **`state(0x220)=1 p1=1 p2=1`**, i.e. the title
+  state is left and the next screen is selected.
+- The app's own `App::startLoad` (`0x40178c70`) now runs **457 times** in a 22 s run
+  (`P2_CODE_COUNT=40178c70`, trap in force, `out/logs/hl1.log`).
+
+**What still does not happen.** The ctor `0x4021c420` counts **0 hits** and `SetMode` `0x40226d20`
+counts **0 hits** (`P2_CODE_COUNT`, `out/logs/hk_*.log`). The title controller's own field
+`[switch+0x88]+0x1c` still reads **0**, and `[0x90]+0x48` reads 0. So the app is one screen further than
+before, but the class that owns `+0x7a8` is still not built and `0x40226d20` still cannot store 1.
+
+**Verdict: `0x40226d20` does not store 1.** The app's own initialization now gets from "title state 0"
+to "state 1 with the load started"; the next obstacle is the title controller's `+0x1c` staying 0.
+
+**Shipped code.** `src/runtime/modules/p2front.c` (`p2_front_wait`), `src/runtime/modules.h`
+(declaration), `src/runtime/modules/libgnmdriver.c:16519` (the record now waited for, and the "skipped"
+line says how many flips it waited), `src/CMakeLists.txt` (the new file), `tests/test_front_retry.c`
+and `tests/CMakeLists.txt`. Status: `implemented`, `unit-tested`, `integration-tested` (the begin and
+the state change appear in real runs), `guest-verified` for the switch transition.
+
+**Frame.** `out/hm4/flip-0442.png`: black triangle over the upper left, grey diagonal gradient to the
+lower right, one small light glyph near the middle - a partially composed surface, 32 colours at
+50.2 % lit. No title art: the switch changed state after this frame was dumped.
+
+frame diff: `python3 tools/frame_compare.py out/hm4 --against out/lz-settled/flip-0460.png` -> A 32
+colours at 50.2 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.022, lit +50.2 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'loading record map realm module begin retry'` and
+`python3 tools/ref_search.py 'front manager screen switch state advance'` are NOT COVERED by all 20
+checkouts: the reference runtimes run the guest's own frame loop without a port-side begin step, so
+none of them carries this retry policy. Nothing copied.
+
+**Reference comparison.** No reference-emulator capture can run here (`docs/TOOLING.md`), so this is
+`tools/frame_compare.py` at dump index 442 against `out/lz-settled/flip-0460.png`.
+
+**Next measurement.** Why `[switch+0x88]+0x1c` stays 0 after `state(0x220)=1`: the title controller
+(`0x88` object, vtable `0x40c37300`, 0xa8 bytes) writes that byte in its own update; disassemble its
+slots `0x40353420`/`0x40353470`/`0x40353850` and find which condition in them asks `[0x90]+0x48`.

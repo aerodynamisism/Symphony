@@ -3909,3 +3909,16 @@ Measured: `DT_INIT 0x20` (guest `0x40000020`, the app's own init-array runner at
 exactly once per run (`P2_CODE_COUNT=40000020` → 1 hit, trap in force), so static initialisation is not
 the missing stage. Test: ctest `init_meta` (`tests/test_init_meta.c`), driven by those measured values.
 Status: `implemented`, `unit-tested`, `guest-verified`.
+
+
+### The front manager's begin waits for the loading record (hf)
+
+`p2_front_wait(attempts, limit)` (`src/runtime/modules/p2front.c`, declared in `src/runtime/modules.h`)
+is the one wait policy for the port's step that runs the guest's own module begin: the module object and
+the loading record (`p2_hle_call_guest(0x402df5d0, realm, 0x40c19318)`, a map lookup that answers 0 until
+the guest registers the key) are both waited for up to 200 flips. Before this, a 0 from the record
+lookup ended the begin for the whole run (`src/runtime/modules/libgnmdriver.c:16519`), so
+`[module+0x3c]` stayed 0 and the switch stayed at `state(0x220)=0`. Measured after the change: the begin
+runs (`+0x3c=1`), the switch reaches `state(0x220)=1 p1=1 p2=1`, and `App::startLoad` `0x40178c70` runs
+457 times in 22 s. Test: ctest `front_retry`. Status: `implemented`, `unit-tested`, `integration-tested`,
+`guest-verified` (switch transition in `out/logs/hm3.log`).

@@ -4517,3 +4517,15 @@ by all 20 checkouts (Expanded).
 | --- | --- | --- | --- | --- | --- |
 | B34 | is the construction stage missing from the port's load path? | **Answered: no.** The image's `DT_INIT` is guest `0x40000020`, an init-array runner (`0x4000002a`-`0x40000061`); it runs exactly once per run, with `DT_INIT_ARRAY` = `0x40c52868` and size 0. The loader now parses and logs all three values | none | closed, measured | `out/logs/hi1.log`; `out/logs/hh1.log`; ctest `init_meta` |
 | B32 | the class that owns `+0x7a8` is never built | unchanged: all ctor paths 0 hits, the module is not created at title state | the title state's own creation path | open | `out/logs/hd_*.log` |
+
+
+## (hf) the front manager's begin and its loading record
+
+**Pattern.** `python3 tools/ref_search.py 'loading record map realm module begin retry'` and
+`'front manager screen switch state advance'` — **NOT COVERED** by all 20 checkouts.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B35 | the switch never left state 0 | **Fixed**: the port gave up the guest's own module begin `0x402ecff0` on the first 0 from the loading-record lookup `0x402df5d0(realm, 0x40c19318)`; it now waits 200 flips (`p2_front_wait`) | none | `implemented`, `unit-tested`, `integration-tested`, `guest-verified` | `out/logs/hm3.log` (`state(0x220)=1`), ctest `front_retry` |
+| B36 | the title controller's `+0x1c` stays 0 | The switch reaches state 1 but `[switch+0x88]+0x1c` and `[0x90]+0x48` still read 0 | the title controller's own update | open, measured | `out/logs/hm3.log` |
+| B32 | the class that owns `+0x7a8` is not built | unchanged: ctor `0x4021c420` and `SetMode` `0x40226d20` count 0 hits | B36 | open | `out/logs/hk_*.log` |
