@@ -16236,7 +16236,8 @@ static struct {
 } g_hw[P2_HW_MAX];
 static int g_hw_n;
 
-static int front_hw_arm(uintptr_t addr, uint64_t len)
+static uint64_t g_hw_target; /* the address the breakpoint was armed on */
+static int front_hw_arm(uintptr_t addr, uint64_t len, int bp_type)
 {
     g_hw_n = 0;
     DIR *d = opendir("/proc/self/task");
@@ -16251,7 +16252,7 @@ static int front_hw_arm(uintptr_t addr, uint64_t len)
         memset(&a, 0, sizeof(a));
         a.type = PERF_TYPE_BREAKPOINT;
         a.size = sizeof(a);
-        a.bp_type = 2; /* HW_BREAKPOINT_W */
+        a.bp_type = (uint32_t)bp_type; /* 2 = write, 4 = execute */
         a.bp_addr = addr;
         a.bp_len = len;
         a.disabled = 0;
@@ -16268,7 +16269,7 @@ static int front_hw_arm(uintptr_t addr, uint64_t len)
          * 0x100000000, and reading an unmapped guest stack address crashed the probe (exit 139,
          * 2026-12-13 (jo)), so every read is guarded by `front_mapped`. */
         a.sample_type = PERF_SAMPLE_IP | PERF_SAMPLE_REGS_USER;
-        a.sample_regs_user = (1ull << 0) | (1ull << 1) | (1ull << 4) | (1ull << 6) | (1ull << 7);
+        a.sample_regs_user = 0xFFull; /* AX, BX, CX, DX, SI, DI, BP, SP in that order */
         a.wakeup_events = 1;
         const int fd = (int)syscall(SYS_perf_event_open, &a, tid, -1, -1, 0);
         if (fd < 0)
@@ -16312,49 +16313,34 @@ static void front_hw_poll(uint64_t field)
                     } rec;
                     memset(&rec, 0, sizeof(rec));
                     const unsigned long long take = sizeof(rec.h) + sizeof(rec.ip) + sizeof(rec.abi) +
-                                                    5u * sizeof(uint64_t);
+                                                    8u * sizeof(uint64_t);
                     for (unsigned long long k = 0; k < take; k++)
                         ((unsigned char *)&rec)[k] = data[(off + k) % ds];
                     if (rec.h.type == PERF_RECORD_SAMPLE) {
                         const uint64_t ip = rec.ip;
+                        const uint64_t rax = rec.reg[0], rbx = rec.reg[1], rcx = rec.reg[2];
+                        const uint64_t rdx = rec.reg[3], rsi = rec.reg[4], rdi = rec.reg[5];
+                        const uint64_t rbp = rec.reg[6], rsp = rec.reg[7];
+                        const uint64_t site = p2_hw_store_site(ip, ip == 0x403b0203ull ? 4u : 0u);
                         fprintf(stderr,
-                                "[driverfield] the store to +0x38 came from RIP 0x%llx%s\n",
-                                (unsigned long long)ip,
-                                (ip >= 0x40000000ull && ip < 0x41000000ull) ? " (guest image)" : " (port)");
-                        if (ip >= 0x40000000ull && ip < 0x41000000ull) {
-                            /* The next instruction of the setter after its 4-byte store is 0x403b0203
-                             * (disassembled: `lea 0x96d39e(%rip),%rax`), so a guest sample of
-                             * 0x403b0203 names the store at 0x403b01ff. */
-                            const uint64_t site = p2_hw_store_site(ip, ip == 0x403b0203ull ? 4u : 0u);
-                            fprintf(stderr, "[driverfield]   guest address 0x%llx%s\n",
-                                    (unsigned long long)(ip - 0x40000000ull),
-                                    site ? " (the store instruction is 0x403b01ff)" : "");
-                            if (site) {
-                                const uint64_t rax = rec.reg[0], rbx = rec.reg[1], rsi = rec.reg[2];
-                                const uint64_t rbp = rec.reg[3], rsp = rec.reg[4];
-                                fprintf(stderr,
-                                        "[driverfield]   rsi 0x%llx rbx 0x%llx rax 0x%llx rsp 0x%llx "
-                                        "rbp 0x%llx\n",
-                                        (unsigned long long)rsi, (unsigned long long)rbx,
-                                        (unsigned long long)rax, (unsigned long long)rsp,
-                                        (unsigned long long)rbp);
-                                /* The frame-pointer read gave 0xe09dac5099ae1d94, which is not code, so
-                                 * the layout at the sample is not `[rbp+8] = return address`. Print the
-                                 * qwords around rsp instead and let the image-looking ones name the
-                                 * caller: only a value in 0x40000000..0x41000000 can be a return address
-                                 * into the guest image. */
-                                for (int d = -9; d < 16; d++) {
-                                    const uint64_t a = rsp + (uint64_t)(int64_t)d * 8;
-                                    if (!front_mapped(a, 8))
-                                        continue;
-                                    const uint64_t v = *(volatile uint64_t *)(uintptr_t)a;
-
-                                    fprintf(stderr,
-                                            "[driverfield]   [rsp%+d] = 0x%llx (guest 0x%llx)\n",
-                                            d * 8, (unsigned long long)v,
-                                            (unsigned long long)(v - 0x40000000ull));
-                                }
-                            }
+                                "[driverfield] sample RIP 0x%llx%s, rax 0x%llx rbx 0x%llx rcx 0x%llx "
+                                "rdx 0x%llx rsi 0x%llx rdi 0x%llx rbp 0x%llx rsp 0x%llx\n",
+                                (unsigned long long)ip, p2_hw_is_guest(ip) ? " (guest image)" : " (port)",
+                                (unsigned long long)rax, (unsigned long long)rbx, (unsigned long long)rcx,
+                                (unsigned long long)rdx, (unsigned long long)rsi, (unsigned long long)rdi,
+                                (unsigned long long)rbp, (unsigned long long)rsp);
+                        if (site)
+                            fprintf(stderr, "[driverfield]   (the store instruction is 0x403b01ff)\n");
+                        /* Return addresses are the only stack words that point into the image. */
+                        for (int d = -4; d < 20; d++) {
+                            const uint64_t a = rsp + (uint64_t)(int64_t)d * 8;
+                            if (!front_mapped(a, 8))
+                                continue;
+                            const uint64_t v = *(volatile uint64_t *)(uintptr_t)a;
+                            if (!p2_hw_is_guest(v))
+                                continue;
+                            fprintf(stderr, "[driverfield]   [rsp%+d] = 0x%llx\n", d * 8,
+                                    (unsigned long long)v);
                         }
                     }
                     if (!rec.h.size)
@@ -16530,7 +16516,29 @@ static void front_switch_watch(void)
                                   "driver-page-window")) {
             win = 1;
             const int pinned = front_pin_threads(1);
-            const int hw = front_hw_arm(((uintptr_t)drv + 0x38) & ~(uintptr_t)7, 8);
+            /* The setter ends in `jmp *%rcx` (`0x403b0232`) with rcx = [[[0x40d1d5a8]+0x900]+0x8]->slot 8:
+             * 0x40447c50 is `mov 0x8(%rdi),%rax; ret`, so the notification object is
+             * `[[singleton+0x900]+0x8]` and its vtable's slot 0x8 is the entry the tail call enters. Read
+             * that address from the guest's own memory (read-only) and break there: because the call is a
+             * tail call, the notification's own [rsp] is the return address into whoever called the setter,
+             * which the setter's own frame could not give. */
+            uint64_t notif = 0;
+            {
+                const uint64_t sg = *(volatile uint64_t *)(uintptr_t)0x40d1d5a8ull;
+                const uint64_t h = (sg && front_mapped(sg + 0x900, 8))
+                                       ? *(volatile uint64_t *)(uintptr_t)(sg + 0x900)
+                                       : 0;
+                const uint64_t o = (h && front_mapped(h + 8, 8))
+                                       ? *(volatile uint64_t *)(uintptr_t)(h + 8)
+                                       : 0;
+                const uint64_t vt = (o && front_mapped(o, 8)) ? *(volatile uint64_t *)(uintptr_t)o : 0;
+                notif = (vt && front_mapped(vt + 8, 8)) ? *(volatile uint64_t *)(uintptr_t)(vt + 8) : 0;
+            }
+            fprintf(stderr,
+                    "[driverfield] notification target [[[0x40d1d5a8]+0x900]+0x8]->slot8 = 0x%llx%s\n",
+                    (unsigned long long)notif, p2_hw_is_guest(notif) ? " (guest image)" : " (port)");
+            g_hw_target = notif;
+            const int hw = notif ? front_hw_arm((uintptr_t)notif, 1, 4) : 0;
             fprintf(stderr, "[driverfield] window armed at flip %lu on 0x%llx +0x38 (value 0x%llx), "
                             "%d thread(s) pinned to one CPU, %d hardware write breakpoint(s)\n",
                     n, (unsigned long long)drv, (unsigned long long)f, pinned, hw);

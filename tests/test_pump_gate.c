@@ -75,6 +75,13 @@ int main(void)
         static const unsigned char cmp38[4] = {0x48, 0x39, 0x73, 0x38};
         int immc = -1;
         CHECK(p2_store_src_index(cmp38, &immc) == -1 && immc == 0, "48 39 73 38 is a compare, not a store");
+        /* The front-end notification the setter tail-calls into, read from the guest's own memory at run
+         * time: [[[0x40d1d5a8]+0x900]+0x8]->slot 8 = 0x4017a230. The image's first three bytes there are
+         * `48 8b 7f 10` (`mov 0x10(%rdi),%rdi`), i.e. a thunk, not a store. */
+        CHECK(p2_hw_is_guest(0x4017a230ull) == 1, "the notification entry 0x4017a230 is guest code");
+        static const unsigned char thunk[4] = {0x48, 0x8b, 0x7f, 0x10};
+        int imt = -1;
+        CHECK(p2_store_src_index(thunk, &imt) == -1 && imt == 0, "48 8b 7f 10 is a load, not a store");
     }
 
     /* The chained write watch follows a stored pointer to the field it names: the measured offset is

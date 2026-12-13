@@ -20612,3 +20612,73 @@ comparison is `tools/frame_compare.py` at this run's own dump index: A `out/jo9/
 field: a write breakpoint on `[[[0x40d1d5a8]+0x900]]+0x??` is too broad, so break on the manager's own slot
 `0x8` entry (the tail call target) and sample its `rdi`, `rsi` and stack; the caller of the setter is then the
 frame below that, and the manager's method is named by the image's vtable for `0x40c3b490`'s container.
+
+## (jp) the front-end notification is resolved from guest memory and its caller is the app's observer dispatch, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `ctest --test-dir build` (32/32), default runs
+`./build/src/p2boot Game/CUSA00743 --timeout 16` (exit 0, no fault, **55.4 flips/s**, `out/logs/jp3.log`),
+probe `P2_DRIVER_WATCH=1 ... --timeout 24` (**32.9 flips/s**, `out/logs/jp1.log`), caller probe
+`P2_BREAK_GUEST=0x4017a230 ... --timeout 14` (exit 0, **55.4 flips/s**, `out/logs/jp6.log`), capture
+`P2_FLIP_EVERY=60 P2_FRAME_DIR=out/jp4 ... --timeout 22` (exit 0, **36.0 flips/s**, `out/logs/jp5.log`).
+
+**The notification is named from the guest's own memory, not guessed.** The setter's tail call is
+`0x403b0232 jmp *%rcx` with `rcx = [[[0x40d1d5a8]+0x900]+0x8]->vt[8]`; `0x40447c50` is `mov 0x8(%rdi),%rax;
+ret`, so the resolver is `obj = [[singleton+0x900]+0x8]; target = [obj]->slot 8`. Read at run time it is
+**`0x4017a230`** (`out/logs/jp1.log`), a thunk whose image bytes are `48 8b 7f 10` (`mov 0x10(%rdi),%rdi`),
+then `test %rdi,%rdi; je; mov (%rdi),%rax; mov 0x38(%rax),%rax; jmp *%rax` - it forwards to the real
+notification object's slot `0x38`, and returns when `[rdi+0x10]` is null.
+
+**Its caller, measured on the frame that does hold a return address.** `P2_BREAK_GUEST=0x4017a230` (the
+port's existing one-byte INT3 probe) reports:
+
+```
+[trace] break hit guest 0x17a230 tid 232368 rdi=0x55a39096b258 rsi=0x55a390f48790 rdx=0x1 rcx=0x4017a230
+        rax=0x55a39096b258 rbx=0x1 rsp=0x207efee8 ret=0x4039eb55 msg.type=0x40c19530 rdi.vt=0x40c1f028
+```
+
+`ret = 0x4039eb55`, and the image at that address is inside the observer broadcast loop:
+`0x4039eb40 mov 0x118(%r15),%rax` / `0x4039eb47 lea (%rax,%r13,1),%rdi` / `0x4039eb4b mov %ebx,%esi` /
+`0x4039eb4d mov %r12d,%edx` / **`0x4039eb50 call *0x28(%rax,%r13,1)`** / `0x4039eb55 add $0x30,%r13` /
+`dec %r14d; jne`. The loop walks the observer vector `[r15+0x118]..[r15+0x120]` (stride `0x30`, count via
+`0xaaaaaaaaaaaaaaab` / 48) and calls each observer's **slot `0x28`** with two 32-bit arguments. The same
+function compares `0x630(%rax)` (`0x4039eac6`) and increments the `0x638` frame counter, i.e. it is the
+app's own update/notification path.
+
+**What this does and does not name.** The hit carries `rsi = 0x55a390f48790` (non-null), so this one sample
+is the **publish** notification, not the detach: the detach passes `rsi = 0`. The port's INT3 probe reports
+one hit per address, so the second (detach) notification was not sampled in this run. The caller chain to
+`0x40003037` is therefore **not closed**: publish comes from the observer broadcast at `0x4039eb50` →
+slot `0x28`; the detach's caller is still unnamed.
+
+**State, from the image.** The detach is announced to the front-end manager (`[[[0x40d1d5a8]+0x900]+0x8]`,
+observed vtable `0x40c1f028`) from inside the app's observer dispatch, not from a level load; the setter
+itself is slot `0x78` of `0x40c3b490` (`Sexy::OrbisProfileDriver`).
+
+**Verdict: the pump `0x40014030` does not run; `0x40226d20` does not store 1 into `+0x7a8`.** Ctor
+`0x4021c420`, the `0x401f2b60` call, `0x40226d20`, the `0x40226d89` store and the `0x4034e6f1` read are all
+0 hits; the switch holds state 1 at `0x403000ed`.
+
+**New image-derived ctest facts.** The notification entry `0x4017a230` is guest code (`p2_hw_is_guest`), and
+its bytes `48 8b 7f 10` decode as a load, not a store (`p2_store_src_index`), so the write watch can never
+mistake the thunk for a writer.
+
+**Per-frame cost.** A default run arms nothing: **55.4 flips/s**. The driver probe (18 hardware breakpoints
+plus one `/proc/self/maps` read per flip inside the window) measures **32.9 flips/s**, about 3 ms per flip,
+and is opt-in.
+
+**Frame.** `out/jp4/flip-0443.png`: a white page with a faint grey oval halo, one blue pill button near the
+bottom centre whose label reads "LAY" (a clipped "PLAY"). 161 colours, 100.0 % lit.
+
+frame diff: `python3 tools/frame_compare.py out/jp4 --against out/lz-settled/flip-0460.png` -> A 161 colours
+at 100.0 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.112, lit +0.0 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'vtable slot thunk observer notification dispatch'` reports
+NOT COVERED by all 20 checkouts, so nothing was copied.
+
+**Reference comparison.** No reference emitter capture is available on this machine (`docs/TOOLING.md`), so
+the comparison is `tools/frame_compare.py` at this run's own dump index: A `out/jp4/flip-0443.png` 161 colours
+at 100.0 % lit, B `out/lz-settled/flip-0460.png` 1,433 colours at 100.0 % lit, ratio 0.112, lit +0.0 pp.
+
+**Next measurement.** Make the INT3 probe report every hit at `0x4017a230` (a hit cap instead of one per
+address) and read `rsi` on each: the hit with `rsi = 0` is the detach, and the same log line then carries its
+`ret`, which is the caller the driver field could not give.

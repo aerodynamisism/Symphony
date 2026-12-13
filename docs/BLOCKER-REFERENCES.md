@@ -4612,3 +4612,14 @@ all 20 checkouts.
 | --- | --- | --- | --- | --- | --- |
 | B37 | the App's pump `0x40014030` never runs | the app's own setter `0x403b01ff` stores 0 into `+0x38` (registers: `rsi=0`, `rbx` = driver, RIP `0x403b0203`); its caller is not in the sampled frame | naming the caller; the state that should re-publish | open, measured | `out/logs/jo7.log` |
 | B45 | a hardware sample's frame does not hold the guest return address | `[rbp+8]` = `0xe09dac5099ae1d94`; the only image value in the `rsp` window is another call's return address | `PERF_SAMPLE_CALLCHAIN` is refused for breakpoints | `unknown`, measured | `out/logs/jo7.log` |
+
+
+## (jp) the front-end notification, the observer dispatch, and the publish/detach split
+
+**Pattern.** `python3 tools/ref_search.py 'vtable slot thunk observer notification dispatch'` — **NOT
+COVERED** by all 20 checkouts.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B37 | the App's pump `0x40014030` never runs | the detach is announced to `[[[0x40d1d5a8]+0x900]+0x8]` (thunk `0x4017a230`) whose measured caller is the observer broadcast `0x4039eb50` (`call *0x28`), but the sampled hit is the publish (`rsi` non-null) | a hit cap on the INT3 probe so the detach's `rsi = 0` hit is captured | open, measured | `out/logs/jp6.log`, `out/logs/jp1.log` |
+| B46 | the INT3 probe reports one hit per address | the detach and the publish both enter `0x4017a230`, and only the first is logged | none | open, measured | `out/logs/jp6.log` (1 hit, `rsi` non-null) |

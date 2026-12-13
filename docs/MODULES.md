@@ -4011,3 +4011,16 @@ the captured frame: `[rbp+8]` holds `0xe09dac5099ae1d94` and the only image valu
 `0x4066fec4`, is the return address of `call 0x406752d0` at `0x4066febf`. `PERF_SAMPLE_CALLCHAIN` is refused
 for breakpoint events on this kernel. Status: `implemented`, `unit-tested`, `guest-verified` for the store;
 the caller is `unknown` and recorded as such.
+
+
+### The front-end notification and its caller (jp)
+
+The setter's tail call target is resolved at run time from the guest's own memory:
+`obj = [[0x40d1d5a8]+0x900]+0x8`, `target = [obj]->slot 8`, measured **`0x4017a230`** — a thunk
+(`48 8b 7f 10`, `mov 0x10(%rdi),%rdi`) that forwards to the real object's slot `0x38`. The port's INT3 probe
+(`P2_BREAK_GUEST=0x4017a230`) reports `ret = 0x4039eb55`, the instruction after
+`0x4039eb50 call *0x28(%rax,%r13,1)` inside the observer broadcast over `[r15+0x118]..[r15+0x120]` (stride
+`0x30`). That hit carries a non-null `rsi`, so it is the publish, not the detach; the probe reports one hit
+per address, so the detach's caller is still `unknown`. `front_hw_arm()` takes the breakpoint type, and
+`p2_hw_is_guest()` labels the sample. Status: `implemented`, `unit-tested`, `guest-verified` for the
+notification identity; the detach caller is `unknown`.
