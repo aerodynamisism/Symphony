@@ -115,6 +115,9 @@ int p2_dynlib_read(FILE *file, uint64_t file_base, uint64_t file_size, p2_dynlib
         case DT_SCE_SYMTAB: out->symtab = value; break;
         case DT_SCE_SYMENT: out->syment = value; break;
         case DT_SCE_SYMTABSZ: out->symtabsz = value; break;
+        case 25: out->init_array = value; break;   /* DT_INIT_ARRAY */
+        case 27: out->init_array_sz = value; break; /* DT_INIT_ARRAYSZ */
+        case 12: out->init_fn = value; break;      /* DT_INIT */
         default: break;
         }
     }

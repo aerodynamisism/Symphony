@@ -3897,3 +3897,15 @@ The factory `0x401f27f0` calls the ctor `0x4021c420` at `0x401f2802` and writes 
 `0x401f2b20`, `0x40226d20`, `0x403153f0`, `0x402e6974` and `0x4033f9a4`, with the trap proven in force,
 so no path builds the object at state 1. Status: `guest-verified` (measurement). The owning module's
 creation is `unknown`.
+
+
+### The module's init metadata is read by the loader (he)
+
+`p2_dynlib_read` (`src/loader/dynlib.c`) parses `DT_INIT` (12), `DT_INIT_ARRAY` (25) and
+`DT_INIT_ARRAYSZ` (27) into `p2_dynlib.init_fn`, `.init_array`, `.init_array_sz`
+(`src/loader/dynlib.h`); the boot log prints them with their guest addresses (`src/boot/boot.c`).
+Measured: `DT_INIT 0x20` (guest `0x40000020`, the app's own init-array runner at
+`0x4000002a`-`0x40000061`), `DT_INIT_ARRAY 0xc52868` (guest `0x40c52868`), size 0. The runner executes
+exactly once per run (`P2_CODE_COUNT=40000020` → 1 hit, trap in force), so static initialisation is not
+the missing stage. Test: ctest `init_meta` (`tests/test_init_meta.c`), driven by those measured values.
+Status: `implemented`, `unit-tested`, `guest-verified`.

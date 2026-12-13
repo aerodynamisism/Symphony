@@ -4506,3 +4506,14 @@ by all 20 checkouts (Expanded).
 | --- | --- | --- | --- | --- | --- |
 | B32 | the class that owns `+0x7a8` is never built | **Measured, narrowed**: all three ctor paths (`0x401f27f0` from `0x403154db`, `0x402e6974`, `0x4033f9a4`) count 0 hits with the code trap in force; the handler `0x401f2b20` is a vtable slot at `0x40c23170` and `SetMode` `0x40226d20` a slot at `0x40c26c70`, so the app dispatches through its own table and simply never creates the object | the module that owns the class | open, cause measured per path | `out/logs/hd_*.log`, `out/logs/he1.log`, `out/logs/hf_*.log` |
 | B33 | no way to find which slot holds a function | **Fixed**: `p2_dynlib_find_reference()` + `P2_RELA_REF` / `P2_RELA_DUMP` | none | `implemented`, `unit-tested`, `guest-verified` | ctest `rela_ref`; run logs |
+
+
+## (he) the init stage and the ctor that never runs
+
+**Pattern.** `python3 tools/ref_search.py 'DT_INIT_ARRAY init_array dynamic table'` and
+`'module_start init array call guest initializer'` — **NOT COVERED** by all 20 checkouts.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B34 | is the construction stage missing from the port's load path? | **Answered: no.** The image's `DT_INIT` is guest `0x40000020`, an init-array runner (`0x4000002a`-`0x40000061`); it runs exactly once per run, with `DT_INIT_ARRAY` = `0x40c52868` and size 0. The loader now parses and logs all three values | none | closed, measured | `out/logs/hi1.log`; `out/logs/hh1.log`; ctest `init_meta` |
+| B32 | the class that owns `+0x7a8` is never built | unchanged: all ctor paths 0 hits, the module is not created at title state | the title state's own creation path | open | `out/logs/hd_*.log` |

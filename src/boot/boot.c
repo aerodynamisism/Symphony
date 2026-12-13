@@ -4947,6 +4947,13 @@ int p2_image_map(const char *game_dir, uint64_t layout_base, p2_image *img, char
                         (unsigned long long)img->image_base,
                         (unsigned long long)(uintptr_t)img->base);
             }
+            fprintf(stderr,
+                    "[init] DT_INIT 0x%llx DT_INIT_ARRAY 0x%llx size 0x%llx -> guest 0x%llx / 0x%llx\n",
+                    (unsigned long long)img->dynlib.init_fn,
+                    (unsigned long long)img->dynlib.init_array,
+                    (unsigned long long)img->dynlib.init_array_sz,
+                    (unsigned long long)((uint64_t)(uintptr_t)img->base + img->dynlib.init_fn),
+                    (unsigned long long)((uint64_t)(uintptr_t)img->base + img->dynlib.init_array));
             const char *rela_ref = getenv("P2_RELA_REF");
             if (rela_ref && rela_ref[0]) {
                 uint64_t target = strtoull(rela_ref, NULL, 16);

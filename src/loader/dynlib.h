@@ -33,6 +33,9 @@ typedef struct {
     uint64_t symtab, syment, symtabsz;
     uint64_t jmprel, jmprelsz, jmpent;
     uint64_t rela, relasz, relaent;
+    /* The module's own initialisation metadata (DT_INIT, DT_INIT_ARRAY, DT_INIT_ARRAYSZ). The values
+     * are offsets inside the segment, so the guest addresses are image base + value. */
+    uint64_t init_fn, init_array, init_array_sz;
     unsigned import_lib_count;
     p2_dl_lib import_libs[P2_DL_MAX_IMPORT_LIBS];
 } p2_dynlib;

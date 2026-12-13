@@ -57,7 +57,7 @@
       "Next: the PlayLevelState Begin (0x4034e860) is gated on *(front +0x7a8) == 1 at 0x4034e6f1; that write is the only path left to the phase writer 0x40353960."
     ]
   },
-  "stop": "(gx) no path builds the level-state object: the ctor 0x4021c420, its factory 0x401f27f0, the handler 0x401f2b20 and SetMode 0x40226d20 all count 0 hits with the code trap in force, and the other two ctor sites 0x402e6974/0x4033f9a4 are 0 too. The handler is vtable slot 0x40c23170 and SetMode slot 0x40c26c70 of the app's own table.",
+  "stop": "(he) init is not the missing stage: DT_INIT is guest 0x40000020 (an init-array runner) and runs once per run, DT_INIT_ARRAY is 0x40c52868 with size 0, and the loader now reads and logs all three values. The 0xa78-byte class is still built by no path: ctor 0x4021c420, factory 0x401f27f0, handler 0x401f2b20 and SetMode 0x40226d20 all count 0 hits.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Find the module that owns the class: which update function would call vtable slot 0x40c23170 if an object existed, and what creates that module - the [frontmgr] screen switch path that is still at state 0.",
+  "next_measurement": "The title state's own creation path: which [frontmgr] screen switch condition still reads state 0, and which guest function it would call to create the module that owns the 0xa78-byte class (0x403153f0's guard is [r15+0x28]+0xb8).",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],

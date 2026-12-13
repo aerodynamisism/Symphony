@@ -19924,3 +19924,65 @@ need to find which slot holds a function. Nothing copied.
 **Next measurement.** Find the module that owns the class: on the boot path, which update function would
 call the vtable slot `0x40c23170` (the message handler) if an object existed, and what creates that
 module - the `[frontmgr] screen switch` path that is still at state 0.
+
+## (he) the image's init metadata is read now: the init runner runs once and still constructs nothing, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `./build/src/p2boot Game/CUSA00743 --timeout 16`
+(exit 0, **55.6 flips/s**, no fault, `out/logs/hi1.log`), `P2_CODE_COUNT=40000020 ... --timeout 16`
+(`out/logs/hh1.log`), `P2_FLIP_EVERY=60 P2_FRAME_DIR=out/gy1f ... --timeout 24` (exit 0, last dump
+`flip-0442.png`), `ctest --test-dir build` (30/30 green).
+
+**The image has init metadata, and the loader now reads it.** `p2_dynlib_read`
+(`src/loader/dynlib.c`) parses `DT_INIT` (tag 12), `DT_INIT_ARRAY` (25) and `DT_INIT_ARRAYSZ` (27) into
+`p2_dynlib.init_fn`, `.init_array`, `.init_array_sz` (`src/loader/dynlib.h`), and the boot log prints
+them with their guest addresses (`src/boot/boot.c`, the block after `p2_dynlib_apply_rela`). Measured:
+
+```
+[init] DT_INIT 0x20 DT_INIT_ARRAY 0xc52868 size 0x0 -> guest 0x40000020 / 0x40c52868
+```
+
+- `DT_INIT` is guest **`0x40000020`**, and that address is the app's own init-array runner:
+  `0x4000002a lea 0xc515cf(%rip),%r14 # 0x40c51600`, `0x40000031 lea 0xc52830(%rip),%rbx # 0x40c52868`,
+  `0x40000050 mov (%rbx),%rax` / `0x40000056 je` / `0x40000058 call *%rax` / `0x4000005a add $0x8,%rbx`.
+- `DT_INIT_ARRAY` is guest `0x40c52868` with size **0**, i.e. the table the tag names is empty; the
+  runner walks the range it computes itself from `[0x40c51798]`.
+
+**The runner executes exactly once.** `P2_CODE_COUNT=40000020` reported
+`1 hit(s) at guest 0x20 … 3602 fault(s) elsewhere, so the trap was in force`: static initialisation
+runs, so the construction stage is **not** an unrun init stage. Loading is not the obstacle.
+
+**Measured facts about the construction, unchanged by this pass.** `0x4021c420` (ctor), `0x401f27f0`
+(factory), `0x401f2b20` (handler), `0x40226d20` (`SetMode`), `0x403153f0` (init function whose body calls
+the factory at `0x403154db`), `0x402e6974` and `0x4033f9a4` all count **0 hits** with the trap in force
+((gx)). The handler is vtable slot `0x40c23170`, `SetMode` is slot `0x40c26c70`, and `0x401f27f0` and
+`0x403153f0` are in no relocation. So the object is created by a module the title state never builds.
+
+**Shipped code: the loader's init-metadata parse, with a test built from the measured values.**
+`src/loader/dynlib.c` (tags 12/25/27), `src/loader/dynlib.h` (three fields), `src/boot/boot.c` (the
+`[init]` line). Test `tests/test_init_meta.c` (ctest `init_meta`, 30/30 green) runs the real parser over
+a dynamic table with the measured entries (`DT_INIT 0x20`, `DT_INIT_ARRAY 0xc52868`, size 0) and checks
+the fields. Status: `implemented`, `unit-tested`, `guest-verified` (the `[init]` line is from a real
+run).
+
+**Verdict: `0x40226d20` still cannot store 1.** It has never been entered: the class does not exist in
+any writable mapping, and no guest path creates it - the app's static init runs and does not create it
+either.
+
+**Frame.** `out/gy1f/flip-0442.png`: a white page with a faint grey swirl, a blue pill near the bottom
+centre whose label reads `LAY`, and a faint line of small text under it. That is the front-end card, not
+a level.
+
+frame diff: `python3 tools/frame_compare.py out/gy1f --against out/lz-settled/flip-0460.png` -> A 168
+colours at 100.0 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.117, lit +0.0 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'DT_INIT_ARRAY init_array dynamic table'` and
+`python3 tools/ref_search.py 'module_start init array call guest initializer'` are NOT COVERED by all 20
+checkouts: each reference runtime runs the guest's own ELF startup, so none of them reads these tags
+itself. Nothing copied.
+
+**Reference comparison.** No reference-emulator capture can run here (`docs/TOOLING.md`), so this is
+`tools/frame_compare.py` at dump index 442 against `out/lz-settled/flip-0460.png`.
+
+**Next measurement.** The title state's own creation path: which `[frontmgr] screen switch` condition
+still reads state 0, and which guest function it would call to create the module that owns the
+0xa78-byte class (`0x403153f0`'s guard is `[r15+0x28]+0xb8`).
