@@ -3954,3 +3954,15 @@ record) twice, yet the field reads 0 when the App asks and a 24 s write watch se
 writable region every 500 ms; it now keeps its cached module pointer while the pointer, its mapping and
 its vtable word still match. Status: `done` (warning-clean, ctest green, measured 43.6 -> 43.5-44.6
 flips/s, i.e. no regression).
+
+
+### Range write watch: value read-back and chaining (jk)
+
+`p2_watch_write_range()` (`src/boot/boot.c`) now single-steps the store inside the watched span and reads
+the destination word in the trap handler, printing `[writewatch] <tag>: store N value 0x.. at 0x..`. The new
+`p2_watch_write_range_chain(addr, len, tag, chain_off)` (`src/runtime/modules.h`) arms a second watch at
+`p2_chain_target(stored_value, chain_off)` from that trap (`src/runtime/modules/p2gate.c`), so a pointer
+field is watched from before the object it names exists. Stores outside the span are resumed without a step
+(stepping them starved the guest: 30 s run never reached state 1, `out/logs/in1.log`). The driver watches are
+off by default (`P2_DRIVER_WATCH=1` enables them; 23.2 vs 55.2 flips/s measured). Status: `done`,
+`unit-tested` (`pump_gate`), `integration-tested` (`out/logs/iq1.log`).

@@ -13,6 +13,10 @@
  *     advances only when the controller's `+0x1c` is 1 (`0x403000ed: cmpl $0x1,0x1c(%rdi)`), and the
  *     other states are not reached yet.
  *
+ *   - `p2_chain_target(value, off)` is the address a chained write watch follows a stored pointer to
+ *     (`src/boot/boot.c`): the value a pointer field receives plus the field's own offset. It is 0 when
+ *     the store wrote a null pointer, which must not arm a watch at `0 + off`.
+ *
  *   - `p2_scene_present(record)` is the App update's own test at `0x400030c0`: `test %r14,%r14;
  *     je 0x40003253`, where r14 is the value the profile driver's slot 0x70 (`0x403afda0`, itself
  *     `mov 0x38(%rdi),%rax`) returned. A zero here skips the message pump `0x40014030` where input
@@ -27,6 +31,13 @@
 int p2_pump_gate(unsigned b0)
 {
     return (int)(b0 & 1u);
+}
+
+uint64_t p2_chain_target(uint64_t value, int off)
+{
+    if (!value)
+        return 0;
+    return value + (uint64_t)(uint32_t)off;
 }
 
 int p2_scene_present(uint64_t record)

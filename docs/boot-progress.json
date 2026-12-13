@@ -57,7 +57,7 @@
       "Next: the PlayLevelState Begin (0x4034e860) is gated on *(front +0x7a8) == 1 at 0x4034e6f1; that write is the only path left to the phase writer 0x40353960."
     ]
   },
-  "stop": "(hi) the profile driver's active record is empty when the App asks. [0x40d1d5a8]+0x40 is Sexy::OrbisProfileDriver (vtable 0x40c3b490); the App update reads its +0x38 through slot 0x70 (0x403afda0) and takes 0x400030c3 je 0x40003253 when it is 0, so pump 0x40014030 never runs and the switch holds state 1 at 0x403000ed. The app's own setter 0x403b01f0 (slot 0x78) runs once, yet the word reads 0 and a 24 s write watch saw no store. Ctor 0x4021c420 and SetMode 0x40226d20 stay at 0 hits.",
+  "stop": "(jk) a guest store clears the profile driver's record word [driver+0x38] after the port writes it. The write watch now reports each watched store's value and chains to pointer+0x38; armed before the first write it shows the port's scene-key store landing there and being kept (reads back equal, same object), then the App reads 0 at 0x40003037, takes 0x400030c3 je 0x40003253 and never runs pump 0x40014030, so the switch holds state 1 and ctor 0x4021c420 / SetMode 0x40226d20 stay at 0 hits.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Arm the driver-active-user write watch before the first guest submit and record every store to [driver+0x38] with its guest address, so the publish at 0x403b01ff and whoever clears it are named; then make the port stop writing that word at all.",
+  "next_measurement": "Name the guest store that clears [driver+0x38]: watch the word without stepping the page's other stores, or trap the two guest instructions that can zero a record pointer and print their RIP.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],

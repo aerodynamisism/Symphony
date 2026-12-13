@@ -16,7 +16,8 @@
  *   0x403000ed  cmpl $0x1,0x1c(%rdi)      (advance only when the controller's phase is 1)
  *   0x40300117  state 2: cmp $0x7,0x48(%rax)
  *
- *   0x403afda0  mov 0x38(%rdi),%rax       (the profile driver's active record)
+ *   0x403afda0  mov 0x38(%rdi),%rax       (the profile driver's active record; the chained watch
+ *                                          follows a stored driver pointer to pointer+0x38)
  *   0x400030c0  test %r14,%r14 ; je 0x40003253
  */
 
@@ -42,6 +43,14 @@ int main(void)
     CHECK(p2_pump_gate(0xFF) == 1, "0xff still answers 1");
     CHECK(p2_pump_gate(0xFE) == 0, "other bits do not count");
     CHECK(p2_pump_gate(0x02) == 0, "bit 1 alone does not open it");
+
+    /* The chained write watch follows a stored pointer to the field it names: the measured offset is
+     * `+0x38` (the profile driver's active record, `0x403afda0: mov 0x38(%rdi),%rax`). A null store must
+     * not arm a watch at `0 + 0x38`, and the sum must be the plain pointer plus the offset. */
+    CHECK(p2_chain_target(0, 0x38) == 0, "a null store has no target");
+    CHECK(p2_chain_target(0x55febc884f30ull, 0x38) == 0x55febc884f68ull, "pointer + 0x38");
+    CHECK(p2_chain_target(0x55febc884f30ull, 0) == 0x55febc884f30ull, "offset 0 is the pointer");
+    CHECK(p2_chain_target(1, 0x38) == 0x39, "no alignment is invented");
 
     /* The App update's own scene test (`0x400030c0 test %r14,%r14` / `je 0x40003253`): the driver's
      * getter `0x403afda0` returns the field verbatim, so only a zero skips the pump. */

@@ -336,6 +336,9 @@ unsigned long long p2_gpu_packets(void);
 /* Armed range write watch (src/boot/boot.c): makes [addr, addr+len) read-only and reports the first
  * store into each page, so a write into a guest allocation can be named by instruction and import. */
 unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag);
+/* Same watch, and the value stored into the range is read back and, when it is a pointer, a second
+ * watch is armed at `value + chain_off` (see the report line `[writewatch] <tag>: value 0x...`). */
+unsigned p2_watch_write_range_chain(uintptr_t addr, uint64_t len, const char *tag, int chain_off);
 void p2_watch_write_range_stop(void);
 int p2_watch_write_stats(unsigned i, unsigned long long *stores, unsigned long long *min_off,
                          unsigned long long *max_off, unsigned long long *first_off,
@@ -512,3 +515,8 @@ int p2_switch_wait_reason(unsigned state, int ctl_phase, int gate);
  * driver's own `+0x38` (returned by its vtable slot 0x70, `0x403afda0: mov 0x38(%rdi),%rax`) is set.
  * A 0 means the App skips its message pump `0x40014030` for that frame. */
 int p2_scene_present(uint64_t record);
+
+/* The address a chained write watch follows a pointer to: the stored value plus the field's offset (0
+ * when the stored value is null, because `0 + off` is not an object). Used by the range watch in
+ * `src/boot/boot.c` when a watched pointer field has to be followed into the object it names. */
+uint64_t p2_chain_target(uint64_t value, int off);

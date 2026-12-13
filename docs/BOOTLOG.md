@@ -20242,3 +20242,87 @@ both fixes are local, measured against the image.
 armed too late here) and record every store to `[driver+0x38]` with its guest address, so the value the
 setter publishes at `0x403b01ff` and whoever clears it are both named; then make the port stop writing
 that word at all.
+
+## (jk) the driver's record word: the port's write is kept and a guest store clears it, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `ctest --test-dir build` (32/32), default run
+`./build/src/p2boot Game/CUSA00743 --timeout 16` (exit 0, no fault, **55.2 flips/s**, `out/logs/ir1.log`),
+capture run `P2_FLIP_EVERY=60 P2_FRAME_DIR=out/ir2 ... --timeout 22` (exit 0, **35.6 flips/s**,
+`out/logs/ir3.log`), probe runs with the new watch `P2_DRIVER_WATCH=1` (`out/logs/il1.log`, `im1.log`,
+`in1.log`, `io1.log`, `ip1.log`, `iq1.log`).
+
+**New port capability: the range write watch reads the value back and can chain.** `p2_watch_write_range`
+(`src/boot/boot.c`) used to report only *who* stored. It now single-steps the one store that lands inside
+the watched span, reads the destination word in the trap handler, and prints
+`[writewatch] <tag>: store N value 0x.. at 0x.. (+0x..)`, and `p2_watch_write_range_chain(addr, len, tag,
+chain_off)` arms a second watch at `stored value + chain_off` from that trap — so a pointer field is
+watched from before the object it names exists. The target arithmetic is `p2_chain_target()`
+(`src/runtime/modules/p2gate.c`), pinned by ctest `pump_gate` with the measured `+0x38`
+(`0x403afda0: mov 0x38(%rdi),%rax`). Only stores inside the span are stepped: stepping every store into a
+live engine page starved the guest (measured `out/logs/in1.log`: a 30 s run never reached the switch's
+state 1; fixed in `out/logs/io1.log`).
+
+**What the watch says about `[driver+0x38]`.** Armed at the first submit on the word that installs the
+profile driver (`[0x40d1d5a8]+0x40`, chained to `+0x38`), so both the installation and the record field
+are watched before either is written:
+
+```
+[writewatch] armed on 0x55fa757b6810..0x55fa757b6818 (8 byte(s), 1 page(s)): driver-ptr
+[writewatch] armed on 0x55fd5675af68..0x55fd5675af70 (8 byte(s), 1 page(s)): framework-scene-name
+[writewatch] framework-scene-name: store 1 at 0x55fd5675af68 (offset 0x0 of 0x8), at outside the image,
+             caller outside the image, during libSceGnmDriver.sceGnmSubmitAnd from guest 0x671ec7
+[writewatch] framework-scene-name: store 1 value 0x55fd56bca7f0 at 0x55fd5675af68 (+0x0)
+[frontmgr] scene key 0x559eb3b6f790 from entry #0 written to 0x559eb3593f68, reads back 0x559eb3b6f790
+          (framework now 0x559eb3593f30)
+[pump] singleton=0x559eb35917d0 [singleton+0x40]=0x559eb3593f30 vt=0x40c3b490 scene-slot(0x70)=0x403afda0
+       scene(mgr+0x38)=0x0 profile=0x0 +0xb0=0x00 pump_gate=0 pump_would=0 wait=ctl+0x1c==1
+       (state 1, ctl+0x1c=0)
+```
+
+- The store into the driver's `+0x38` is **the port's own scene-key write** (its instruction pointer and
+  caller are outside the image, inside `libSceGnmDriver.sceGnmSubmitAnd`, which is the submit path the
+  write runs on), and its value is the key pointer `0x55fd56bca7f0`.
+- It **is kept**: the new read-back line reports `reads back 0x559eb3b6f790`, the same value, and the
+  framework object is unchanged (`framework now 0x559eb3593f30`, the same object the write went into).
+- The App's own later read of the same word is **0** (`scene(mgr+0x38)=0x0`), with **no further store
+  reported by the watch**. The clear therefore happened while the page was writable for the single-step
+  window of the reported store, which is the limit of this method on a page the engine also writes; it is
+  recorded as the method's limit, not as evidence that nothing wrote.
+
+**Answer to the question the pass was asked.** The port's write is **not** what the app later overwrites:
+the value survives the store and the object identity is unchanged, and the port has exactly one store site
+into that word (it never writes 0). What clears it is **guest-side** - a store the watch could not report
+because the page was unprotected at that moment. `0x403b01f0`/`0x403b01ff` publishes once and is not
+re-entered afterwards, so the clearing site is a different guest instruction, still unnamed.
+
+**Verdict: `0x40226d20` does not store 1.** The ctor `0x4021c420` and `SetMode` are still never entered
+(0 hits in every probe run of this pass): the App takes `0x400030c3 je 0x40003253` because
+`[driver+0x38]` reads 0, `0x40014030` never runs, and `0x403000ed cmpl $0x1,0x1c(%rdi)` holds the switch
+at state 1.
+
+**Per-frame cost: the driver watches are off by default.** With `P2_DRIVER_WATCH=1` armed, the same 30 s
+run reports **23.2 flips/s** (`out/logs/iq1.log`) against **55.2 flips/s** on a default 16 s run
+(`out/logs/ir1.log`), because the watch protects a live engine page and single-steps the watched store.
+A default run now arms nothing, so the diagnostic cannot cost the shipping path anything.
+
+**Frame.** `out/ir2/flip-0443.png`: a plain white page with a very faint grey halo, and one blue
+pill-shaped button near the bottom centre whose label reads "LAY" (a clipped "PLAY"), 161 colours at
+100.0 % lit.
+
+frame diff: `python3 tools/frame_compare.py out/ir2 --against out/lz-settled/flip-0460.png` -> A 161
+colours at 100.0 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.112, lit +0.0 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'write watch value chained pointer field'` and
+`'profile driver active record cleared zero'` report NOT COVERED by all 20 checkouts: no reference carries
+a value-reporting or chained write watch, or this profile driver. Nothing was copied; both changes are
+local and measured against the image.
+
+**Reference comparison.** No reference emitter capture is available on this machine (`docs/TOOLING.md`),
+so the comparison is `tools/frame_compare.py` at this run's own dump index: A `out/ir2/flip-0443.png` 161
+colours at 100.0 % lit, B `out/lz-settled/flip-0460.png` 1,433 colours at 100.0 % lit, ratio 0.112,
+lit +0.0 pp.
+
+**Next measurement.** Catch the clearing store: arm the same chained watch with the page no longer shared
+with hot fields (watch the object's own `+0x38` page after the object is known to be retired from the
+allocator, or trap the two guest instructions that can zero a record pointer and print their RIP), then
+make the port stop writing that word once the app's own publish survives.

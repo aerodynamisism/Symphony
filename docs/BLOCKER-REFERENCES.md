@@ -4555,3 +4555,15 @@ by all 20 checkouts (Expanded).
 | B38 | 500 ms full-memory sweep in the gate watch | **Fixed**: the module cache is kept while the pointer, mapping and vtable word match | none | `implemented`, `integration-tested` | `out/logs/ie1.log` vs `if1.log`/`if2.log` |
 | B36 | the controller's phase stays 0 | unchanged: a consequence of B37 | B37 | open | `P2_CODE_COUNT` |
 | B35 | the guest's module begin was lost | **Fixed** in (hf) | none | `implemented`, `unit-tested`, `guest-verified` | ctest `front_retry` |
+
+
+## (jk) the driver's record word, and a value-reporting write watch
+
+**Pattern.** `python3 tools/ref_search.py 'write watch value chained pointer field'` and
+`'profile driver active record cleared zero'` — **NOT COVERED** by all 20 checkouts.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B37 | the App's message pump `0x40014030` never runs | **Narrowed again**: the port's scene-key write into `[driver+0x38]` is kept (read-back equal, same object) and the port never writes 0 there; a guest-side store clears the word while the watched page was writable, so the site is still unnamed | the guest clearing store | open, measured | `out/logs/iq1.log` (`reads back 0x…`, `scene(mgr+0x38)=0x0`) |
+| B39 | the watch could not name a value or follow a pointer | **Fixed**: value read-back plus `p2_watch_write_range_chain()` / `p2_chain_target()` | none | `implemented`, `unit-tested`, `integration-tested` | ctest `pump_gate`, `out/logs/iq1.log` |
+| B40 | the driver watches cost guest time | **Fixed**: armed only with `P2_DRIVER_WATCH=1` (23.2 vs 55.2 flips/s measured) | none | `implemented`, `integration-tested` | `out/logs/iq1.log` vs `out/logs/ir1.log` |

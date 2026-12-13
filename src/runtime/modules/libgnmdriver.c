@@ -16207,6 +16207,40 @@ static int g_front_begin_state; /* 0 = not called yet, 1 = begin called, 2 = fin
  * The five terms are printed when they move, so a run reads "which field is still zero". */
 static void front_switch_watch(void)
 {
+    /* Watch the word that installs the profile driver (`[0x40d1d5a8]+0x40`) from the first submit on,
+     * chained to the driver's own `+0x38`: the store that publishes the driver then arms the watch on
+     * the record field by itself, so the app's own setter at `0x403b01f0`/`0x403b01ff` is caught even
+     * when it runs in the same guest call that creates the object (measured 2026-12-13 (hi): an
+     * un-chained watch armed after the driver existed saw no store at all). Both watches report the
+     * guest instruction and the value that was written. Read-only. */
+    {
+        /* Off unless asked for: the watches protect a live engine page and single-step the stores into
+         * the watched word, which costs guest time (measured 2026-12-13 (iq): 23.2 flips/s with them on
+         * against 55+ without). A default run arms nothing. */
+        static int dw = -1;
+        if (dw < 0) {
+            const char *e = getenv("P2_DRIVER_WATCH");
+            dw = e && *e && *e != '0';
+        }
+        const uint64_t s0 = dw ? *(volatile uint64_t *)(uintptr_t)0x40d1d5a8ull : 0;
+        static int armed_ptr, armed_rec;
+        if (s0 && front_mapped(s0 + 0x40, 8)) {
+            const uint64_t m0 = *(volatile uint64_t *)(uintptr_t)(s0 + 0x40);
+            if (!armed_ptr) {
+                const unsigned a = p2_watch_write_range_chain(
+                    ((uintptr_t)s0 + 0x40) & ~(uintptr_t)7, 8, "driver-ptr", 0x38);
+                static int told;
+                if (!told++)
+                    fprintf(stderr, "[writewatch] driver-ptr arm attempt s0=0x%llx driver=0x%llx -> %u\n",
+                            (unsigned long long)s0, (unsigned long long)m0, a);
+                if (a)
+                    armed_ptr = 1;
+            }
+            if (!armed_rec && m0 && front_mapped(m0 + 0x38, 8) &&
+                p2_watch_write_range(((uintptr_t)m0 + 0x38) & ~(uintptr_t)7, 8, "driver-active-user"))
+                armed_rec = 1;
+        }
+    }
     if (!g_front_switch || !g_front_module)
         return;
     const uint64_t sw = g_front_switch, module = g_front_module;
@@ -16230,20 +16264,6 @@ static void front_switch_watch(void)
     /* State 1 (`0x40300108`) decides the next state from `[switch+0x90]+0x48`: 7 stays, 2 goes to
      * state 3, 3 to 4, 1 to 5, 6 to 6 (`0x40300120`-`0x40300210`). Read it beside the state so the
      * next wait is named by the field the guest itself tests. */
-    /* Arm a range watch on the profile driver's own `+0x38` as soon as the driver is known, not only
-     * once the switch moves: the app itself stores there (`0x403b01f0: cmp %rsi,0x38(%rbx); je;
-     * mov %rsi,0x38(%rbx)`, vtable slot 0x78), and this run's end state is 0, so the writer and any
-     * later writer that clears it have to be named rather than guessed. Read-only, one shot. */
-    {
-        const uint64_t s0 = *(volatile uint64_t *)(uintptr_t)0x40d1d5a8ull;
-        const uint64_t m0 = s0 && front_mapped(s0 + 0x40, 8)
-                                ? *(volatile uint64_t *)(uintptr_t)(s0 + 0x40)
-                                : 0;
-        static int armed0;
-        if (m0 && front_mapped(m0 + 0x38, 8) && !armed0 &&
-            p2_watch_write_range(((uintptr_t)m0 + 0x38) & ~(uintptr_t)7, 8, "driver-active-user"))
-            armed0 = 1;
-    }
     /* Once, when the switch first reaches a state above 0: the App's own message pump runs only when the
      * scene manager's current scene exists and that scene's `Sexy::OrbisProfileData` answers 1 from its
      * vtable slot 0xc0 (`0x40849c40`: bit 0 of `+0xb0`). The App update asks in this order: `0x40003026`
@@ -16252,9 +16272,29 @@ static void front_switch_watch(void)
      * mov 0x58(%r14),%rdi` (the scene's profile object) -> `0x40003109 call *0xc0(%rax)` -> `0x40003111
      * je 0x40003253`. The pump itself is `0x40014030`, which is never reached in this run. Read-only. */
     if (st != 0 && st < 0x100u) {
-        static int pump_told;
-        if (!pump_told) {
-            pump_told = 1;
+        /* Print whenever the driver's own field changes, not once: the port and the guest both write
+         * that word, and a one-shot line can show a value from before either write (measured
+         * 2026-12-13 (io): the one-shot read 0 before the port's own key write was reported). */
+        static uint64_t pump_last;
+        static int pump_have;
+        {
+            const uint64_t now_field = front_mapped(sw + 0x88, 8) ? 0ull : 0ull;
+            (void)now_field;
+        }
+        {
+            const uint64_t s1 = *(volatile uint64_t *)(uintptr_t)0x40d1d5a8ull;
+            const uint64_t m1 = s1 && front_mapped(s1 + 0x40, 8)
+                                    ? *(volatile uint64_t *)(uintptr_t)(s1 + 0x40)
+                                    : 0;
+            const uint64_t v1 = m1 && front_mapped(m1 + 0x38, 8)
+                                    ? *(volatile uint64_t *)(uintptr_t)(m1 + 0x38)
+                                    : 0;
+            if (pump_have && v1 == pump_last)
+                goto pump_skip;
+            pump_have = 1;
+            pump_last = v1;
+        }
+        {
             const uint64_t single = *(volatile uint64_t *)(uintptr_t)0x40d1d5a8ull;
             const uint64_t mgr = single && front_mapped(single + 0x40, 8)
                                      ? *(volatile uint64_t *)(uintptr_t)(single + 0x40)
@@ -16309,6 +16349,7 @@ static void front_switch_watch(void)
                                                                                   : "other",
                     st, f1c);
         }
+        pump_skip:;
     }
     const uint64_t o90 = front_mapped(sw + 0x90, 8) ? *(volatile uint64_t *)(uintptr_t)(sw + 0x90) : 0;
     const int v48 = (o90 && front_mapped(o90 + 0x48, 4)) ? *(volatile int *)(uintptr_t)(o90 + 0x48) : -1;
@@ -16757,8 +16798,23 @@ static void front_manager_start(void)
                         fprintf(stderr, "[frontmgr] key stability: first 0x%llx second 0x%llx\n",
                                 (unsigned long long)key, (unsigned long long)again);
                     *(uint64_t *)(uintptr_t)(fw + 0x38) = key;
-                    fprintf(stderr, "[frontmgr] scene key 0x%llx from entry #%u written to 0x%llx\n",
-                            (unsigned long long)key, i, (unsigned long long)fw + 0x38);
+                    /* Read the field back at once and say whether the app kept it. The app also owns
+                     * this word, so a write that does not survive names the object as either retired or
+                     * rewritten, instead of leaving a log line that claims a value the guest never sees.
+                     * Measured 2026-12-13 (io): the next flip's read of the same word is 0 even though
+                     * no later store into it was reported by the write watch. */
+                    const uint64_t back =
+                        front_mapped(fw + 0x38, 8) ? *(volatile uint64_t *)(uintptr_t)(fw + 0x38) : 0;
+                    const uint64_t single2 = *(volatile uint64_t *)(uintptr_t)0x40d1d5a8ull;
+                    const uint64_t cur2 = single2 && front_mapped(single2 + 0x40, 8)
+                                              ? *(volatile uint64_t *)(uintptr_t)(single2 + 0x40)
+                                              : 0;
+                    fprintf(stderr,
+                            "[frontmgr] scene key 0x%llx from entry #%u written to 0x%llx, reads back "
+                            "0x%llx%s (framework now 0x%llx)\n",
+                            (unsigned long long)key, i, (unsigned long long)(fw + 0x38),
+                            (unsigned long long)back, back == key ? "" : " - NOT KEPT",
+                            (unsigned long long)cur2);
                     break;
                 }
             }

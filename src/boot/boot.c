@@ -475,12 +475,19 @@ typedef struct {
     unsigned long long f_guest, f_caller;    /* the guest instruction and its caller */
     char f_import[32];                       /* the HLE export that was running, if any */
     int armed;
+    /* >= 0: a store whose value lands in this range arms a second watch at `value + chain_off`, so a
+     * pointer field can be watched from before the object it points at exists. */
+    int chain_off;
 } p2_write_range;
 /* Four spans, not two: the front-end's own two probes (framework-scene-name, mgr-armed) arm at
  * startup, and a GPU probe that arrives later must still get a slot instead of silently failing
  * (measured 2026-12-11 (fl): `P2_HEAD_WATCH=1` armed nothing because both slots were taken). */
 #define P2_WRITE_RANGES 4
 static p2_write_range g_write_ranges[P2_WRITE_RANGES];
+/* The store whose value is read back after it runs: one instruction is single-stepped, then the
+ * destination word is read and printed, and the page is protected again so later stores are seen. */
+static int g_range_step = -1;
+static uintptr_t g_range_step_addr;
 unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag);
 void p2_watch_write_range_stop(void);
 
@@ -1388,7 +1395,7 @@ void p2_watch_write_obj(uintptr_t addr, uint64_t len)
  * the first store into each page is reported by the fault handler. Returns 1 when at least one
  * page was protected, 0 when the kernel refused (the caller then has no write log). Used by the
  * GPU watch path to answer "who wrote these bytes" for a guest allocation. */
-unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag)
+static unsigned watch_range_impl(uintptr_t addr, uint64_t len, const char *tag, int chain_off)
 {
     if (!addr || !len)
         return 0;
@@ -1406,6 +1413,7 @@ unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag)
         g_write_ranges[i].first = addr;
         g_write_ranges[i].last = addr + len;
         g_write_ranges[i].tag = tag;
+        g_write_ranges[i].chain_off = chain_off;
         g_write_ranges[i].reports = 0;
         g_write_ranges[i].armed = 1;
         char line[224];
@@ -1418,6 +1426,20 @@ unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag)
         return 1;
     }
     return 0;
+}
+
+/* Arms a range and chains it: the value stored into [addr, addr+len) is read back after the store
+ * (a one-instruction single step) and a second watch is armed at `value + chain_off`. That is how a
+ * pointer field is followed from before the object it points at exists: watch the pointer word, then
+ * the object's own field. */
+unsigned p2_watch_write_range_chain(uintptr_t addr, uint64_t len, const char *tag, int chain_off)
+{
+    return watch_range_impl(addr, len, tag, chain_off);
+}
+
+unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag)
+{
+    return watch_range_impl(addr, len, tag, -1);
 }
 
 /* Puts every watched span back to read/write, so a late store cannot fault while the harness is
@@ -3977,6 +3999,47 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
         mprotect((void *)g_code_count_page, 0x1000, PROT_READ);
         return;
     }
+    if (sig == SIGTRAP && g_range_step >= 0) {
+        const int i = g_range_step;
+        const uintptr_t a = g_range_step_addr;
+        g_range_step = -1;
+        g_range_step_addr = 0;
+        uc->uc_mcontext.gregs[REG_EFL] &= ~0x100;
+        unsigned long long val = 0;
+        if (g_write_ranges[i].armed && a >= g_write_ranges[i].first &&
+            a + 8 <= g_write_ranges[i].last)
+            memcpy(&val, (void *)a, 8);
+        else if (g_write_ranges[i].armed && a >= g_write_ranges[i].first &&
+                 a < g_write_ranges[i].last)
+            memcpy(&val, (void *)a, (size_t)(g_write_ranges[i].last - a));
+        /* Only a store inside the watched span is this watch's business: the page can hold other
+         * fields of the same object, and reporting their values would bury the one field asked about. */
+        const int in_range = g_write_ranges[i].armed && a >= g_write_ranges[i].first &&
+                             a < g_write_ranges[i].last;
+        if (in_range) {
+            char l3[224];
+            snprintf(l3, sizeof(l3), "[writewatch] %s: store %llu value 0x%llx at 0x%llx (+0x%llx)\n",
+                     g_write_ranges[i].tag ? g_write_ranges[i].tag : "range",
+                     (unsigned long long)g_write_ranges[i].stores, val, (unsigned long long)a,
+                     (unsigned long long)(a - g_write_ranges[i].first));
+            write_str(l3);
+        }
+        const uint64_t chained =
+            g_write_ranges[i].armed ? p2_chain_target(val, g_write_ranges[i].chain_off) : 0;
+        if (in_range && g_write_ranges[i].armed && g_write_ranges[i].chain_off >= 0 && chained &&
+            p2_hle_guest_pointer((uintptr_t)chained, 8)) {
+            char tag2[40];
+            snprintf(tag2, sizeof(tag2), "%s+0x%x", g_write_ranges[i].tag ? g_write_ranges[i].tag : "range",
+                     (unsigned)g_write_ranges[i].chain_off);
+            if (p2_watch_write_range_chain((uintptr_t)chained, 8, tag2, -1))
+                write_str("[writewatch] chained from the stored pointer\n");
+        }
+        /* Protect the page again so a later store into it is reported too: the point of this watch is
+         * the whole history of a field, not only its first store. */
+        if (g_write_ranges[i].armed)
+            mprotect((void *)(a & ~(uintptr_t)0xfff), 4096, PROT_READ);
+        return;
+    }
     if (g_watch_page && sig == SIGTRAP) {
         /* Two guest threads can fault and step inside the same window, and the first one's trap
          * clears the shared step flag; requiring it here let the second trap through as a fatal
@@ -4058,7 +4121,19 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                 }
             }
             mprotect((void *)page, 4096, PROT_READ | PROT_WRITE);
-            fs_set(host); /* the guest resumes at the faulting instruction */
+            /* Only a store inside the watched span is single-stepped to read its value back (the store
+             * has not run at the fault). Any other store into the same page is resumed straight away and
+             * leaves the page writable, exactly as before: a page of live engine objects is written
+             * every frame, and stepping those stores starved the guest (measured 2026-12-13 (in): a
+             * 30 s run with every page store stepped never reached the switch's state 1). */
+            if (a >= g_write_ranges[i].first && a < g_write_ranges[i].last) {
+                g_range_step = i;
+                g_range_step_addr = a;
+                uc->uc_mcontext.gregs[REG_EFL] |= 0x100;
+            } else {
+                fs_set(host); /* the guest resumes at the faulting instruction */
+            }
+            return;
             return;
         }
     }
