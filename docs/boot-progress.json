@@ -13,7 +13,7 @@
     "of": 3,
     "list": [
       "entry runs the game's own code (met)",
-      "present path: the frame is the guest's own composite and it is painted edge to edge - 0.00 % pure black in 10 of 10 frames, 100.0 % lit at median 1,410 colours against the reference's 1,361 (ratio 0.964); before the layer placement the same run shape read 0.44 % black at ratio 0.836 (measured (je))",
+      "present path: the frame is the guest's own composite and it is painted edge to edge - 0.00 % pure black in 10 of 10 frames, 100.0 % lit at median 1,393 colours against the reference's 1,361 (ratio 0.976); before the layer placement the same run shape read 0.44 % black at ratio 0.836 (measured (jf))",
       "plays a level at 1:1 (not met)"
     ]
   },
@@ -34,12 +34,12 @@
     "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen, painted edge to edge. Black corners, the diagonal seam and the background wedges are fixed. Gate 3 is NOT MET: the title frame measures a colour ratio of 0.919 against the reference (was 0.836), the loading phase now costs 15.5 flips/s against the 56.8-59.4 band because the background layers it paints are full-target draws, and the PLAY label reads three glyphs because the guest submits three.",
     "points": [
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
-      "GPU: 100 % - the title screen is the guest's own composite, 0.00 % black, 100.0 % lit at colour ratio 0.964; open defects are the ratio and the 31-37 ms a composed flip costs",
+      "GPU: 100 % - the title screen is the guest's own composite, 0.00 % black, 100.0 % lit at colour ratio 0.976; open defects are the ratio and the 45.1 ms a composed flip costs",
       "Audio/input/save/profile: pad live, ATRAC9 decodes, save reads work",
       "Next: make a painted full-target layer cost one sampler pass per flip instead of ten, and bring the loading-phase flip rate back to the 56.8-59.4 band"
     ]
   },
-  "stop": "(je) The title frame is painted edge to edge (0.00 % black in 10 of 10 frames, 100.0 % lit, median 1,410 colours against the reference's 1,361, ratio 0.964). The probe's 56.8-59.4 band is measured: it was recorded on a run whose frame was one black colour on all 2,073,600 pixels, with nothing composed. A composed flip costs 31-37 ms because it paints ~20 full-target passes, so 57 flips/s would need ~20 GB/s on one core; the band stays unchanged and the probe still exits 1. Gate 3 NOT MET (60 fps floor).",
+  "stop": "(jf) The title frame is painted edge to edge (0.00 % black in 10 of 10 frames, 100.0 % lit, ratio 0.976). A composed flip is measured draw by draw: the presenting span is 44 flips at a 52.8 ms mean interval, 45.1 ms of it composition, and three blended full-target page draws cost 115-124 ms each because a non-unit constant tint misses the row path. 57 flips/s is 17.5 ms, so the band stays unreachable without that row-path change and deferred composition; the probe threshold is unchanged. Gate 3 NOT MET (60 fps floor).",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -86,8 +86,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 100,
-      "detail": "(je) 10 of 10 title frames from flip 430: 0.00 % black, lit 99.98-100 %, colour ratio 0.964; a composed flip costs 31-37 ms.",
-      "gap": "colour ratio 0.964 (needs 1.0); the recorded 56.8-59.4 band measured a frame with no composition, so it needs composition off the guest's thread"
+      "detail": "(jf) 10 of 10 title frames from flip 430: 0.00 % black, 100.0 % lit, colour ratio 0.976; presenting flip 52.8 ms, 45.1 ms composition.",
+      "gap": "colour ratio 0.976 (needs 1.0); three constant-tint fade draws cost 115-124 ms each (row path refuses a non-unit tint), and 57 flips/s needs 17.5 ms per flip"
     },
     {
       "name": "Audio, input, save, profile",
@@ -96,9 +96,9 @@
       "gap": "ATRAC9 encode, save write, profile detail, Trophy/NP not exercised in the front-end"
     }
   ],
-  "next_measurement": "Compose a flip off the guest's thread, measure the guest's own present rate, and hold black at 0.00 %.",
+  "next_measurement": "Extend the full-target row path to a constant non-unit tint and measure draws #130/#210/#290 before and after.",
   "verified": [
-    "(je) exit 0, 0 faults, 10 frames from flip 430: black 0.00 %, lit 99.98-100 %, ratio 0.964; composition 31-37 ms per flip",
+    "(jf) exit 0, 0 faults, 10 frames from flip 430: black 0.00 %, 100.0 % lit, ratio 0.976; flip 52.8 ms = 45.1 composition + 7.7 other",
     "(iz) guest run exit 0, 0 faults, 171 flips; seam edges >60: 12 -> 111 (ref 107); pill cap 18 -> 52 rows",
     "(ja) P2_QUAD_MAX 6->32; wedge theta 15 rho 420: 22.67 -> 2.50 (ref 3.17); frame diff 1,551 vs 1,361 colours, ratio 0.877"
   ],

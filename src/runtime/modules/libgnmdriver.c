@@ -9938,6 +9938,16 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
     p2_gnm_texprov_note((uint32_t)g_xf.ctx[0x318], draw_no);
     const int rc = compose_try_inner(draw_no, nverts);
     const double composed_ms = xform_now_ms() - t0;
+    /* `P2_GPU_DRAW_COST=1`: every draw's own composition time and whether it wrote, so a flip's
+     * 31-37 ms can be attributed draw by draw instead of by stage (added 2026-12-12 (jf)). */
+    {
+        static int dcost = -1;
+        if (dcost < 0)
+            dcost = getenv("P2_GPU_DRAW_COST") != NULL;
+        if (dcost)
+            fprintf(stderr, "[dcost] flip %lu draw #%lu %.2f ms rc %d\n", p2_vo_flips(), draw_no,
+                    composed_ms, rc);
+    }
     t_retire_compose_ms += composed_ms;
     g_all_compose_ms += composed_ms;
     /* Every draw, composed or not: a draw this runtime skipped is still a draw the guest issued to

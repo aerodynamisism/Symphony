@@ -18224,3 +18224,71 @@ quoted above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOO
 **Next measurement.** Compose a flip off the guest's thread: measure the guest's own present rate with
 composition deferred (the 57-59/s the band recorded), then hold the frame at black 0.00 % with the
 deferred composition and re-run `scripts/headless_probe.sh`.
+
+## (jf) a composed flip's 52.8 ms, attributed draw by draw: 45.1 ms is composition, and three draws are 370 ms of it
+
+**What was changed.** One instrument, no renderer decision: `P2_GPU_DRAW_COST=1` prints every draw's own
+composition time and whether it wrote (`compose_try()`, `src/runtime/modules/libgnmdriver.c:9940`), which
+is what the stage buckets of `P2_GPU_FLIP_COST` cannot answer: "per-quad 30 ms" is a total, not a list.
+Nothing in the renderer changed, so the corner fix and every other measured behaviour are as (je) left
+them.
+
+**Measured: the presenting span is 44 flips, not 374.** `P2_GPU_FLIP_COST=2` prints one line per flip, and
+these 20 s runs print **44** (`out/logs/jf3.log`): the guest reaches its first present late in the window
+and then flips at 18.7/s. The probe's `flips: X/s` therefore divides 44 flips by a ~2.35 s presenting
+span, which is the same counter and the same span definition the recorded band used - the difference is
+that the 2026-12-08 image presented 1,180 of them in 19 s.
+
+    sample: 44 flips, mean interval 52.8 ms wall (43.0 ms on this thread), mean composition 45.1 ms
+
+**Measured: where the 45.1 ms goes** (`P2_GPU_DRAW_COST=1`, `out/logs/jf1.log`, 2,506 draws, 2,644 ms of
+draw time):
+
+| draws | cost each | total |
+| --- | --- | --- |
+| 4 | \u2265 10 ms (#290 123.9, #130 118.7, #210 115.1, #1034 12.9) | 371 ms |
+| 982 | 1-10 ms | ~2,200 ms |
+| 1,520 | < 1 ms | ~70 ms |
+
+The three 115-124 ms draws are the whole-total outliers: each is a **blended, full-target, same-size**
+page draw (`[copy] slow: per-quad ... 1920x1080, textured 1, blend 1, 2,074,080 pixel(s)`,
+`out/logs/jd5.log`), 56 ns per pixel, which is the per-pixel loop's barycentric arithmetic (`:8720`) run
+over the entire target. They repeat every 80 draws. The gap between the interval and composition is
+52.8 - 45.1 = **7.7 ms per flip** of guest and off-thread work.
+
+**Why those three miss the cheap path, with the condition.** The row path (`libgnmdriver.c:8181`) accepts a
+full-target textured draw only when the tint is constant **and unit** (`unit_tint`); the blended row formula
+(`quad_full_target_rows_impl()`, `:7690`) uses the texel's own alpha and ignores the tint, so a non-unit
+constant tint cannot take it. These are fade draws: same-size source, constant tint, not 1.0. Extending the
+row formula to `texel * tint` (constant, applied per row) would move them from 56 ns/pixel to the row
+loop's ~2.5 ms per 8.3 MB, which is 8.4 ms per presenting flip of the 45.1. That is the next change and it
+is not in this pass: it rewrites every blended row's bytes, so it needs its own before/after frame diff.
+
+**What the band would still need.** 57 flips/s is 17.5 ms per flip; the presenting flip spends 45.1 ms in
+composition and 7.7 ms elsewhere. Even removing the three outliers entirely leaves ~37 ms, so the
+benchmark needs both this row-path generalisation **and** the deferred-composition mechanism of (je):
+composition cannot fit in 17.5 ms while it paints about twenty full-target passes per flip every flip.
+
+**Measured: the title frame still holds.** One fresh run, `out/logs/jf4.log`, exit 0, 0 fault lines,
+10 frames from flip 430: **black 0.00 % in 10 of 10 frames**, lit 100.00 %. The `libc.__dynamic_cast` fault
+of (jc) did not recur (four fresh runs since: `jd6`, `jd9`, `je2`, `jf4`, all exit 0).
+
+frame diff: port `out/jf4` median 1,393 colours at 100.0 % lit against `out/ref-reference/frames` median
+1,361 at 100.0 % lit on the common 1280x720 grid, colour_ratio 0.976 (reference over port 1.025),
+median_lit +0.0 pp; black 0.00 % on both sides.
+
+**Reference sweep.** `python3 tools/ref_search.py 'blend source alpha tint constant multiply row'`: **NOT
+COVERED** by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4) - a GPU applies the tint in its shader, so no reference carries
+a row-path specialisation for a constant tint to copy. The row-path generalisation this entry names is
+recorded in `docs/BLOCKER-REFERENCES.md` (jf) with that hit list.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/jf4 --against out/ref-reference/frames`,
+quoted above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`).
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26; `out/logs/jf4.log` exit 0, 0 fault lines.
+
+**Next measurement.** Extend the full-target row path to a constant non-unit tint, then measure the three
+115-124 ms draws and the presenting flip's mean composition before and after, with the frame diff on the
+same flips.

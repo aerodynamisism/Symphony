@@ -4117,9 +4117,23 @@ uplift, vulkan-ps4.
 | 23 untextured fills per title flip write no pixel | the guest's own six records collapse to a 0-width or 0-area quad (`(960,950)-(960,952)`, all-zero windows); the paint's `fabsf(area) < 1e-6` test refuses them as the records say | none | **rejected as a defect (jb)** | `out/logs/jb8.log` `[filltrace]`, matrix and position V# both resolving |
 | the pill's label reads "LAY" because the port drops the P | the guest submits twelve label draws at three x positions only, four passes each; no fourth position exists in its stream | the label's source is upstream of the composition | **open (jb)**, not a composition drop | `out/logs/jb7.log` `[census]` #24579..#24590 |
 | 0.44 % of the presented frame is pure black, in two left-edge corner triangles | the two corners lie outside every background triangle (background reaches `x 0` only at `y 215..989`); the console covers them, and the mechanism is the guest's clear colour or a differently placed background quad | `CB_COLOR0_CLEAR_WORD0/1` read, or the background quad's placement | **fixed (jc)** | clear words are zero (`out/logs/ctxregs.log`); the layers' own placement paints them: black 0.44 % -> 0.00 % in 10 of 10 frames, ratio 0.836 -> 0.919 (`out/jb1` vs `out/jc12`) |
+| a blended full-target page draw costs 115-124 ms | it is a constant-tint fade (tint not 1.0), and the full-target row path accepts only a unit tint (`libgnmdriver.c:8181`) while its blend formula ignores the tint (`:7690`), so it falls into the per-pixel barycentric loop at 56 ns/pixel | the row blend formula | **open (jf)**, measured, next change | `[dcost]` rows for #130/#210/#290 in `out/logs/jf1.log`; `[copy] slow: per-quad ... blend 1 ... 2,074,080 pixel(s)` in `out/logs/jd5.log` |
 | the loading-phase flip rate is 23-26/s against the probe's recorded 56.8-59.4 band, and a composed flip cannot reach it | the band was recorded on a run whose frame was one black colour on all 2,073,600 pixels (`docs/BOOTLOG.md:338`), i.e. no composition; a composed flip paints ~20 full-target passes, 166 MB at ~5.3 GB/s on one core = 31-37 ms (`out/logs/je3.log`), where 57 flips/s allows 8 ms | composing off the guest's thread, or not recomposing unchanged layers | **open (je)**, cause measured; band unchanged, not lowered | `[cost] flip 14/15` in `out/logs/je3.log`; 8.3 MB copies at 2.0-4.7 ms in `out/logs/je1.log` |
 | the loading-phase flip rate is 23.7/s against the probe's recorded 56.8-59.4 band | the band was recorded when the loading phase did 1,432 buffers and 51,550 draws in 20 s; every build since (ja) does 145-190 buffers and 2,800-4,600 draws because the background is painted rather than skipped. The newest pre-fix commit measures 24.3/s, so the band is stale, not a regression | re-recording the probe's band and `--min-flips`, then the composition cost (33 ms/flip, per-quad) | **open (jd)**, measured on both binaries | 3 runs each: (jd) 26.1/23.7/22.8, `d7acd05` 23.5/25.0/24.3; `out/logs/jd5.log` `[copy] slow: per-quad draw #210 ... 117 ms` |
 | the title's left corner bands are black again if the layer keeps its own window | the draws that paint the corners take the **old** head clause (they copy a surface the frame reads), so the margin path never matches at the title: 0.32-0.80 % black, `P2_GPU_MARGIN_TRACE=1` silent | none while the (jc) placement is the default | **rejected (jd)**; the (jc) replacement is kept | `out/jd6` six frames at 0.32-0.80 % black; `out/jd9` six frames at 0.00 % with the default |
+
+## (jf) a composed flip's cost, attributed draw by draw
+
+Sweep `python3 tools/ref_search.py 'blend source alpha tint constant multiply row'`: **NOT COVERED** by all
+20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4,
+uplift, vulkan-ps4): a GPU applies the tint in its shader, so no reference carries a row-path
+specialisation for a constant tint to copy.
+
+Measured with `P2_GPU_DRAW_COST=1` (`out/logs/jf1.log`): 2,506 draws, 2,644 ms; four draws \u2265 10 ms
+(#290 123.9, #130 118.7, #210 115.1, #1034 12.9 ms), each a blended full-target same-size page draw at
+56 ns/pixel; `P2_GPU_FLIP_COST=2` (`out/logs/jf3.log`) prints 44 flips per 20 s run, mean interval 52.8 ms
+with mean composition 45.1 ms.
 
 ## (je) the flip-rate band measured a frame with no composition
 
