@@ -12,7 +12,14 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (ap): **Gate 3 is NOT MET. The front end leaves state 0 only on a pad press, and
+- Current stop (aq): **Gate 3 is NOT MET. RTTI names the objects and retires the pump theory.**
+  `[switch+0x88]` is `Sexy::TitleStateController` (vtable `0x40c37300`); the update `0x40002f70` and its
+  pump `0x40014030` belong to `CPopNetOrbis` (vtable `0x40c16f00`), and that update does run but skips
+  its pump at `0x40003111` while `Sexy::OrbisProfileData`'s slot `0xc0` answers 0. So `0x40014030` was
+  never the title's dispatcher, and `TitleStateController` slot `0x1c8` (`0x40353900`, the only caller
+  of the phase raiser) still has no dispatcher in the image. Frame unchanged (`a2f5c083…`), still the
+  title screen; default 16 s 55.7 flips/s.
+- Previous stop (ap): **Gate 3 is NOT MET. The front end leaves state 0 only on a pad press, and
   state 1 never leaves because its gate is phase `1` and nothing sets it.** Measured: the object at
   `[switch+0x88]` has vtable `0x40c37300` with slot `0x1b8` = find-tutorial-by-name, `0x1c0` = reset
   and `0x1c8` = the message handler that alone calls the phase raiser `0x40353960`; the only

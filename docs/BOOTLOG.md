@@ -19168,3 +19168,52 @@ message queue lives at `0x40c53270`).
 **Next measurement.** Find who ticks `0x40014030`'s class — its registration or its vtable — and whether
 the port serves the task/thread that would run it. If the object exists at runtime, break at its tick and
 read `this`; if it does not exist, that is the missing subsystem to build.
+
+## (aq) RTTI names the objects: `TitleStateController`, `CPopNetOrbis`, `OrbisProfileData`; the pump belongs to the network object, 2026-12-13
+
+Commands: `P2_PAD_SCRIPT="7000:4000,7400:0" ./build/src/p2boot Game/CUSA00743 --timeout 16..22`,
+`P2_BREAK_GUEST=0x2f70,0x303d,0x310f,0x324e,0x14030,0x141c2 P2_BREAK_STACK=1`. Exit 0 in every run, no
+fault; default 16 s run 55.7 flips/s.
+
+**The vtable word at `-8` is its `type_info`, and `type_info+8` is the class name.** Read at runtime
+(`[ctlvt]`, one shot, `front_switch_watch()`), the three objects this thread has been tracing are:
+`0x40c37300` = `"20TitleStateController"`, `0x40c3b540` = `"N4Sexy16OrbisProfileDataE"` (i.e.
+`Sexy::OrbisProfileData`), `0x40c16f00` = `"12CPopNetOrbis"`.
+
+**Consequence: `0x40014030` is `CPopNetOrbis`'s message pump, not the `TitleStateController`'s dispatcher.**
+`0x40002f70` is a virtual of `CPopNetOrbis` (vtable `0x40c16f00`, called from `0x40301053` with
+`msg.type = 1`), and it *does* run — trap hit at `0x2f70`, `out/logs/pump5.log`:
+
+    [trace] break hit guest 0x2f70 … rdi.vt=0x40c16f00 … ret=0x40301053 msg.type=0x1
+
+Inside it, `0x40003026`-`0x4000303a` asks the framework singleton `0x40d1d5a8` for `[+0x40]->slot(0x70)` and
+gets a real object (measured `0x5639e3363790`), then `0x40003102: mov 0x58(%r14),%rdi; call *0xc0(%rax)`
+asks that object's slot `0xc0`. Measured at `0x4000310f`: `rax = 0x40c3b500`, so `al = 0`, and
+`0x40003111: je 0x40003253` **skips the pump**. `[r14+0x58]`'s vtable is `0x40c3b540` = `Sexy::OrbisProfileData`,
+so the gate is a profile-data question (`0x40c3b600` = slot `0xc0`), and its answer is false on this path.
+
+**This retires the (ap) attribution.** `call *0x1c8(%rax)` at `0x40014218` dispatches
+`CPopNetOrbis`'s own slot `0x1c8`, not a `TitleStateController`'s. There is still **no** dispatcher in the
+image for `Sexy::TitleStateController`'s slot `0x1c8` (`0x40353900`, the sole caller of the phase raiser
+`0x40353960`): the only `call *0x1c8(%r…)` sites are `0x40014218` (the net pump) and the `0x1ba9xx` region,
+and a trap at `0x353900` reports no hit. So `+0x1c` cannot be raised by any reachable code, and state 1
+stays.
+
+**No per-flip cost, no writes.** The probe is one shot, read-only, and the only new output; nothing in the
+guest is written, no fallback returns, and the default frame is unchanged.
+
+**Frame and rate.** `out/scr1/flip-0450.png`, `out/scr2/*.png` and every run of this pass are byte-identical:
+`sha256 a2f5c083ace2cfed008fd148d32c12f1febc5b5e9b1fa6481fe2e7677c1fee6f`, the same as
+`out/lz-settled/flip-0460.png`'s family. The frame still depicts the **title screen** (wordmark, rainbow,
+sunburst, PLAY pill); no new image was produced, so none was viewed. Default 16 s: 55.7 flips/s.
+
+**Reference sweep.** `python3 tools/ref_search.py 'popnet orbis profile net message pump update'`: **NOT
+COVERED** by all 20 checkouts. Nothing copied.
+
+**Reference comparison.** Not run: no frame changed, so `tools/frame_compare.py` has no new pair
+(`scripts/reference_probe.sh` needs hardware this machine does not have, `docs/TOOLING.md`).
+
+**Next measurement.** Read `0xc0` of `Sexy::OrbisProfileData`'s vtable (`0x40c3b600`) and its condition; if
+it is a profile-loaded/signed-in question, the answer is the producer to fix. Separately, find what
+registers a `Sexy::TitleStateController` for slot-`0x1c8` dispatch: if nothing in the image does, that
+registration is the missing subsystem.

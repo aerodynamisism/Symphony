@@ -49,7 +49,7 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.960-0.967. Gate 3 is NOT MET. The front end leaves state 0 only on a pad press, which the app's own handler confirms, and state 1 then waits for phase 1. The only writer of phase 1 is the tutorial director's message handler, reached through vtable slot 0x1c8 from the per-frame update 0x40014030, and that update never runs for it.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.960-0.967. Gate 3 is NOT MET. RTTI now names the objects: the screen object is Sexy::TitleStateController, the network update and its message pump belong to CPopNetOrbis, and the pump skips itself while Sexy::OrbisProfileData's slot 0xc0 answers 0. The title controller's phase raiser still has no dispatcher in the image.",
     "points": [
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
       "GPU: 100 % - the title screen is the guest's own composite, 100.0 % lit at colour ratio 0.960 after the switch left state 0 (0.967 in (lz)); the title fade's longest submission fell 1493.0 -> 1260.9 ms when the per-pixel stage rules were inlined",
@@ -57,7 +57,7 @@
       "Next: name the owner that should dispatch an update into the controller [switch+0x88] (class 0x40c37300, whose own vtable holds no writer of +0x1c), so its phase reaches 1 and the switch leaves state 1"
     ]
   },
-  "stop": "(ap) The front end moves 0 -> 1 only on a scripted press; state 1 waits for phase 1, set only by 0x40353960 via slot 0x1c8, whose only dispatcher 0x40014030 never runs (traps report no hit). Frame unchanged (a2f5c083...). No rate cost: 55.9 vs 55.7 flips/s.",
+  "stop": "(aq) RTTI named the objects: TitleStateController, CPopNetOrbis, Sexy::OrbisProfileData. The pump 0x40014030 is CPopNetOrbis's, gated by profile slot 0xc0; it never dispatched the title controller. Slot 0x1c8 of the title controller has no dispatcher. Frame unchanged (a2f5c083...), 55.7 flips/s.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Find the owner of the update 0x40014030 (queue at 0x40c53270) and who ticks it; if the object does not exist at runtime, that subsystem is the one to build.",
+  "next_measurement": "Read slot 0xc0 of Sexy::OrbisProfileData (target 0x40c3b600) and its condition, and find what registers a TitleStateController for slot-0x1c8 dispatch.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],

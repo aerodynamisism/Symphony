@@ -3706,3 +3706,17 @@ The only dispatcher of that chain in the image is `0x40014030` (its loop calls `
 `[switch+0x220]` go 0 -> 1 at 7.48 s (`out/logs/sc1.log`), through the app's own handler `0x403000e6`'s
 predecessor `0x403000ce`. Without a press the state stays 0 for 16 s. State 1 then waits for
 `[switch+0x88]+0x1c == 1` and nothing sets it.
+
+### RTTI identifies the front-end objects (aq)
+
+| Vtable | `type_info` name | Object |
+| --- | --- | --- |
+| `0x40c37300` | `20TitleStateController` | the object at `[switch+0x88]` |
+| `0x40c3b540` | `N4Sexy16OrbisProfileDataE` | `Sexy::OrbisProfileData`, reached as `[[framework+0x40]->slot(0x70)+0x58]` |
+| `0x40c16f00` | `12CPopNetOrbis` | the network object whose update is `0x40002f70` and whose pump is `0x40014030` |
+
+`[ctlvt]` prints them from `*(vtable-8)` then `*(type_info+8)`. `CPopNetOrbis::update` (`0x40002f70`) is
+guest-verified to run (trap hit at `0x2f70`, `ret=0x40301053`, `msg.type=1`), and it skips its pump at
+`0x40003111` while `Sexy::OrbisProfileData`'s slot `0xc0` answers 0.
+**The (ap) claim that `0x40014030` dispatches `TitleStateController` slot `0x1c8` is wrong** and is
+superseded: that slot still has no dispatcher in the image.

@@ -16295,6 +16295,73 @@ static void front_switch_watch(void)
                 fprintf(stderr, "[ctlvt] slot 0x%03x = 0x%llx%s\n", slot * 8, (unsigned long long)fn,
                         name);
             }
+            /* Where the app's own update `0x40002f70` and its message pump `0x40014030` are reachable
+             * from: a vtable that holds them is the only way a virtual call reaches them, so scan the
+             * data segment once for those two words and print every hit with its slot index. Read-only. */
+            /* The scan itself is opt-in (`P2_CTRL_SCAN=1`): it walks 2 MB of the data segment and must
+             * never sit in the flip path of a normal run. */
+            /* The object the App's message handler asks at `0x40003102`: `[r14+0x58]`, whose slot
+             * `*0xc0` answered 0 (`al = 0` at `0x4000310f`, so `0x40003253` was taken and the pump at
+             * `0x4000324e` never ran). Its vtable is `0x40c3b540`; print the slots around `0xc0`. */
+            /* RTTI: a vtable's word at `-8` is its `type_info`, whose `+8` is the mangled class name.
+             * Printing those names the objects instead of guessing from their slots. Read-only. */
+            static const uint64_t vts[3] = {0x40c37300ull, 0x40c3b540ull, 0x40c16f00ull};
+            for (int v = 0; v < 3; v++) {
+                const uint64_t ti = *(volatile uint64_t *)(uintptr_t)(vts[v] - 8);
+                const char *nm = "?";
+                if (ti && front_mapped(ti + 8, 8)) {
+                    const uint64_t np = *(volatile uint64_t *)(uintptr_t)(ti + 8);
+                    if (np && front_mapped(np, 1))
+                        nm = (const char *)(uintptr_t)np;
+                }
+                fprintf(stderr, "[ctlvt] vtable 0x%llx rtti 0x%llx name \"%s\"\n",
+                        (unsigned long long)vts[v], (unsigned long long)ti, nm);
+            }
+            {
+                const uint64_t prof = 0x40c3b540ull;
+                for (int i = 0; i < 2; i++) {
+                    const uint64_t off = i == 0 ? 0xc0ull : 0x68ull;
+                    fprintf(stderr, "[ctlvt] OrbisProfileData slot 0x%llx = 0x%llx\n",
+                            (unsigned long long)off,
+                            (unsigned long long)*(volatile uint64_t *)(uintptr_t)(prof + off));
+                }
+            }
+            fprintf(stderr, "[ctlvt] vtable window 0x40c3b510..0x40c3b5b0:\n");
+            for (uint64_t at = 0x40c3b510ull; at < 0x40c3b5b0ull; at += 0x8) {
+                if (!front_mapped(at, 8))
+                    break;
+                fprintf(stderr, "[ctlvt]   0x%llx = 0x%llx\n", (unsigned long long)(at - 0x40c3b540ull),
+                        (unsigned long long)*(volatile uint64_t *)(uintptr_t)at);
+            }
+            fprintf(stderr, "[ctlvt] vtable window 0x40c16d80..0x40c16f60:\n");
+            for (uint64_t at = 0x40c16d80ull; at < 0x40c16f60ull; at += 0x10) {
+                if (!front_mapped(at, 0x10))
+                    break;
+                fprintf(stderr, "[ctlvt]   +0x%03llx = 0x%llx 0x%llx\n",
+                        (unsigned long long)(at - 0x40c16e00ull),
+                        (unsigned long long)*(volatile uint64_t *)(uintptr_t)at,
+                        (unsigned long long)*(volatile uint64_t *)(uintptr_t)(at + 8));
+            }
+            const char *sc = getenv("P2_CTRL_SCAN");
+            if (!sc || strcmp(sc, "1") != 0)
+                return;
+            static const uint64_t want[2] = {0x40002f70ull, 0x40014030ull};
+            for (int w = 0; w < 2; w++) {
+                int hits = 0;
+                for (uint64_t at = 0x40c00000ull; at < 0x40e00000ull; at += 8) {
+                    if (!front_mapped(at, 8))
+                        continue;
+                    if (*(volatile uint64_t *)(uintptr_t)at != want[w])
+                        continue;
+                    fprintf(stderr, "[ctlvt] vtable-of 0x%llx at 0x%llx (base 0x%llx, slot 0x%llx)\n",
+                            (unsigned long long)want[w], (unsigned long long)at,
+                            (unsigned long long)(at & ~0x1ffull), (unsigned long long)at);
+                    if (++hits >= 3)
+                        break;
+                }
+                fprintf(stderr, "[ctlvt] scanned for 0x%llx: %d hit(s)\n",
+                        (unsigned long long)want[w], hits);
+            }
         }
     }
 }
