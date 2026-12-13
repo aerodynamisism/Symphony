@@ -16325,15 +16325,43 @@ static void front_switch_watch(void)
              * in the list so a run names it instead of describing it, and the reader is the shared
              * `p2_rtti_class_name()` (`src/runtime/modules/p2rtti.c`), which checks every word it
              * reads; the inline version read `[vt-8]` with no mapping check at all. */
-            static const uint64_t vts[4] = {0x40c37300ull, 0x40c3b540ull, 0x40c16f00ull,
-                                            0x40c36c30ull};
-            for (int v = 0; v < 4; v++) {
+            static const uint64_t vts[6] = {0x40c37300ull, 0x40c3b540ull, 0x40c16f00ull,
+                                            0x40c36c30ull, 0x40c26b40ull, 0x40c273c0ull};
+            for (int v = 0; v < 6; v++) {
                 uint64_t ti = 0;
                 char nm[96];
                 if (!p2_rtti_class_name(gnm_rtti_read, NULL, vts[v], &ti, nm, sizeof(nm)))
                     snprintf(nm, sizeof(nm), "?");
                 fprintf(stderr, "[ctlvt] vtable 0x%llx rtti 0x%llx name \"%s\"\n",
                         (unsigned long long)vts[v], (unsigned long long)ti, nm);
+            }
+            /* The holder the level-state class keeps at `+0x7a0` is the static address
+             * `0x40c26fa0 + 0x10` (`0x4021c5ca`-`0x4021c5ec`, stored at `0x4021c651`), and its own
+             * `+0x8` word is what `SetMode` calls at `0x40226d76`. Those words are in the RW segment
+             * and are filled by load-time relocations, so the file holds zeros: print them here. */
+            for (int i = 0; i < 4; i++)
+                fprintf(stderr, "[ctlvt] holder 0x40c26fb0+0x%x = 0x%llx\n", i * 8,
+                        (unsigned long long)*(volatile uint64_t *)(uintptr_t)(0x40c26fb0ull +
+                                                                            (uint64_t)i * 8u));
+            {
+                /* The forwarder `SetMode` reaches: `[0x40c26fb0 + 0x8]` = 0x407d1ef0, which reads the
+                 * object at `[holder+0x10]` and jumps to its vtable slot +0x8
+                 * (`0x407d1ef0`-`0x407d1f00`). So the value `SetMode` stores is produced by that
+                 * object, not by the holder. */
+                uint64_t target = 0;
+                int ok = p2_guest_slot_target(gnm_rtti_read, NULL, 0x40c26fb0ull, 0x8u, 0, &target);
+                uint64_t inner = 0;
+                if (ok && front_mapped(0x40c26fc0ull, 8)) {
+                    uint64_t obj = *(volatile uint64_t *)(uintptr_t)0x40c26fc0ull;
+                    if (obj && p2_guest_slot_target(gnm_rtti_read, NULL, obj, 0x8u, 1, &inner))
+                        fprintf(stderr, "[ctlvt] holder +0x10 object 0x%llx slot +8 = 0x%llx\n",
+                                (unsigned long long)obj, (unsigned long long)inner);
+                    else
+                        fprintf(stderr, "[ctlvt] holder +0x10 object 0x%llx slot +8 unreadable\n",
+                                (unsigned long long)obj);
+                }
+                fprintf(stderr, "[ctlvt] holder slot +8 = 0x%llx (forwarder)\n",
+                        ok ? (unsigned long long)target : 0ull);
             }
             {
                 const uint64_t prof = 0x40c3b540ull;

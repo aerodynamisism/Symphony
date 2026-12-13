@@ -4462,3 +4462,14 @@ COVERED** by all 20 checkouts.
 | --- | --- | --- | --- | --- | --- |
 | B25 | `PlayLevelState` Begin never runs | **Resolved as unreachable**: `+0x7a8` is written only by `SetMode(int)` at `0x40226d20` (entry), which stores the in/out word it passes to `[+0x7a0]`'s slot `+0x8` at `0x40226d76`; the image calls it **once**, from `0x401f2b60` with `mov $0xe,%esi` at `0x401f2b5b`. No call with mode 1 exists | a level/content producer this build never runs | open, no producer in image | `grep 'call 0x40226d20'` = 1 hit; `out/logs/gp1.log` |
 | B28 | a missed scripted press overrode its own release | **Fixed**: the hold is a one-call pulse (`p2_input_mask()`) | none | `implemented`, `unit-tested`, `guest-verified` | ctest `input_script`; two presses still delivered |
+
+
+## (gr) the static holder behind `+0x7a0`
+
+**Pattern.** `python3 tools/ref_search.py 'state setter guard mode lock in out parameter'` and
+`'level state gate flag wait begin record'` — **NOT COVERED** by all 20 checkouts (recorded in (gp)).
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B25 | the gate at `0x4034e6f1` wants mode 1 | **Narrowed to one hop**: `[+0x7a0]` is the static table `0x40c26fb0`; its `+0x8` word is the forwarder `0x407d1ef0` (`0x407d1ef0`-`0x407d1f00`), which dispatches to `[[0x40c26fb0+0x10]]` slot `+0x8`. The app sets mode `0xe` once (`0x401f2b5b`) and the forwarder cannot change it | the inner object's class (word `0x7fa548b1c870` outside the port's read range) | open, one hop from resolution | `out/logs/gq2.log` holder words; `out/logs/gq3.log` |
+| B29 | no shared reader for a virtual slot | **Fixed**: `p2_guest_slot_target()` with a measured-layout test | none | `implemented`, `unit-tested`, `guest-verified` | ctest `classname`; `[ctlvt] holder slot +8 = 0x407d1ef0` |

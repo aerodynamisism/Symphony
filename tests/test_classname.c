@@ -104,6 +104,30 @@ int main(void)
     CHECK(p2_rtti_class_name(fake_read, NULL, 0x1000, NULL, name, 1) == 0,
           "a one-byte buffer cannot hold a name");
 
+    /* The virtual slot target, with the words a real run printed for the level-state holder at
+     * `0x40c26fb0` (`out/logs/gq2.log`): slot `+0x0` = 0x407d1ed0, slot `+0x8` = 0x407d1ef0, and
+     * the object pointer at `+0x10`. */
+    put_qword(0x3000, 0x407d1ed0);
+    put_qword(0x3008, 0x407d1ef0);
+    put_qword(0x3010, 0x40c26fb0);
+    uint64_t fn = 0;
+    CHECK(p2_guest_slot_target(fake_read, NULL, 0x3000, 0x8, 0, &fn) == 1,
+          "a static table's slot is a code address");
+    CHECK(fn == 0x407d1ef0, "the word at +0x8 is the forwarder the run printed");
+    CHECK(p2_guest_slot_target(fake_read, NULL, 0x3000, 0x0, 0, &fn) == 1 && fn == 0x407d1ed0,
+          "the same table's slot 0 is its other forwarder");
+    CHECK(p2_guest_slot_target(fake_read, NULL, 0x3000, 0x10, 0, &fn) == 0,
+          "a data pointer is not a code address");
+    /* An instance: `[object]` is the vtable, and its slot +0x8 is the target - the shape `SetMode`
+     * would use if `[+0x7a0]` held an object instead of the static table. */
+    put_qword(0x2000, 0x3100);
+    put_qword(0x3100, 0x9999);
+    put_qword(0x3108, 0x4034d100);
+    CHECK(p2_guest_slot_target(fake_read, NULL, 0x2000, 0x8, 1, &fn) == 1,
+          "an instance's vtable slot resolves");
+    CHECK(fn == 0x4034d100, "the slot target is the ctor address that was stored there");
+    CHECK(p2_guest_slot_target(fake_read, NULL, 0, 0x8, 1, &fn) == 0, "a null object is refused");
+
     if (g_failures) {
         fprintf(stderr, "classname: %d failure(s)\n", g_failures);
         return 1;

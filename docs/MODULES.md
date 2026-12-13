@@ -3823,3 +3823,18 @@ press is now returned **once** and the next call honours the script's next state
 never lost and the release can no longer be swallowed. Status: `implemented`, `unit-tested` (ctest case
 `input_script`, the `"7000:4000,7400:0"` case), `guest-verified` (two presses reach the guest:
 `guest read #421` and `#529`, both `0x4000`).
+
+
+### The level-state holder `[+0x7a0]` and its forwarder (gr)
+
+The 0x7d8-byte class built at `0x4021c420` (vtables `0x40c26b40` = `9GameRules`, `0x40c273c0` =
+`17PCPMessageHandler`) stores the **static table `0x40c26fb0`** in `+0x7a0` (`lea ...#0x40c26fa0` at
+`0x4021c5ca`, `add $0x10` at `0x4021c5ec`, store at `0x4021c651`). That table's words, read live:
+`+0x0` = `0x407d1ed0`, `+0x8` = `0x407d1ef0`, `+0x10` = the object both forward to, `+0x18` =
+`0x409591e0`. `0x407d1ef0` is a forwarder: `mov 0x10(%rdi),%rdi`, `je ret`, `mov (%rdi),%rax`,
+`mov 0x8(%rax),%rax`, `jmp *%rax`. So `SetMode` (`0x40226d20`, at `0x40226d76`) reaches the inner
+object's vtable slot `+0x8`, and the value written to `+0x7a8` is whatever that call leaves in the
+in/out word. `p2_guest_slot_target()` (`src/runtime/modules/p2rtti.c`) resolves such a slot for both
+shapes. Status: `implemented`, `unit-tested` (`tests/test_classname.c`, measured holder words),
+`guest-verified` for the readings (`[ctlvt] holder ...` in `out/logs/gq2.log`); the inner object's
+class is still **unknown** (its word is outside the port's read range).

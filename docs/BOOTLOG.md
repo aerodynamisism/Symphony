@@ -19648,3 +19648,76 @@ licence is involved; the (gp) change is this port's own code, derived from the d
 **Next measurement.** Read the object at `[+0x7a0]` of the 0x7d8-byte class at runtime (`P2_MEM` on the
 object) and the function its vtable slot `+0x8` points to; if that function maps mode `0xe` to
 something other than 1, the field is a mode enum and game 1 is a different screen, not a level.
+
+## (gr) `[+0x7a0]` is the static table `0x40c26fb0`, whose slot `+0x8` is the forwarder `0x407d1ef0`, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `./build/src/p2boot Game/CUSA00743 --timeout 16`
+(exit 0, **55.9 flips/s**, no fault), `P2_FLIP_EVERY=60 P2_FRAME_DIR=out/gr1 ... --timeout 22`
+(exit 0, 36.4 flips/s while dumping), `./build/tests/test_classname`, `ctest --test-dir build` (28/28).
+
+**`[+0x7a0]` is not an allocated object.** The constructor of the 0x7d8-byte class at `0x4021c420`
+computes it from a static address: `0x4021c5ca` `lea 0xa0a9cf(%rip),%rdx # 0x40c26fa0`,
+`0x4021c5ec` `add $0x10,%rdx`, stored at `0x4021c651` `mov %rdx,0x7a0(%rbx)`. So the field holds
+**`0x40c26fb0`**, a table in the RW segment. Its words, read from the live image because the ELF file
+stores zeros there (they are filled by load-time relocations):
+
+| word | value | what it is |
+| --- | --- | --- |
+| `+0x0` | `0x407d1ed0` | forwarder to slot 0 of the object at `+0x10` |
+| `+0x8` | **`0x407d1ef0`** | forwarder to slot `+8` of the object at `+0x10` - what `SetMode` calls at `0x40226d76` |
+| `+0x10` | `0x7fa548b1c870` | the object both forwarders dispatch to |
+| `+0x18` | `0x409591e0` | a word in the image's data |
+
+**The forwarder is resolved.** `0x407d1ef0`: `mov 0x10(%rdi),%rdi` / `test %rdi,%rdi` / `je
+0x407d1f02` (ret) / `mov (%rdi),%rax` / `mov 0x8(%rax),%rax` / `jmp *%rax`
+(`0x407d1ef0`-`0x407d1f00`). `0x407d1ed0` is the same for slot 0. **Branch:** the only condition is
+`[holder+0x10] != NULL`; when it is null the call returns without touching the argument, and then
+`SetMode` stores the mode it was given (`0xe`). When it is not null, the value written is whatever
+that object's vtable slot `+0x8` leaves in the in/out word - the holder itself never transforms the
+mode, so **no branch inside `0x407d1ef0` can turn `0xe` into 1.**
+
+**Class names of the family**, read from the same run: vtable `0x40c26b40` (type_info `0x40c26f00`)
+is **`9GameRules`**; vtable `0x40c273c0` (type_info `0x40c17e08`) is **`17PCPMessageHandler`**; the
+0x740-byte class is `14PlayLevelState` ((ge)).
+
+**What value 1 selects.** `+0x7a8` has one reader besides the setter's own read at `0x40226d79`:
+`cmpl $0x1,0x7a8(%rax)` at `0x4034e6f1`, and its only successor that does anything is
+`0x4034e6fd` -> `0x4034e860`, the `PlayLevelState` Begin (which allocates the 0x740 object at
+`0x4034ee09`). So `1` is the "play-level state is ready" mode, and the mode the app actually sets is
+`0xe`.
+
+**What is still unresolved, precisely.** The forwarder dispatches through `[holder+0x10]`, and that
+word is outside the guest range the port's read path accepts: the new probe prints
+`[ctlvt] holder +0x10 object 0x7fa548b1c870 slot +8 unreadable` (`out/logs/gq3.log`). Until that word
+is mapped by a reader that covers it, the inner class - and therefore whether the mode mapping can
+produce 1 - cannot be named. The gate at `0x4034e6f1` stays at 0.
+
+**Shipped code: a virtual-slot reader, with a test driven by the measured words.**
+`p2_guest_slot_target(read, ctx, object, slot_off, via_vtable, &fn)` in
+`src/runtime/modules/p2rtti.c` (declared in `src/runtime/modules.h`) resolves a slot for both shapes
+this family uses: `[object+slot]` for a static table such as `0x40c26fb0`, and
+`[[object]+slot]` for an instance; a word at or above the image's data base is refused as "not a code
+address". `libgnmdriver.c`'s `[ctlvt]` block uses it to print the holder's slot `+0x8` and the inner
+object's slot, which is how the table above was measured. `tests/test_classname.c` gains the real
+layout: `0x40c26fb0`'s measured words (`0x407d1ed0`, `0x407d1ef0`, the `+0x10` pointer) and the
+instance case (`[object]` -> vtable -> slot). `ctest`: 28/28.
+
+**Frame.** `out/gr1/flip-0452.png`: **50.2 % lit, 32 colours**. Opened: a black triangle over the
+upper-left half, a grey diagonal gradient in the lower-right half, one small light glyph near the
+centre - the presented buffer again holds a **partially composed surface**, not a screen. The switch
+is still at 1.
+
+frame diff: `python3 tools/frame_compare.py out/gr1 --against out/lz-settled/flip-0460.png` -> A 32
+colours at 50.2 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.022, lit +50.2 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'state setter guard mode lock in out parameter'` and
+`python3 tools/ref_search.py 'level state gate flag wait begin record'` (both recorded in (gp)):
+**NOT COVERED** by all 20 checkouts - no reference reimplements a guest static holder or its
+forwarder, because each of them runs the guest's own memory. Nothing copied.
+
+**Reference comparison.** No emulator capture on this machine (`docs/TOOLING.md`); the comparison is
+`tools/frame_compare.py` above at guest flip 452 against `out/lz-settled/flip-0460.png`.
+
+**Next measurement.** Widen the read path to the mapping that holds `[0x40c26fb0+0x10]` (the word the
+probe reports as unreadable) and name the class of that object and the function at its vtable slot
+`+0x8`; that function is the only producer of the value `SetMode` stores.

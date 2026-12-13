@@ -462,6 +462,10 @@ void p2_input_report(p2_input_script *s, uint32_t mask);
 int p2_rtti_type_info(p2_rtti_read read, void *ctx, uint64_t vtable, uint64_t *type_info);
 int p2_rtti_class_name(p2_rtti_read read, void *ctx, uint64_t vtable, uint64_t *type_info,
                        char *out, size_t cap);
+/* A virtual slot target: `[object+slot_off]` for a static table (`via_vtable` 0), or
+ * `[[object]+slot_off]` for an instance (1). 1 when the word is a code address. */
+int p2_guest_slot_target(p2_rtti_read read, void *ctx, uint64_t object, uint64_t slot_off,
+                         int via_vtable, uint64_t *fn);
 
 int p2_format_snprintf(char *dst, size_t cap, const char *fmt, uint64_t a, uint64_t b, uint64_t c);
 /* sprintf: rdi is the buffer and rsi the format, so four integer registers of

@@ -61,3 +61,29 @@ int p2_rtti_class_name(p2_rtti_read read, void *ctx, uint64_t vtable, uint64_t *
     out[used] = '\0';
     return used ? 1 : 0;
 }
+
+/* A virtual slot target, read the way `SetMode` reads it: `[object + slot_off]` is a code
+ * address when the object is a static table, and `[[object] + slot_off]` is one when the object is
+ * an instance with a vtable. The caller says which with `via_vtable`. Returns 1 and the target when
+ * the word is a plausible code address (below the data segment base the image loads at). */
+int p2_guest_slot_target(p2_rtti_read read, void *ctx, uint64_t object, uint64_t slot_off,
+                         int via_vtable, uint64_t *fn)
+{
+    if (!read || !object)
+        return 0;
+    uint64_t base = object;
+    if (via_vtable) {
+        if (!read(ctx, object, &base, sizeof(base)) || !base)
+            return 0;
+    }
+    uint64_t target = 0;
+    if (!read(ctx, base + slot_off, &target, sizeof(target)) || !target)
+        return 0;
+    /* The image's code segment sits below its data segment; a word at or above the data base is a
+     * pointer to an object or to a string, not a function this port can name. */
+    if (target >= 0x40c00000ull)
+        return 0;
+    if (fn)
+        *fn = target;
+    return 1;
+}
