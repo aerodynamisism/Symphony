@@ -13,6 +13,7 @@ add_library(p2core STATIC
   runtime/modules/libfios2.c
   runtime/modules/libvideoout.c
   runtime/modules/libgnmdriver.c
+  runtime/modules/p2rtti.c
   runtime/modules/libsystemservice.c
   runtime/modules/libnetctl.c
   runtime/modules/liberrordialog.c

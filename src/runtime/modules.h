@@ -432,6 +432,15 @@ typedef struct {
 } p2_va;
 
 int p2_vformat(char *dst, size_t cap, const char *fmt, p2_va *va);
+/* Class names from a live guest image (src/runtime/modules/p2rtti.c): `[vtable-8]` is the
+ * type_info, `[type_info+8]` the mangled name. The caller supplies the memory reader, so the
+ * same code serves the mapped image and a test's array. Both return 1 on success; a name is
+ * only produced when it is non-empty ASCII. Read-only. */
+typedef int (*p2_rtti_read)(void *ctx, uint64_t guest_addr, void *dst, size_t n);
+int p2_rtti_type_info(p2_rtti_read read, void *ctx, uint64_t vtable, uint64_t *type_info);
+int p2_rtti_class_name(p2_rtti_read read, void *ctx, uint64_t vtable, uint64_t *type_info,
+                       char *out, size_t cap);
+
 int p2_format_snprintf(char *dst, size_t cap, const char *fmt, uint64_t a, uint64_t b, uint64_t c);
 /* sprintf: rdi is the buffer and rsi the format, so four integer registers of
  * varargs follow (rdx, rcx, r8, r9). */

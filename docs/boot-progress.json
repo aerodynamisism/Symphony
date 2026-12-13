@@ -54,10 +54,10 @@
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
       "GPU: 100 % - the title page is the guest's own composite. The flip capture is repaired (au): it reads the guest's recorded composed page instead of the usually-unwritten flip buffer, so captures are no longer black. The visible fidelity defect is the PLAY label losing its first two glyphs (LAY).",
       "Audio/input/save/profile: the pad is polled at 43.8 reads/s for the whole run and a press reaches the guest's key event; ATRAC9 decodes, save reads work; no screen consumes the key",
-      "Next: name the owner that should dispatch an update into the controller [switch+0x88] (class 0x40c37300, whose own vtable holds no writer of +0x1c), so its phase reaches 1 and the switch leaves state 1"
+      "Next: the PlayLevelState Begin (0x4034e860) is gated on *(front +0x7a8) == 1 at 0x4034e6f1; that write is the only path left to the phase writer 0x40353960."
     ]
   },
-  "stop": "(do) The flip capture wrote cleared surfaces as frames; it now reads the guest's own composed page. out/au6/flip-0444.png: 100.0 % lit, 161 colours, viewed (white page, faint sunburst, PLAY pill reading LAY). The switch is still at state 1.",
+  "stop": "(ge) The +0x330/+0x338 owner is named: 14PlayLevelState (vtable 0x40c36c30, ctor 0x4034d100, size 0x740), and its only producer 0x4034e860 has 0 fetches against a control of 72. The shared RTTI name reader ships with its test. The switch stays at state 1.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Trace the text runs the guest submits for the PLAY label and find the draw that carries the missing P and L glyphs at the draw number of out/au6/flip-0444.png.",
+  "next_measurement": "Find who writes +0x7a8 on the object *0xd8(*(+0x730(front_manager))) that gates the PlayLevelState Begin at 0x4034e6f1, and whether that writer runs before a level is chosen.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],

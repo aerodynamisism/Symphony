@@ -4427,3 +4427,15 @@ COVERED** by all 20 checkouts: no reference captures a frame out of a flip buffe
 | B22 | `flip-NNNN.png` was pure black | **Fixed**: the flip dump read the registered flip buffer, which holds the present copy only on some flips; it now falls back to the guest's recorded composed page (`p2_gnm_present_source()`) and never writes an empty surface | none | `implemented`, `guest-verified` | before: 46/46 PNGs 1 colour `00000000` (`out/tm1`); after: `out/au6/flip-0444.png` 100.0 % lit, 161 colours, viewed |
 | B23 | PLAY label reads `LAY` | the guest submits the label as more than one draw and the first glyphs are not in the composed page at flip 444 | not investigated | open, new (now visible through B22's fix) | `out/au6/flip-0444.png`, viewed |
 | B12 | `[switch+0x88]+0x1c` stays 0 | no dispatcher for slot `0x1c8` exists in the image (ten sites enumerated, pass (at)) | none | open | `out/disasm/load0.txt`; trap at `0x353900` no hit |
+
+
+## (ge) the +0x330/+0x338 owner is `PlayLevelState`
+
+**Pattern.** `python3 tools/ref_search.py 'RTTI type_info vtable class name resolve'` — **NOT COVERED** by
+all 20 checkouts: every reference links the C++ runtime it runs, so none of them names a guest class
+from a live image.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B12 | `[switch+0x88]+0x1c` stays 0 | **Re-scoped and answered**: `0x40353900`/`0x40353960` are methods of `14PlayLevelState` (vtable `0x40c36c30`, ctor `0x4034d100`, size `0x740`), which exists only after a play level begins. Its producer is `0x4034e860`, called from `0x4034e6fd` when `*(+0x7a8) == 1` | a level must start | open, producer named, 0 fetches measured (control 72) | `P2_CODE_COUNT` at `0x4034d100`, `0x4034e860`, `0x4034e6fd` = 0 |
+| B24 | `[ctlvt]` read `[vt-8]` with no mapping check | **Fixed**: the read is now `p2_rtti_class_name()` with a mapping-checked reader | none | `implemented`, `unit-tested`, `guest-verified` | ctest `classname`; `[ctlvt] vtable 0x40c36c30 ... "14PlayLevelState"` |

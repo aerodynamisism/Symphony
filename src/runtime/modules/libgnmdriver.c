@@ -15966,6 +15966,19 @@ static uint64_t h_gnm_submit_command_buffers(uint64_t count, uint64_t dcbs, uint
 
 /* True when [a, a+n) lies inside one readable mapping: the gate probe reads guest structures whose
  * fields are only valid when the guest has filled them, so a read is guarded by the map, not by hope. */
+static int front_mapped(uint64_t a, uint64_t n);
+
+/* The image's own memory reader for `p2_rtti_class_name()`: an address is readable when the
+ * mapping layer says its whole span is. Read-only. */
+static int gnm_rtti_read(void *ctx, uint64_t addr, void *dst, size_t n)
+{
+    (void)ctx;
+    if (n && !front_mapped(addr, n))
+        return 0;
+    memcpy(dst, (const void *)(uintptr_t)addr, n);
+    return 1;
+}
+
 static int front_mapped(uint64_t a, uint64_t n)
 {
     if (a < 0x10000ull || a + n < a)
@@ -16307,15 +16320,18 @@ static void front_switch_watch(void)
              * `0x4000324e` never ran). Its vtable is `0x40c3b540`; print the slots around `0xc0`. */
             /* RTTI: a vtable's word at `-8` is its `type_info`, whose `+8` is the mangled class name.
              * Printing those names the objects instead of guessing from their slots. Read-only. */
-            static const uint64_t vts[3] = {0x40c37300ull, 0x40c3b540ull, 0x40c16f00ull};
-            for (int v = 0; v < 3; v++) {
-                const uint64_t ti = *(volatile uint64_t *)(uintptr_t)(vts[v] - 8);
-                const char *nm = "?";
-                if (ti && front_mapped(ti + 8, 8)) {
-                    const uint64_t np = *(volatile uint64_t *)(uintptr_t)(ti + 8);
-                    if (np && front_mapped(np, 1))
-                        nm = (const char *)(uintptr_t)np;
-                }
+            /* The class whose layout genuinely holds `+0x330`/`+0x338` is named by the vtable its
+             * ctor at `0x4034d100` installs: `0x40c36c20 + 0x10` (`0x4034d119`-`0x4034d124`). It is
+             * in the list so a run names it instead of describing it, and the reader is the shared
+             * `p2_rtti_class_name()` (`src/runtime/modules/p2rtti.c`), which checks every word it
+             * reads; the inline version read `[vt-8]` with no mapping check at all. */
+            static const uint64_t vts[4] = {0x40c37300ull, 0x40c3b540ull, 0x40c16f00ull,
+                                            0x40c36c30ull};
+            for (int v = 0; v < 4; v++) {
+                uint64_t ti = 0;
+                char nm[96];
+                if (!p2_rtti_class_name(gnm_rtti_read, NULL, vts[v], &ti, nm, sizeof(nm)))
+                    snprintf(nm, sizeof(nm), "?");
                 fprintf(stderr, "[ctlvt] vtable 0x%llx rtti 0x%llx name \"%s\"\n",
                         (unsigned long long)vts[v], (unsigned long long)ti, nm);
             }

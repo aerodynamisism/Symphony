@@ -35,6 +35,14 @@ target_link_libraries(test_rtti PRIVATE p2core)
 p2_warnings(test_rtti)
 add_test(NAME rtti COMMAND test_rtti)
 
+# The RTTI class-name reader: a vtable, its type_info and the name at [type_info+8], against
+# a fake address space so the refusal cases (no type_info, pointer outside the image, a name
+# that is not ASCII, a reader that fails) are all exercised.
+add_executable(test_classname test_classname.c)
+target_link_libraries(test_classname PRIVATE p2core)
+p2_warnings(test_classname)
+add_test(NAME classname COMMAND test_classname)
+
 # libSceSaveDataDialog + libSceCommonDialog: the status model the frame tail polls.
 add_executable(test_savedatadialog test_savedatadialog.c)
 target_link_libraries(test_savedatadialog PRIVATE p2core)

@@ -3777,3 +3777,25 @@ else the guest's recorded composed page through the new `p2_gnm_present_source()
 buffer the last composition presented (`p2_gpu_present_buffer()`), else writes nothing and retries the
 next flip (`g_flip_retry_empty`). Status: `implemented`, `guest-verified` (`out/au6/flip-0444.png`, 100.0
 % lit, 161 colours, viewed).
+
+
+### RTTI class names, once (ge)
+
+`src/runtime/modules/p2rtti.c` holds the Itanium ABI read the port had inline in three places:
+`[vtable-8]` is the `type_info`, `[type_info+8]` its mangled name. `p2_rtti_type_info()` and
+`p2_rtti_class_name()` take a reader callback (`p2_rtti_read`, declared in `src/runtime/modules.h`),
+so the same code serves the mapped guest image and a test array, and every word is checked before it
+is followed. A name is returned only when it is non-empty ASCII; a short buffer truncates it.
+`libgnmdriver.c`'s `[ctlvt]` block uses it through `gnm_rtti_read()` (mapping-checked, unlike the
+inline read it replaced). Status: `implemented`, `unit-tested` (`tests/test_classname.c`, ctest case
+`classname`), `guest-verified` (`[ctlvt] vtable 0x40c36c30 rtti 0x40c37250 name
+"14PlayLevelState"`).
+
+### The 0x740-byte `PlayLevelState` (ge)
+
+Class `14PlayLevelState`: vtable `0x40c36c30` (`0x40c36c20 + 0x10`, secondary `0x40c36d00`),
+type_info `0x40c37250`, ctor `0x4034d100`, allocation size `0x740` (`0x4034ee09` -> `0x4034ee19`).
+It owns `+0x330`/`+0x338` (a vector of 0x58-byte records, ctor zeroes them at `0x4034d132`-
+`0x4034d148`; `0x4034eab0` walks it). It is built only by its Begin handler `0x4034e860`, which has
+one caller (`0x4034e6fd`) gated on `*(+0x7a8) == 1`. Measured: 0 fetches at all three, 72 at the
+control `0x403000a0`, so no instance exists in a title-screen run.

@@ -19425,3 +19425,85 @@ dump off presents the same bytes it did before this change.
 
 **Next measurement.** Trace the three text runs the guest submits for the PLAY label and find which one
 carries the `P`, `L` glyphs, at the draw number where `out/au6/flip-0444.png` was taken.
+
+## (ge) the owner of `+0x330`/`+0x338` is named from RTTI: `14PlayLevelState`, and it is never built, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `P2_MEM=1 ./build/src/p2boot Game/CUSA00743
+--timeout 20` (exit 0, 43.9 flips/s), `P2_CODE_COUNT=4034d100|4034e860|4034e6fd ... --timeout 12`,
+control `P2_CODE_COUNT=403000a0` (72 hits), capture `P2_FLIP_EVERY=37 P2_FRAME_DIR=out/dq7 ...
+--timeout 20`, `ctest --test-dir build` (27/27).
+
+**STEP ONE, answered with addresses.** The class whose layout genuinely contains `+0x330` and
+`+0x338` is **`14PlayLevelState`**:
+
+| item | value | evidence |
+| --- | --- | --- |
+| class name | `14PlayLevelState` (mangled) | `[ctlvt] vtable 0x40c36c30 rtti 0x40c37250 name "14PlayLevelState"` |
+| type_info | `0x40c37250` | read at `[vtable-8]` (`0x40c36c30-8 = 0x40c36c28`) |
+| vtable | `0x40c36c30` = `0x40c36c20 + 0x10`; second vtable `0x40c36d00` = `+0xe0` | ctor `0x4034d100`: `lea 0x8e9b00(%rip),%rax # 0x40c36c20` at `0x4034d119`, `mov %rcx,0x0(%r13)` at `0x4034d124`, `mov %rax,0x8(%r13)` at `0x4034d12e` |
+| ctor | `0x4034d100` | it zeroes `+0x340`, `+0x338`, `+0x330` at `0x4034d132`, `0x4034d13d`, `0x4034d148` and builds sub-objects at `+0x328`, `+0x370` (ctor `0x40353330`), `+0x6b0` (ctor `0x40353bd0`), `+0x718` |
+| allocation size | **`0x740`** | `mov $0x740,%edi` at `0x4034ee09`, `call 0x40914b30` (operator new) at `0x4034ee0e`, ctor call at `0x4034ee19` |
+| `+0x330` use | a vector of **0x58-byte records**, count `(end-begin)/0x58` | `0x4034eab0`: `mov 0x330(%r12),%rbx`, `mov 0x338(%r12),%rax`, `sub %rbx,%rax`, `shr $3`, `imul $0xba2e8ba3` |
+
+`+0x338` is written at `0x4034d13d` (ctor) and `0x4035345c`; `+0x330` at `0x4034d148` (ctor) and
+`0x40353546`. Both live in `PlayLevelState` code, not in the 0xa8-byte `TitleStateController`
+(`0x40c37300`, `20TitleStateController`, (aq)): that class has no room for either field.
+
+**STEP TWO, the producer and its xrefs.** The only allocation site of size 0x740 is `0x4034ee09`,
+inside the Begin handler `0x4034e860` (it installs the object at `0x30(%r13)` at `0x4034eeac`). That
+handler has exactly **one** caller: `0x4034e6fd`, guarded by `cmpl $0x1,0x7a8(%rax)` at `0x4034e6f1`
+- i.e. it runs when a *play level* reports state 1. `0x4034e860` is itself reached from the big
+front-end update at `0x4034e557`, and its first act is a named-object lookup
+(`lea 0x8d0984(%rip),%rsi # 0x40c1f1f8`, `call 0x402df5d0`) followed by `call 0x4017e900`.
+`PlayLevelState` also builds three named handler records from the literals `"OnBegin"` (7 bytes,
+`0x4096894d`), `"OnNext"` (`0x40968955`), `"OnEnd"` (`0x4096895c`) through `0x40764970` and
+`0x40345ec0`.
+
+**Measured at runtime: it never happens.** `P2_CODE_COUNT` at each address, with the probe's own
+positive control in the same configuration:
+
+| address | role | hits |
+| --- | --- | --- |
+| `0x403000a0` | control: the app's per-frame update | **72** |
+| `0x4034d100` | `PlayLevelState` ctor | **0** |
+| `0x4034e860` | `PlayLevelState` Begin handler (the 0x740 allocation) | **0** |
+| `0x4034e6fd` | its only call site | **0** |
+
+So `0x40353900` (slot `0x1c8`) can never be dispatched on a real object: the class that owns the
+fields it reads exists only after a play level begins, and no play level begins because the front end
+is still on the title. The chain is inverted, not stalled: the brief's premise - that the title
+controller owns `0x40353900` - is measured false, and the empty field is
+`[switch+0x88]+0x1c` with the missing producer named above (`PlayLevelState::OnBegin`,
+`0x4034e860`, allocation `0x4034ee09`, vtable `0x40c36c30`).
+
+**Shipped code (this pass's meaningful fix).** A real subsystem, with a test:
+`src/runtime/modules/p2rtti.c` - `p2_rtti_type_info()` / `p2_rtti_class_name()`, the Itanium RTTI
+read (`[vtable-8]` -> `type_info`, `[type_info+8]` -> name) with every word checked through a
+caller-supplied reader, run once instead of inline in three places. Declared in
+`src/runtime/modules.h`. `libgnmdriver.c`'s `[ctlvt]` block now calls it through the new
+`gnm_rtti_read()` (which uses `front_mapped`; the old inline read of `[vt-8]` had **no** mapping
+check), and it prints the 0x740 class's name, which is how the identity above was obtained.
+Test: `tests/test_classname.c`, ctest case `classname` - a fake address space covering the real
+layout, a vtable under 8, a zero `type_info`, a `type_info` outside the image, a name pointer outside
+the image, a non-ASCII name, a reader that fails mid-name, and buffer truncation. `ctest`: 27/27.
+
+**Guest run and frame.** `P2_FLIP_EVERY=37 ... --timeout 20`: exit **0**, no fault, **43.7 flips/s**
+while dumping (51-55 flips/s with no dump), `out/dq7/flip-0456.png` **100.0 % lit, 426 colours**.
+Opened (`cloud_read_image`): a white page with a faint pale-green swirl, the blue pill button at the
+bottom centre whose label reads `LAY`, and a line of small faint text under the pill - the guest's
+own front-end selection page, not a level and not a menu. The switch stays at state 1.
+
+frame diff: `python3 tools/frame_compare.py out/dq7 --against out/lz-settled/flip-0460.png` -> A 426
+colours at 100.0 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.117, lit +0.0 pp; both sides
+hold a rendered image.
+
+**Reference sweep.** `python3 tools/ref_search.py 'RTTI type_info vtable class name resolve'` and
+`'virtual slot dispatch by message field index handler'`: **NOT COVERED** by all 20 checkouts (no
+reference names classes from a live image; they link the same C++ runtime they run). Nothing copied.
+
+**Reference comparison.** No emulator capture on this machine (`docs/TOOLING.md`); the comparison run
+is `tools/frame_compare.py` above, at guest flip 456 against `out/lz-settled/flip-0460.png`.
+
+**Next measurement.** Find the `PlayLevelState` state-1 gate source: who writes `+0x7a8` on the object
+`*0xd8(*(+0x730(front_manager)))` that `0x4034e6f1` tests, and whether that writer runs before a level
+is chosen - that is the only path left to `0x40353960`.
