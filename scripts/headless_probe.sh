@@ -152,7 +152,9 @@ fi
 if awk -v got="$FLIPS" -v want="$MIN_FLIPS" 'BEGIN { exit !(got + 0 >= want + 0) }'; then
     :
 else
-    note "flips=${FLIPS}/s < --min-flips $MIN_FLIPS (recorded band is 56.8-59.4 on this host)"
+    note "flips=${FLIPS}/s < --min-flips $MIN_FLIPS (the 56.8-59.4 band was recorded when nothing" \
+         "composed - the frame was one black colour on all 2,073,600 pixels, docs/BOOTLOG.md (kc):336 -" \
+         "so it can only be met by a run that paints no frame; a composed flip costs ~33 ms)"
 fi
 if [ "$DRAWS" -lt "$MIN_DRAWS" ]; then
     note "draws=$DRAWS < --min-draws $MIN_DRAWS (the frame path may have stopped early)"

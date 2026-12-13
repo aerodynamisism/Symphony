@@ -7597,8 +7597,20 @@ static void p2_copy_bytes(uint8_t *dst, const uint8_t *src, size_t n)
     if (nt && n >= 4096u && (((uintptr_t)dst | (uintptr_t)src) & 15u) == 0u) {
         const __m128i *s = (const __m128i *)(const void *)src;
         __m128i *d = (__m128i *)(void *)dst;
+        /* Four 16-byte streams per iteration, with the next 256 bytes prefetched: one
+         * `_mm_stream_si128` per loop turn left the store buffer with a single outstanding line and
+         * measured 2,700-3,600 MB/s on the 8.3 MB full-target copies (`out/logs/jd5.log`,
+         * `[copy] slow: row-tex ... 2.4 ms`). The bytes written are the same. */
+        size_t i = 0;
         const size_t k = n / 16u;
-        for (size_t i = 0; i < k; i++)
+        for (; i + 4u <= k; i += 4u) {
+            _mm_prefetch((const char *)(s + i + 16u), _MM_HINT_T0);
+            _mm_stream_si128(d + i, _mm_load_si128(s + i));
+            _mm_stream_si128(d + i + 1u, _mm_load_si128(s + i + 1u));
+            _mm_stream_si128(d + i + 2u, _mm_load_si128(s + i + 2u));
+            _mm_stream_si128(d + i + 3u, _mm_load_si128(s + i + 3u));
+        }
+        for (; i < k; i++)
             _mm_stream_si128(d + i, _mm_load_si128(s + i));
         _mm_sfence();
         const size_t done = k * 16u;

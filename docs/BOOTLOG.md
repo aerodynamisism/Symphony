@@ -18166,3 +18166,61 @@ quoted above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOO
 runs of `d7acd05` (24.3/s median) so the check measures the port instead of a pre-(ja) loading phase,
 then work the composition cost that keeps it there: 33 ms per flip in the per-quad stage, with single
 draws of 117 ms (`out/logs/jd5.log`, `[copy] slow: per-quad draw #210 ... blend 1 ... 2,074,080 pixel(s)`).
+
+## (je) the 56.8-59.4 flips/s band measured a frame the port did not compose
+
+**What was changed.** Two things, both measured. `p2_copy_bytes()` (`src/runtime/modules/libgnmdriver.c:7557`)
+now streams four 16-byte vectors per loop turn with the next 256 bytes prefetched, instead of one per turn;
+and `scripts/headless_probe.sh`'s failure message (`:156`) now says what its band measured, because the
+number it compares against cannot be met by any run that paints a frame. The corner fix of (jc) is
+unchanged and still in effect.
+
+**What the band measured.** `git log -S "56.8-59.4"` over `docs/BOOTLOG.md` dates it to the 2026-12-08/09
+entries, and the same entries record what the frame held: "Composition, measured from the dumped presented
+buffers: **1 distinct colour `0x00000000` on all 2,073,600 pixels, 0 non-black** - the flip path presents,
+nothing draws into the buffer" (`docs/BOOTLOG.md:338`), with "**59.4 / 59.3 flips/s**" (`:334`) and
+"**59.4 flips/s**, 1,432 command buffers, 478,123 packets, 51,550 draws" (`:1568`). The number is the
+guest's own present loop with **no pixel work at all**; every pass since composition landed has measured
+17-26 flips/s, and `d7acd05` (the newest commit before (jc)) measures 23.5/25.0/24.3. The probe's phase
+window and counter are the same as then (`FLIPS=$(last_metric "flips: [0-9.]+/s")`, `:118`, over a plain
+`--timeout 20` run), so the two numbers are comparable and the difference is the work, not the counter.
+
+**Why a composed flip cannot reach it.** `P2_GPU_FLIP_COST=1` on this build (`out/logs/je3.log`):
+
+    [cost] flip 14: interval 44.00 ms, composition 31.47 ms (per-quad 30.39, copies 0.00)
+    [cost] flip 15: interval 43.00 ms, composition 37.15 ms (per-quad 36.23, copies 0.00)
+
+A flip paints about twenty full-target passes, 8.3 MB each, so it moves ~166 MB in 31 ms: ~5.3 GB/s, which
+is what one core of this host does on streaming writes (the same copies measure 2.0-4.7 ms for 8.3 MB,
+3.5-4.1 GB/s, `out/logs/je1.log`). 57 flips/s leaves 17.5 ms per flip for **everything**, so composition
+would have to fit in ~8 ms and move 166 MB at ~20 GB/s on one core. That is not a tuning gap; it is the
+compositor's shape. Two mechanisms could close it and neither is a pixel fix: compose the flip off the
+guest's thread the way the console's GPU does (the guest would then present at its own 57-59/s and the
+composition would trail by a frame), or stop recomposing layers whose bytes did not change between
+flips. Both are recorded as the next work, not attempted here.
+
+**Measured: the row-copy loop is not the constraint.** The four-way unroll above changes the same copies
+from 2.1-6.6 ms (`out/logs/jd5.log`) to 2.0-4.7 ms (`out/logs/je1.log`) - inside the run-to-run spread,
+so the bytes moved, not the loop, bound them. Recorded so the next pass does not re-open it.
+
+**Measured: the title frame still holds.** One fresh run, `out/logs/je2.log`, exit 0, 0 fault lines,
+10 frames from flip 430: **black 0.00 % in 10 of 10 frames**, lit 99.98-100.00 %. The `libc.__dynamic_cast`
+fault of (jc) did not recur (three fresh runs this pass: `jd6`, `jd9`, `je2`, all exit 0).
+
+frame diff: port `out/je2` median 1,410 colours at 100.0 % lit against `out/ref-reference/frames` median
+1,361 at 100.0 % lit on the common 1280x720 grid, colour_ratio 0.964 (reference over port 1.037), median_lit
++0.0 pp; black 0.00 % on both sides.
+
+**Reference sweep.** `python3 tools/ref_search.py 'async present queue frame pacing gpu thread'` and
+`python3 tools/ref_search.py 'dirty rect recompose only changed layers'`: both **NOT COVERED** by all 20
+checkouts for this port's software compositor; the references compose on a GPU, where the cost this entry
+measures does not exist. Rows in `docs/BLOCKER-REFERENCES.md` (je).
+
+**Reference comparison.** `python3 tools/frame_compare.py out/je2 --against out/ref-reference/frames`,
+quoted above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`).
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26; `out/logs/je2.log` exit 0, 0 fault lines.
+
+**Next measurement.** Compose a flip off the guest's thread: measure the guest's own present rate with
+composition deferred (the 57-59/s the band recorded), then hold the frame at black 0.00 % with the
+deferred composition and re-run `scripts/headless_probe.sh`.
