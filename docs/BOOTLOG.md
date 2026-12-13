@@ -20148,6 +20148,12 @@ colours at 100.0 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.112, lit 
 all 20 checkouts: the reference runtimes do not model this front end, and none of them carries a
 port-side scene-stack or mode-interface rule. Nothing was copied.
 
+**Reference comparison.** No reference emulator can be captured here (`docs/TOOLING.md`), so the
+comparison is `tools/frame_compare.py` at this run's own dump index: A `out/hy2/flip-0439.png` has 161
+colours at 100.0 % lit and B `out/lz-settled/flip-0460.png` has 1,433 colours at 100.0 % lit, colour
+ratio 0.112, lit +0.0 pp. The dump index is 439, not 460, because the capture stops at the run's end at
+35.5 flips/s.
+
 **Next measurement.** Who pushes the scene: the scene manager is `[singleton 0x40d1d5a8]+0x40`
 (vtable 0x40c3b490) and its current scene is `+0x38`. Find the manager method that stores `+0x38`
 (scan for stores in the class's own code), then the caller of that push, and check whether the port's
