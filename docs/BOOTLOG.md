@@ -19217,3 +19217,54 @@ COVERED** by all 20 checkouts. Nothing copied.
 it is a profile-loaded/signed-in question, the answer is the producer to fix. Separately, find what
 registers a `Sexy::TitleStateController` for slot-`0x1c8` dispatch: if nothing in the image does, that
 registration is the missing subsystem.
+
+## (ar) `sceSaveDataDirNameSearch` now reads a real store and the real condition fields, 2026-12-13
+
+Commands: `ctest --test-dir build -R savedata` (2/2 pass), `P2_FLIP_EVERY=260
+P2_FRAME_DIR=out/sd4 ./build/src/p2boot Game/CUSA00743 --timeout 16` (exit 0, 55.0 flips/s), and the
+same binary with `P2_PAD_SCRIPT="7000:4000,7400:0"` for 22 s (`out/logs/sd2.log`). No fault.
+
+**Two real defects fixed in `src/runtime/modules/libsavedata.c`.**
+
+1. **The condition's string fields are pointers, not inline arrays.** The old code copied 32 bytes inline
+   from `cond+8`, which is where `titleId` *starts*, so it ran over `dirName` at `+0x10`. The unit test
+   showed it plainly: a cond built with `titleId = "CUSA00743"` and `dirName = "slot*"` was read back as
+   `title 'CUSA0074slot*'`, `pattern 'slot*'` — the tail of one string had overwritten the other
+   (`out/logs/sd2.log`-era test output). The reason is arithmetic: `key` is a 4-byte value at `+0x18` and
+   `order` at `+0x1c`, so the two strings cannot be inline between `+8` and `+0x10`. They are now read as
+   NUL-terminated strings behind the pointers (`read_cstr`, `libsavedata.c`), and `dirName` is honoured at
+   all — before this pass the filter could never match anything but the empty pattern.
+2. **The search had no store.** It answered `hitNum = 0` from a comment, so the answer could never change.
+   The port now keeps a host-backed store, `<root>/<userId>/<titleId>/<dirName>`, where `<root>` is
+   `$P2_SAVEDATA_DIR` else `user/savedata` (`p2_savedata_store_root`). `p2_savedata_search` enumerates the
+   directories under the user's title folder, matches `dirName` as a shell pattern (`*`, `?`; empty means
+   every directory), sorts by name ascending or descending per `order`, and writes up to `dirNamesNum`
+   names of 32 bytes into the caller's `dirNames` array; a missing folder is still `OK` with 0 hits.
+
+**Unit test (real, new cases).** `tests/test_savedata.c` builds a temporary tree under
+`/tmp/p2-savedata-test-XXXXXX`, points the module at it with `p2_savedata_set_store_root` (a test-only hook,
+declared in `tests/savedata_test_hooks.h`, never reachable from `src/`), and asserts: three stored
+directories are three hits with the names in ascending order, `slot*` selects exactly one, a user with no
+folder is `OK` with 0 hits, and the earlier lifecycle checks (NOT_INITIALIZED, PARAMETER, empty result,
+Terminate) still hold. `ctest -R savedata` passes 2/2.
+
+**Guest status: implemented and unit-tested, NOT guest-verified.** The guest's own save check
+(`sceSaveDataInitialize` / `DirNameSearch` / `Terminate`, measured 2026-12-11 (ga)) runs only after the
+front end leaves its sign-in notice, and this pass could not get there: `grep -a sceSaveDataDirNameSearch`
+finds **no line** in `out/logs/sd1.log` (20 s, no press), `sd2.log` (22 s, scripted Cross at 7000 ms) or
+`sd4.log` (16 s), while the switch moved 0 -> 1 in those runs. So the export is not exercised by the guest
+in this pass, and the report says so rather than claiming a verification.
+
+**Frame and rate.** `out/sd4/flip-0260.png` keeps
+`sha256 a2f5c083ace2cfed008fd148d32c12f1febc5b5e9b1fa6481fe2e7677c1fee6f`, the same bytes as (ai)-(aq);
+16 s default run 55.0 flips/s, exit 0, no fault. Build warning-clean.
+
+**Reference sweep.** `python3 tools/ref_search.py 'save data dir name search store directory listing'`:
+**NOT COVERED** by all 20 checkouts for the store; shadPS4's `savedata.cpp:800-830` remains the behaviour
+source for the search itself.
+
+**Reference comparison.** Not run: no frame changed, so `tools/frame_compare.py` has no new pair
+(`scripts/reference_probe.sh` needs hardware this machine does not have, `docs/TOOLING.md`).
+
+**Next measurement.** Get the front end past state 1 so the app runs its own save check; then
+`sceSaveDataDirNameSearch` is guest-verified against the store. The blocker is still the one B12 names.

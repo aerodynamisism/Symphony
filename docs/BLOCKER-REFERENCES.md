@@ -4382,3 +4382,14 @@ resogun-recomp, shadPS4, uplift, vulkan-ps4).
 | --- | --- | --- | --- | --- | --- |
 | B12 | `TitleStateController` (`[switch+0x88]`, vtable `0x40c37300`) never raises `+0x1c` to 1, so state 1 never leaves | Its only writer `0x40353960` is reachable only from slot `0x1c8` = `0x40353900`, and **no code in the image dispatches that slot**: the one `call *0x1c8(%r…)` in the front-end range is `0x40014218`, inside `CPopNetOrbis`'s own message pump | needs the registration that would dispatch a `TitleStateController`'s slot `0x1c8`, or the producer of its tutorial name | open, re-scoped | trap at `0x353900` no hit; `[ctlvt]` RTTI; `out/logs/pump5.log` |
 | B17 (supersedes the ap reading of B12) | `0x40014030` never runs | **Not a blocker for the title**: it is `CPopNetOrbis`'s pump, gated at `0x40003111` by `Sexy::OrbisProfileData` slot `0xc0` returning 0 (measured `al = 0`) | `0xc0` of vtable `0x40c3b540` (target at `0x40c3b600`) | closed as a wrong lead | `out/logs/pump6.log`, `vt7.log` |
+
+
+## (ar) the save-data store and the condition fields
+
+**Pattern.** `python3 tools/ref_search.py 'save data dir name search store directory listing'` — **NOT
+COVERED** by all 20 checkouts.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B18 | `sceSaveDataDirNameSearch` could never return a hit | **Fixed**: the condition's `titleId`/`dirName` are pointers (the old inline read overwrote one with the other), and the search had no store. It now reads a host-backed store and filters with the real pattern | none | closed | unit test 2/2 with a temporary store (`tests/test_savedata.c`) |
+| B19 | The save-data exports are not exercised by the guest | The app runs its own save check only after the front end leaves the sign-in notice; every run of this pass stayed at state 1 and called none of the three exports | B12 | open | `grep -a sceSaveDataDirNameSearch` finds no line in `out/logs/sd1.log`, `sd2.log`, `sd4.log` |

@@ -49,7 +49,7 @@ Fios2's mounts.
 | `libSceAudioOut` | P1 | 48 kHz stereo output, mix, latency. The game's audio is Wwise and its backend is this module (`AK::LibAudioOut` string, `N4Sexy27WwiseInteractiveAudioDriverE`), so the port must be a real device, not a silent sink | planned (M4) |
 | `libSceAjm` | P1 | ATRAC9 decode, ported from Ryty over the vendored LibAtrac9 (eq): the guest registers codec 1, creates 142 instances (initialising 16) and 251 batches in a 20 s run, and 36,866 frames (35.1 MB of PCM) decode in a 45 s run | done |
 | `libScePad` | P1 | DualShock 4 input, including the touchpad and motion | planned (M4) |
-| `libSceSaveData` | P1 | save slots; the Sexy engine wraps results in `SceSaveDataDialogResult` | partial: the three imports the guest calls are implemented ((ga)); mount, read and write are not called yet |
+| `libSceSaveData` | P1 | save slots; the Sexy engine wraps results in `SceSaveDataDialogResult` | partial: the three imports the guest calls are implemented ((ga)) and `DirNameSearch` now reads a real host-backed store ((ar), unit-tested); mount, read and write are not called yet |
 | `libSceSaveDataDialog` | P1 | the save/overwrite dialog the engine raises | partial: six imported exports implemented and unit-tested, not yet called by the guest ((ko)) |
 | `libSceCommonDialog` | P2 | message and error dialogs | partial: `sceCommonDialogInitialize` implemented and unit-tested, (ko) |
 | `libSceMsgDialog` | P2 | "corrupt save" and similar | unknown |
@@ -3720,3 +3720,21 @@ guest-verified to run (trap hit at `0x2f70`, `ret=0x40301053`, `msg.type=1`), an
 `0x40003111` while `Sexy::OrbisProfileData`'s slot `0xc0` answers 0.
 **The (ap) claim that `0x40014030` dispatches `TitleStateController` slot `0x1c8` is wrong** and is
 superseded: that slot still has no dispatcher in the image.
+
+
+### libSceSaveData: the store and the condition fields (ar)
+
+`sceSaveDataDirNameSearch(cond, result)`:
+
+* `OrbisSaveDataDirNameSearchCond` (0x40): `userId` u32 at `+0`, **`titleId` pointer** at `+8`,
+  **`dirName` pointer** at `+0x10` (both NUL-terminated, max 32), `key` u32 at `+0x18`, `order` u32 at
+  `+0x1c` (0 ascending, 1 descending, anything else `PARAMETER`). The pointers are the corrected reading:
+  the 4-byte fields at `+0x18`/`+0x1c` leave no room for inline strings, and the unit test caught the
+  inline read corrupting `dirName` with the tail of `titleId`.
+* `OrbisSaveDataDirNameSearchResult` (0x38): `hitNum` at `+0`, `dirNames` pointer at `+8`, `dirNamesNum` at
+  `+0x10`, `setNum` at `+0x14`. Each name is `ORBIS_SAVEDATA_DIRNAME_SIZE` = 32 bytes.
+* Store: `<P2_SAVEDATA_DIR or user/savedata>/<userId>/<titleId>/<dirName>`. A missing folder is `OK` with 0
+  hits; a directory is one hit; `dirName` matches as a shell pattern (`*`, `?`), empty matches all.
+  `p2_savedata_search` is the guest-free implementation the unit test drives.
+* Status: `implemented`, `unit-tested` (`tests/test_savedata.c`, `ctest -R savedata` 2/2), **not
+  guest-verified**: the guest only calls this after its front end passes state 1.

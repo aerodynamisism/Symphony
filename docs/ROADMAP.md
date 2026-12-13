@@ -12,7 +12,13 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (aq): **Gate 3 is NOT MET. RTTI names the objects and retires the pump theory.**
+- Current stop (ar): **Gate 3 is NOT MET.** This pass fixed a real defect outside the blocked loop:
+  `sceSaveDataDirNameSearch` read the condition's `titleId`/`dirName` as inline 32-byte strings, so the
+  second overwrote the first, and it answered from a comment instead of a store. Both are fixed: the fields
+  are pointers, and a host-backed store (`user/savedata/<user>/<title>/<dir>`) now answers with real
+  directory names, patterns, sort order and `hitNum`/`setNum` (unit-tested, 2/2). The guest does not call
+  it yet because the front end still stops at state 1 (B12). Frame unchanged (`a2f5c083…`), 55.0 flips/s.
+- Previous stop (aq): **Gate 3 is NOT MET. RTTI names the objects and retires the pump theory.**
   `[switch+0x88]` is `Sexy::TitleStateController` (vtable `0x40c37300`); the update `0x40002f70` and its
   pump `0x40014030` belong to `CPopNetOrbis` (vtable `0x40c16f00`), and that update does run but skips
   its pump at `0x40003111` while `Sexy::OrbisProfileData`'s slot `0xc0` answers 0. So `0x40014030` was
