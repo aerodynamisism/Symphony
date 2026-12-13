@@ -4929,6 +4929,9 @@ struct p2_copy_row {
     int blend;
     int alpha;
     int opaque;
+    /* The drawn rectangle, so a folded row says whether its copies are the same draw re-issued or
+     * different regions that share a pair of surfaces (added 2026-12-12 (ji)). */
+    int qx0, qy0, qx1, qy1;
 };
 static struct p2_copy_row g_copy_rows[8];
 static unsigned g_copy_nrows;
@@ -4992,10 +4995,11 @@ static void compose_copy_trace_flush(unsigned long flips)
         for (unsigned i = 0; i < g_copy_nrows; i++)
             fprintf(stderr,
                     "[copy]   %08x -> %08x %-8s %ux %llu KB (last draw %lu, blend %d, tint alpha %d, "
-                    "source fully opaque %d)\n",
+                    "source fully opaque %d, rect %d,%d-%d,%d)\n",
                     g_copy_rows[i].src, g_copy_rows[i].dst, g_copy_rows[i].path, g_copy_rows[i].count,
                     g_copy_rows[i].bytes / 1024ull, g_copy_rows[i].last_draw, g_copy_rows[i].blend,
-                    g_copy_rows[i].alpha, g_copy_rows[i].opaque);
+                    g_copy_rows[i].alpha, g_copy_rows[i].opaque, g_copy_rows[i].qx0, g_copy_rows[i].qy0,
+                    g_copy_rows[i].qx1, g_copy_rows[i].qy1);
         if (g_copy_printed % 10u == 0u)
             fprintf(stderr,
                     "[copy] present copies so far: %lu aliased (the flip reads the source), %lu a fill, %lu blended "
@@ -5020,7 +5024,8 @@ static void compose_copy_slow(const char *path, size_t bytes, double ms, unsigne
 }
 
 static void compose_copy_note(const char *path, uint32_t src, uint32_t dst, size_t bytes,
-                              unsigned long draw, int blend, int alpha, int opaque)
+                              unsigned long draw, int blend, int alpha, int opaque,
+                              int qx0, int qy0, int qx1, int qy1)
 {
     if (!getenv("P2_GPU_COPY_TRACE"))
         return;
@@ -5033,7 +5038,9 @@ static void compose_copy_note(const char *path, uint32_t src, uint32_t dst, size
     g_copy_flip_count++;
     for (unsigned i = 0; i < g_copy_nrows; i++) {
         if (g_copy_rows[i].src == src && g_copy_rows[i].dst == dst && g_copy_rows[i].path == path &&
-            g_copy_rows[i].blend == blend && g_copy_rows[i].alpha == alpha) {
+            g_copy_rows[i].blend == blend && g_copy_rows[i].alpha == alpha &&
+            g_copy_rows[i].qx0 == qx0 && g_copy_rows[i].qy0 == qy0 && g_copy_rows[i].qx1 == qx1 &&
+            g_copy_rows[i].qy1 == qy1) {
             g_copy_rows[i].count++;
             g_copy_rows[i].bytes += (unsigned long long)bytes;
             g_copy_rows[i].last_draw = draw;
@@ -5049,6 +5056,10 @@ static void compose_copy_note(const char *path, uint32_t src, uint32_t dst, size
         g_copy_rows[g_copy_nrows].last_draw = draw;
         g_copy_rows[g_copy_nrows].blend = blend;
         g_copy_rows[g_copy_nrows].alpha = alpha;
+        g_copy_rows[g_copy_nrows].qx0 = qx0;
+        g_copy_rows[g_copy_nrows].qy0 = qy0;
+        g_copy_rows[g_copy_nrows].qx1 = qx1;
+        g_copy_rows[g_copy_nrows].qy1 = qy1;
         g_copy_rows[g_copy_nrows].opaque = opaque;
         g_copy_nrows++;
     }
@@ -8517,7 +8528,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             compose_copy_note(textured ? "row-tex" : "row-fill",
                               textured ? (uint32_t)im->base_field : 0u, (uint32_t)g_xf.ctx[0x318],
                               (size_t)dw * (size_t)dh * 4u, draw_no, blend,
-                              (int)(q.c[0][3] * 255.0f + 0.5f), opaque_src);
+                              (int)(q.c[0][3] * 255.0f + 0.5f), opaque_src, bx0, by0, bx1, by1);
             /* The copy into a flip buffer exists only for the flip to read: when it writes exactly the
              * source bytes, hand the flip the source surface and skip the 8.3 MB write (measured (bp):
              * 3.1 ms per copy, two per flip). */
@@ -12318,7 +12329,7 @@ ui_trace_done:;
     }
     const double t0 = xform_now_ms();
     compose_copy_note("identity", (uint32_t)im.base_field, (uint32_t)cb, (size_t)w * (size_t)h * 4u,
-                      draw_no, 0, 255, 1);
+                      draw_no, 0, 255, 1, 0, 0, (int)w, (int)h);
     if (pitch == w * 4u && sw == w) {
         /* The same surface in one copy: the rows are contiguous on both sides. */
         p2_copy_bytes(dst, src, (size_t)w * (size_t)h * 4u);

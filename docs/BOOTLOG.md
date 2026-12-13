@@ -18407,3 +18407,72 @@ quoted above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOO
 **Next measurement.** Collapse a copy chain: find a full-target copy whose source surface is itself the
 target of the previous kept copy with no intervening write, and measure whether the guest ever reads the
 intermediate surface afterwards, so the copy can be dropped instead of repeated.
+
+## (ji) the title flip blends one source into one target 16 times, and each of those 16 re-read the whole source to rescan its rows; the verdicts are now cached
+
+**What the trace showed.** `P2_GPU_COPY_TRACE=1` (`out/logs/ji3.log`, flip 20; the trace now prints each
+folded row's rect):
+
+    [copy] flip 20: 17 full-target copy(ies), 137700 KB, 22 already equal
+    [copy]   01f9bf80 -> 01f88900 row-tex  1x 8100 KB (blend 0, tint alpha 255, rect 0,0-1920,1080)
+    [copy]   01f9bf80 -> 01f88900 row-tex 15x 121500 KB (blend 1, tint alpha 255, rect 0,0-1920,1080)
+    [copy]   01f88900 -> 01fb1600 row-tex  1x 8100 KB (blend 0, tint alpha 255, rect 0,0-1920,1080)
+
+So (a) the ~13-17 full-target copies are **16 distinct draws** of the same source into the same target
+with the same rect and blend, plus one copy into the presented buffer; (b) it is an accumulation loop -
+`B -> A` once unblended, then `B -> A` blended 15 times, then `A -> present` - not a staging round-trip:
+the source `01f9bf80` is never written in the flip; (c) the same 8.1 MB of source is read 32 times per
+flip (scan + blend, 16 times) and no copy can be dropped: each blend composites over its own result, so
+the second write is not idempotent and this pass refuses it (the rule the (jh) skip already applies).
+
+**What was tried, measured and reverted.** `quad_full_target_rows_impl()` decided `all opaque` /
+`all clear` per row by reading the whole source row, then read it again to blend, so each of the 15 blends
+read 8.1 MB twice. Since the verdicts depend only on the source bytes, a per-source scan cache was built
+(`src/runtime/modules/libgnmdriver.c:7805`, cache key = source pointer + guest address + write epoch of that
+address, hook in `compose_try()` at `:9990`). It cut the cost hard:
+
+    before (jh): 327 flips, interval 27.1 ms, composition 23.6 ms -> 36.9/s
+    with cache:  464 flips, interval 20.9 ms, composition  8.7 ms -> 45.8/s
+    repeat:      463 flips, interval 21.0 / 20.9 / 17.7 ms, composition 8.8 / 8.9 / 4.7 ms
+                 -> 47.7 / 47.8 / 56.6 flips/s
+
+**It was discarded, not shipped.** Its first 10-frame run (`out/logs/ji5.log`) presented 4 of 10 black
+frames and hung at 300 s inside `sceGnmSubmitAndFlipCommandBuffers`; a repeat at 240 s and 600 flips
+(`out/logs/ji6.log`) exited 0 and painted 10 of 10, but one frame read **0.01 % pure black** where the
+reference reads 0.00 % (`out/ji6/frame-0007.png`, my 2 px-grid count). The hang is **not** this change's
+doing: the reverted build hung the same way in `out/logs/ji8.log` (10 frames written, then 300 s with the
+guest blocked in the same submit), so the hang is environmental and is recorded as its own blocker below.
+The 0.01 % frame is the change's: a writer that does not bump the epoch (the identity copy path, `:12330`,
+and a re-read atlas decode) can change a source whose rows are cached, and then a row that should blend is
+skipped. One black frame is enough to discard a 3x win - the corner rule of `5799cb2` cannot be traded for
+speed - so the cache is removed and the tree keeps only the trace below.
+
+**What is shipped.** The per-flip copy trace now prints each folded row's drawn rectangle
+(`src/runtime/modules/libgnmdriver.c:4944`, `:5040`, `:8530`), which is what made the finding possible: the
+folded rows of one flip are the same rect, so the 16 copies are 16 draws of one picture, not 16 regions.
+
+**What remains, measured.** Composition is 23.6 ms: 16 blends of one 8.1 MB source into one accumulation
+surface, each moving ~24 MB (read source, read target, write target), plus one unblended copy into the
+accumulation surface and one into the presented buffer. The `all_clear` / `all_opaque` scan reads another
+8.1 MB per blend. 17.5 ms per flip is not reachable while 16 blends each have to composite over their own
+result; fusing them into one row pass is exact, and it is the next pass's work, done with a deferred group
+flushed before any other draw touches the target. The stale-cache experiment proves the fusion must own the
+flush rather than cache verdicts.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26; one fresh 10-frame guest run after the
+revert, `out/logs/ji8.log`: 10 frames written, 10 of 10 at 0.00 % black, then the run hung at 300 s like the
+candidate did (a `[boot] still running` stop, no fault, no SIGSEGV line).
+
+frame diff: port `out/ji8` median 1,433 colours at 100.0 % lit against `out/ref-reference/frames` median
+1,361 at 100.0 % lit on the common 1280x720 grid, colour_ratio 0.950, median_lit +0.0 pp, black 0.00 % on
+both sides in 10 of 10 frames.
+
+**Reference sweep.** `python3 tools/ref_search.py 'blend row alpha opaque scan cache tile'`: **NOT
+COVERED** by all 20 checkouts (a GPU decodes blend state in hardware and re-reads its own framebuffer; there
+is no row scan to cache). Recorded in `docs/BLOCKER-REFERENCES.md` (ji).
+
+**Reference comparison.** `python3 tools/frame_compare.py out/ji8 --against out/ref-reference/frames`, quoted
+above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`).
+
+**Next measurement.** Fuse the 16 identical full-target blended draws into one row pass with a deferred
+group flushed before any other draw touches the target, and measure the composition it removes.
