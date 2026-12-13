@@ -20538,3 +20538,77 @@ colours at 100.0 % lit, B `out/lz-settled/flip-0460.png` 1,433 colours at 100.0 
 **Next measurement.** Name the caller of the setter at the load-start: print the guest return address of
 `0x403b01f0` from the thread that writes it (the same hardware breakpoint, reading `[rsp]` in the sample),
 and decide from that call site why the app detaches the record and what should re-publish it.
+
+## (jo) the detach store is reconfirmed by hardware sample, its caller is not in the captured frame, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `ctest --test-dir build` (32/32), default runs
+`./build/src/p2boot Game/CUSA00743 --timeout 16` (exit 0, no fault, **55.9 flips/s**, `out/logs/jo11.log`;
+**55.5**, `out/logs/jo8.log`), probe runs `P2_DRIVER_WATCH=1 ... --timeout 24` (`out/logs/jo1.log` ..
+`out/logs/jo7.log`, **32.2-32.5 flips/s`), capture `P2_FLIP_EVERY=60 P2_FRAME_DIR=out/jo9 ... --timeout 22`
+(exit 0, **36.4 flips/s**, `out/logs/jo10.log`).
+
+**Reconfirmed with registers, not only the pointer.** The hardware write breakpoint on `[driver+0x38]` now
+samples `PERF_SAMPLE_REGS_USER` (AX, BX, SI, BP, SP) and reports:
+
+```
+[driverfield] the store to +0x38 came from RIP 0x403b0203 (guest image)
+[driverfield]   guest address 0x3b0203 (the store instruction is 0x403b01ff)
+[driverfield]   rsi 0x0 rbx 0x55d195924f30 rax 0x403b01f0 rsp 0x207efbd0 rbp 0x207efbe0
+[driverfield] hardware write on +0x38 by thread 228490 (count 0 -> 1), field 0x0
+```
+
+`rsi = 0` is the stored value, `rbx` is the driver object, and the sample at `0x403b0203` is the instruction
+after the 4-byte store `0x403b01ff` (`mov %rsi,0x38(%rbx)`, bytes `48 89 73 38`), inside the app's own setter
+`0x403b01f0`. One write per run, one thread. The detach happens at a different flip each run: 391
+(`out/logs/jo6.log`), 397, 400, 403, 407 - so the window was widened from flips 395-430 to 370-430.
+
+**The caller is NOT in the captured frame, and this is stated as the measured disagreement.** Two ways were
+tried and both fail on this machine:
+- `[rbp+8]` (the setter's prologue is `push %rbp; mov %rsp,%rbp`, so that word should be the return address)
+  reads `0xe09dac5099ae1d94` - not code, in every run.
+- A scan of `rsp-72 .. rsp+96` finds exactly one value inside the image, `0x4066fec4` at `[rsp-8]`, and the
+  disassembly there shows `0x4066febf call 0x406752d0` ending exactly at `0x4066fec4`, so that word is the
+  return address of a *different* call, not of the setter.
+- `PERF_SAMPLE_CALLCHAIN` is rejected by the kernel for a breakpoint event (every `perf_event_open`
+  returned -1, `0 armed` in `out/logs/jo2.log`), and `P2_CODE_PROBE` is one-shot, so it would catch the
+  boot-time publish, not the detach.
+
+So the store is named by measurement and its caller is not: the hardware sample's stack is not the guest's
+frame chain at that point. That is the measured disagreement, with the values above.
+
+**The app state, from the image.** The setter is a virtual slot (`0x78` of vtable `0x40c3b490`,
+`Sexy::OrbisProfileDriver`): `0x403b01f9 cmp %rsi,0x38(%rbx)` / `0x403b01fd je 0x403b0234` returns without
+doing anything when the value would not change, otherwise `0x403b01ff` stores and `0x403b0203`-`0x403b0232`
+loads `[[0x40d1d5a8]+0x900]` and tail-calls its slot `0x8` with `(rsi = the new value, edx = 8)`. So the detach
+is announced to the front-end manager through the app's own notification, not silently.
+
+**Verdict: the App's pump `0x40014030` does not run; `0x40226d20` does not store 1.** Ctor `0x4021c420`, the
+`0x401f2b60` call, `0x40226d20`, the `0x40226d89` store and the `0x4034e6f1` read are all 0 hits; the switch
+holds state 1 at `0x403000ed`.
+
+**New decode facts, pinned by ctest.** `p2_hw_is_guest()` (`src/runtime/modules/p2gate.c`) labels a sample by
+the image's mapped range `0x40000000..0x41545000`, tested with the measured `0x403b0203` (guest) and a
+measured heap pointer (port); `p2_store_src_index()` now always reports the "not a store" case, so the
+setter's own `48 39 73 38` (`cmp %rsi,0x38(%rbx)` at `0x403b01f9`) is tested as a compare and not a store.
+
+**Per-frame cost.** A default run arms nothing and measures 55.5-55.9 flips/s; the probe pays about 3 ms per
+flip (32.5 flips/s) for 18 hardware breakpoints and one `/proc/self/maps` read per flip in the window, and is
+opt-in.
+
+**Frame.** `out/jo9/flip-0442.png`: a black triangle covering the upper left, a grey diagonal gradient to the
+lower right, and one small light glyph near the middle. 32 colours, 49.8 % lit.
+
+frame diff: `python3 tools/frame_compare.py out/jo9 --against out/lz-settled/flip-0460.png` -> A 32 colours at
+49.8 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.022, lit +50.2 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'perf sample user stack return address caller'` reports NOT
+COVERED by all 20 checkouts, so nothing was copied.
+
+**Reference comparison.** No reference emitter capture is available on this machine (`docs/TOOLING.md`), so the
+comparison is `tools/frame_compare.py` at this run's own dump index: A `out/jo9/flip-0442.png` 32 colours at
+49.8 % lit, B `out/lz-settled/flip-0460.png` 1,433 colours at 100.0 % lit, ratio 0.022, lit +50.2 pp.
+
+**Next measurement.** Put the hardware breakpoint on the *notification* the setter performs instead of on the
+field: a write breakpoint on `[[[0x40d1d5a8]+0x900]]+0x??` is too broad, so break on the manager's own slot
+`0x8` entry (the tail call target) and sample its `rdi`, `rsi` and stack; the caller of the setter is then the
+frame below that, and the manager's method is named by the image's vtable for `0x40c3b490`'s container.

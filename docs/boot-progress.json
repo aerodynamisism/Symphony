@@ -57,7 +57,7 @@
       "Next: the PlayLevelState Begin (0x4034e860) is gated on *(front +0x7a8) == 1 at 0x4034e6f1; that write is the only path left to the phase writer 0x40353960."
     ]
   },
-  "stop": "(jn) the store that clears [driver+0x38] is named: the app's own setter 0x403b01ff (mov %rsi,0x38(%rbx), bytes 48 89 73 38) writes 0 at the load-start edge, found with a per-thread hardware write breakpoint; the page watch could not see it because its own pass-through leaves the page writable. Pump 0x40014030 still does not run; the switch holds state 1 at 0x403000ed.",
+  "stop": "(jo) the detach store is reconfirmed with registers (rsi=0, rbx the driver, RIP 0x403b0203 naming 0x403b01ff) but its caller is not in the sampled frame: [rbp+8] holds 0xe09dac5099ae1d94 and the only image value in the rsp window is another call's return address. Pump 0x40014030 still does not run; the switch holds state 1 at 0x403000ed.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Print the guest return address of the setter 0x403b01f0 from the thread that writes it, from the same hardware breakpoint, to name the caller that detaches the record.",
+  "next_measurement": "Break on the notification the setter tail-calls (the front-end manager's slot 0x8 entry) and sample its rdi/rsi and stack, to name the caller the driver field cannot.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],

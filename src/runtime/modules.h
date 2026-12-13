@@ -539,3 +539,7 @@ int p2_store_disp8(const unsigned char *b);
  * the trapped store, so `p2_hw_store_site(0x403b0203, 4)` is `0x403b01ff`, the `mov %rsi,0x38(%rbx)`
  * that writes the profile driver's active-record field. */
 uint64_t p2_hw_store_site(uint64_t sample_ip, unsigned insn_len);
+
+/* 1 when an address is inside the guest image's mapped range 0x40000000..0x41545000, 0 otherwise. The
+ * probe uses it to label a hardware-breakpoint sample as guest code or as the port. */
+int p2_hw_is_guest(uint64_t addr);

@@ -16259,7 +16259,16 @@ static int front_hw_arm(uintptr_t addr, uint64_t len)
         a.exclude_hv = 1;
         /* One sample per write, carrying the instruction pointer that performed it. */
         a.sample_period = 1;
-        a.sample_type = PERF_SAMPLE_IP;
+        /* IP plus the registers needed to name the caller: AX, BX, SI, BP, SP (bit order follows
+         * PERF_REG_X86_*). The guest stack is this process's own memory, so [rsp] and the frame chain
+         * can be read directly at the sample. */
+        /* IP plus the registers needed to name the caller: AX, BX, SI, BP, SP (bit order follows
+         * PERF_REG_X86_*). The return address of 0x403b01f0 sits at [rbp+8], because the prologue
+         * `push %rbp; mov %rsp,%rbp` makes rbp the frame pointer. Reading [rsp] instead returned
+         * 0x100000000, and reading an unmapped guest stack address crashed the probe (exit 139,
+         * 2026-12-13 (jo)), so every read is guarded by `front_mapped`. */
+        a.sample_type = PERF_SAMPLE_IP | PERF_SAMPLE_REGS_USER;
+        a.sample_regs_user = (1ull << 0) | (1ull << 1) | (1ull << 4) | (1ull << 6) | (1ull << 7);
         a.wakeup_events = 1;
         const int fd = (int)syscall(SYS_perf_event_open, &a, tid, -1, -1, 0);
         if (fd < 0)
@@ -16298,9 +16307,12 @@ static void front_hw_poll(uint64_t field)
                     struct {
                         struct perf_event_header h;
                         uint64_t ip;
+                        uint64_t abi;
+                        uint64_t reg[8];
                     } rec;
                     memset(&rec, 0, sizeof(rec));
-                    const unsigned long long take = sizeof(rec.h) + sizeof(rec.ip);
+                    const unsigned long long take = sizeof(rec.h) + sizeof(rec.ip) + sizeof(rec.abi) +
+                                                    5u * sizeof(uint64_t);
                     for (unsigned long long k = 0; k < take; k++)
                         ((unsigned char *)&rec)[k] = data[(off + k) % ds];
                     if (rec.h.type == PERF_RECORD_SAMPLE) {
@@ -16317,6 +16329,32 @@ static void front_hw_poll(uint64_t field)
                             fprintf(stderr, "[driverfield]   guest address 0x%llx%s\n",
                                     (unsigned long long)(ip - 0x40000000ull),
                                     site ? " (the store instruction is 0x403b01ff)" : "");
+                            if (site) {
+                                const uint64_t rax = rec.reg[0], rbx = rec.reg[1], rsi = rec.reg[2];
+                                const uint64_t rbp = rec.reg[3], rsp = rec.reg[4];
+                                fprintf(stderr,
+                                        "[driverfield]   rsi 0x%llx rbx 0x%llx rax 0x%llx rsp 0x%llx "
+                                        "rbp 0x%llx\n",
+                                        (unsigned long long)rsi, (unsigned long long)rbx,
+                                        (unsigned long long)rax, (unsigned long long)rsp,
+                                        (unsigned long long)rbp);
+                                /* The frame-pointer read gave 0xe09dac5099ae1d94, which is not code, so
+                                 * the layout at the sample is not `[rbp+8] = return address`. Print the
+                                 * qwords around rsp instead and let the image-looking ones name the
+                                 * caller: only a value in 0x40000000..0x41000000 can be a return address
+                                 * into the guest image. */
+                                for (int d = -9; d < 16; d++) {
+                                    const uint64_t a = rsp + (uint64_t)(int64_t)d * 8;
+                                    if (!front_mapped(a, 8))
+                                        continue;
+                                    const uint64_t v = *(volatile uint64_t *)(uintptr_t)a;
+
+                                    fprintf(stderr,
+                                            "[driverfield]   [rsp%+d] = 0x%llx (guest 0x%llx)\n",
+                                            d * 8, (unsigned long long)v,
+                                            (unsigned long long)(v - 0x40000000ull));
+                                }
+                            }
                         }
                     }
                     if (!rec.h.size)
@@ -16487,7 +16525,7 @@ static void front_switch_watch(void)
                 mprotect((void *)page, 4096, PROT_READ);
         }
 
-        if (dw2 && drv && !win && n >= 395 &&
+        if (dw2 && drv && !win && n >= 370 &&
             p2_watch_write_repeat((uintptr_t)drv & ~(uintptr_t)0xfff, 4096,
                                   "driver-page-window")) {
             win = 1;

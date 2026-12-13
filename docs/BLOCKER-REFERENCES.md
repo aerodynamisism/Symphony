@@ -4601,3 +4601,14 @@ COVERED** by all 20 checkouts.
 | --- | --- | --- | --- | --- | --- |
 | B37 | the App's pump `0x40014030` never runs | **Named**: the app's own setter `0x403b01ff` (`48 89 73 38`) stores 0 into `+0x38` at the load-start edge, announced through slot `0x8`; the App's read then sees 0 | why the app detaches the record, and what should re-publish it | open, measured | `out/logs/jn12.log` (`the store to +0x38 came from RIP 0x403b0203`, `field 0x0`) |
 | B44 | a page watch cannot report a store that lands in its own pass-through window | **Answered**: use a hardware write breakpoint, which has no page granularity | none | `implemented`, `unit-tested`, `guest-verified` | `out/logs/jn12.log`, ctest `pump_gate` |
+
+
+## (jo) the detach store's registers and its missing caller
+
+**Pattern.** `python3 tools/ref_search.py 'perf sample user stack return address caller'` — **NOT COVERED** by
+all 20 checkouts.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B37 | the App's pump `0x40014030` never runs | the app's own setter `0x403b01ff` stores 0 into `+0x38` (registers: `rsi=0`, `rbx` = driver, RIP `0x403b0203`); its caller is not in the sampled frame | naming the caller; the state that should re-publish | open, measured | `out/logs/jo7.log` |
+| B45 | a hardware sample's frame does not hold the guest return address | `[rbp+8]` = `0xe09dac5099ae1d94`; the only image value in the `rsp` window is another call's return address | `PERF_SAMPLE_CALLCHAIN` is refused for breakpoints | `unknown`, measured | `out/logs/jo7.log` |

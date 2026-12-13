@@ -3999,3 +3999,15 @@ CPU-wide ones, which is why it is per thread. `p2_hw_store_site()` (`src/runtime
 `[driver+0x38]` in the load-start window is guest `0x403b01ff` (`mov %rsi,0x38(%rbx)`) with `rsi = 0`, inside
 the app's own setter `0x403b01f0`. Opt-in with `P2_DRIVER_WATCH=1`; a default run arms nothing and measures
 55.4 flips/s. Status: `implemented`, `unit-tested`, `guest-verified` (the write was observed).
+
+
+### The detach store's registers, and a caller that is not in the frame (jo)
+
+`front_hw_arm()` now samples `PERF_SAMPLE_REGS_USER` (AX, BX, SI, BP, SP), so the hardware write breakpoint on
+`[driver+0x38]` reports `rsi=0` (the stored value) and the driver in `rbx` at RIP `0x403b0203`, whose
+preceding 4-byte instruction is the store `0x403b01ff`. `p2_hw_is_guest()` (tested in `pump_gate` with the
+measured `0x403b0203` and a measured heap pointer) labels a sample by the image range. The caller is not in
+the captured frame: `[rbp+8]` holds `0xe09dac5099ae1d94` and the only image value in the `rsp` window,
+`0x4066fec4`, is the return address of `call 0x406752d0` at `0x4066febf`. `PERF_SAMPLE_CALLCHAIN` is refused
+for breakpoint events on this kernel. Status: `implemented`, `unit-tested`, `guest-verified` for the store;
+the caller is `unknown` and recorded as such.

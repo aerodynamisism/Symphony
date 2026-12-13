@@ -67,6 +67,14 @@ int main(void)
          * `mov %rsi,0x38(%rbx)` at 0x403b01ff samples at 0x403b0203, the next instruction there. */
         CHECK(p2_hw_store_site(0x403b0203ull, 4u) == 0x403b01ffull, "sample 0x403b0203 is the store at 0x403b01ff");
         CHECK(p2_hw_store_site(0x403b0203ull, 0u) == 0, "no length, no site");
+        /* Measured samples: the setter's next instruction is guest code, the driver object is the port's
+         * heap. The setter's early-return compare at 0x403b01f9 (`cmp %rsi,0x38(%rbx)`, 48 39 73 38) is
+         * not a store, so the decoder must not treat it as one. */
+        CHECK(p2_hw_is_guest(0x403b0203ull) == 1, "0x403b0203 is in the image");
+        CHECK(p2_hw_is_guest(0x55d195f00790ull) == 0, "a heap pointer is not in the image");
+        static const unsigned char cmp38[4] = {0x48, 0x39, 0x73, 0x38};
+        int immc = -1;
+        CHECK(p2_store_src_index(cmp38, &immc) == -1 && immc == 0, "48 39 73 38 is a compare, not a store");
     }
 
     /* The chained write watch follows a stored pointer to the field it names: the measured offset is

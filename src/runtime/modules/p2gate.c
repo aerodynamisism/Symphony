@@ -48,19 +48,27 @@ int p2_store_src_index(const unsigned char *b, int *imm_out)
     if (b[i] >= 0x40 && b[i] <= 0x4f)
         rex = b[i++];
     const unsigned char op = b[i++];
+    if (imm_out)
+        *imm_out = 0;
     if (op == 0xc7) {
         if (imm_out)
             *imm_out = 1;
         return -1; /* immediate form: the value is in the instruction, not a register */
     }
     if (op != 0x89)
-        return -1;
-    if (imm_out)
-        *imm_out = 0;
+        return -1; /* not a store: a compare (0x39) or anything else is not the watch's business */
     const unsigned char m = b[i];
     if ((m >> 6) == 3)
         return -1; /* register to register: not a store */
     return (int)(((m >> 3) & 7) + ((rex > 0 && (rex & 0x4)) ? 8 : 0));
+}
+
+int p2_hw_is_guest(uint64_t addr)
+{
+    /* The image is mapped at 0x40000000..0x41545000 (guest addresses are the host addresses), so a
+     * sample inside that range is guest code. Measured samples: 0x403b0203 (the setter's next
+     * instruction) and the driver object itself at a host address in the 0x55... range. */
+    return addr >= 0x40000000ull && addr < 0x41545000ull;
 }
 
 uint64_t p2_hw_store_site(uint64_t sample_ip, unsigned insn_len)
