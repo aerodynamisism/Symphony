@@ -19580,3 +19580,64 @@ copied.
 **Next measurement.** Read the virtual call at `0x40226d76` (`call *0x8(%rax)` on `[+0x7a0]`): find
 which function that slot resolves to and what makes it return 1, then whether that function is reached
 from the level-record loader rather than from the front end.
+
+## (gp) the level-state gate cannot pass: `+0x7a8` is written only by `0x40226d20`, which the image calls once with mode `0xe`, 2026-12-13
+
+Commands: `cmake --build build` (warning-clean), `./build/src/p2boot Game/CUSA00743 --timeout 16`
+(exit 0, **55.8 flips/s**, no fault), `P2_PAD_SCRIPT="7000:4000,7400:0,12000:4000,12400:0"
+P2_FLIP_EVERY=40 P2_FRAME_DIR=out/gp1 ... --timeout 45` (exit 0, 13.1 flips/s while dumping),
+`P2_CODE_COUNT=406240f0` probe runs, `ctest --test-dir build` (28/28).
+
+**The setter at `0x40226d89` is resolved.** Its function entry is **`0x40226d20`** (prologue at
+`0x40226d20`-`0x40226d2d`, `mov %rdi,%rbx`). What it actually writes to `+0x7a8` is not a value it
+computes: `0x40226d3e` `mov %esi,-0x28(%rbp)` stores its **first argument**, then
+`0x40226d57` `mov 0x7a0(%rbx),%rax` / `0x40226d6c` `lea -0x28(%rbp),%rdx` /
+`0x40226d76` `call *0x8(%rax)` hands that word to the object at `[+0x7a0]` slot `+0x8` as an
+**in/out** parameter, and `0x40226d86`-`0x40226d89` reads it back and stores it. The same function
+then calls slot `(%rax)` (slot 0) with the same pointers (`0x40226d9c`) and ends with a stack-guard
+check (`0x40226d9e`-`0x40226db9`, `__stack_chk_fail`), so `[+0x7a0]` is a **guarded state holder** and
+`0x40226d20` is its `SetMode(int)`.
+
+**It has exactly one caller in the image**, `0x401f2b60`, and that caller passes
+`mov $0xe,%esi` at `0x401f2b5b`. No other call site exists (`grep 'call 0x40226d20'` = one hit), and no
+store anywhere loads `1` into `+0x7a8` (pass (go)'s table). So the gate `cmpl $0x1,0x7a8(%rax)` at
+**`0x4034e6f1`** can only pass if the holder maps mode `0xe` to `1` - and even then only in the one
+program state that calls `0x401f2b60`. **Verdict: the gate is downstream of a content/state producer
+that this build never runs; the missing producer is a call of `0x40226d20` with mode `1` (or the
+holder's `+0x8` slot that transforms `0xe`), and there is no such call site to drive.**
+
+**The second press is delivered and ignored.** `guest read #421, buttons 0x4000` and `guest read
+#529, buttons 0x4000` (`out/logs/gp1.log`) - the app's own `scePadReadState` sees both Cross presses,
+seconds apart, each after a release. The switch answers the first only (`state(0x220)=1 ... +0x1c=0`
+is the last line). `P2_CODE_COUNT=406240f0` (the key-event poster) reads 1 hit per delivered press, so
+routing and dispatch work; the state-1 screen has no selection handler that a key reaches before the
+level record exists. This confirms (go): input delivery is not the blocker.
+
+**Shipped fix: the scripted overlay's sticky hold is now a one-call pulse.** `p2_input_mask()`
+(`src/runtime/modules/p2input.c`) used to keep returning a missed press until a guest read reported
+it, so the release that followed was overridden: a scripted release at 12,400 ms printed at 13,612 ms
+((go), `out/logs/gx3.log`), and a press window no read sampled kept the button down for the rest of the
+run. Now the press is returned **once** (never lost - (kk)'s guarantee) and the next call honours the
+script's own next state, so a release cannot be swallowed. `tests/test_input_script.c` gains the case:
+`"7000:4000,7400:0"` -> press at 7,100 ms is held, at 9,000 ms it is delivered as a pulse, at 9,001 ms
+the release applies. Guest-verified: both presses still reach the guest (`#421`, `#529`) and the switch
+still moves 0 -> 1 on the first.
+
+**Frame.** `out/gp1/flip-0443.png` of the scripted run (second press delivered): **100.0 % lit, 423
+colours**. Opened (`cloud_read_image`): a near-white page with a faint pale-green swirl and the blue
+pill button at the bottom centre reading `LAY` - the same composed front-end selection page as before,
+unchanged by either press.
+
+frame diff: `python3 tools/frame_compare.py out/gp1 --against out/lz-settled/flip-0460.png` -> A 423
+colours at 100.0 % lit, B 1,433 colours at 100.0 % lit, colour ratio 0.112, lit +0.0 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'state setter guard mode lock in out parameter'`:
+**NOT COVERED** by all 20 checkouts - no reference reimplements this engine's guarded state holder.
+Nothing copied.
+
+**Reference comparison.** No emulator capture here (`docs/TOOLING.md`); the comparison is
+`tools/frame_compare.py` above at guest flip 443 against `out/lz-settled/flip-0460.png`.
+
+**Next measurement.** Read the object at `[+0x7a0]` of the 0x7d8-byte class at runtime (`P2_MEM` on the
+object) and the function its vtable slot `+0x8` points to; if that function maps mode `0xe` to
+something other than 1, the field is a mode enum and game 1 is a different screen, not a level.

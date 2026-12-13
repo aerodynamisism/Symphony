@@ -85,18 +85,32 @@ int main(void)
     m = p2_input_mask(&s, US(1000 + 17000), &holding);
     CHECK(m == 0 && holding == -1, "a reported press is not held again");
 
-    /* A fresh script where the guest never read during the press window: the press is held. */
+    /* A press whose window has passed without a read is dropped once the script's next step is due:
+     * the release the script asked for wins. This is the (gp) fix - before it, the release of the
+     * 12,400 ms step printed at 13,612 ms in a real run. */
+    p2_input_script late_release;
+    memset(&late_release, 0, sizeof(late_release));
+    p2_input_parse(&late_release, "7000:4000,7400:0");
+    p2_input_begin(&late_release, 0);
+    m = p2_input_mask(&late_release, US(7100), &holding);
+    CHECK(m == 0x4000u && holding == -1, "the press applies normally inside its own window");
+    m = p2_input_mask(&late_release, US(9000), &holding);
+    CHECK(m == 0x4000u && holding == 0, "a missed press is delivered once as a pulse");
+    m = p2_input_mask(&late_release, US(9001), &holding);
+    CHECK(m == 0 && holding == -1, "the next call honours the script's release");
+
+    /* A press step with no release after it is held until a read reports it: that is the case the
+     * hold rule exists for. */
     p2_input_script late;
     memset(&late, 0, sizeof(late));
     p2_input_parse(&late, "300:4000,3400:0");
     p2_input_begin(&late, 0);
     m = p2_input_mask(&late, US(9000), &holding);
-    CHECK(m == 0x4000u && holding == 0, "a press no read reported is held");
+    CHECK(m == 0x4000u && holding == 0, "a press no read reported is held for the next call");
     CHECK(p2_input_changed(&late, m) == 1, "the held press is a change");
-    p2_input_report(&late, 0x4000u);
-    CHECK(late.held == -1, "the held press is released by a read");
-    m = p2_input_mask(&late, US(9500), &holding);
-    CHECK(m == 0 && holding == -1, "after the report the overlay is empty again");
+    m = p2_input_mask(&late, US(9001), &holding);
+    CHECK(m == 0, "the pulse is delivered once, then the release applies");
+    CHECK(late.held == -1, "nothing is held after the pulse");
 
     if (g_failures) {
         fprintf(stderr, "input_script: %d failure(s)\n", g_failures);

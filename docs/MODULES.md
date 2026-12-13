@@ -3812,3 +3812,14 @@ change once, and `p2_input_report()` marks what a read returned. `libpad.c` keep
 flag and calls it. Status: `implemented`, `unit-tested` (ctest case `input_script`,
 `tests/test_input_script.c`, driven by the step list and read numbers in `out/logs/gx2.log`),
 `guest-verified` as behaviour-preserving (`scripted input at 7009/7401/12360/13612 ms`, switch 0 -> 1).
+
+
+### The scripted overlay delivers a missed press as a pulse, not a sticky hold (gp)
+
+`p2_input_mask()` (`src/runtime/modules/p2input.c`) returned a press no guest read had reported until
+one did, which overrode the release step that followed: a 12,400 ms release printed at 13,612 ms
+(`out/logs/gx3.log`), and an unsampled press window held the button down for the rest of the run. The
+press is now returned **once** and the next call honours the script's next state, so the press is still
+never lost and the release can no longer be swallowed. Status: `implemented`, `unit-tested` (ctest case
+`input_script`, the `"7000:4000,7400:0"` case), `guest-verified` (two presses reach the guest:
+`guest read #421` and `#529`, both `0x4000`).

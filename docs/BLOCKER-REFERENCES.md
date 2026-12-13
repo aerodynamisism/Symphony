@@ -4451,3 +4451,14 @@ all 20 checkouts (recorded in (ge); no reference models a guest-side level-recor
 | B25 | `PlayLevelState` Begin never runs | the gate `cmpl $0x1,0x7a8(%rax)` at `0x4034e6f1`; the field has **no immediate 1 writer** in the image - two ctors write 0/-1, one setter `0x40226d89` takes a virtual call's out-parameter, one store `0x406ba9fd` is a countdown in another class | the value 1 from the `[+0x7a0]` virtual call at `0x40226d76` | open, writers enumerated | `out/disasm/load0.txt` grep of `,0x7a8(%r...)` |
 | B26 | "no screen consumes the key" | **Measured false**: the guest's own `scePadReadState` reports two separate Cross presses (`guest read #421`, `#541`, both `0x4000`) and the switch answers the first only | none | closed as a blocker | `out/logs/gx2.log`, `out/logs/gx3.log` |
 | B27 | the overlay state machine was inline and untested | **Fixed**: `src/runtime/modules/p2input.c` + ctest `input_script` | none | `implemented`, `unit-tested`, `guest-verified` | ctest 28/28; same step prints as before |
+
+
+## (gp) the guarded state holder behind `+0x7a8`
+
+**Pattern.** `python3 tools/ref_search.py 'state setter guard mode lock in out parameter'` — **NOT
+COVERED** by all 20 checkouts.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B25 | `PlayLevelState` Begin never runs | **Resolved as unreachable**: `+0x7a8` is written only by `SetMode(int)` at `0x40226d20` (entry), which stores the in/out word it passes to `[+0x7a0]`'s slot `+0x8` at `0x40226d76`; the image calls it **once**, from `0x401f2b60` with `mov $0xe,%esi` at `0x401f2b5b`. No call with mode 1 exists | a level/content producer this build never runs | open, no producer in image | `grep 'call 0x40226d20'` = 1 hit; `out/logs/gp1.log` |
+| B28 | a missed scripted press overrode its own release | **Fixed**: the hold is a one-call pulse (`p2_input_mask()`) | none | `implemented`, `unit-tested`, `guest-verified` | ctest `input_script`; two presses still delivered |

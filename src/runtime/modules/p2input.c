@@ -82,10 +82,18 @@ uint32_t p2_input_mask(p2_input_script *s, uint64_t now_us, int *holding)
                 break;
             }
     }
+    /* A missed press is delivered as a *pulse*: the overlay carries it once, and the next call
+     * honours whatever the script says next (usually the release). Before this the hold was sticky -
+     * it overrode the release until a guest read reported the press - so a 12,400 ms release printed
+     * at 13,612 ms (`out/logs/gx3.log`), and a press window the guest never sampled could keep the
+     * button down for the rest of the run. The press is still never lost: this call returns it.
+     * Measured 2026-12-13 (gp). */
     if (!overlay && s->held >= 0) {
         overlay = s->steps[s->held].mask;
         if (holding)
             *holding = s->held;
+        s->seen |= 1u << s->held;
+        s->held = -1;
     }
     return overlay;
 }

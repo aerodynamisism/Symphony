@@ -57,7 +57,7 @@
       "Next: the PlayLevelState Begin (0x4034e860) is gated on *(front +0x7a8) == 1 at 0x4034e6f1; that write is the only path left to the phase writer 0x40353960."
     ]
   },
-  "stop": "(go) The app's own pad path delivers two Cross presses (guest reads #421 and #541) and the switch answers only the first; the PlayLevelState gate cmpl $0x1,0x7a8(%rax) at 0x4034e6f1 has no immediate-1 writer in the image. The scripted-input state machine ships as a tested module (ctest input_script).",
+  "stop": "(gp) +0x7a8 is written only by SetMode(int) at 0x40226d20, called once from 0x401f2b60 with mode 0xe; no call with mode 1 exists, so the gate at 0x4034e6f1 has no reachable producer. The second press is delivered and ignored. The scripted overlay's sticky hold is fixed to a one-call pulse, with a ctest case.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Read the virtual call at 0x40226d76 (call *0x8(%rax) on [+0x7a0]): which function that slot resolves to, what makes it return 1, and whether the level-record loader reaches it.",
+  "next_measurement": "Read the [+0x7a0] holder object at runtime and the function its vtable slot +0x8 points to: if mode 0xe maps to something other than 1, the field is a mode enum and value 1 is a different screen, not a level.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],
