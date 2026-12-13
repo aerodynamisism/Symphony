@@ -4326,3 +4326,24 @@ checkout supplies the file system but never the table. The layout used here is r
 | # | Blocker | Root cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 | B11 | The TitleStateController's scene lookup returns 0, so the phase raiser builds a stand-in scene (`+0x330 = 0x40cb09a0`) and the frame blanks | The record array at `[ctl+0x308]` (`begin` `+0x310`, `end` `+0x318`) holds **0 records** (`[ctldump]`, measured): `0x40359150`, the asset load that fills it from `0x4035349b`, leaves it empty, and `0x403598a0` returns 0 at `0x403598c2` before any name compare | needs the asset behind `0x40c56968` (a descriptor, not a C string) to load through the port's resource layer; B10's message delivery is separate (the type-1 message does arrive at `0x403514a0` but is dropped by `[ctl+0x34] = -1`) | open | `[ctldump]` in a live run: `vec(+0x310)=0x…7b5c..0x…7b5c n=0`; with the (aj) opt-in the switch reached state 2 and the frame drew black, which is the consequence measured |
+
+## (am) the widget table at `+0x308`: ctor and loader
+
+**Pattern.** `python3 tools/ref_search.py 'hud widget table asset load by name strcmp records'`
+
+**Hits.** None.
+
+**NOT COVERED.** ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4.
+
+**Why the gap is real.** A title's widget table comes from the game's own asset; an HLE checkout serves the
+file system but never the table. The layout is read from this image (`0x40359130`, `0x40359150`,
+`0x40359410`, `0x403594c0`, `0x403598a0`) and measured in a guest run; no code is copied.
+
+## B11 closed by (am), B12 opened
+
+| # | Blocker | Root cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B11 | The table at `[ctl+0x308]` was empty, so the name lookup returned 0 | **Fixed**: no ctor had run on this path, so `[container+0x20]` held a stale non-zero byte and `0x40359150` returned at `0x40359173` before loading. Running `0x40359130` then `0x40359150` (the app's own order) fills it | none | **closed** | guest-verified: `n = 10`, names readable (`out/logs/mx3.log`, `mx4.log`); frame and rate unchanged |
+| B12 | The lookup key `&[ctl+0x20]` is empty, so `+0x48` stays 0 and the phase raiser `0x40353960` is skipped | Nothing sets the name string (data `+0x28`, size `+0x40`) on this path; it is the widget name the object asks for | needs the producer of that name (a message or a resource binding) | open | `[frontmgr] controller lookup 0x40353470 -> +0x48=0x0 n=10 phase=0` (`out/logs/mx6.log`) |

@@ -3641,3 +3641,24 @@ the array holds **0 records**. `0x403598a0` therefore returns 0, `+0x48` stays 0
 `0x40353960` builds a stand-in scene (`+0x330 = 0x40cb09a0`, a data-segment address) whose draws blank the
 frame. The broken field is the empty range `[ctl+0x310]..[ctl+0x318]`; the missing producer is the asset
 `0x40359150` loads (the descriptor argument at `0x40c56968` is not a C string: bytes `43 01 01`).
+
+### The widget table at `+0x308`: ctor, loader, record layout, 2026-12-13 (am)
+
+The table is `this+0x308` of the controller with vtable `0x40c37300`, and it holds **widgets**, not scenes
+(supersedes (ak)):
+
+* `0x40359130(container)` — constructor, `[+0x20]=0`, `[+0x18]=0`, `[+0x10]=0`, `[+8]=0`. Called by the
+  class at `0x403533a7`. Status: **done** (the port runs it once while the table is empty).
+* `0x40359150(container)` — loader; returns at `0x40359173` when `[+0x20] != 0`. Opens the descriptor at
+  `0x40c56968` through the asset manager, loads by name (`0x403ea820`), then `0x40359410` clears and
+  refills the array from the asset's 0x20-byte entries via `0x403594c0`, and sets `[+0x20]=1`. Status:
+  **done, guest-verified** — 10 records (`Aim`, `Fire`, `BallCounter`, `FreeBallBucket`, `Multiplier`,
+  `FreeBallMeter`, `Nudge`, `SlowAim`, `PauseMenu`, `SpeedUp`).
+* `0x403598a0(container, key)` — linear scan, stride 0x150, name `std::string` at `record+8` (size
+  `record+0x20`), `strcmp` via `0x40914fb0`. Status: **done** (guest code, unchanged).
+* `0x40353470(this)` — calls the loader, then sets `+0x48` to the widget named by `&[this+0x20]`
+  (data `+0x28`, size `+0x40`). Status: **partial** — the key is empty on this path, so it returns 0.
+
+The port's `front_controller_advance()` (`src/runtime/modules/libgnmdriver.c`) runs the ctor and the loader
+on every build; the resolver, the lookup and `0x40353960` stay behind `P2_CTRL_ADVANCE=1` and are skipped
+while `+0x48` is 0, so no path can draw a stand-in.

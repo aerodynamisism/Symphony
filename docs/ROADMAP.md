@@ -12,7 +12,14 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (ak): **Gate 3 is NOT MET. The scene registry is empty.** The TitleStateController's
+- Current stop (am): **Gate 3 is NOT MET. The controller's widget table is real now; its name key is
+  empty.** The table at `[switch+0x88]+0x308` was empty because its constructor had never run: the flag
+  at `+0x20` held a stale byte and the loader `0x40359150` returned at `0x40359173`. The port now runs
+  the class's ctor `0x40359130` then the loader, and a fresh run reports **10 named records** (`Aim`,
+  `Fire`, `BallCounter`, `FreeBallBucket`, `Multiplier`, `FreeBallMeter`, `Nudge`, `SlowAim`,
+  `PauseMenu`, `SpeedUp`) where it had none, at 44.5 flips/s with the frame byte-identical. Still open:
+  the lookup key `&[ctl+0x20]` is empty, so `+0x48` stays 0 and the phase raiser is skipped (B12).
+- Previous stop (ak): **Gate 3 is NOT MET. The scene registry is empty.** The TitleStateController's
   lookup `0x403598a0` scans an array of 0x150-byte records at `[ctl+0x308]` (begin `+0x310`, end
   `+0x318`); a run measures `begin == end` — **0 records** — so it returns 0 before any name compare,
   `+0x48` stays 0, and the phase raiser builds a stand-in scene (`+0x330 = 0x40cb09a0`). The (aj)

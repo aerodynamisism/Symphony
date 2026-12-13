@@ -16272,6 +16272,174 @@ static void front_switch_watch(void)
     }
 }
 
+/* Runs the TitleStateController's own initialisation, in the order its class implies, so the scene
+ * registry behind `+0x48` is filled by the guest's own loader (2026-12-13 (ak)/(an)).
+ *
+ * The registry is `this+0x308`: a `std::vector`-like triple that `0x403598a0` walks as an array of
+ * 0x150-byte records (begin at container+8, end at container+0x10), each record carrying a
+ * `std::string` name at record+8 (size at record+0x20). The class's own functions, disassembled:
+ *
+ *   0x40359130(container)             the container's constructor: [container+0x20] = 0 (the "loaded"
+ *                                     flag), +0x18/+0x10/+0x8 = 0. Called by the class at 0x403533a7.
+ *   0x40359150(container)             the loader. Returns at once when [container+0x20] != 0
+ *                                     (0x40359173); otherwise it opens the asset descriptor at
+ *                                     `0x40c56968` through the asset manager (0x40486300, 0x4048e790,
+ *                                     0x4048e4c0, 0x4048b730), loads it by name (0x403ea820), then calls
+ *                                     0x40359410, which clears the record array and refills it from the
+ *                                     asset's entries with 0x403594c0, and sets [container+0x20] = 1
+ *                                     (0x4035929e-0x403592a3).
+ *   0x40353420(this)                  +0x50/+0x58 services and +0x338 = [[+0x50]+0x108]+0x40.
+ *   0x40353470(this)                  the same loader call, then +0x48 = 0x403598a0(&+0x308, &+0x20).
+ *   0x40353960(this)                  phase 0 and ready -> build from +0x48, +0x1c = 1.
+ *
+ * Measured before this pass: the container was never constructed on this path, so its flag byte held
+ * 0xA0 (not 0) and `0x40359150` returned at `0x40359173` without loading anything; the record array
+ * stayed empty (begin == end) and the lookup returned 0. Running the class's own constructor first,
+ * then its loader, is the app's own order (`0x403533a7` then `0x4035349b`). One attempt per step, a
+ * few retries; `P2_CTRL_ADVANCE=1` enables the whole step. */
+static int g_ctrl_stage;   /* 0..4 the step to run, 5 done, 6 gave up */
+static int g_ctrl_tries;
+
+static void front_controller_advance(void)
+{
+    if (g_ctrl_stage >= 5 || !g_front_switch)
+        return;
+    /* Stages 0 and 1 are the app's own start-up for the widget table behind `+0x308`: its constructor
+     * and its loader. They run on every build (a table that is never built is the defect this pass
+     * fixes). The later stages — resolving the service, the name lookup and the phase raiser — stay
+     * behind `P2_CTRL_ADVANCE=1`, because the lookup key `[ctl+0x20]` is empty on this path and nothing
+     * reads the table yet (measured, see the (an) BOOTLOG entry). */
+    if (g_ctrl_stage >= 2) {
+        const char *on = getenv("P2_CTRL_ADVANCE");
+        if (!on || strcmp(on, "1") != 0) {
+            g_ctrl_stage = 5;
+            return;
+        }
+    }
+    if (!front_mapped(g_front_switch + 0x88, 8))
+        return;
+    const uint64_t ctl = *(volatile uint64_t *)(uintptr_t)(g_front_switch + 0x88);
+    if (!ctl || !front_mapped(ctl, 0x340))
+        return;
+    if (*(volatile uint64_t *)(uintptr_t)ctl != 0x40c37300ull)
+        return;
+    const uint64_t cont = ctl + 0x308;
+    const uint64_t ctor = 0x40359130ull, load = 0x40359150ull, res = 0x40353420ull;
+    const uint64_t fill_lookup = 0x40353470ull, advance = 0x40353960ull;
+    const uint64_t begin = *(volatile uint64_t *)(uintptr_t)(cont + 0x8);
+    const uint64_t end = *(volatile uint64_t *)(uintptr_t)(cont + 0x10);
+    const long n = (long)((end - begin) / 0x150);
+    if (g_ctrl_stage == 0) {
+        /* The container's constructor. Only when it is empty: it zeroes the range, so running it over
+         * records would leak them. */
+        if (n > 0) {
+            g_ctrl_stage = 1;
+            return;
+        }
+        p2_hle_call_guest(ctor, cont, 0);
+        fprintf(stderr,
+                "[frontmgr] controller container ctor 0x40359130 -> flag(+0x20)=%u n=%ld\n",
+                (unsigned)(*(volatile unsigned char *)(uintptr_t)(cont + 0x20)), n);
+        g_ctrl_stage = 1;
+        return;
+    }
+    if (g_ctrl_stage == 1) {
+        /* The loader, with the asset descriptor at its own `0x403591a2`. It sets the flag and refills. */
+        if (n > 0) {
+            g_ctrl_stage = 2;
+            return;
+        }
+        if (g_ctrl_tries++ < 3) {
+            p2_hle_call_guest(load, cont, 0);
+            /* Name every record the loader produced (record + 8 is the data, + 0x20 the size), and the
+             * key the lookup will use (`&this+0x20`: data at +0x28, size at +0x40), so a failed lookup
+             * names both sides. Read-only. */
+            {
+                const uint64_t b1 = *(volatile uint64_t *)(uintptr_t)(cont + 0x8);
+                const uint64_t e1 = *(volatile uint64_t *)(uintptr_t)(cont + 0x10);
+                const long cnt = (long)((e1 - b1) / 0x150);
+                for (long r = 0; r < cnt && r < 12; r++) {
+                    const uint64_t rec = b1 + (uint64_t)r * 0x150;
+                    const uint64_t sz = *(volatile uint64_t *)(uintptr_t)(rec + 0x20);
+                    const uint64_t dp = *(volatile uint64_t *)(uintptr_t)(rec + 0x8);
+                    const char *str = (const char *)(uintptr_t)((sz >= 0x10) ? dp : rec + 0x8);
+                    char buf[64];
+                    size_t k = 0;
+                    for (; k < sizeof(buf) - 1 && k < sz && k < 40; k++) {
+                        char ch = str[k];
+                        buf[k] = (ch >= 0x20 && ch < 0x7f) ? ch : '.';
+                    }
+                    buf[k] = 0;
+                    fprintf(stderr, "[frontmgr]   record %ld name=\"%s\" size=%llu\n", r, buf,
+                            (unsigned long long)sz);
+                }
+                const uint64_t ksz = *(volatile uint64_t *)(uintptr_t)(ctl + 0x40);
+                const uint64_t kdp = *(volatile uint64_t *)(uintptr_t)(ctl + 0x28);
+                fprintf(stderr,
+                        "[frontmgr]   key &ctl+0x20: data=0x%llx size=0x%llx first=\"%c\"\n",
+                        (unsigned long long)kdp, (unsigned long long)ksz,
+                        (kdp && front_mapped(kdp, 1)) ? *(const char *)(uintptr_t)kdp : '?');
+            }
+            const uint64_t b2 = *(volatile uint64_t *)(uintptr_t)(cont + 0x8);
+            const uint64_t e2 = *(volatile uint64_t *)(uintptr_t)(cont + 0x10);
+            fprintf(stderr,
+                    "[frontmgr] controller container load 0x40359150 -> flag(+0x20)=%u n=%ld\n",
+                    (unsigned)(*(volatile unsigned char *)(uintptr_t)(cont + 0x20)),
+                    (long)((e2 - b2) / 0x150));
+        }
+        g_ctrl_stage = 2;
+        return;
+    }
+    if (g_ctrl_stage == 2) {
+        /* Always once: `0x40353470` reads `[this+0x50]` at `0x403534a0` and dereferences it at once, and
+         * a `+0x338` that happens to be non-zero does not mean `+0x50` is set (measured: it crashed at
+         * `0x403534a5` with `[this+0x50] = 0`). */
+        p2_hle_call_guest(res, ctl, 0);
+        fprintf(stderr,
+                "[frontmgr] controller resource 0x40353420 -> +0x50=0x%llx +0x58=0x%llx +0x338=0x%llx\n",
+                (unsigned long long)*(volatile uint64_t *)(uintptr_t)(ctl + 0x50),
+                (unsigned long long)*(volatile uint64_t *)(uintptr_t)(ctl + 0x58),
+                (unsigned long long)*(volatile uint64_t *)(uintptr_t)(ctl + 0x338));
+        g_ctrl_stage = 3;
+        return;
+    }
+    if (g_ctrl_stage == 3) {
+        const uint64_t scene = *(volatile uint64_t *)(uintptr_t)(ctl + 0x48);
+        if (scene && front_mapped(scene, 0x118)) {
+            g_ctrl_stage = 4;
+            return;
+        }
+        p2_hle_call_guest(fill_lookup, ctl, 0);
+        const uint64_t b2 = *(volatile uint64_t *)(uintptr_t)(cont + 0x8);
+        const uint64_t e2 = *(volatile uint64_t *)(uintptr_t)(cont + 0x10);
+        fprintf(stderr,
+                "[frontmgr] controller lookup 0x40353470 -> +0x48=0x%llx n=%ld phase=%d\n",
+                (unsigned long long)*(volatile uint64_t *)(uintptr_t)(ctl + 0x48),
+                (long)((e2 - b2) / 0x150), *(volatile int *)(uintptr_t)(ctl + 0x1c));
+        g_ctrl_stage = 4;
+        return;
+    }
+    /* Stage 4: the advance, only with a real scene and phase 0. */
+    const uint64_t scene = *(volatile uint64_t *)(uintptr_t)(ctl + 0x48);
+    const int phase = *(volatile int *)(uintptr_t)(ctl + 0x1c);
+    if (phase != 0 || !scene || !front_mapped(scene, 0x118)) {
+        fprintf(stderr,
+                "[frontmgr] controller advance skipped: +0x48=0x%llx (n=%ld) phase=%d\n",
+                (unsigned long long)scene, n, phase);
+        g_ctrl_stage = 5;
+        return;
+    }
+    g_ctrl_stage = 5;
+    const uint64_t ret = p2_hle_call_guest(advance, ctl, 0);
+    fprintf(stderr,
+            "[frontmgr] controller advance 0x40353960 -> phase %d -> %d +0x330=0x%llx ret 0x%llx\n",
+            phase, *(volatile int *)(uintptr_t)(ctl + 0x1c),
+            (unsigned long long)(front_mapped(ctl + 0x330, 8)
+                                     ? *(volatile uint64_t *)(uintptr_t)(ctl + 0x330)
+                                     : 0),
+            (unsigned long long)ret);
+}
+
 /* The module's own begin, `0x402ecff0(module)` (disassembled 2026-12-13 (ma)):
  *
  *     0x402ecfe0: cmpl $0x1,0x8(%rsi) / jne ret      the wrapper: only a message of type 1 enters
@@ -16762,6 +16930,7 @@ static uint64_t h_gnm_submit_and_flip(uint64_t count, uint64_t dcbs, uint64_t dc
 {
     front_manager_start();
     front_module_begin();
+    front_controller_advance();
     p2_guest_call_lock(1);
     const int retired_flip = gnm_retire(count, dcbs, dcb_sizes, ccbs, ccb_sizes);
     p2_guest_call_lock(0);

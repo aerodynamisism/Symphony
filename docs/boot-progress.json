@@ -49,7 +49,7 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.960-0.967. Gate 3 is NOT MET. The screen switch sits in state 1 because the TitleStateController's scene lookup has nothing to find: its record array at [ctl+0x308] holds 0 records (begin == end, measured), so +0x48 stays 0 and the phase raiser can only build a stand-in scene that blanks the frame.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.960-0.967. Gate 3 is NOT MET. The front-end controller's widget table at [ctl+0x308] was empty because its constructor never ran and the loader returned at its flag test; the port now runs the class's own ctor and loader and a fresh run reports 10 named widget records where it had none. The next wait is the lookup key at [ctl+0x20], which is still empty, so +0x48 stays 0 and the phase raiser is skipped.",
     "points": [
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
       "GPU: 100 % - the title screen is the guest's own composite, 100.0 % lit at colour ratio 0.960 after the switch left state 0 (0.967 in (lz)); the title fade's longest submission fell 1493.0 -> 1260.9 ms when the per-pixel stage rules were inlined",
@@ -57,7 +57,7 @@
       "Next: name the owner that should dispatch an update into the controller [switch+0x88] (class 0x40c37300, whose own vtable holds no writer of +0x1c), so its phase reaches 1 and the switch leaves state 1"
     ]
   },
-  "stop": "(ak) The TitleStateController's scene registry is empty: [ctl+0x310] == [ctl+0x318], n=0, so 0x403598a0 returns 0, +0x48 stays 0 and the switch waits in state 1. The asset that fills the array (0x40359150, from 0x4035349b) leaves it empty. Gate 3 NOT MET.",
+  "stop": "(am) The widget table at [ctl+0x308] is built now: 10 named records (Aim, Fire, BallCounter, FreeBallBucket, Multiplier, FreeBallMeter, Nudge, SlowAim, PauseMenu, SpeedUp), 44.5 flips/s, frame unchanged. Still open: the lookup key &[ctl+0x20] is empty (B12), so +0x48 = 0 and 0x40353960 is skipped.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,7 +114,7 @@
       "gap": "no screen reacts yet: the controller [switch+0x88] nothing updates is what stands between a key and a menu (B10)"
     }
   ],
-  "next_measurement": "Read 0x40c56968 as a descriptor, find the asset it names, and check the port's resource layer answer; one record in [ctl+0x308] makes 0x403598a0 return a real scene.",
+  "next_measurement": "Find what sets the name string at [ctl+0x20] (data +0x28, size +0x40) and run that producer; then 0x40353470 returns a real widget and the phase raiser can run.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0"
   ],

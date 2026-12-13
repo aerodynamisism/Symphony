@@ -18966,3 +18966,71 @@ bytes as (ai) and (aj)), so `tools/frame_compare.py` has nothing new to compare 
 **Next measurement.** Read `0x40c56968` as a descriptor (it is not a C string), find which asset it names,
 and check whether the port's resource layer answers that request; that is what would put one 0x150-byte
 record into `[ctl+0x308]`, make `0x403598a0` return a real scene, and let the advance draw it.
+
+## (am) the table behind the controller's `+0x308` is built by the app's own ctor and loader: 0 -> 10 named records, 2026-12-13
+
+**What (ak) left, re-measured.** The container at `[switch+0x88]+0x308` holds `begin == end` (0 records) and
+its byte at `+0x20` reads a non-zero value (`0xA0` in one run), so the loader returns at its first test.
+
+**Read from the image: the container, its ctor and its loader.**
+
+* `0x40359130(container)` is the **constructor**: `[container+0x20] = 0`, `[container+0x18] = 0`,
+  `[container+0x10] = 0`, `[container+8] = 0` (`0x40359130`-`0x4035914c`). The class calls it at
+  `0x403533a7`.
+* `0x40359150(container)` is the **loader**. `0x40359173` returns at once when `[container+0x20] != 0`.
+  Otherwise it opens the descriptor at `0x40c56968` through the asset manager (`0x40486300`, `0x4048e790`
+  at `0x403591ac`, `0x4048e4c0` at `0x403591c9`, `0x4048b730` at `0x403591da`), loads the asset by name
+  (`0x403ea820` at `0x40359265`), and on success calls `0x40359410(container, asset)` at `0x4035929e` and
+  sets `[container+0x20] = 1` at `0x403592a3`.
+* `0x40359410` clears the array (`0x4081c7f0` per 0x150-byte record, then `end = begin`) and refills it
+  from the asset's entries: a 0x20-byte table at `asset+0x20`, `[asset+0x14]` entries, each built by
+  `0x403594c0(container, entry)` at `0x40359476`.
+* A record is 0x150 bytes with its name `std::string` at `record+8` (size at `record+0x20`, SSO data in
+  place under 16 bytes); `0x403598a0` compares it with `strcmp` (`0x40914fb0`) at `0x403598f4`.
+
+**The table is the object's widget list, not a scene list.** Printing every record's name gives, in order:
+`Aim`, `Fire`, `BallCounter`, `FreeBallBucket`, `Multiplier`, `FreeBallMeter`, `Nudge`, `SlowAim`,
+`PauseMenu`, `SpeedUp` — **10 records, all names 15 characters** (`out/logs/mx3.log`). So the earlier
+"scene registry / stand-in scene" reading in (ak) is **superseded**: `+0x308` holds the widget table that
+`0x40353470` looks a widget up in by name, not scenes.
+
+**The root cause of the empty table (case (i): the filler never ran on a constructed container).** Nothing
+had called `0x40359130` on this path, so `[container+0x20]` held a stale non-zero byte and `0x40359150`
+returned at `0x40359173` before loading anything. The port now runs the pair in the app's own order, from
+`front_controller_advance()` (`src/runtime/modules/libgnmdriver.c`, the stage list; stages 0-1 run on every
+build, the rest stay behind `P2_CTRL_ADVANCE=1`):
+
+    [frontmgr] controller container ctor 0x40359130 -> flag(+0x20)=0 n=0
+    [frontmgr] controller container load 0x40359150 -> flag(+0x20)=1 n=10
+    [frontmgr]   record 0 name="Aim............" size=15   … record 9 name="SpeedUp........"
+
+Both take only `this` in `rdi` and return nothing; the ctor runs only while the array is empty (it zeroes the
+range, so running it over records would leak them).
+
+**Measured, default build (no env var):** `n = 10`, all names readable, exit 0, **44.5 flips/s**, and the
+flip-260 dump is byte-identical (`sha256 a2f5c083ace2cfed008fd148d32c12f1febc5b5e9b1fa6481fe2e7677c1fee6f`,
+`out/mx-d260`). No fault in any run of this pass.
+
+**What is still open, precisely.** The name lookup is still empty at its *key*: `0x40353470` passes
+`&[this+0x20]`, whose data word (`+0x28`) and size (`+0x40`) both read 0, so `0x403598a0` searches for an
+empty name and returns 0, `+0x48` stays 0, and the phase raiser `0x40353960` is skipped
+(`[frontmgr] controller advance skipped: +0x48=0x0 (n=10) phase=0`, `out/logs/mx6.log`). No widget is read
+by anything yet, so the picture and the switch stay where they were; the table is now real and named, which
+is the precondition for the next step.
+
+**Build, tests, guest run.** Build warning-clean; `ctest` **26/26**; runs exit 0 with no `SIGSEGV`; frame
+rate 44.5/s against 44.4/s before.
+
+**Reference sweep.** `python3 tools/ref_search.py 'hud widget table asset load by name strcmp records'`:
+NOT COVERED by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The widget table is engine content, so nothing
+was copied.
+
+**Reference comparison.** Not run: no frame changed (the flip-260 dump is the same bytes as (ai)-(ak)), so
+`tools/frame_compare.py` has nothing new; `scripts/reference_probe.sh` cannot run on this machine
+(`docs/TOOLING.md`).
+
+**Next measurement.** Find what sets the name string at `[ctl+0x20]` (data `+0x28`, size `+0x40`) — the
+widget the object asks for — and run that producer; then `0x40353470` returns a real widget, `+0x48` is
+non-zero and `0x40353960` can run instead of being skipped.
