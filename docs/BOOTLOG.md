@@ -18292,3 +18292,55 @@ quoted above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOO
 **Next measurement.** Extend the full-target row path to a constant non-unit tint, then measure the three
 115-124 ms draws and the presenting flip's mean composition before and after, with the frame diff on the
 same flips.
+
+## (jg) the row-path tint generalisation was built, measured, and discarded; the 115-124 ms draws are not in that class
+
+**What was tried.** The full-target row path was generalised to a blended draw with a constant **non-unit**
+tint: `quad_full_target_rows_impl()` (`src/runtime/modules/libgnmdriver.c:7730`) applied `texel * tint`
+per pixel with the per-pixel loop's own arithmetic, the row scan and the opaque-row memcpy were made
+unit-tint only, and the dedupe and present-alias short cuts gained the same guard, with the gate at
+`:8250` changed to `(!textured || unit_tint || blend)`.
+
+**Measured: no gain, so it was reverted.** Three 20 s runs on the candidate read **18.6 / 10.7 / 16.8
+flips/s** against (jf)'s 23-26, and its title run `out/logs/jg4.log` presented **54 % black frames in 6 of
+10** - the guest had moved to its menu screen - plus **one SIGSEGV**. The rule is therefore back to (jf)'s
+and the only addition kept from this pass is the instrument below.
+
+**Measured: why the generalisation could not help.** The new `P2_GPU_ROW_GATE=1` trace prints the four
+flags the row path decides on for every full-target textured draw, and every one of them already reads
+`full 1 const 1 same 1 unit 1` (`out/logs/jg2.log`: draws #8, #47-#66, #89). The three expensive draws have
+no line at all, so they never enter the `full_target` branch: they are the per-pixel loop's own
+non-full-target case (`[copy] slow: per-quad ... blend 1 ... 2,074,080 pixel(s)`, `out/logs/jd5.log`), not a
+tint gate. The premise of this pass - that they miss the row path because the tint is not unit - is
+**disproved** by that trace, and the next attempt has to name their geometry first.
+
+**Measured: the frame and the flip series after the revert.** One fresh run, `out/logs/jg5.log`, exit 0,
+0 fault lines, 10 frames from flip 430: **black 0.00 % in 10 of 10 frames**, lit 100.00 %. Three 20 s runs
+of the reverted build read 14.9 / 15.7 / 17.2 flips/s; the host's spread across this pass alone is
+10.7-26.1, so the band is still not met and the number is recorded rather than smoothed.
+
+**The fault reappeared once, and its registers are here.** `out/logs/jg4.log:554214`: `SIGSEGV: address
+0x6`, `rip 0x7fe2fb6b83fc _ZNK10__cxxabiv117__class_type_info11__do_upcastEPKS0_PPv+0x3c`, `rsp 0x207ef690`
+(the guest stack), `rbx 0x6`, `rdx 0x6`, reached through `p2_import_call` after 73,559,231 imports. So the
+**guest** calls the host's `__class_type_info::__do_upcast` with a type object of `0x6` - a small integer,
+not a pointer - which is the RTTI binding of (jw) seeing a `dst_type` the guest built from a value it read
+out of a structure, not a race in the port. It did not recur in `out/logs/jg5.log` (exit 0, 0 faults).
+
+frame diff: port `out/jg5` median 1,364 colours at 100.0 % lit against `out/ref-reference/frames` median
+1,361 at 100.0 % lit on the common 1280x720 grid, colour_ratio 0.998, median_lit +0.0 pp; black 0.00 % on
+both sides. That is the closest frame diff this project has measured.
+
+**Reference sweep.** `python3 tools/ref_search.py 'row path constant tint blend alpha row-copy'`: **NOT
+COVERED** by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4) - a GPU has no row path to generalise. Recorded in
+`docs/BLOCKER-REFERENCES.md` (jg).
+
+**Reference comparison.** `python3 tools/frame_compare.py out/jg5 --against out/ref-reference/frames`,
+quoted above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`).
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26; `out/logs/jg5.log` exit 0, 0 fault lines.
+
+**Next measurement.** Name the geometry of the three 115-124 ms draws before changing a path: print each
+one's `full_target` inputs (quad bounds, UV rect, atlas size, blend and tint) at the draw that costs
+more than 10 ms, so the next change targets the branch they actually take.

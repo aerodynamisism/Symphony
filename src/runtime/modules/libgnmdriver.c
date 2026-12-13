@@ -7691,6 +7691,7 @@ static void quad_full_target_rows_impl(uint8_t *dst, unsigned dw, unsigned dh, u
 {
     uint8_t col[4] = {(uint8_t)(tint[0] * 255.0f), (uint8_t)(tint[1] * 255.0f),
                       (uint8_t)(tint[2] * 255.0f), (uint8_t)(tint[3] * 255.0f)};
+
     /* A target whose pitch is its row width is the whole surface in one block: one 8.3 MB memcpy
      * instead of 1080 row calls, which is the same bytes for a target the row loop copies one row
      * at a time anyway. */
@@ -8376,7 +8377,26 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         /* A textured draw with a non-unit tint still needs the multiply per pixel, so it keeps
          * the loop; its tint is the draw's pixel program's, which this frame never sets to
          * anything but 1 (measured (bl): every [quad] line reads 1 1 1 1). */
+        /* (jg) Tried and **reverted**: letting a blended constant non-unit tint take the row path (with
+         * the tint applied per pixel in the row loop, `quad_full_target_rows_impl()`) measured no gain
+         * on the loading phase - 18.6 / 10.7 / 16.8 flips/s against (jf)'s 23-26 - and the run with it
+         * presented 54 % black frames and one SIGSEGV (`out/logs/jg4.log`), so it was discarded and the
+         * rule is (jf)'s. The three 115-124 ms draws it was written for do not carry the flag set this
+         * path decides on: at draw numbers with a `[rowgate]` line every full-target textured draw is
+         * already `const 1 same 1 unit 1`, and the expensive ones have no line (added 2026-12-12 (jg)). */
         const int row_path = constant_tint && same_size_uv && (!textured || unit_tint);
+        /* `P2_GPU_ROW_GATE=1`: the four flags the row path decides on, for every full-target textured
+         * draw, so a draw that misses it says which condition refused (added 2026-12-12 (jg)). */
+        if (getenv("P2_GPU_ROW_GATE") && textured && full_target) {
+            static unsigned told_gate;
+            if (told_gate++ < 400u)
+                fprintf(stderr,
+                        "[rowgate] draw #%lu full %d const %d same %d unit %d blend %d tint %.4f %.4f"
+                        " %.4f %.4f atlas %ux%u target %ux%u\n",
+                        draw_no, full_target, constant_tint, same_size_uv, unit_tint, blend,
+                        (double)q.c[0][0], (double)q.c[0][1], (double)q.c[0][2], (double)q.c[0][3],
+                        aw, ah, dw, dh);
+        }
         if (row_path) {
             if (textured && atlas == g_row_last_src && dst == g_row_last_dst)
                 g_row_repeats++;
