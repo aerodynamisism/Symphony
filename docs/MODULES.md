@@ -3678,3 +3678,31 @@ while `+0x48` is 0, so no path can draw a stand-in.
 Name member: `std::string`-shaped at `ctl+0x20`, **buffer `+0x28`, length `+0x40`**, small-string below 16.
 Only writer: `0x40353850`, and it writes the empty literal. No producer of a non-empty name exists in the
 image — see the (ao) BOOTLOG entry.
+
+### The slot table of `[switch+0x88]`, read from the object (ap)
+
+`[ctlvt]` (one shot, `front_switch_watch()`) reads the vtable at `0x40c37300` from the data segment:
+
+| Slot | Target | Role |
+| --- | --- | --- |
+| `0x068` | `0x40351370` | message entry the router calls (countdown tick at `0x403514a0`) |
+| `0x1a8` | `0x40353420` | service resolver |
+| `0x1b8` | `0x40353470` | find tutorial by name |
+| `0x1c0` | `0x40353850` | reset (name := `""`) |
+| `0x1c8` | `0x40353900` | message handler, sole caller of the phase raiser `0x40353960` |
+| `0x1d0` | `0x403538e0` | clears the name range |
+| `0x1d8` | `0x403538b0` | `0x402d66f0([this+0x338])` |
+| `0x1e0` | `0x403538c0` | `0x402d6790([this+0x338])` |
+| `0x1e8` | `0x403538d0` | predicate `phase == 3` |
+
+The only dispatcher of that chain in the image is `0x40014030` (its loop calls `*0x1b8` at `0x400141c2`,
+`*0x1c0` at `0x40014200`, `*0x1c8` at `0x40014218`, with the global queue at `0x40c53270`). Traps at
+`0x14030`, `0x141c2`, `0x14200`, `0x14218` and `0x353900` all report no hit (`out/logs/pump2.log`,
+`pump3.log`): the chain is not ticked. Status: `unknown` for that object's owner.
+
+### A scripted press moves the front end 0 -> 1 (ap, guest-verified)
+
+`P2_PAD_SCRIPT="7000:4000,7400:0"` (400 ms Cross through `libScePad`'s overlay) makes
+`[switch+0x220]` go 0 -> 1 at 7.48 s (`out/logs/sc1.log`), through the app's own handler `0x403000e6`'s
+predecessor `0x403000ce`. Without a press the state stays 0 for 16 s. State 1 then waits for
+`[switch+0x88]+0x1c == 1` and nothing sets it.

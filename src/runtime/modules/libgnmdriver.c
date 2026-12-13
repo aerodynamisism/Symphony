@@ -16269,6 +16269,33 @@ static void front_switch_watch(void)
                     (long long)((ce - cb) / 0x150), (unsigned long long)q[4]);
 
         }
+        /* One-shot: the real slot table of the object at `[switch+0x88]`, read from its vtable in the
+         * data segment (which `out/disasm/load0.bin` does not carry). Every target is printed, and the
+         * entries this pass cares about are named, so a dispatcher can be found by offset instead of by
+         * guessing which slot drives the phase. Read-only. */
+        static int g_vt_dumped;
+        if (!g_vt_dumped) {
+            g_vt_dumped = 1;
+            const uint64_t vt = *(volatile uint64_t *)(uintptr_t)o88;
+            fprintf(stderr, "[ctlvt] ctl 0x%llx vtable 0x%llx\n", (unsigned long long)o88,
+                    (unsigned long long)vt);
+            for (unsigned slot = 0; slot < 0x40; slot++) {
+                const uint64_t at = vt + (uint64_t)slot * 8;
+                if (!front_mapped(at, 8))
+                    break;
+                const uint64_t fn = *(volatile uint64_t *)(uintptr_t)at;
+                const char *name = "";
+                if (fn == 0x40353470ull) name = "  <- find-tutorial-by-name";
+                else if (fn == 0x40353850ull) name = "  <- reset(name := "")";
+                else if (fn == 0x40353900ull) name = "  <- msg handler, calls 0x40353960";
+                else if (fn == 0x40353960ull) name = "  <- phase raiser (+0x1c = 1)";
+                else if (fn == 0x403538d0ull) name = "  <- predicate phase == 3";
+                else if (fn == 0x40353dc0ull) name = "  <- activate";
+                else if (fn == 0x40353d80ull) name = "  <- service resolve";
+                fprintf(stderr, "[ctlvt] slot 0x%03x = 0x%llx%s\n", slot * 8, (unsigned long long)fn,
+                        name);
+            }
+        }
     }
 }
 

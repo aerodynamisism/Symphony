@@ -12,7 +12,16 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (ao): **Gate 3 is NOT MET. The `+0x88` object is a tutorial director, and its tutorial
+- Current stop (ap): **Gate 3 is NOT MET. The front end leaves state 0 only on a pad press, and
+  state 1 never leaves because its gate is phase `1` and nothing sets it.** Measured: the object at
+  `[switch+0x88]` has vtable `0x40c37300` with slot `0x1b8` = find-tutorial-by-name, `0x1c0` = reset
+  and `0x1c8` = the message handler that alone calls the phase raiser `0x40353960`; the only
+  dispatcher of those slots is the per-frame update `0x40014030` (`call *0x1c8(%rax)` at `0x40014218`,
+  queue at `0x40c53270`), and traps at `0x14030`/`0x141c2`/`0x14200`/`0x14218`/`0x353900` report no
+  hit, so it never runs. A scripted 400 ms Cross at 7000 ms does move state 0 -> 1 through the app's
+  own handler (press costs nothing: 55.9 vs 55.7 flips/s at 16 s). Frame unchanged
+  (`a2f5c083…`), still the title screen.
+- Previous stop (ao): **Gate 3 is NOT MET. The `+0x88` object is a tutorial director, and its tutorial
   name has no producer in the image.** The name member (`ctl+0x20`: buffer `+0x28`, length `+0x40`) is
   written by exactly one function, the reset `0x40353850`, and only with the empty literal
   `0x40968c38`. `0x40353470` is *find tutorial by name* (its error text is

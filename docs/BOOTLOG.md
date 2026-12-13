@@ -19095,3 +19095,76 @@ that instruction is inside `0x40353470`.
 **Next measurement.** The switch's state-1 gate reads `[switch+0x88]`; read the caller of the *switch*
 update and find whether another object (the app's front-end flow) holds the tutorial name it wants. If the
 name is meant to come from a resource (a level or tutorial descriptor), load that resource.
+
+## (ap) the real vtable slot table, the press that moves state 0->1, and the pump that never runs, 2026-12-13
+
+Command: `./build/src/p2boot Game/CUSA00743 --timeout 20` (default), then
+`P2_PAD_SCRIPT="7000:4000,7400:0" P2_FLIP_EVERY=150 P2_FRAME_DIR=out/scr1 ./build/src/p2boot
+Game/CUSA00743 --timeout 26`, then the breakpoint runs below. Exit status 0 in every run, no fault.
+
+**Thread 1: the slot table, read from the object, not guessed.** New one-shot probe `[ctlvt]`
+(`front_switch_watch()`, `src/runtime/modules/libgnmdriver.c`) reads the vtable pointer of the object at
+`[switch+0x88]` and prints every slot from the data segment, which `out/disasm/load0.bin` does not carry
+(`out/logs/vt1.log`). The entries that matter:
+
+    [ctlvt] ctl 0x555e5c2a3cd0 vtable 0x40c37300
+    [ctlvt] slot 0x068 = 0x40351370   (the message entry the router does call)
+    [ctlvt] slot 0x1a8 = 0x40353420   (service resolver)
+    [ctlvt] slot 0x1b8 = 0x40353470   <- find-tutorial-by-name
+    [ctlvt] slot 0x1c0 = 0x40353850   <- reset (name := "")
+    [ctlvt] slot 0x1c8 = 0x40353900   <- msg handler, calls 0x40353960
+    [ctlvt] slot 0x1e8 = 0x403538d0   <- predicate phase == 3
+
+So the pair is slots `0x1b8` and `0x1c0`, and the phase-raiser entry is slot `0x1c8`.
+
+**Thread 1: the dispatcher exists and never runs.** The image does contain `call *0x1b8(%rax)` at
+`0x400141c2`, `call *0x1c0(%rax)` at `0x40014200` and `call *0x1c8(%rax)` at `0x40014218`, all inside the
+per-frame update that starts at `0x40014030` (it reads its own clock at `+0x2b8`, its delta at `+0x2c0`,
+then dequeues from the global queue at `0x40c53270` through `*0x198(%rax)` at `0x40014191` and dispatches
+each message to `this` with `rdi = this, rsi = msg`). Measured: armed traps at `0x141c2`, `0x14200`,
+`0x14218` and `0x353900` report **no hit**, and a trap at the update itself (`0x14030`) also reports **no
+hit** (`out/logs/pump2.log`, `pump3.log`, `[trace] break armed at guest 0x…`). The dispatch function that
+would invoke slot `0x1c8` is therefore never entered on this path, so the phase raiser cannot run.
+
+**Thread 2: the press is real and the app's own handler moves state 0 -> 1.** With a 400 ms Cross press
+at 7000 ms delivered through `libScePad`'s scripted overlay (the same `SerPadData` a controller fills,
+`src/runtime/modules/libpad.c`, the `P2_PAD_SCRIPT` block):
+
+    [hle] libScePad: scripted input at 7000 ms -> buttons 0x4000
+    [frontmgr] screen switch … state(0x220)=1 p1(app+0x6ee)=1 …
+
+state becomes 1 at 7.48 s, right after the press; a run with no press stays 0 for 16 s. A second and a
+third press (12000 ms, 17000 ms) change nothing: state stays 1 and `[switch+0x88]+0x1c` stays 0.
+
+**State 1's gate is phase 1, not 3.** `0x403000e6: cmpl $0x1,0x1c(%rdi); jne 0x40300212` — the switch
+needs exactly `1`, which only `0x40353960` writes (`+0x1c = 1`); the `== 3` predicate at slot `0x1e8` is a
+different question. So neither the tutorial name nor phase 3 can satisfy it.
+
+**Frame and rate, measured.** `out/scr1/flip-0450.png`, `out/scr2/flip-0200.png` and
+`out/scr2/flip-0400.png` are all byte-identical to the previous passes:
+`sha256 a2f5c083ace2cfed008fd148d32c12f1febc5b5e9b1fa6481fe2e7677c1fee6f` — same as
+`out/lz-settled/flip-0460.png`'s content family, so `tools/frame_compare.py` has no new pair and the frame
+still depicts the **title screen** (wordmark, rainbow, sunburst, PLAY pill); no new image was produced, and
+no image changed, so nothing new was viewed. Rate: default 55.7 flips/s and press 55.9 flips/s on the same
+16 s run (`out/logs/r-def16.log`, `r-scr16.log`), so the press costs nothing; 26-28 s runs of either kind
+report 25-28 flips/s, which is the run length, not the press.
+
+**What this pass changes in code.** One one-shot probe (`[ctlvt]`, no per-flip work, default on, read-only)
+that turns the slot layout from a guess into guest-read data. No field is written, no fallback is back, and
+the default frame is unchanged.
+
+**Where the transition is blocked, exactly.** `[switch+0x88]+0x1c` must be `1`; the only writer is
+`0x40353960`, reachable only through slot `0x1c8` = `0x40353900`, whose only possible caller is
+`call *0x1c8(%rax)` at `0x40014218` inside the update `0x40014030` — measured never to run. The missing
+producer is that update: the object whose vtable dispatches the chain is not ticked on this path (its
+message queue lives at `0x40c53270`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'vtable slot dispatch message pump update handler'`:
+**NOT COVERED** by all 20 checkouts; the dispatch chain is engine code and nothing was copied.
+
+**Reference comparison.** Not run: no frame changed, so `tools/frame_compare.py` has no new pair
+(`scripts/reference_probe.sh` needs hardware this machine does not have, `docs/TOOLING.md`).
+
+**Next measurement.** Find who ticks `0x40014030`'s class — its registration or its vtable — and whether
+the port serves the task/thread that would run it. If the object exists at runtime, break at its tick and
+read `this`; if it does not exist, that is the missing subsystem to build.

@@ -4359,3 +4359,14 @@ resogun-recomp, shadPS4, uplift, vulkan-ps4).
 | --- | --- | --- | --- | --- | --- |
 | B12 | The switch cannot reach state 2: the tutorial director's name (`ctl+0x28` buffer, `ctl+0x40` length) is empty, so `0x40353470` finds nothing and phase never becomes 3 | **No producer exists in the image.** The only writer of the name is `0x40353850`, which assigns the empty literal `0x40968c38`; there is no `call 0x40353470`/`0x40353850`/`0x40353960` and no `call *0x1c8(%r…)` anywhere, so the caller that would pick a tutorial is absent | needs the front-end flow owner that selects a tutorial (a level or tutorial descriptor resource) | open | `[frontmgr] tutorial name at ctl+0x20 is empty … n=10 phase=0` (`out/logs/mx7.log`); frame sha unchanged |
 | B13 | The type-1 message is dropped at `0x403514c9` while `[ctl+0x34] == -1` | **Not a blocker for the name**: `0x403514a0` is a countdown tick (decrement at `0x403514ce` while positive); `-1` is the idle value written only by the teardowns `0x40350fb8`/`0x40351230` | none | closed as a wrong lead | disassembly of `0x403514a0`, `0x40350fb8`, `0x40351230` |
+
+## (ap) vtable slot dispatch and the message pump
+
+**Pattern.** `python3 tools/ref_search.py 'vtable slot dispatch message pump update handler'` — **NOT
+COVERED** by all 20 checkouts.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B12 | `[switch+0x88]+0x1c` never becomes 1, so state 1 never leaves | The writer `0x40353960` is reachable only through vtable slot `0x1c8` (`0x40353900`), whose only dispatcher is the per-frame update `0x40014030` (calls `*0x1c8` at `0x40014218`). That update **never runs**: traps at `0x14030`/`0x141c2`/`0x14200`/`0x14218` report no hit | the owner of `0x40014030` (queue at `0x40c53270`) is not ticked; needs that subsystem | open | `out/logs/pump2.log`, `pump3.log` |
+| B14 | The title is left only by a press: state 0 waits for input | **Not a bug.** With `P2_PAD_SCRIPT` the app's own handler moves 0 -> 1 at 7.48 s | none | closed (behaviour confirmed) | `out/logs/sc1.log` |
+| B15 | State 1 needs phase `1`, not `3` | `0x403000e6: cmpl $0x1,0x1c(%rdi)`; the `==3` predicate is slot `0x1e8` and answers a different question | none | closed (reading corrected) | disassembly `0x403000e6` |
