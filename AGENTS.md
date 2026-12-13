@@ -27,19 +27,19 @@ Symphony (Peggle 2 Ps4 Recomp) — Peggle 2 for PS4, `CUSA00743`. Read [README.m
 
 ## Gate 3 status (owner's gate) — NOT MET
 
-Recorded 2026-12-11 (pass (ft)). Gate 3 asks for a captured frame whose image is the game's title
-screen rather than the texture atlas sheet. The newest capture is the atlas sheet at 61 s and at
-120 s (41,437 colours, 65.7 % lit), confirmed by `cloud_read_image`; `tools/frame_compare.py` against
-`out/ref-reference/frames` reads the port at median 2,145 colours and 65.4 % lit against the
-reference's median 1,361 colours at 100.0 % lit (colour ratio 0.634), pairing the port's newest flip
-with the reference's title-screen `frame-0039.png` (2,663 colours, 100 % lit).
+Recorded 2026-12-12 (pass (jb)); supersedes (ft), whose capture was the atlas sheet. The presented
+frame's own image **is** the title screen: `out/jb1/frame-0000.png` (flip 430) shows the wordmark, the
+rainbow, the sunburst and the PLAY pill, viewed with `cloud_read_image`. The open gap is fidelity, not
+content. `tools/frame_compare.py out/jb1 --against out/ref-reference/frames` reads the port at median
+1,628 colours and 99.7 % lit against the reference's median 1,361 at 100.0 % (colour ratio 0.836), and
+the port's frame holds 0.44 % pure-black pixels in two left-edge corner triangles against the
+reference's 0.00 %. The label in the pill reads three glyphs because the guest submits three
+(`out/logs/jb7.log`, `[census]` of the label's own draws), so that is upstream of the composition.
 
-The measured cause is in `docs/BOOTLOG.md` (ft): the port's own composition allowance
-(`P2_GPU_COMPOSE_BUDGET_MB`, 8 MB per flip) is smaller than one 1920x1080 target (8.29 MB), so it
-composes about one full-target draw per flip and skips the rest — `[compose] 200000 draw(s): ...
-190732 skipped`. Raising the allowance to 512 MB changes the picture from the atlas sheet to a flat
-colour, which proves the budget, not the guest, decides the frame. Do not write this as met until a
-captured frame's own image shows the title screen.
+Do not write Gate 3 as met until a captured frame's own image matches the reference: black at or near
+0.00 % and the colour comparison at 1.0 on a phase-matched flip. The per-flip composition allowance
+(`P2_GPU_COMPOSE_BUDGET_MB`, measured in (ft)) no longer selects the picture: presented surfaces and
+the surfaces the presenter reads are exempt from it (`libgnmdriver.c`, the budget gate).
 
 ## Performance and platform floor
 

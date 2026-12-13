@@ -10956,7 +10956,23 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
          * window and the first records the same `xf_fetch()` the quad path uses. */
         if (!fill_ok && getenv("P2_GPU_FILL_TRACE")) {
             static unsigned told_fill;
-            if (told_fill++ < 6u) {
+            /* `P2_GPU_FILL_TRACE_FROM=<flip>`: start the trace at that flip. The loading phase alone
+             * spends the cap, so without it the title's own failed fills are never printed
+             * (measured 2026-12-12 (jb)). */
+            static unsigned long fill_from;
+            static int fill_from_read;
+            if (!fill_from_read) {
+                fill_from_read = 1;
+                const char *e = getenv("P2_GPU_FILL_TRACE_FROM");
+                fill_from = e ? strtoul(e, NULL, 0) : 0ul;
+            }
+            if (p2_vo_flips() >= fill_from && told_fill++ < 6u) {
+                float fm[16];
+                const int have_m = quad_matrix(fm);
+                fprintf(stderr, "[filltrace] #%lu: matrix %s", draw_no, have_m ? "ok" : "NONE");
+                for (unsigned k = 0; have_m && k < 16u; k++)
+                    fprintf(stderr, "%s%g", (k % 4u) ? " " : " |", (double)fm[k]);
+                fprintf(stderr, "\n");
                 xf_vsharp fp, fu;
                 const int hp = xf_vsharp_at(g_xf_attr_tab, 0u, &fp);
                 const int hu = xf_vsharp_at(g_xf_attr_tab, 1u, &fu);

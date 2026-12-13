@@ -4093,3 +4093,27 @@ rasterisers do not truncate primitive lists.
 | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- |
 | faint straight wedges in the title background | `P2_QUAD_MAX=6` truncated triangle lists (`prim=4`) with 9/12/15/18 records (fan from vertex 0, apex repeated every triple) after the first two triangles; the rest of the fan was never painted | none | **guest-verified fixed (ja)** | wedge metric theta 15 rho 420: iz630 22.67 -> ja-fix6 2.50 (reference 3.17); frame diff port median 1,551 colours at 99.8 % lit vs reference 1,361 at 100.0 %, colour ratio 0.877; `out/ja-fix6/flip-0560.png` beside `out/iz-fix4/flip-0630.png` and `out/ref-reference/frames/frame-0039.png` |
+
+### (jb) degenerate fills, the three-glyph label, and the corner gap
+
+Sweep `python3 tools/ref_search.py 'render target clear colour CB_COLOR0_CLEAR_WORD'`: **NOT COVERED** by all
+20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4,
+uplift, vulkan-ps4) for that phrasing, so it was retried as `python3 tools/ref_search.py 'clear_word0'`, which
+hits `bbport/gpu/render/gcn_to_vk.cpp:627`, `bbport/gpu/render/gcn_to_vk.h:64`,
+`shadPS4/src/core/devtools/widget/reg_popup.cpp:57`, `shadPS4/src/core/devtools/gcn/gcn_context_regs.cpp:54`,
+`shadPS4/src/video_core/amdgpu/regs_color.h:204`,
+`resogun-recomp/gpu/shadps4/video_core/renderer_vulkan/liverpool_to_vk.cpp:842`,
+`resogun-recomp/gpu/shadps4/video_core/amdgpu/regs_color.h:196`, `opengnm/include/gnm_rendertarget.h:137`,
+`opengnm/docs/reference/rendertarget.md:95`, `Kyty/source/emulator/src/Graphics/GraphicsRun.cpp:2022`,
+`Kyty/source/emulator/src/Graphics/Graphics.cpp:1015`, `ChonkyStation4/GCN/RegisterOffsets.hpp:434`,
+`GPCS4/Tools/gc_9_2_1_sh_mask.h:19453`, `fpPS4/tools/gfx6_chip/si_ci_vi_merged_offset.h:463`,
+`orbital-qemu/hw/ps4/liverpool/gca/gfx_7_2_d.h:120`; the `clear_word0` sweep is **NOT COVERED** by EmuFive,
+OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries, opengnm-stack, peggle2recomp,
+uplift, vulkan-ps4.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| 23 untextured fills per title flip write no pixel | the guest's own six records collapse to a 0-width or 0-area quad (`(960,950)-(960,952)`, all-zero windows); the paint's `fabsf(area) < 1e-6` test refuses them as the records say | none | **rejected as a defect (jb)** | `out/logs/jb8.log` `[filltrace]`, matrix and position V# both resolving |
+| the pill's label reads "LAY" because the port drops the P | the guest submits twelve label draws at three x positions only, four passes each; no fourth position exists in its stream | the label's source is upstream of the composition | **open (jb)**, not a composition drop | `out/logs/jb7.log` `[census]` #24579..#24590 |
+| 0.44 % of the presented frame is pure black, in two left-edge corner triangles | the two corners lie outside every background triangle (background reaches `x 0` only at `y 215..989`); the console covers them, and the mechanism is the guest's clear colour or a differently placed background quad | `CB_COLOR0_CLEAR_WORD0/1` read, or the background quad's placement | **open (jb)** | black mask on `out/jb1/frame-0000.png`; `[corner]`/`[area]` in `out/logs/jb9.log` |

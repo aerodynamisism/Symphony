@@ -1,7 +1,7 @@
 {
   "title": "Symphony boot progress",
   "subtitle": "Peggle 2 for PS4, CUSA00743",
-  "updated": "2026-12-12",
+  "updated": "2026-12-13",
   "overall": {
     "label": "layer coverage",
     "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -31,15 +31,15 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and not the texture atlas page. The diagonal seam is fixed. The faint background wedges over the title sky are fixed by raising P2_QUAD_MAX from 6 to 32 so triangle-list draws with 9/12/15/18 records paint all their triangles. Gate 3 is NOT MET: the captured frame is the title screen but the reference comparison is a colour ratio of 0.877, not yet 1.0.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen. The diagonal seam and the background wedges are fixed. Gate 3 is NOT MET: the title frame measures a colour ratio of 0.836 against the reference, and 0.44 % of the frame is still pure black in two left-edge corner triangles; the PLAY label reads three glyphs because the guest submits three.",
     "points": [
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
-      "GPU: 100 % - the title background fans now paint completely; the only remaining gap is the reference colour ratio",
+      "GPU: 100 % - the title screen is the guest's own composite; open defects are a 0.44 % black corner gap and a colour ratio of 0.836",
       "Audio/input/save/profile: pad live, ATRAC9 decodes, save reads work",
-      "Next: measure reference frame diff at a matched animation phase and update Gate 3 when the port's own title screen matches the reference"
+      "Next: read the guest's clear colour at a presented-chain surface's first write of a flip and paint it, then re-measure the frame's black fraction"
     ]
   },
-  "stop": "(ja) Background wedges fixed: P2_QUAD_MAX 6->32 so triangle-list fans (9/12/15/18 records) paint fully. Frame diff: port 1,551 colours at 99.8% lit vs ref 1,361 at 100%, ratio 0.877. Wedge metric theta 15 rho 420: 22.67 -> 2.50 (ref 3.17). Gate 3 NOT MET until phase-matched title frame at ratio 1.0.",
+  "stop": "(jb) The frame is the title screen. This pass measured three open items and shipped no pixel change: the 23 'no geometry' fills per flip are degenerate by the guest's own records, the PLAY label is submitted with three glyph quads, and 0.44 % of the frame is pure black in two left-edge corner triangles. Frame diff 1,628 vs 1,361 colours, ratio 0.836. Gate 3 NOT MET.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -86,8 +86,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 100,
-      "detail": "(ja) One owner for draw record; cloud fans (prim=4, 9-18 verts) paint fully via P2_QUAD_MAX 6->32. Frame diff 1,551 vs 1,361 colours, ratio 0.877.",
-      "gap": "Gate 3 needs phase-matched title frame at colour ratio 1.0"
+      "detail": "(jb) Title frame re-measured on this build: 1,628 colours at 99.7 % lit against the reference's 1,361 at 100.0 %, colour ratio 0.836; 0.44 % of the frame is still pure black, in two left-edge corner triangles.",
+      "gap": "Gate 3 needs a phase-matched title frame at colour ratio 1.0; 0.44 % of the frame is still pure black at the left corners (reference 0.00 %)"
     },
     {
       "name": "Audio, input, save, profile",
@@ -96,10 +96,10 @@
       "gap": "ATRAC9 encode, save write, profile detail, Trophy/NP not exercised in the front-end"
     }
   ],
-  "next_measurement": "Phase-matched capture to flip 630 (fixed build, timeout ~300 s); compare with iz-fix4/flip-0630.png and frame-0039.png via frame_compare.py and wedge metric. If colour ratio reaches 1.0, Gate 3 met.",
+  "next_measurement": "Read the guest's clear words (CB_COLOR0_CLEAR_WORD0/1, context 0x320/0x321) at a presented-chain surface's first write of a flip; if the guest clears, paint it and re-measure the 0.44 % black.",
   "verified": [
     "(iz) guest run exit 0, 0 faults, 171 flips; seam edges >60: 12 -> 111 (ref 107); pill cap 18 -> 52 rows",
-    "(ik) p2_clip_fold() pinned by test_clip_rect.c; ctest 26/26",
+    "(jb) exit 0, 0 faults, 3 title frames from flip 430; 1,628 colours at 99.7 % lit vs 1,361 at 100.0 %, ratio 0.836; black 0.44 % vs 0.00 %",
     "(ja) P2_QUAD_MAX 6->32; wedge theta 15 rho 420: 22.67 -> 2.50 (ref 3.17); frame diff 1,551 vs 1,361 colours, ratio 0.877"
   ],
   "phases": [

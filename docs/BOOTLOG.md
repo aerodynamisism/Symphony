@@ -17951,3 +17951,75 @@ frames from flip 560 at 1.5 flips/s (the full-fan paint is heavier; 2.7 flips/s 
 flip 630; compare the port's flip 630 with `out/iz-fix4/flip-0630.png` and the reference `frame-0039.png` using
 `tools/frame_compare.py` and the wedge metric. If the colour ratio reaches 1.0 at a matched phase, update Gate 3
 to met.
+
+## (jb) the title's 23 "no geometry" fills are degenerate quads the guest really draws; the corner gap and the missing label glyph are measured, not yet fixed
+
+**What was changed.** One probe: `P2_GPU_FILL_TRACE_FROM=<flip>` gates the existing
+`P2_GPU_FILL_TRACE` print (`libgnmdriver.c`, fill branch), because the loading phase spent the print's
+cap of six on its own draws and the title's failed fills were never printed. No pixel moved.
+
+**Measured: the fills that write nothing are degenerate by the guest's own records.** At flip 430 the
+composition tail is 24 draws, and 23 of them are untextured fills into `cb 0x01f88900` with route
+`fill-no-geom` (`P2_FLIP_TAIL`). `P2_GPU_FILL_TRACE=1 P2_GPU_FILL_TRACE_FROM=430` prints their own
+window (`out/logs/jb8.log`):
+
+```
+[filltrace] #23436: matrix ok |0.00104167 0 0 0 |0 -0.00185185 0 0 |0 0 1 0 |-1 1 0 1
+[filltrace] #23436: cb 0x01f88900 1920x1080 verts 6 prim 4 window 454 first 454 pos ok ... dfmt 13
+[filltrace]   rec 0..5: (960.0,950.0) (960.0,950.0) (960.0,952.0) (960.0,950.0) (960.0,952.0) (960.0,952.0)
+[filltrace] #23437: rec 0..5: all (0.0,0.0)
+[filltrace] #23454: rec 0..5: (281.0,999.0) (281.0,999.0) (281.0,1001.0) ...
+```
+
+The matrix resolves, the position V# resolves, the records decode, and the six records of each draw
+collapse to a 0-pixel-wide or 0-area quad. The paint's own `fabsf(area) < 1e-6` test refuses them, so
+nothing is written - which is what those records say. **The fills are not a defect and are not the
+missing layer**; attribution of the corner gap to them is rejected here.
+
+**Measured: the PLAY pill's label really is submitted with three glyph quads, not four.** The census
+(`P2_GPU_DRAW_CENSUS` from draw 24500, `out/logs/jb7.log`) prints the label's own draws before any gate:
+twelve draws of six records, at exactly three x positions, four passes each - `(939.2,930.3)-(955.2,968.3)`,
+`(950.2,930.3)-(970.2,967.3)`, `(963.2,929.3)-(984.2,968.3)`, then the same three at
+`(938.2,928.3)`, `(939.2,930.3)` and `(962.2,927.3)`. No fourth position exists in the guest's stream,
+so the port is not dropping a glyph draw; the frame's "LAY" is what the guest submitted, and the word
+the reference capture shows is "PLAY" (54 px at 1920 against the port's 37 px). The label question is
+therefore upstream of the composition.
+
+**Measured: where the frame is still pure black.** `out/jb1/frame-0000.png` (flip 430) holds **0.44 %**
+pure-black pixels (8,800 samples of a 2 px grid), and every one of them is inside two corner triangles
+on the left edge: `x 0..84` at `y 0..100` and `x 0..80` at `y 960..1080`. The reference capture holds
+**0.00 %** black. `P2_GPU_PROBE_REGION=24000` (`out/logs/jb9.log`) shows the bottom-left probe grid
+already 118 of 128 non-black *before* the first background draw, and the background's own triangles
+reach `x 0` at `y 215..989` - so the two corners are outside every background triangle. On the console
+those pixels are covered, and the mechanism that covers them is not yet identified: the two candidates
+are the guest's clear colour (`CB_COLOR0_CLEAR_WORD0/1`, context 0x320/0x321, which this port never
+reads) and a background quad the port places differently.
+
+**Pixels did not move.** No renderer code changed in this entry.
+
+frame diff: port `out/jb1` median 1,628 colours at 99.7 % lit (best 1,639) against `out/ref-reference/frames`
+median 1,361 at 100.0 % lit (best 1,449) on the common 1280x720 grid, colour_ratio 0.836 (reference over port,
+port/reference 1.196), against (ja)'s `out/ja-fix6` 1,551 colours at 99.8 % lit and colour ratio 0.877 - the
+same title screen, re-measured on this build.
+
+**Reference sweep.** `python3 tools/ref_search.py 'render target clear colour CB_COLOR0_CLEAR_WORD'`:
+**NOT COVERED** by all 20 checkouts, so the phrasing was retried as `python3 tools/ref_search.py
+'clear_word0'`, which hits: `bbport/gpu/render/gcn_to_vk.cpp:627`
+(`u64(color_buffer.clear_word0) | u64(color_buffer.clear_word1) << 32`),
+`bbport/gpu/render/gcn_to_vk.h:64`, `shadPS4/src/core/devtools/gcn/gcn_context_regs.cpp:54`,
+`shadPS4/src/video_core/amdgpu/regs_color.h:204`, `resogun-recomp/gpu/shadps4/video_core/renderer_vulkan/liverpool_to_vk.cpp:842`,
+`opengnm/include/gnm_rendertarget.h:137`, `Kyty/source/emulator/src/Graphics/GraphicsRun.cpp:2022` and
+`ChonkyStation4/GCN/RegisterOffsets.hpp:434`. Both `NOT COVERED` lists are recorded in
+`docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `python3 tools/frame_compare.py out/jb1 --against out/ref-reference/frames`,
+quoted above; `scripts/reference_probe.sh` cannot run on this machine (`docs/TOOLING.md`).
+
+**Build, tests, guest run.** Build warning-clean; `ctest` 26/26; `out/logs/jb1.log` exit 0, 0 fault lines,
+flips to 432 at 2.8 flips/s, 3 frames dumped from flip 430 (`out/jb1/frame-0000.png`).
+
+**Next measurement.** Read the guest's clear words at the first presented-frame draw of a flip: print
+context 0x320/0x321 beside the target's first write, and check whether 0x01f88900's corners are the
+clear colour on the console (copy bbport's packing of the two words). If the guest writes a non-zero
+clear, paint it into a presented-chain surface before that surface's first write of the flip and measure
+the frame's black fraction.
