@@ -118,7 +118,7 @@
  "verified": [
   "(ll) build warning-clean, ctest 34/34, 75 s run: 40 PNGs, median 1,328 colours, 100.0 % lit, ratio 0.975; the malformed-DCB line fires 0 times.",
   "(lm) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,328 colours, 100.0 % lit, ratio 0.975; guest read Cross 0x4000, switch reached state 2.",
-  "(ln) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; NP state 1 then 2 delivered, profile+0xbc=2."
+  "(lo) ctest 34/34 with the np test aligned; guest evidence from the (ln) run: state 1 then 2 delivered, profile+0xbc=2, 1,329 colours, ratio 0.976."
  ],
  "phases": [
   {

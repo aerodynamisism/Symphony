@@ -3098,6 +3098,16 @@ read another way.
 
 ### libSceNpManager and the front-end gate, 2026-12-09 (av)
 
+Measured 2026-12-14 (ln): the state is a *transition*, not a constant. A console reports SignedOut while
+its login runs and SignedIn when it finishes, and the app's per-user apply `0x403aef20` acts on the
+change (it stores `OrbisProfileData+0xbc = 2` for state 2). Delivering SignedIn once, from the first poll,
+left that apply untouched, and repeating the same value did nothing. The port now answers SignedOut for
+`P2_NP_SIGNIN_MS` (default 3000) after the first poll and SignedIn after it, and delivers only when the
+value changes. Guest-verified: `work/logs/ln3.log:1611` state 1, `:4457` state 2, `:15716`
+`profile+0xbc=2`. It is not enough to open the App's pump: the pump's gate needs `profile+0xb0` bit 0,
+whose route needs `profile+0xb4` (the network-privileges request), and that byte is still 0 because the
+profile job body `0x402f7d80` never runs (0 hits, `work/logs/ln3.log:102172`).
+
 **The export whose answer decides the front end.** `sceNpCheckCallback` (NID `0xDD997C05E3D387D6`)
 delivers one state event to the callback `sceNpRegisterStateCallback` (NID `0x55F45298F9A3F10F`)
 stored. The guest registered `0x4039de50` at `0x4039dbf7` (import #185). That function forwards

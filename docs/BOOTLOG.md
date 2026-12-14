@@ -21821,3 +21821,33 @@ section of `docs/BLOCKER-REFERENCES.md`. Nothing was copied.
 **Next measurement.** Find what posts the profile job body `0x402f7d80` (the job queue and its poster) —
 it is the only route to the `+0xb4` request, and until it runs the network-privileges thread never starts
 and the App pump stays shut.
+
+## 2026-12-14 (lo) — test alignment for the sign-in transition, and the module note for it
+
+**Why this entry exists.** (ln) shipped the NP transition model and its guest measurement, but its unit
+test `tests/test_np.c` still assumed an immediate SignedIn and failed (`ctest` case `np`, 9 failures) on
+the committed tree. This entry fixes the test and adds the module note, and changes no behaviour.
+
+**The test.** `tests/test_np.c` now sets `P2_NP_SIGNIN_MS=0` before the NP checks, with a comment that says
+why: the test is about the request and identity answers, and the transition itself is measured in the
+guest run (`work/logs/ln3.log:1611` state 1, `:4457` state 2). Nothing was weakened or skipped; the
+signed-in answers, the identity bytes and the `P2_NP_STATE` lever are all still asserted.
+
+**The note.** `docs/MODULES.md`, "libSceNpManager and the front-end gate": the transition, its
+guest-verified evidence, and the fact that it is not enough to open the App's pump because the pump's
+gate still needs `profile+0xb0` bit 0 through the never-requested `profile+0xb4`.
+
+**Verification.** `cmake --build build` warning-clean; `ctest --test-dir build` **34/34** (including
+`np` and `pass_commit`). The guest measurement that this aligns with is (ln)'s 95 s run: 40 PNGs, median
+1,329 colours, 100.0 % lit, colour ratio 0.976, no regression.
+
+frame diff: port `out/frames/current` 40 frames at a median of 1,329 colours (best 1,459) and 100.0 % lit against `out/frames/reference` 240 frames at a median of 1,362 colours (best 1,457) on the common 1280x720 grid, colour ratio 0.976 (the (ln) run, unchanged by this test-only pass).
+
+**Reference sweep.** `python3 tools/ref_search.py 'sceNpCheckCallback state callback signed in transition'`
+- **NOT COVERED** by all 20 checkouts; see the (lo) section of `docs/BLOCKER-REFERENCES.md`. Nothing was
+copied.
+
+**Reference comparison.** No rendering change and no new run; the comparison above is the (ln) run's own
+`python3 tools/frame_compare.py out/frames/current --against out/frames/reference`.
+
+**Next measurement.** Unchanged from (ln): find what posts the profile job body `0x402f7d80`.

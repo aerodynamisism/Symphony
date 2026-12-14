@@ -4796,6 +4796,16 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (lo) test alignment for the sign-in transition
+
+**Pattern.** `python3 tools/ref_search.py 'sceNpCheckCallback state callback signed in transition'` -
+**NOT COVERED** by all 20 checkouts. Nothing was copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B66 | the NP state was a constant | unchanged from (ln); closed by the transition model and its test | none | **implemented, unit-tested, guest-verified** | `tests/test_np.c` (`P2_NP_SIGNIN_MS=0` for the request answers), `work/logs/ln3.log:1611`, `:4457` |
+| B65 | the App pump stays shut | unchanged from (ln): `profile+0xb4` is never requested and the job body `0x402f7d80` never runs | the guest's own job queue | open, **next blocker** | `work/logs/ln3.log:15716`, `:102172` |
+
 ## (ln) the pump gate's predicate: `+0xb4` is never requested
 
 **Pattern.** `python3 tools/ref_search.py 'sceNpCheckCallback state callback delivery signed in gate'`,

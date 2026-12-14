@@ -177,6 +177,12 @@ static int make_sfo(const char *path, const char *title_id, int param1)
 
 int main(void)
 {
+    /* The port answers SignedOut for `P2_NP_SIGNIN_MS` after the first poll and SignedIn after it, which
+     * is the console's boot-time sign-in sequence (measured 2026-12-14 (ln), `docs/BOOTLOG.md`: the
+     * guest's per-user apply stores `OrbisProfileData+0xbc = 2` only for the *change*). This test is
+     * about the request and identity answers, so it runs with the delay at 0; the transition itself is
+     * measured in the guest run (`work/logs/ln3.log`: state 1 at :1611, state 2 at :4457). */
+    setenv("P2_NP_SIGNIN_MS", "0", 1);
     /* ---- NP ------------------------------------------------------------- */
     check(call6("libSceNpManager", NP_REGISTER_STATE, 0, 0x1234, 0, 0) ==
               NP_ERR_INVALID_ARGUMENT,
