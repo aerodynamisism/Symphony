@@ -21161,3 +21161,70 @@ changed, so the last recorded comparison (37 frames, best 1,354 colours, 100.0 %
 guest address at the end of that function where the 0xf8-byte job is handed over, and break on the
 worker that should call its `Run`, then say whether the hand-over is refused (a full queue, a failed
 thread create) or the worker never picks it up, and name the emulated call that decides it.
+
+## (kc) the record layout is read from the live queue, and the job group does start its sub-tasks, 2026-12-14
+
+**State 4 was not reached this pass.** No runner-side fix was made, because the runner is still not
+named. This entry records what the live objects now show and where the reading stops; it does not claim
+a transition.
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`: the `P2_GATE_TERMS` report gained a
+one-shot `[frontmgr] queue node ...` line that takes `[parent+0x58]` as the map head, reads `[head+0]`
+as child 0 like `0x402f7349` does, and prints that node's eight qwords. `docs/ENVIRONMENT.md`'
+`P2_GATE_TERMS` row documents it. Read-only, one line per run. Status: `implemented`,
+`guest-verified` (`out/logs/kb7.log`).
+
+**The live node, read whole** (`out/logs/kb7.log`, 100 s, exit 0, 25.1 flips/s):
+`node 0x55e6aa20eaf0 head 0x55e6a9ecb900 q: 55e6a9ecb900 55e6aa20d5d0 55e6a9ecb900 0 ffffffff
+ffffffff 55e6a99ee580 55e6aa20e7e0`. Read as an MSVC map node that is also the root: child 0 and child 2
+are the head (no children), child 1 is the parent, `+0x18` is 0 and the color/isnil word at `+0x19` is
+0, `+0x20 = 0xffffffff` (the dispatch code -1, the value 0x402f73f0 maps to phase 7), `+0x28 =
+0xffffffff`, `+0x30 = 0x55e6a99ee580`, `+0x38 = 0x55e6aa20e7e0`.
+
+**The walk sees three records, with codes 0, 1 and 2.** `P2_BREAK_GUEST=0x2f7364` (the walk's
+`call 0x403630e0`, `out/logs/kb5.log`, cap 4, 110 s, 21.7 flips/s) hits with `r13 = 0x55639c3e6700`,
+`r13vt = 0x40c2f8f0` (the parent), `rbx` = the node, and the node's `+0x20` dword reads 0, 1 and 2 in
+succession. Code 1 is the arm that stores phase 3 (`0x402f7426`), so the record the pipeline needs is
+present.
+
+**The predicate argument is a heap object whose first qword is 0 or 0x5100.** At the same hits
+`rdi` = `[node+0x30]` takes 0x55639ca55c60, 0x55639c6aa560, 0x55639c6a90a0, 0x55639c41fe00 with
+`[rdi] = 0x5100, 0x0, 0x0, 0x0`, so `0x403630e0` (`mov (%rdi),%al`) returns 0 every time. One hit also
+reads `[rdi+0x40] = 0x40c2d850`, the **task group's** vtable, and `[rdi+0x20] = 0x130`, the group's
+allocation size, so `rdi` sits inside the group's neighbourhood but is not its base. The record layout
+is therefore not yet pinned: `+0x30` is not the group base that `0x402f6bd0` stores.
+
+**The group does have sub-tasks and does start them.** `P2_BREAK_GUEST=0x2e34c4`, the address after
+`jle 0x402e34f8` inside the group's `SetRunning` (`0x402e3490`, slot `0x18` of vtable `0x40c2d850`),
+hits **2 times** (`out/logs/kb6.log`, 100 s, exit 0, 25.1 flips/s). So `0x402e3490` does enter its
+sub-task loop and calls `vt[0x28](1)` on the sub-task; the "empty group" explanation is wrong.
+
+**What is still unknown.** The sub-task that `0x402e2f20` starts never reaches the bound completion
+`0x403630d0` for this pipeline (every observed hit of that setter returns into `0x40351dc8`, the title
+code), and the byte `0x403630e0` tests is therefore never set. The next object to read is the sub-task
+itself: `0x402e2f20` is the start call and its callee is what hands work to a guest thread or to the
+app's task pump.
+
+**Verification.** `cmake --build build` warning-clean; `ctest --test-dir build` **34/34**. The switch
+still cycles `0 -> 1 -> 2 -> 5 -> 2`: no phase-3 write, no state 4, no installer. No frame capture was
+made and this entry makes no claim about the picture.
+
+**Reference sweep.** `python3 tools/ref_search.py 'task group sub-task start completion delegate'` and
+`'async task pump thread hand off work'` — **NOT COVERED** by all 20 checkouts (ChonkyStation4, EmuFive,
+GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries,
+opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4).
+Nothing was copied.
+
+**Reference comparison.** The emitter capture still cannot run here (`docs/TOOLING.md`), so
+`scripts/reference_probe.sh` was not run and `tools/frame_compare.py` was not re-run; the drawing path
+did not change, so the last recorded comparison (37 frames, best 1,354 colours, 100.0 % lit, colour
+ratio 0.409) stands and was not re-measured.
+
+**Flip rate.** `scripts/headless_probe.sh --seconds 20` reads **45.6 flips/s** (931 buffers, 224,508
+packets, 17,868 draws, 0 unresolvable, 355 exports). That is inside the 44.6-52.9 band seen on this
+composed path, and it is below the script's `--min-flips 50`, so the script itself exits 1 and prints
+REGRESSION; the number is unchanged from (jr)'s 44.7 and (js)'s 44.6.
+
+**Next measurement.** Break on `0x402e2f20` (the sub-task's start) and on the callee it reaches, and
+read the sub-task object's own state, so the worker that should run it, and the emulated call that
+stops it, are named instead of assumed.

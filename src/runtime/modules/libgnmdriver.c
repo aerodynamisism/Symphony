@@ -16813,6 +16813,31 @@ static void front_switch_watch(void)
                 (unsigned long long)q50, (unsigned long long)q58, (unsigned long long)q60, i68,
                 (unsigned long long)ch, (unsigned long long)chvt, chname, ch18, ch50, ch6c);
     }
+    /* The walk's own record, read once: `0x402f7349` takes `[parent+0x58]` as the map head, starts at
+     * `[head+0]` (child 0) and dispatches on `[node+0x20]`, so dumping the first node's eight qwords
+     * settles the record layout (where the done byte and the result code live) from the live object
+     * instead of from an assumed MSVC node header. Read-only, one line per run. */
+    if (o90 && front_mapped(o90 + 0x58, 8)) {
+        static int dumped_node;
+        const uint64_t head = *(volatile uint64_t *)(uintptr_t)(o90 + 0x58);
+        if (!dumped_node && head && front_mapped(head, 0x20)) {
+            const uint64_t first = *(volatile uint64_t *)(uintptr_t)head;
+            if (first && first != head && front_mapped(first, 0x40)) {
+                uint64_t q[8];
+                for (int k = 0; k < 8; k++)
+                    q[k] = *(volatile uint64_t *)(uintptr_t)(first + (uint64_t)k * 8);
+                dumped_node = 1;
+                fprintf(stderr,
+                        "[frontmgr] queue node 0x%llx head 0x%llx q: %llx %llx %llx %llx %llx %llx "
+                        "%llx %llx\n",
+                        (unsigned long long)first, (unsigned long long)head,
+                        (unsigned long long)q[0], (unsigned long long)q[1],
+                        (unsigned long long)q[2], (unsigned long long)q[3],
+                        (unsigned long long)q[4], (unsigned long long)q[5],
+                        (unsigned long long)q[6], (unsigned long long)q[7]);
+            }
+        }
+    }
     /* The phase state 2 acts on: watch it once when it reads 1, so the store that asks for a
      * transition is named with its guest PC instead of assumed. */
     if (o90 && st >= 2 && st < 0x100u && front_mapped(o90 + 0x48, 4)) {
