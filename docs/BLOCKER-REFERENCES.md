@@ -4796,6 +4796,24 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (nm) the parent ring's ready flag, and the corrected image scan
+
+**Pattern.** `python3 tools/ref_search.py 'message queue ready flag dispatch result code'`,
+`'sceSaveDataDirNameSearch savedata dir mount micro'` and `'screen state controller message enqueue'`.
+The first is **NOT COVERED** by all 20 checkouts; the other two report no hit that names this chain, so
+the predicate was read from the image (`tools/disasm_range.py`) and the save-data answer from
+`shadPS4 savedata.cpp:807-830`, which the port already matches.
+
+**Image scan note.** `analysis/eboot.elf` keeps the guest image at `0x40000000 + ELF vaddr`, and segment 0
+starts at file offset `0x270`; a scan that treats a guest address as a file offset finds nothing (it did, in
+this pass's first attempt). Every scan in this entry translates through the program headers.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B65 | the App pump stays shut, so no press reaches a screen | the parent ring holds three nodes with result codes `-1`, `0`, `1` (no `3`), and the handler dispatches a node only when the first byte of its payload object is 1 (`0x402f7360 -> 0x403630e0: mov (%rdi),%al`); that byte is 0 for all three at the press, so `0x402f7d80` never runs and `[profile+0xb4]` stays 0 | the guest's own completions set the byte (48 callers of `0x403630d0`); no port-supplied answer feeds it | open, **next blocker**, consumer and container fully measured | `work/logs/lr4.log`: `ring node 0/1/2 ... code(+0x20)=-1/0/1 ... ready=0`; `work/logs/lq2.log:15626` (save-data search, correct answer) |
+| B69 | the `[frontmgr]` probe read the container as a list with a head at `+0x50` and a size at `+0x60`, and a once-only dump caught an empty ring | the container is a node ring whose sentinel is the object at `[parent+0x58]`; the probe now follows the guest's own walk and reprints when the ring changes | none | **fixed in (nm)**, guest-verified | `src/runtime/modules/libgnmdriver.c`; `work/logs/lr4.log` (3 nodes, codes -1/0/1, ready=0); `work/logs/lr2.log` (the empty-ring artefact) |
+| B63 | every text run loses its first cell | unchanged (ll) | the guest's own glyph list | open | `work/logs/lk3.log`, `ll2.log` |
+
 ## (lq) the parent queue node's result code, and process time
 
 **Pattern.** `python3 tools/ref_search.py 'sceKernelGetProcessTime process time microseconds'`,

@@ -17010,25 +17010,72 @@ static void front_switch_watch(void)
      * settles the record layout (where the done byte and the result code live) from the live object
      * instead of from an assumed MSVC node header. Read-only, one line per run. */
     if (o90 && front_mapped(o90 + 0x58, 8)) {
-        static int dumped_node;
         const uint64_t head = *(volatile uint64_t *)(uintptr_t)(o90 + 0x58);
-        if (!dumped_node && head && front_mapped(head, 0x20)) {
-            const uint64_t first = *(volatile uint64_t *)(uintptr_t)head;
-            if (first && first != head && front_mapped(first, 0x40)) {
-                uint64_t q[8];
-                for (int k = 0; k < 8; k++)
-                    q[k] = *(volatile uint64_t *)(uintptr_t)(first + (uint64_t)k * 8);
-                dumped_node = 1;
+        /* Printed whenever the ring's first node or its ready flag changes, so the log carries the
+         * state at the press and not only the first one seen (a once-only dump caught an empty ring
+         * in work/logs/lr2.log, one flip before the node arrived). Capped. */
+        if (head && front_mapped(head, 0x20)) {
+            /* The container is a node ring whose sentinel is the object at `[parent+0x58]`, not a
+             * list with a head pointer there: `0x402f7349` takes `[parent+0x58]` as the sentinel and
+             * starts at `[sentinel]` (`first`), and the walk ends when the next pointer comes back to
+             * the sentinel (`0x402f73c0: cmp 0x58(%r13),%rbx`). The two extra words the earlier line
+             * read at `+0x60`/`+0x68` are the screen controller's own counters, and calling them a
+             * size and a status produced the wrong (lp) conclusion of a "null head with size 6".
+             *
+             * The dispatch predicate is named now too: `0x402f7360: mov 0x30(%rbx),%rdi;
+             * call 0x403630e0` is `mov (%rdi),%al; ret` - the message payload's *ready* flag - and
+             * only a set flag reaches `0x402f73cc` (which clears it through `0x403630f0`) and the
+             * result-code table at `0x402f77f4`. So each node is printed with its ready flag and its
+             * result code, and the walk stops at the sentinel. Read-only, one line per run. */
+            uint64_t node = *(volatile uint64_t *)(uintptr_t)head;
+            unsigned walked = 0;
+            char payload[128];
+            const uint64_t pl0 = (node && node != head && front_mapped(node, 0x38))
+                                     ? *(volatile uint64_t *)(uintptr_t)(node + 0x30)
+                                     : 0;
+            const int ready0 = pl0 && front_mapped(pl0, 1)
+                                   ? (int)*(volatile unsigned char *)(uintptr_t)pl0
+                                   : -1;
+            static uint64_t last_node;
+            static int last_ready = -2;
+            static int lines;
+            if ((node == last_node && ready0 == last_ready) || lines >= 12)
+                goto ring_done;
+            last_node = node;
+            last_ready = ready0;
+            lines++;
+            while (node && node != head && walked < 8u && front_mapped(node, 0x40)) {
+                const uint64_t pl = *(volatile uint64_t *)(uintptr_t)(node + 0x30);
+                const int ready = pl && front_mapped(pl, 1)
+                                      ? (int)*(volatile unsigned char *)(uintptr_t)pl
+                                      : -1;
+                snprintf(payload, sizeof(payload), "?");
+                if (pl && front_mapped(pl, 8)) {
+                    const uint64_t pvt = *(volatile uint64_t *)(uintptr_t)pl;
+                    uint64_t cti = 0;
+                    if (pvt && !p2_rtti_class_name(gnm_rtti_read, NULL, pvt, &cti, payload,
+                                                   sizeof(payload)))
+                        snprintf(payload, sizeof(payload), "?");
+                }
                 fprintf(stderr,
-                        "[frontmgr] queue node 0x%llx head 0x%llx q: %llx %llx %llx %llx %llx %llx "
-                        "%llx %llx\n",
-                        (unsigned long long)first, (unsigned long long)head,
-                        (unsigned long long)q[0], (unsigned long long)q[1],
-                        (unsigned long long)q[2], (unsigned long long)q[3],
-                        (unsigned long long)q[4], (unsigned long long)q[5],
-                        (unsigned long long)q[6], (unsigned long long)q[7]);
+                        "[frontmgr] ring node %u 0x%llx next 0x%llx done(+0x19)=%u code(+0x20)=%d "
+                        "payload 0x%llx ready=%d vt=0x%llx \"%s\"\n",
+                        walked, (unsigned long long)node,
+                        (unsigned long long)*(volatile uint64_t *)(uintptr_t)(node + 0x8),
+                        (unsigned)*(volatile unsigned char *)(uintptr_t)(node + 0x19),
+                        *(volatile int *)(uintptr_t)(node + 0x20), (unsigned long long)pl, ready,
+                        (unsigned long long)(pl && front_mapped(pl, 8)
+                                                 ? *(volatile uint64_t *)(uintptr_t)pl
+                                                 : 0),
+                        payload);
+                node = *(volatile uint64_t *)(uintptr_t)(node + 0x8);
+                walked++;
             }
+            fprintf(stderr, "[frontmgr] ring: sentinel 0x%llx, %u node(s) walked, end %s\n",
+                    (unsigned long long)head, walked,
+                    node == head ? "at the sentinel (a ring)" : "elsewhere");
         }
+    ring_done:;
     }
     /* The phase state 2 acts on: watch it once when it reads 1, so the store that asks for a
      * transition is named with its guest PC instead of assumed. */

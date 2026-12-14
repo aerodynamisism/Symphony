@@ -21951,3 +21951,61 @@ frame diff: port `out/frames/current` 40 frames at a median of 1,329 colours (be
 **Reference comparison.** `third_party/refs/Ryty/core/libs/prx/libkernel/Time/Time.cpp:143` is the reference for this answer: process time is monotonic minus process start, and `sceKernelGetProcessTimeCounter` is the same subtraction in nanoseconds with a 1 GHz frequency. The port keeps microseconds, which is what the API returns and what the guest's `0x40178de3` call site consumes (`docs/BLOCKER-REFERENCES.md`, (en)). The frame line above is `python3 tools/frame_compare.py out/frames/current --against out/frames/reference` on the run `work/logs/lq2.log`; `scripts/reference_probe.sh` was not needed because no rendering path changed.
 
 **Next measurement.** Name the writer of `node+0x20 = 0xFFFFFFFF` and of the value 3 the handler waits for: break on the store that fills the ring node (the enqueue path from the screen controller), then follow its producer and its HLE inputs. The consumer side is now fully measured and is not the wall.
+
+## 2026-12-14 (nm) — the parent ring holds three nodes, the dispatch predicate is the payload's state byte, and every state is 0
+
+**What the ring really is, now walked the way the guest walks it.** `src/runtime/modules/libgnmdriver.c`
+(the `[frontmgr]` ring probe) now follows the container with the guest's own rules instead of reading two
+named words: `0x402f7349: mov 0x58(%r13),%rax; mov (%rax),%rbx` starts at `[sentinel]`, `0x402f73c0:
+cmp 0x58(%r13),%rbx; je` ends when the next pointer comes back to the sentinel, and the payload
+(`node+0x30`) is printed with its state byte and its RTTI name. `work/logs/lr4.log`:
+
+```
+[frontmgr] ring node 0 0x55d23c3042c0 next 0x55d23c940c60 done(+0x19)=0 code(+0x20)=-1 payload 0x55d23c303d50 ready=0 vt=0x0 "?"
+[frontmgr] ring node 1 0x55d23c940c60 next 0x55d23c9413a0 done(+0x19)=0 code(+0x20)=0  payload 0x55d23c3085d0 ready=0 vt=0x0 "?"
+[frontmgr] ring node 2 0x55d23c9413a0 next 0x55d23c5fe8b0 done(+0x19)=0 code(+0x20)=1  payload 0x55d23c591330 ready=0 vt=0x0 "?"
+[frontmgr] ring: sentinel 0x55d23c5fe8b0, 3 node(s) walked, end at the sentinel (a ring)
+```
+
+So (lq)'s "one node" was one node *of three*, and the three carry result codes `-1`, `0` and `1` — no
+`3`, which is the only code that reaches the profile job.
+
+**The dispatch predicate, named.** `0x402f7360: mov 0x30(%rbx),%rdi; call 0x403630e0; test %al,%al;
+jne 0x402f73cc` and `0x403630e0` is three bytes: `mov (%rdi),%al; ret`. Its setters are
+`0x403630d0: movb $0x1,(%rdi); ret` and `0x403630f0: movb $0x0,(%rdi); ret` (the clear the dispatch
+path performs). So a node is dispatched only when the **first byte of its payload object is 1**, and the
+byte is 0 for all three nodes at the press. A scan of `analysis/eboot.elf` with the correct segment
+translation (guest = 0x40000000 + ELF vaddr, segment 0 at file offset 0x270 — the earlier scans used the
+guest address as a file offset and found nothing) gives 48 direct callers of the setter and 221 of the
+clearer, all inside the screen-controller family `0x402eaefc`..`0x402f4b..`: these are the guest's own
+result completions, one per subsystem that can answer a screen.
+
+**Why this is not a port answer.** The three payloads have `vt=0x0`: they are plain structs, and the byte
+the guest tests is written by guest callbacks (`0x403630d0` from 48 sites) that run when a requesting
+subsystem finishes. Nothing the port returns feeds it; the only HLE call beside the ring is the save-data
+search (`sceSaveDataDirNameSearch -> 0 hit(s), 0 copied`, `work/logs/lq2.log:15626`), which matches
+shadPS4's answer for a title with no save folder. So the wall is stated as it is: the guest never marks a
+queued message ready, so `0x402f7d80` is never dispatched, `[profile+0xb4]` stays 0 and the pump stays
+shut (`profile+0xb0=0 +0xb4=0 +0xbc=2 +0x30=0x0`, `work/logs/lr4.log`).
+
+**What was shipped and verified.** The ring probe above replaces the earlier one-word dump that produced
+the wrong (lp) "null head with size 6" reading. It is read-only (no guest write, no port answer changed),
+it costs 12 lines per run at most, and it is guest-verified by the four lines quoted above from a real
+107-flip run. With it, "(lp)/(lq): one node with code 0xFFFFFFFF" is superseded by "three nodes with
+codes -1, 0, 1, every payload state 0".
+
+frame diff: port `out/frames/current` 40 frames at a median of 1,328 colours (best 1,455) and 100.0 % lit against `out/frames/reference` 240 frames at a median of 1,362 colours (best 1,457) on the common 1280x720 grid, colour ratio 0.975 (`work/logs/lr4.log`, 95 s, 107 flips presented, 40 PNGs written).
+
+**Reference sweep.** `python3 tools/ref_search.py 'message queue ready flag dispatch result code'`,
+`'sceSaveDataDirNameSearch savedata dir mount micro'` and `'screen state controller message enqueue'` - see
+the (nm) section of `docs/BLOCKER-REFERENCES.md`. The first is `NOT COVERED` by all 20 checkouts; the other
+two report no hit on this chain. Nothing was copied.
+
+**Reference comparison.** No rendering path changed, so `scripts/reference_probe.sh` was not re-run;
+`python3 tools/frame_compare.py out/frames/current --against out/frames/reference` is the line above, on
+`work/logs/lr4.log`. shadPS4's `savedata.cpp:807-830` remains the reference for the one HLE answer on this
+path (0 hits, `OK`, empty title folder), and it agrees with what the port answered.
+
+**Next measurement.** Break on the 48 setter sites of `0x403630d0` (`P2_CODE_COUNT=3630d0`, cap 8) with the
+press active and read which payloads become ready and which never do: the three queued messages name the
+subsystems that owe a completion, and that is the path to the code 3 the profile job needs.

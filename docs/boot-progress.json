@@ -57,7 +57,7 @@
    "Next: break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; (lh) proved the leading cell never reaches the guest's vertex records (21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, every draw op 0x2d) and that the missing cells are the large word-initial capitals."
   ]
  },
- "stop": "(lq) the consumer side is fully measured and is not the wall: the parent screen's queue holds one node whose result code reads 0xFFFFFFFF, so the handler jumps to its no-dispatch path and the profile job 0x402f7d80 never runs. The producer that should write code 3 is the next target. Shipped and guest-verified in this pass: sceKernelGetProcessTime now answers microseconds since process start (call #1 = 0.000 s, call #10000 = 13.956 s).",
+ "stop": "(nm) the parent screen's ring holds three queued messages (result codes -1, 0, 1) and the handler dispatches one only when the first byte of its payload object is 1 - it is 0 for all three at the press, so profile job 0x402f7d80 never runs, [profile+0xb4] stays 0 and the App pump stays shut. The port's ring probe was corrected and is guest-verified: it now walks the container the way the guest does and prints each node's code and ready byte.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -110,15 +110,15 @@
   {
    "name": "Audio, input, save, profile",
    "value": 90,
-   "detail": "(lq) the parent queue holds one node whose result code is 0xFFFFFFFF, so the handler skips the dispatch table and the profile job never runs.",
-   "gap": "no producer writes result code 3 into a queued node, so [profile+0xb4] stays 0 and the App pump stays shut."
+   "detail": "(nm) the parent ring holds three queued messages with codes -1, 0 and 1 and every payload's ready byte is 0, so the handler dispatches none of them.",
+   "gap": "the guest's own completions set the ready byte (48 callers of 0x403630d0); nothing the port answers feeds it, so the profile job and [profile+0xb4] never run."
   }
  ],
- "next_measurement": "Find the store that writes a queued node's result code at node+0x20 (the enqueue path from the screen controller), and the predicate that keeps it from writing 3.",
+ "next_measurement": "Break on the 48 callers of the ready setter 0x403630d0 (P2_CODE_COUNT=3630d0, cap 8) with the press active and read which payloads become ready and which never do; those messages name the subsystems that owe a completion.",
  "verified": [
-  "(lo) ctest 34/34 with the np test aligned; guest evidence from the (ln) run: state 1 then 2 delivered, profile+0xbc=2, 1,329 colours, ratio 0.976.",
   "(lp) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; SystemService imports complete (missing: none).",
-  "(lq) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; sceKernelGetProcessTime answers 0.000 s on call #1 (guest-verified)."
+  "(lq) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; sceKernelGetProcessTime answers 0.000 s on call #1 (guest-verified).",
+  "(nm) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,328 colours, 100.0 % lit, ratio 0.975; ring probe guest-verified (3 nodes, codes -1/0/1, ready=0)."
  ],
  "phases": [
   {
