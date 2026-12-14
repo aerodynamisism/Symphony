@@ -233,6 +233,12 @@ static uint64_t h_register_state_callback(uint64_t callback, uint64_t userdata, 
     g_state_last = -1;
     fprintf(stderr, "[hle] sceNpRegisterStateCallback(0x%llx, 0x%llx)\n",
             (unsigned long long)callback, (unsigned long long)userdata);
+    /* A registration that arrives after the state has already changed would otherwise wait for the
+     * next change, which a one-user console never produces: the callback's contract is the state, not
+     * a delta. Deliver the current state to the registering thread, which is neither the title's NP
+     * poll (see `p2_np_deliver_pending`) nor a nested call. */
+    fprintf(stderr, "[hle] sceNpRegisterStateCallback delivers the current state to the new registration\n");
+    np_deliver_state();
     return P2_NP_OK;
 }
 

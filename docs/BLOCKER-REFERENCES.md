@@ -4796,6 +4796,20 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (oa) NP registration delivery and the title's app layer
+
+**Pattern.** `python3 tools/ref_search.py 'sceNpRegisterStateCallback delivery'`,
+`'user service event type login'`. Delivery: shadPS4 `src/core/libraries/np/np_manager.cpp:1176-1189`, RyGT
+`core/libs/prx/libSceNpManager/Export.cpp:225`. Login event type 0: shadPS4/RyGT
+`src/core/libraries/system/userservice.h:50-53`. The title's app-layer registration is **NOT COVERED**.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B87 | (fixed in nzo) a late NP registration never hears the state | the port delivered only on a change; a second user never produces one | — | **implemented + guest-verified**: the registering thread now receives the current state | `work/logs/nzo1.log` (`delivers the current state to the new registration`) |
+| B84 | NP state never reaches the profile | unchanged: the fan-out's four records do not include the profile's arm | the title's app-layer registration | open | `work/logs/nzo2.log` (`0 hit(s) at 0x3af0e0`) |
+| B88 | the title's app/UI layer never runs | all seven `0x403b0450` callers and both `0x403af313`/`0x403af33c` writers are `0 hit(s)`; no HLE export mis-returns, so the loop is the title's own | the message that would start it | open, **no port answer at fault** | `work/logs/nzo-w*.log`, `nzo-b3af3*.log`, `emu_debug.py` output |
+| B89 | (closed) the six `+0x58` stores as registries | two are entered and are class-init/state-machine stores; four never run | — | closed in (oa) | `work/logs/nzo-3cf01.log`, `nzo-45467.log` |
+
 ## (nz) the NP callback's delivery thread and the title's listener registry
 
 **Pattern.** `python3 tools/ref_search.py 'sceNpCheckCallback delivery thread'`,

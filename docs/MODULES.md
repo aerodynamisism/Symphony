@@ -2545,7 +2545,7 @@ measured one (`P2_IMPORT_SUMMARY=1`, `P2_BREAK_GUEST`, `P2_APPCONTENT=1`).
 
 | Export | NID | Guest call site | Status | Behaviour |
 | --- | --- | --- | --- | --- |
-| `sceNpRegisterStateCallback` | 0x55F45298F9A3F10F | `0x39dbfc` | done | stores the one legacy callback; null -> 0x80550003, second -> 0x80550008 |
+| `sceNpRegisterStateCallback` | 0x55F45298F9A3F10F | `0x39dbfc` | done | stores the one legacy callback; null -> 0x80550003, second -> 0x80550008 | (oa) a registration that arrives after the last change now receives the current state on the registering thread: `[hle] sceNpRegisterStateCallback delivers the current state to the new registration`, then the guest's own callback runs; before (oa) a late registration waited for a change that never comes. |
 | `sceNpRegisterPlusEventCallback` | 0x1889880A787E6E80 | `0x39db99` | done | stored; no plus event exists here, so it is never invoked |
 | `sceNpCheckCallback` | 0xDD997C05E3D387D6 | `0x39eb75`, **22,990 calls in 30 s** | done | the API's single delivery point: delivers SignedOut (1) for user 1, `npId = NULL`, once per registration, by calling the guest handler with its own FS base |
 | `sceNpSetNpTitleId` | 0x11CEB7CB9F65F6DC | `0x39db5d` | done | two pointers (`OrbisNpTitleId` 16 B, `OrbisNpTitleSecret` 128 B), per Kyty `Network.cpp:1510` and Ryty `Export.cpp:204`; both must be readable, then 0. The earlier `(titleId, size)` shape refused the guest's real call with 0x80550003 |

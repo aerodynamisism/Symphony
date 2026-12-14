@@ -57,7 +57,7 @@
    "Next: break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; (lh) proved the leading cell never reaches the guest's vertex records (21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, every draw op 0x2d) and that the missing cells are the large word-initial capitals."
   ]
  },
- "stop": "(nz) the delivery point is fixed: the NP state callback now runs on the title's frame thread and the wrapper 0x4039de50 is entered for state 1 and 2. Its registry holds four listeners, none of them the profile's arm, so the pump stays at 0 hits.",
+ "stop": "(oa) the NP registration handshake is fixed and the title's app layer is proven absent by execution: all seven privileges-request callers, both +0xb4 writers and the thread body have 0 hits, with no HLE export at fault. The pump stays closed.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -110,14 +110,14 @@
   {
    "name": "Audio, input, save, profile",
    "value": 90,
-   "detail": "(nz) the NP state callback is delivered from the title's frame thread (sceSystemServiceGetStatus), not nested inside sceNpCheckCallback; the title's wrapper 0x4039de50 is entered with user 1 and state 1 then 2.",
-   "gap": "0x4039de50 walks four listener records and calls their +0x28 handlers, but the profile's per-user arm 0x403af0e0 is not one of the four, so the privileges request never happens."
+   "detail": "(oa) a late sceNpRegisterStateCallback now receives the current state on its own thread; the title's app layer (seven 0x403b0450 callers, both other +0xb4 writers) is measurably absent.",
+   "gap": "the title's app/UI layer never runs and the pump gate needs it: every privileges request site is dead, no HLE export mis-returns, so the title waits for its own first message."
   }
  ],
- "next_measurement": "Arm P2_CODE_COUNT on the six +0x58 vector stores in 0x4033c000..0x4035b000 (0x4033cf01, 0x4033fbc6, 0x40342d0c, 0x40345467, 0x4034b133, 0x40353439) to learn whether the title adds any listener at all.",
+ "next_measurement": "Trace the title's main thread: P2_TRACE_IMPORT=libkernel and a code count on the guest caller of sceKernelWaitEventFlag (guest 0x6b93d0, flags 0x1/0x1/0x12) to find the flag its app pump needs.",
  "verified": [
-  "(ny) clean build, ctest 34/34, 80 s run: live slot dump shows +0x68 = 0x403b0f40 installed, pump 0x40014030 still 0 hits.",
-  "(nz) build clean, ctest 34/34, 80 s run: NP callback delivered from the frame thread, wrapper 0x4039de50 entered, listener count 0, pump 0 hits."
+  "(nz) build clean, ctest 34/34, 80 s run: NP callback delivered from the frame thread, wrapper 0x4039de50 entered, listener count 0, pump 0 hits.",
+  "(oa) build clean, ctest 34/34, 80 s runs: new registration receives state 1 immediately; 0x3af0e0 and 0x14030 still 0 hits."
  ],
  "phases": [
   {

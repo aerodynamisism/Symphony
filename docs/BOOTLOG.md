@@ -22619,3 +22619,68 @@ out/frames/reference` returns the `(nu)` figures above and nothing new was compa
 `0x40345467`, `0x4034b133`, `0x40353439`) and see whether the registries they fill are entered at all. If none
 is entered, the missing caller is the title's own screen chain, and the next real lever is whatever event the
 title waits for before it builds that chain.
+
+## 2026-12-14 (oa) — a new NP registration now receives the current state, and the title's UI layer is measurably absent
+
+**Shipped fix.** A state callback registered *after* the state already changed never heard anything: the
+port only delivered on a change, and a one-user console never changes again. `sceNpRegisterStateCallback`
+now delivers the current state to the new registration on the registering thread.
+`src/runtime/modules/libnpmanager.c:236-247` (the delivery call and its comment). This is not a nested call
+inside the title's poll (see (nz)) and it writes no guest byte: the guest's own callback runs with its own
+arguments. Reference: shadPS4 `src/core/libraries/np/np_manager.cpp:1176-1189` and RyGT
+`core/libs/prx/libSceNpManager/Export.cpp:225` deliver the state, not a delta; the callback's contract is the
+state it is called with.
+
+**Measured, in a fresh 80 s run** (`work/logs/nzo1.log`, exit 0, `P2_PAD_SCRIPT="66000:4000,72000:0"`):
+
+```
+[hle] sceNpRegisterStateCallback delivers the current state to the new registration
+[hle] sceNpCheckCallback delivers state 1
+[hle] sceNpCheckCallback delivers state 2
+```
+
+and the pump stayed closed: `[gate] code count summary: 0 hit(s) at guest 0x14030`. A second 80 s run armed
+on the profile's `SignedOut` arm gave `[gate] code count summary: 0 hit(s) at guest 0x3af0e0`
+(`work/logs/nzo2.log`). So the pass did **not** reach the gate; what it did reach is below.
+
+**Where the guest stops, proven by execution this pass.** Every candidate I armed is dead:
+
+| Probe | Result | Log |
+| --- | --- | --- |
+| `0x4033cf01`, `0x40345467` (two of the six `+0x58` stores) | entered, but both are class-init / state-machine stores, not a listener registry | `work/logs/nzo-3cf01.log`, `nzo-45467.log` |
+| `0x4033fbc6`, `0x40342d0c`, `0x4034b133`, `0x40353439` | `0 hit(s)` | `nzo-3fbc6.log`, `nzo-42d0c.log`, `nzo-4b133.log`, `nzo-53439.log` |
+| the seven `0x403b0450` callers (`0x402f02e2`, `0x402f4fc2`, `0x402f7e37`, `0x40324b5c`, `0x40327c14`, `0x4033a79e`, `0x4033a961`) | all `0 hit(s)`: the title never asks for the network privileges | `work/logs/nzo-w*.log` |
+| the two other `[profile+0xb4]` writers `0x403af313`, `0x403af33c` | `0 hit(s)` | `nzo-b3af313.log`, `nzo-b3af33c.log` |
+| the privileges thread body `0x403b1470` | `0 hit(s)` | `nzo-t.log` |
+
+The disassembly explains why the six stores mislead: `0x4033cf01` stores three `type_info` class objects
+returned by `0x402df5d0` into `+0x58/+0x60/+0x68` (`lea 0x40c26f00`/`0x40c28460`/`0x40c19318`), and
+`0x40345467` writes a state-machine pointer into its own `+0x58`. Neither touches the fan-out's record vector.
+
+**No HLE export mis-returns.** `python3 tools/emu_debug.py work/logs/nzo1.log` reports
+`answered_zero=26` and no error return anywhere: the only `0x8xxxxxxx` values in the log are
+`sceKernelGetDirectMemorySize -> 0x80000000` (a size, not a failure), every one of the 12
+`sceSysmoduleLoadModule` calls succeeds, every one of the 12 `sceFiosFHRead` reads returns `want == got`
+(`0x1, 0x800, 0x800` … `0x1, 0x117000, 0x117000`), `sceSaveDataDirNameSearch` reports `0 hit(s)` against an
+empty store, `sceSystemServiceParamGetInt` is asked for id 1 (language) only and answers it. The title's data
+loading is complete, so the missing step is not an import answer.
+
+**What that leaves.** The title's whole app/UI layer (`0x402f****`, `0x4032****`, the profile's
+`+0xb4` writers, the privileges thread) never runs, the pump gate needs that layer, and the layer needs the
+pump: the title is in a closed loop that only its own first message would break. Ports cannot write that
+message into guest memory, so the next lever must be the event the title's main thread waits on.
+
+frame diff: no capture and no rendering change this pass; the standing measurement remains `(nu)`'s — `out/frames/current` 40 frames at median 1,312 colours and 100.0 % lit against `out/frames/reference` 240 frames at median 1,362, ratio 0.963 (`work/logs/nu6.log`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'sceNpRegisterStateCallback delivery'` and
+`'user service event type login'` — see the (oa) section of `docs/BLOCKER-REFERENCES.md`. Delivery:
+shadPS4 `src/core/libraries/np/np_manager.cpp:1176-1189`, RyGT `libSceNpManager/Export.cpp:225`; the login
+event type is 0 in both (`system/userservice.h:50-53`), so `{0, 1}` in `work/logs/nz4.log` is correct. The
+title's app-layer registration is **NOT COVERED** by any checkout.
+
+**Reference comparison.** No rendering change; `python3 tools/frame_compare.py out/frames/current --against
+out/frames/reference` returns the `(nu)` figures above and nothing new was compared.
+
+**Next measurement.** Find what the title's main thread waits on: run with `P2_TRACE_IMPORT=libkernel` and arm
+`P2_CODE_COUNT` on the guest callers of `sceKernelWaitEventFlag` seen in the exit thread dump
+(`guest 0x6b93d0`, `(0x1, 0x1, 0x12)`), to learn whether that thread is the app pump and which flag it needs.
