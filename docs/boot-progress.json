@@ -104,8 +104,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 100,
-   "detail": "(oe) 16 title frames at median 1,316 colours, 100.0 % lit, ratio 0.966; the 152 page draws are animated magnified atlas sub-rects, so no batch path can copy them",
-   "gap": "colour ratio 0.966; text loses its leading cell (B63, the guest submits none); 7.8 flips/s and 2,077 ms heaviest"
+   "detail": "(of) the per-pixel loop runs its rows on two threads: title frame 1,468 ms against 2,209 ms, 10 frames at 100.0 % lit",
+   "gap": "colour ratio 0.949; text loses its leading cell (B63, the guest submits none); the title frame is 1.44 s, not 16.7 ms"
   },
   {
    "name": "Audio, input, save, profile",
@@ -114,7 +114,7 @@
    "gap": "no guest thread is parked in a completable HLE call; the profile's arm 0x403af0e0 and the pump 0x40014030 stay at 0 hits because the title's app layer never starts."
   }
  ],
- "next_measurement": "Split the per-pixel loop's rows across the host's two cores (P2_GPU_DRAW_COST attributes ~37M pixel evaluations per flip at ~58 ns each), and confirm the flip stays byte-identical.",
+ "next_measurement": "Add a second row worker and a four-way split to the per-pixel loop, and measure whether the two cores are saturated or the guest's own submission is the limit.",
  "verified": [
   "(ob) build clean, ctest 34/34, 80 s runs: deliveries happen from the notification thread; 0x3af0e0 and 0x14030 still 0 hits.",
   "(oc) build clean, ctest 34/34, 80 s run: 19-thread inventory, usleep fixed, 0x3af0e0 and 0x14030 still 0 hits.",

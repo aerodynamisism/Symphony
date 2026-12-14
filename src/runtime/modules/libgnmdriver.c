@@ -8308,6 +8308,126 @@ static void paint_head_margin(uint8_t *dst, unsigned dw, unsigned dh, unsigned d
     g_head_margin_pixels += painted;
 }
 
+/* ---- row-range parallelism of the per-pixel loop (measured 2026-12-14 (oe2)) ----------------
+ *
+ * The per-pixel loop is 99.9 % of a title submission and it runs on one thread. Every destination row
+ * is a pure function of the same read-only state (the draw's own quad, atlas and tint) and writes only
+ * its own pixels, so the target's rows are split into two disjoint contiguous halves: the half that
+ * starts at row 0 stays on the thread that reached the loop, the other runs on one persistent worker
+ * created once and reused for the life of the process. There is no lock inside the row body and no
+ * reduction across rows, and a pixel written by two triangles of the same quad is still written by one
+ * thread in its original order, so the split is byte-identical by construction.
+ *
+ * The re-entered half re-enters the same executor with `t_rows_clip` set, which is what suppresses the
+ * row path and the recording/replay gates there: the clipped call may only run the pixel loop. The
+ * split is refused while a deferred blend group is open (`g_bg.active`), because the re-entry would
+ * flush it and paint into rows the other thread owns.
+ */
+#define P2_ROW_SPLIT_MIN_PIXELS 131072ull
+static _Thread_local int t_rows_clip;
+static _Thread_local int t_rows_lo;
+static _Thread_local int t_rows_hi;
+struct p2_rows_job {
+    unsigned long draw_no;
+    uint8_t *dst;
+    unsigned dw, dh, dpitch, first, nverts;
+    const struct xf_image *im;
+};
+static pthread_t g_rows_thread;
+static pthread_mutex_t g_rows_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_rows_cv = PTHREAD_COND_INITIALIZER;
+static int g_rows_ready = -1, g_rows_want, g_rows_done, g_rows_rc;
+static unsigned long g_rows_splits, g_rows_jobs;
+static struct p2_rows_job g_rows_job;
+
+static void *p2_rows_worker(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&g_rows_mu);
+        while (!g_rows_want)
+            pthread_cond_wait(&g_rows_cv, &g_rows_mu);
+        g_rows_want = 0;
+        const struct p2_rows_job job = g_rows_job;
+        pthread_mutex_unlock(&g_rows_mu);
+        t_rows_clip = 1;
+        t_rows_lo = (int)(job.dh / 2u);
+        t_rows_hi = (int)job.dh;
+        g_rows_rc = quad_exec_one(job.draw_no, job.dst, job.dw, job.dh, job.dpitch, job.im,
+                                  job.first, job.nverts);
+        t_rows_clip = 0;
+        t_rows_lo = t_rows_hi = 0;
+        pthread_mutex_lock(&g_rows_mu);
+        g_rows_done = 1;
+        pthread_cond_signal(&g_rows_cv);
+        pthread_mutex_unlock(&g_rows_mu);
+        g_rows_jobs++;
+    }
+    return NULL;
+}
+
+/* `P2_GPU_ROW_SPLIT=0` keeps the single-threaded loop, for the A/B this pass measures. */
+static int p2_rows_split_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("P2_GPU_ROW_SPLIT");
+        on = !(v && v[0] == '0');
+    }
+    return on;
+}
+
+static int p2_rows_start(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned dh,
+                         unsigned dpitch, const struct xf_image *im, unsigned first,
+                         unsigned nverts)
+{
+    if (!p2_rows_split_on() || dh < 64u)
+        return 0;
+    if (g_rows_ready < 0) {
+        const int rc = pthread_create(&g_rows_thread, NULL, p2_rows_worker, NULL);
+        g_rows_ready = rc == 0;
+        if (g_rows_ready)
+            pthread_detach(g_rows_thread);
+        else
+            fprintf(stderr,
+                    "[rows] the worker thread did not start (%d), so the per-pixel loop stays on one"
+                    " thread\n",
+                    rc);
+    }
+    if (!g_rows_ready)
+        return 0;
+    pthread_mutex_lock(&g_rows_mu);
+    g_rows_job.draw_no = draw_no;
+    g_rows_job.dst = dst;
+    g_rows_job.dw = dw;
+    g_rows_job.dh = dh;
+    g_rows_job.dpitch = dpitch;
+    g_rows_job.im = im;
+    g_rows_job.first = first;
+    g_rows_job.nverts = nverts;
+    g_rows_done = 0;
+    g_rows_want = 1;
+    pthread_cond_signal(&g_rows_cv);
+    pthread_mutex_unlock(&g_rows_mu);
+    t_rows_clip = 1;
+    t_rows_lo = 0;
+    t_rows_hi = (int)(dh / 2u);
+    g_rows_splits++;
+    return 1;
+}
+
+/* Waits for the upper half and clears this thread's clip: no row is written once this returns. */
+static void p2_rows_join(void)
+{
+    pthread_mutex_lock(&g_rows_mu);
+    while (!g_rows_done)
+        pthread_cond_wait(&g_rows_cv, &g_rows_mu);
+    g_rows_done = 0;
+    pthread_mutex_unlock(&g_rows_mu);
+    t_rows_clip = 0;
+    t_rows_lo = t_rows_hi = 0;
+}
+
 static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsigned dh,
                          unsigned dpitch, const struct xf_image *im, unsigned first,
                          unsigned nverts)
@@ -8794,7 +8914,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
          * guest's fades are all blended.
          */
         const int unit_row = !textured || unit_tint;
-        const int row_path = constant_tint && same_size_uv && (unit_row || blend);
+        const int row_path = constant_tint && same_size_uv && (unit_row || blend) && !t_rows_clip;
         /* `P2_GPU_DRAW_COST` prints which path this draw took, so a flip's cost is attributed to a class
          * of draw instead of to a draw number (2026-12-14 (oe)). */
         g_exec_class = row_path ? (unit_row ? "row" : "row-tint")
@@ -8992,7 +9112,8 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
      * `q->n` vertices, and the old `q.n == 4` gate sent the scene's six-vertex triangle lists down
      * the per-pixel barycentric loop on every frame (measured 2026-12-10 (cz): 49.5 flips/s against
      * the 56.8-59.4 band). */
-    if (q.n >= 3u && textured && atlas && !blend && full_target && dw * dh <= P2_FT_MAX_PIXELS) {
+    if (!t_rows_clip && q.n >= 3u && textured && atlas && !blend && full_target &&
+        dw * dh <= P2_FT_MAX_PIXELS) {
         int exact_unit = 1;
         for (unsigned i = 0; i < q.n && exact_unit; i++)
             for (unsigned k = 0; k < 4u; k++)
@@ -9066,6 +9187,12 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             }
         }
     }
+    /* Row-range split (see the note beside `t_rows_clip`): only a draw that is about to run the
+     * per-pixel loop, never a recording pass, and never while a deferred blend group is open. */
+    int rows_split = 0;
+    if (!t_rows_clip && !ft_record && !g_bg.active && dw && dh >= 64u &&
+        (unsigned long long)dw * (unsigned long long)dh >= P2_ROW_SPLIT_MIN_PIXELS)
+        rows_split = p2_rows_start(draw_no, dst, dw, dh, dpitch, im, first, nverts);
     unsigned long written = 0;
     const double t0 = xform_now_ms();
     g_quad_loop_path++;
@@ -9268,7 +9395,14 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             xb = bx1;
         if (yb > by1)
             yb = by1;
-        for (int y = ya; y < yb; y++) {
+        int row_begin = ya, row_end = yb;
+        if (t_rows_clip) {
+            if (row_begin < t_rows_lo)
+                row_begin = t_rows_lo;
+            if (row_end > t_rows_hi)
+                row_end = t_rows_hi;
+        }
+        for (int y = row_begin; y < row_end; y++) {
             uint8_t *row = dst + (size_t)y * dpitch;
             const float py = (float)y + 0.5f;
             /* The row's own span, from where the triangle's edges cross this scanline, widened by two
@@ -9435,6 +9569,13 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                         (double)q.c[i][3]);
         }
     }
+    if (rows_split) {
+        p2_rows_join();
+        if (!written)
+            written = 1ul; /* every kept pixel may sit in the worker's half */
+    }
+    /* A statistics double, written by both row threads: a lost update changes a printed figure,
+     * never a pixel (g_compose_pixels below is the counter the budget reads, and it is atomic). */
     g_compose_ms_in_sec += xform_now_ms() - t0;
     if (getenv("P2_GPU_UI_TRACE") && (uint32_t)g_xf.ctx[0x318] == 0x01fc7680u) {
         static unsigned told_flip;
@@ -9528,9 +9669,9 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         quad_dump_attrs(draw_no);
     }
     if (written)
-        g_compose_calls++;
-    g_compose_pixels += written;
-    return written != 0ul;
+        __atomic_fetch_add(&g_compose_calls, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_compose_pixels, written, __ATOMIC_RELAXED);
+    return written != 0ul || rows_split != 0;
 }
 
 /* ---- the atlas watch: when does the atlas stop being filler? ------------- *

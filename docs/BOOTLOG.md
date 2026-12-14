@@ -22944,3 +22944,73 @@ sampler. Nothing copied.
 **Next measurement.** Split the per-pixel loop's rows across the two cores: the loop is a pure function of
 its own row and row ranges are disjoint, so a split is byte-identical, and at 2,084 ms of one thread it is
 the only lever left that does not change the arithmetic.
+
+## (of) the per-pixel loop runs its rows on two threads: the title frame drops 31 % with the same bytes
+
+**Task.** Get the title phase measurably faster than 7.8 flips/s / 2,124 ms with the same rendered output,
+by splitting the per-pixel compose loop's destination rows across the host's cores, or by cutting the
+loop's real work if the split does not pay.
+
+**What was implemented** (`src/runtime/modules/libgnmdriver.c`).
+- A persistent row worker (`p2_rows_worker`, `p2_rows_start`, `p2_rows_join`) created once and reused:
+  one thread for the whole process, not one per draw. The target's rows are split into two disjoint
+  contiguous halves, `[0, dh/2)` on the thread that reached the loop and `[dh/2, dh)` on the worker,
+  and each thread runs the same executor with `t_rows_clip` set. The row loop honours the clip
+  (`row_begin`/`row_end`), and the clipped re-entry is refused the row path, the geometry replay and the
+  geometry recording, so it can only run the pixel loop. The split is refused while a deferred blend
+  group is open (`g_bg.active`, whose re-entry flush would paint into the other thread's rows), and it
+  only applies to draws of 131,072 pixels or more.
+- `P2_GPU_ROW_SPLIT=0` selects the single-threaded loop, which is the A/B below.
+- Thread safety: `g_compose_pixels` and `g_compose_calls` are atomic (`__atomic_fetch_add`); the
+  statistics double `g_compose_ms_in_sec` stays a plain add and a lost update moves a printed figure,
+  never a pixel. `[dcost]`, `[compose-stats]` and `[rowgate]` keep working unchanged.
+
+**Why it is byte-identical by construction.** A destination row is a pure function of the draw's own
+read-only state (quad, matrix, atlas, tint) and writes only its own pixels. The two halves are disjoint,
+there is no lock and no reduction inside the row body, and a pixel written by both triangles of a quad
+is still written twice by the same thread in the same order. Nothing changed in the sampler: the (oe)
+interior fast path and the (od) bilinear filter are untouched.
+
+**Measured, same build, same length, split on against split off (`P2_GPU_COMPOSE_STATS=1`).** The runs:
+`scripts/headless_probe.sh --seconds 75 --name oe2-a --frames 10 --env P2_GPU_COMPOSE_STATS=1` and the
+same with `--env P2_GPU_ROW_SPLIT=0` (`oe2-b`), then `--seconds 115` for `oe2-c` and `oe2-d`.
+
+| 75 s run, exit 0, 0 unresolvable | split off | split on |
+| --- | --- | --- |
+| flips/s over the presenting span | 8.0 | **8.0** |
+| longest flip interval (the title frame) | 2,209.1 ms | **1,468.1 ms** |
+| heaviest submission | 2,109.3 ms | **1,457.2 ms** |
+| CPU on the submitting thread | 2,100.5 ms | 1,278.5 ms + 178.7 ms descheduled |
+| per-quad draw, 22,000 draws | 45,984.0 ms | **35,038.1 ms** |
+| row path / per-pixel loop (draws) | 8,003 / 2,124 | 7,738 / 5,180 |
+
+| 115 s run, exit 0, 0 unresolvable | split off | split on |
+| --- | --- | --- |
+| flips/s over the presenting span | 5.1 | **5.3** |
+| longest flip interval | 2,422.8 ms | **1,444.0 ms** |
+| heaviest submission | 2,413.7 ms | **1,433.6 ms** |
+
+So the title frame itself is 1.34x (75 s) to 1.44x (115 s) cheaper, and the whole-run flip rate rises
+with the title's share of the window: 7.8 -> 8.0 flips/s at 75 s (the loading phase is ~55 s of it) and
+5.1 -> 5.3 at 115 s against the same build. The (oe) baseline was 7.8 flips/s / 2,123.9 ms.
+
+frame diff: port 10 of 10 frames coloured, best 1,339 (5-bit), median 1,292 at 100.0 % lit, ratio 0.949
+against the reference's median 1,362 at 100.0 %; the split-off control on the same build reads median
+1,290 at ratio 0.947, so the two halves differ by the flips the dump lands on, not by a pixel path. One
+frame viewed (`work/oe2a/frame-0009.png`): smooth cloud title, wordmark, PLAY pill,
+`©2014 LECTRONIC RTS NC.` - unchanged from (oe), B63 still open.
+
+**Reference comparison.** The reference emulator harness (`scripts/reference_probe.sh`) was not run in
+this pass: the comparison above is the port's own frames against the 240-frame reference capture in
+`out/frames/reference` with `tools/frame_compare.py`, which is the same grading the harness feeds.
+
+**Reference sweep.** `python3 tools/ref_search.py 'thread pool parallel raster'` and
+`'render target tile parallel rows'`: NOT COVERED by all 21 checkouts (shadPS4, bbport, Kyty, fpPS4,
+GPCS4, EmuFive, OrbisGL, opengnm-stack, resogun-recomp, RyGT, vulkan-ps4 and the rest). The split is a
+port-local arrangement of this runtime's own software sampler; nothing was copied.
+
+**Tests and build.** `cmake --build build` warning-clean; `ctest` 34/34.
+
+**Next step.** The loop is now ~1,434 ms of a title frame with two halves of one worker: give it a second
+worker and a four-way split, and measure whether the two cores are saturated or the frame is bound by the
+guest's own submission (the 168-179 ms descheduled on the submitting thread is the first sign).

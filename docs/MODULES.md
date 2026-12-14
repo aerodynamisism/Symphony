@@ -4136,3 +4136,23 @@ The setter's tail call target is resolved at run time from the guest's own memor
 per address, so the detach's caller is still `unknown`. `front_hw_arm()` takes the breakpoint type, and
 `p2_hw_is_guest()` labels the sample. Status: `implemented`, `unit-tested`, `guest-verified` for the
 notification identity; the detach caller is `unknown`.
+
+### The per-pixel compose loop runs its rows on two threads (of)
+
+**Observed.** `P2_GPU_COMPOSE_STATS=1` over a 75 s run puts 45,984 ms of it in the per-quad draw and
+2,124 draw(s) through the per-pixel loop, with `P2_GPU_DRAW_COST=1` showing the title's seven
+full-target page quads at ~120 ms each. The heaviest submission was 2,123.9 ms on one thread of a
+21-thread process on two cores.
+
+**Now implemented** (`libgnmdriver.c`, `p2_rows_worker` / `p2_rows_start` / `p2_rows_join`). A draw of
+131,072 pixels or more that is about to run the per-pixel loop splits its destination rows into
+`[0, dh/2)` and `[dh/2, dh)`: the lower half runs on the presenting thread and the upper half on one
+persistent worker created once for the process. The row loop clips itself to the caller's thread-local
+range (`t_rows_clip`, `t_rows_lo`, `t_rows_hi`), and the clipped re-entry is refused the row path, the
+geometry byte replay and the geometry recording, so it can only paint pixels. No lock and no reduction
+sits inside the row body, and a pixel both triangles of a quad write is still written by one thread in
+the same order, so the bytes do not change. The split is refused while a deferred blend group is open
+(`g_bg.active`). `P2_GPU_ROW_SPLIT=0` restores the single-threaded loop for an A/B. Status `done`,
+guest-verified: the title frame 2,209.1 -> 1,468.1 ms and the heaviest submission 2,109.3 -> 1,457.2 ms
+on the same build, with the 10-frame dump graded at median 1,292 colours and 100.0 % lit against the
+split-off control's 1,290.

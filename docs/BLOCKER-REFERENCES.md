@@ -4808,7 +4808,8 @@ table is **NOT COVERED** by any checkout.
 | B92 | (falsified) "the title's main thread is blocked in an HLE call we must finish" | all 19 live guest threads sit in idle waits a console also has; the thread inside guest-submitted work is `sceGnmSubmitAndFlipCommandBuffers`, so the title's loop runs | — | closed in (oc) | `work/logs/oc1.log` thread report and `scePthreadCreate` entries |
 | B93 | (fixed in oc) `sceKernelUsleep` returned early on a signal | `nanosleep(&ts, NULL)` does not report the remaining time | — | **implemented**: the full duration is now slept | `src/runtime/modules/libkernel.c:445-462` |
 | B84 | the profile's listener is not in the fan-out's four records | unchanged | the title's app layer | open | `work/logs/oc1.log` (`0 hit(s) at 0x3af0e0`) |
-| B66 | the title frame costs ~37M per-pixel evaluations per flip (~2.1 s) | one thread runs every full-target and batched quad through the per-pixel loop on a 2-core host; the 152 page draws are animated magnified atlas sub-rects, so no geometry-keyed batch path can copy them | the per-pixel loop in `quad_exec_one()`, and a byte-identical row split | **implemented** (interior fast path, `libgnmdriver.c:7214`), `unit-tested` (ctest 34/34), `guest-verified` (-2.2 % on the heaviest submission, flips/s unchanged) | `[dcost]` class totals; `[rowgate]` UV rects; `P2_GPU_COPY_TRACE` records 148 geometries / 0 replays |
+| B66 | the title frame costs ~37M per-pixel evaluations per flip | one thread ran every full-target and batched quad through the per-pixel loop; the 152 page draws are animated magnified atlas sub-rects, so no geometry-keyed batch path can copy them | the per-pixel loop in `quad_exec_one()`, the row split (`p2_rows_start`) | **implemented** + `unit-tested` (ctest 34/34) + **guest-verified** (title frame 2,209 -> 1,468 ms, heaviest submission 2,109 -> 1,457 ms, same frames) | `[compose-stats]` per-quad 45,984 -> 35,038 ms; 75 s and 115 s A/B pairs with `P2_GPU_ROW_SPLIT=0` |
+| B67 | the title frame is 1.47 s against a 16.7 ms budget after the two-way split | the loop now uses two threads of two cores and 168-179 ms of the submitting thread is descheduled; the remaining cost is the per-pixel arithmetic itself | B66's split, a wider split, or a cheaper exact pixel | **implemented** (B66), `guest-verified` for the 1.34-1.44x gain only | `[compose-stats]` per-quad 35,038 ms; flip interval 1,444 ms |
 | B65 | the pump gate bit is never set | unchanged | B84 | open | `work/logs/oc1.log` |
 
 ## (ob) the 0x6b93d0 wait and the second NP delivery point
@@ -5127,3 +5128,21 @@ sample to copy, and the reference's filtering is one hardware instruction per fr
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 | B65 | the presented title's cloud layer is blocky where the reference is smooth | `quad_texel()` point-sampled every draw, while the S# the draw binds asks for bilinear (`xy_mag_filter` / `xy_min_filter` = 1 in both words this title uses) | the draw's own S# window, and a replay table that can hold a filtered pixel | **fixed (od)**, `src/runtime/modules/libgnmdriver.c` (`quad_tex_filter_from_draw()`, `quad_texel_linear()`, the byte replay) | A/B on one machine: 7.8 flips/s with the filter against 8.1 with `P2_GPU_FILTER=0`; frame median 1,293 colours at 100.0 % lit; two title frames viewed, smooth against 4x4 blocks |
+
+## (of) row-range parallelism: no checkout splits a raster across rows
+
+### `thread pool parallel raster`
+
+NOT COVERED by all 21 checkouts: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework,
+RyGT, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4.
+
+### `render target tile parallel rows`
+
+NOT COVERED by all 21 checkouts, the same list. Every reference that composes pixels hands the work to
+a GPU (shadPS4's `video_core/texture_cache/`, bbport's `gpu/render/raster_textures.cpp:561`); none has a
+CPU rasteriser to split, so the split is arranged from this runtime's own loop.
+
+**What the sweep decided.** Nothing was copied. The split is a property of `quad_exec_one()`'s own row
+loop: disjoint row ranges, no lock in the body, no reduction across rows. The only check on the design
+is the measured A/B (title frame 2,209.1 -> 1,468.1 ms, `P2_GPU_ROW_SPLIT=0` against the default).
