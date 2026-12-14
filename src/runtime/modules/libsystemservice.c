@@ -356,6 +356,12 @@ static uint64_t h_receive_event(uint64_t event, uint64_t b, uint64_t c, uint64_t
                                 uint64_t f)
 {
     (void)b; (void)c; (void)d; (void)e; (void)f;
+    /* The title's notification thread calls this at its own rate (measured 48.6 M times in 15 s once
+     * the queue was drained) and is the port's closest match to the system's own notification thread.
+     * A pending NP state change is delivered here as well as from the frame-thread status read, so a
+     * title whose frame thread is busy or gated still hears it. Delivery only happens on a change and
+     * the delivery itself is not nested inside the title's NP poll (libnpmanager.c). */
+    p2_np_deliver_pending();
     if (!event || !p2_hle_guest_writable(event, sizeof(int)))
         return P2_SYSTEM_ERROR_PARAMETER;
     const int type = system_event_pop();

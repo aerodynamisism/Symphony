@@ -57,7 +57,7 @@
    "Next: break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; (lh) proved the leading cell never reaches the guest's vertex records (21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, every draw op 0x2d) and that the missing cells are the large word-initial capitals."
   ]
  },
- "stop": "(oa) the NP registration handshake is fixed and the title's app layer is proven absent by execution: all seven privileges-request callers, both +0xb4 writers and the thread body have 0 hits, with no HLE export at fault. The pump stays closed.",
+ "stop": "(ob) the 0x6b93d0 wait is falsified as a blocker (Wwise AkEvent worker) and the NP state has a second delivery point on the title's notification thread; the profile arm and the pump still have 0 hits.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -110,14 +110,14 @@
   {
    "name": "Audio, input, save, profile",
    "value": 90,
-   "detail": "(oa) a late sceNpRegisterStateCallback now receives the current state on its own thread; the title's app layer (seven 0x403b0450 callers, both other +0xb4 writers) is measurably absent.",
-   "gap": "the title's app/UI layer never runs and the pump gate needs it: every privileges request site is dead, no HLE export mis-returns, so the title waits for its own first message."
+   "detail": "(ob) the wait at guest 0x6b93d0 is the Wwise AkEvent worker (flag handle 1, NULL timeout), not the title's main thread; audio output runs at real time (703 calls in 15 s).",
+   "gap": "the NP state is now delivered from the notification thread too, but no new guest site ran: the profile's arm 0x403af0e0 and the pump 0x40014030 stay at 0 hits."
   }
  ],
- "next_measurement": "Trace the title's main thread: P2_TRACE_IMPORT=libkernel and a code count on the guest caller of sceKernelWaitEventFlag (guest 0x6b93d0, flags 0x1/0x1/0x12) to find the flag its app pump needs.",
+ "next_measurement": "Log rcx at 0x4039de96 (the fan-out's first record dispatch) and resolve that pointer's vtable to name the four registered listeners and which one the profile's arm would have been.",
  "verified": [
   "(nz) build clean, ctest 34/34, 80 s run: NP callback delivered from the frame thread, wrapper 0x4039de50 entered, listener count 0, pump 0 hits.",
-  "(oa) build clean, ctest 34/34, 80 s runs: new registration receives state 1 immediately; 0x3af0e0 and 0x14030 still 0 hits."
+  "(ob) build clean, ctest 34/34, 80 s runs: deliveries happen from the notification thread; 0x3af0e0 and 0x14030 still 0 hits."
  ],
  "phases": [
   {

@@ -22684,3 +22684,62 @@ out/frames/reference` returns the `(nu)` figures above and nothing new was compa
 **Next measurement.** Find what the title's main thread waits on: run with `P2_TRACE_IMPORT=libkernel` and arm
 `P2_CODE_COUNT` on the guest callers of `sceKernelWaitEventFlag` seen in the exit thread dump
 (`guest 0x6b93d0`, `(0x1, 0x1, 0x12)`), to learn whether that thread is the app pump and which flag it needs.
+
+## 2026-12-14 (ob) — the wait at guest 0x6b93d0 is the Wwise event thread, not the title's main thread; the NP state is also delivered from the notification thread
+
+**The premise of this pass is falsified, with the log lines.** Guest `0x6b93d0` is the *inside* of the
+Wwise event thread: the port's own thread report names its entry (`work/logs/ob1.log`) —
+
+```
+scePthreadCreate -> thread 140176216323776 for entry 0x406b9390
+sceKernelCreateEventFlag("AkEvent", attr 0x20) -> handle 1
+sceKernelCreateEventFlag("AudioThread", attr 0x20) -> handle 2
+sceKernelCreateEventFlag("AkEvent", attr 0x20) -> handle 3
+```
+
+and its wait is `sceKernelWaitEventFlag(0x1, 0x1, 0x12)` on the flag named `AkEvent`, with a NULL timeout:
+an idle Wwise worker waiting for the next sound event. It is not the title's main thread, so there is
+nothing to signal and no port defect at that wait. Mode `0x12` is AND plus CLEAR_ALL, and the port's
+mapping matches both references (shadPS4 `event_flag.cpp:24-25`, RyGT
+`core/libs/prx/libkernel/EventFlag/src/EventFlag.cpp:27-28`): nothing to fix there either.
+
+**A real gap this measured, and the fix that shipped.** The title also drives a notification thread: the port
+records that it drains `sceSystemServiceReceiveEvent` at its own high rate (48.6 M calls in 15 s once the
+queue is empty, `src/runtime/modules/libsystemservice.c:51`). Since (nz) the NP state callback is delivered
+only from the frame-thread status read, a title whose frame thread is gated never hears a change. That
+thread is now a second delivery point: `h_receive_event` calls `p2_np_deliver_pending()` before it pops a
+record (`src/runtime/modules/libsystemservice.c:341-353`). Delivery still happens only on a real change and
+still never inside the title's own NP poll, so the ABI and the (nz) semantics hold; no guest byte is written
+and no handler is forced. Reference for the delivery contract: shadPS4
+`src/core/libraries/np/np_manager.cpp:1176-1189`, RyGT `core/libs/prx/libSceNpManager/Export.cpp:225`.
+
+**Verified, and what it did not do** (fresh 80 s runs, exit 0, `P2_PAD_SCRIPT="66000:4000,72000:0"`):
+
+```
+work/logs/ob2.log  [gate] code count summary: 0 hit(s) at guest 0x3af0e0 (limit 3)
+work/logs/ob3.log  [gate] code count summary: 0 hit(s) at guest 0x14030 (limit 3)
+```
+
+The deliveries still run (`delivers the current state`, `delivers state 1`, `delivers state 2` in
+`ob2.log`), but no new guest site executed: the profile's `SignedOut` arm and the message pump are still
+closed. **This pass did not meet its "done when".**
+
+**Also measured, and useful for input work.** The audio path is healthy and is not the stall it looked like
+in the exit thread dump: with `P2_TRIE_DBG=1` a 15 s run issues `sceAudioOutOpen -> handle 0x20000000 (port 0,
+1024 samples @ 48000 Hz)` and 703 `sceAudioOutOutputs[0]` calls, i.e. exactly real time for 1024 samples at
+48 kHz, so the thread snapshot at exit merely caught it inside a normal call (`work/logs/ob1.log`).
+
+frame diff: no capture and no rendering change this pass; the standing measurement remains `(nu)`'s — `out/frames/current` 40 frames at median 1,312 colours and 100.0 % lit against `out/frames/reference` 240 frames at median 1,362, ratio 0.963 (`work/logs/nu6.log`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'KernelWaitEventFlag wait mode clear'` and
+`'sceAudioOutOutputs queue depth'` — see the (ob) section of `docs/BLOCKER-REFERENCES.md`. Wait modes:
+shadPS4 `event_flag.cpp:24-25`, RyGT `EventFlag.cpp:27-28` (port matches). NP delivery: shadPS4
+`np_manager.cpp:1176-1189`, RyGT `libSceNpManager/Export.cpp:225`.
+
+**Reference comparison.** No rendering change; `python3 tools/frame_compare.py out/frames/current --against
+out/frames/reference` returns the `(nu)` figures above and nothing new was compared.
+
+**Next measurement.** The only remaining live input to the profile is the `SignedOut` fan-out. Arm
+`P2_CODE_COUNT` on the four listener records' `+0x28` targets by logging `rcx` at `0x4039de96` (the first
+record's dispatch) and resolving that pointer's vtable, so the next pass can name which four subsystems
+registered and which one the profile's arm would have had to be.

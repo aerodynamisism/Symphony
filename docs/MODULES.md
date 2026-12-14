@@ -2554,7 +2554,7 @@ measured one (`P2_IMPORT_SUMMARY=1`, `P2_BREAK_GUEST`, `P2_APPCONTENT=1`).
 | `sceAppContentInitialize` | 0x47D940F363AB68DB | `0x39b840` | done | writes the boot record's `attr` (u32 at +4) as 0; no other byte is written |
 | `sceAppContentAppParamGetInt` | 0xF7D6FCD88297A47E | `0x1765c9` (id **1**) | done | id 0 -> SKU_FLAG_FULL (3); ids 1..4 -> `USER_DEFINED_PARAM_n` from the app's own `sce_sys/param.sfo` (id 1 = 743 in this dump); absent id -> 0x80D90002 |
 | `sceAppContentGetAddcontInfoList` | 0xC6777C049CC0C669 | `0x5f6c27`, twice | done | count query (`list_num == 0`) and list fill from `<parent>/DLC/<title id>/<label>/sce_sys/param.sfo`, where the title id is `TITLE_ID` from the app's own `param.sfo` (game folder name only as fallback, (mb)); 5 entries, status Installed (4); `service_label > 7` -> 0x80D90002; before initialize -> 0x80D90001 |
-| `sceSystemServiceReceiveEvent` | 0xEB9E8B3104AB83A5 | `0x4039df90` (drain body) | done | empty queue -> NO_EVENT (0x80A10004) with the record unwritten; null/invalid record -> 0x80A10003 |
+| `sceSystemServiceReceiveEvent` | 0xEB9E8B3104AB83A5 | `0x4039df90` (drain body) | done | empty queue -> NO_EVENT (0x80A10004) with the record unwritten; null/invalid record -> 0x80A10003 | (ob) the handler now calls `p2_np_deliver_pending()` before it pops a record, because the title's notification thread drains this API at its own high rate and is the port's second stand-in for the system's NP thread; delivery only happens on a real change. |
 
 Evidence and reasoning:
 

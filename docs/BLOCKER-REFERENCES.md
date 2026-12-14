@@ -4796,6 +4796,21 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (ob) the 0x6b93d0 wait and the second NP delivery point
+
+**Pattern.** `python3 tools/ref_search.py 'KernelWaitEventFlag wait mode clear'`,
+`'sceAudioOutOutputs queue depth'`. Wait-mode constants: shadPS4 `src/core/libraries/kernel/threads/event_flag.cpp:24-25`,
+RyGT `core/libs/prx/libkernel/EventFlag/src/EventFlag.cpp:27-28` - the port matches, so no defect there.
+NP callback delivery: shadPS4 `src/core/libraries/np/np_manager.cpp:1176-1189`, RyGT
+`core/libs/prx/libSceNpManager/Export.cpp:225`. The Wwise `AkEvent` producer is **NOT COVERED**.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B90 | (falsified) "the title's main thread waits at guest 0x6b93d0" | that address is inside the Wwise event thread: entry `0x406b9390`, waiting on `sceKernelCreateEventFlag("AkEvent") -> handle 1` with a NULL timeout | — | closed in (ob) | `work/logs/ob1.log` (thread create line, create lines, wait line) |
+| B91 | (fixed in ob) an NP state change is invisible to a gated frame thread | (nz) delivered only from the frame-thread status read | — | **implemented, not guest-verified**: the notification thread is now a second delivery point | `src/runtime/modules/libsystemservice.c:341-353`; `work/logs/ob2.log` (deliveries, 0 hits at 0x3af0e0) |
+| B84 | the profile's listener is not in the fan-out's four records | unchanged | the title's app layer | open | `work/logs/ob2.log` (`0 hit(s) at 0x3af0e0`) |
+| B88 | the title's app/UI layer never runs | unchanged | the message that would start it | open | `work/logs/ob3.log` (`0 hit(s) at 0x14030`) |
+
 ## (oa) NP registration delivery and the title's app layer
 
 **Pattern.** `python3 tools/ref_search.py 'sceNpRegisterStateCallback delivery'`,
