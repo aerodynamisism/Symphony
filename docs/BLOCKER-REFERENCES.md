@@ -4687,3 +4687,17 @@ shadPS4, uplift, vulkan-ps4). Nothing was copied.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 | B57 | the switch's phase 3 (the only value that maps state 2 to the screen installer, state 4) is never written | both writers of phase 3 live inside dispatchers that read a *record* from the tree at `[controller+0x58]` (`+0x20` result, `+0x30` payload; `0x402f7349` walk, `0x402f7360` `0x403630e0`, `0x402f73d5` `mov 0x20(%rbx),%ebx`, jump table `0x402f77f4`; the sibling is `0x402f7b20` / table `0x402f7bb0`). The job body `0x402f7d80` runs and writes phase 4 and its `std::function` target `0x402f7bd0` writes phase 5, but no node is ever present, so the dispatchers fall through at `0x402f7453` | the producer that inserts the result record | open, measured | `out/logs/jt4.log`: `0x2f7e43` 2 hits, `0x2f73f0` / `0x2f7b7b` / `0x2f7426` 0 hits at 19.6 flips/s |
+
+## (kb) B55/B57: the phase-3 dispatch waits on six async jobs that never complete
+
+**Pattern.** `python3 tools/ref_search.py 'async job completion flag poll dispatch queue'` and
+`'task queue worker thread completion delegate'` — **NOT COVERED** by all 20 checkouts (ChonkyStation4,
+EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). Nothing was copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B55 | the switch never reaches state 4 (the installer) | the only writer of phase 3 that is live is the store `0x402f7426` inside the parent's message handler `0x402f7130` (slot `0x68` of the vtable at `0x40c2f8f0`, RELA slot `0x40c2f958`). The second candidate, `0x402f7b20`/`0x402f7b7b`, has no caller and no RELA reference: dead code | B57 | open, measured | `out/logs/kb1.log` (handler hits, msg types 5 and 9), `out/logs/kb4.log` (64 predicate calls, 0 dispatches) |
+| B57 | the parent's six queued jobs never report done, so its queue walk never dispatches | the walk `0x402f7349` -> `0x402f7364` calls `0x403630e0(node+0x30)`, which is `mov (%rdi),%al`. The byte is created and zeroed by `0x402f6bd0` (`0x402f6c21`), which also builds the `0x130` task, stores the setter `0x403630d0` as its completion (`0x402f6c5a`) and the `0xf8` job with vtable `0x40c2da40+0x10`. The setter never runs for these jobs: every observed `0x3630d0` hit returns into `0x40351dc8`, the title's own caller | the runner that should call the job's `Run` | open, measured | `out/logs/kb2.log` (`size(0x60)=6`, `status(0x68)=3`), `out/logs/kb3.log` (`0x2f6bd0` 3 hits, `0x3630d0` 3 hits, none from this pipeline), `out/logs/kb4.log` |
+| B58 | the child controller at `[parent+0x98]` never activates | the parent forwards a message to it only when its `vt[0x10]` answers non-zero (`0x402f717a`, the `je` at `0x402f717f`); the live child is `"18ChangeProfileState"` (vt `0x40c2f830`) with `active(0x18)=0` and `load(0x50)=0`, and its activation entry `0x402f61a0` is never called | the cascade that activates a screen's child controllers | open, measured | `out/logs/kb2.log` (`child(0x98) ... active(0x18)=0 load(0x50)=0`) |

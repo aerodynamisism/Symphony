@@ -16779,6 +16779,40 @@ static void front_switch_watch(void)
         fprintf(stderr, "[frontmgr] profile manager 0x%llx scene(+0x38)=0x%llx class \"%s\"\n",
                 (unsigned long long)pm, (unsigned long long)pmsc, pmname);
     }
+    /* The parent's message handler `0x402f7130` (slot `0x68` of the vtable at `0x40c2f8f0`) is the
+     * only code that writes the phase 3 state 2 needs for the installer. It walks the container at
+     * `parent+0x58` (`_Mysize` at `+0x60`, node `+0x20` = result code, `+0x30` = payload) and only
+     * reaches the phase-3 store `0x402f7426` when that walk sees a node; it also skips the insert on
+     * a negative status at `+0x68` (`js`). The child it forwards messages to is `parent+0x98`, and
+     * its activation entry `0x402f61a0` is the `je` at `0x402f717f`. All of that is printed here so
+     * the empty walk is read field by field instead of inferred. Read-only. */
+    if (o90 && front_mapped(o90 + 0x50, 0x20)) {
+        const uint64_t q50 = *(volatile uint64_t *)(uintptr_t)(o90 + 0x50);
+        const uint64_t q58 = *(volatile uint64_t *)(uintptr_t)(o90 + 0x58);
+        const uint64_t q60 = *(volatile uint64_t *)(uintptr_t)(o90 + 0x60);
+        const int i68 = *(volatile int *)(uintptr_t)(o90 + 0x68);
+        const uint64_t ch = *(volatile uint64_t *)(uintptr_t)(o90 + 0x98);
+        unsigned ch18 = 0, ch50 = 0;
+        int ch6c = 0;
+        uint64_t chvt = 0;
+        char chname[96] = "?";
+        if (ch && front_mapped(ch, 0x58)) {
+            chvt = *(volatile uint64_t *)(uintptr_t)ch;
+            ch18 = *(volatile unsigned char *)(uintptr_t)(ch + 0x18);
+            ch50 = *(volatile unsigned char *)(uintptr_t)(ch + 0x50);
+            ch6c = *(volatile int *)(uintptr_t)(ch + 0x6c);
+            if (chvt) {
+                uint64_t cti = 0;
+                if (!p2_rtti_class_name(gnm_rtti_read, NULL, chvt, &cti, chname, sizeof(chname)))
+                    snprintf(chname, sizeof(chname), "?");
+            }
+        }
+        fprintf(stderr,
+                "[frontmgr] parent queue +0x50=0x%llx +0x58=0x%llx size(0x60)=%llu status(0x68)=%d "
+                "| child(0x98)=0x%llx vt=0x%llx \"%s\" active(0x18)=%u load(0x50)=%u +0x6c=%d\n",
+                (unsigned long long)q50, (unsigned long long)q58, (unsigned long long)q60, i68,
+                (unsigned long long)ch, (unsigned long long)chvt, chname, ch18, ch50, ch6c);
+    }
     /* The phase state 2 acts on: watch it once when it reads 1, so the store that asks for a
      * transition is named with its guest PC instead of assumed. */
     if (o90 && st >= 2 && st < 0x100u && front_mapped(o90 + 0x48, 4)) {

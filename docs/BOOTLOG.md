@@ -21087,3 +21087,77 @@ shadPS4, uplift, vulkan-ps4). Nothing was copied.
 `tools/frame_compare.py`; the last recorded diff stays (js)'s `out/js7` against
 `out/ref-reference/frames` (37 frames, best 1,354 colours, 100.0 % lit, colour ratio 0.409). This pass
 added no drawing change, so the frame is unchanged by construction and no new capture was written.
+
+## (kb) the front end's async jobs never set their done flag, so the phase-3 dispatch is never reached, 2026-12-14
+
+**Supersedes (ju)'s "the queue never holds a node": that was wrong.** The container at
+`[parent+0x58]` is not empty. Pass (kb) reads it field by field and the walk is proven to run.
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`: the `P2_GATE_TERMS` switch report gained
+one read-only line, `[frontmgr] parent queue ...`, holding `[parent+0x50]`, `[parent+0x58]`,
+`[parent+0x60]` (the container's size), `[parent+0x68]` (the status the handler tests with `js`), and
+the child controller at `[parent+0x98]` with its class, `+0x18` (active), `+0x50` (load) and `+0x6c`.
+`docs/ENVIRONMENT.md`'s `P2_GATE_TERMS` row documents it. Status: `implemented`, `guest-verified`
+(`out/logs/kb2.log`).
+
+**The queue is filled.** `out/logs/kb2.log` (110 s, pad script, `P2_GATE_TERMS=1`, exit 0, 21.1
+flips/s) prints, before the switch leaves state 0, `+0x58=0x563b9f5cd900 size(0x60)=0 status(0x68)=0`
+and, at the state-1 sample, `size(0x60)=6 status(0x68)=3`: the parent holds **six** records and its
+status is 3. The child at `[parent+0x98]` is `"18ChangeProfileState"` (vtable `0x40c2f830`) with
+`active(0x18)=0 load(0x50)=0`.
+
+**The handler runs, and it gets messages.** `P2_BREAK_GUEST=0x2f7130` (`out/logs/kb1.log`) hits twice
+with `rdi.vt=0x40c2f8f0`, `rdi60=0x6` (the queue size, read from the live object), `rdi68=0x300000003`
+(`+0x68 = 3`, `+0x6c = 3`), `ret=0x40806ada`, and **`msg.type=0x5` then `msg.type=0x9`** — the front
+end posts type 5 and type 9 to this slot, not the type `0xe` that the queue walk's precondition at
+`0x402f71db` asks for first. The walk at `0x402f7349` is on the common path (`0x402f7310` is taken
+when the message is not type 14), so the walk does run for these messages.
+
+**The walk runs and every node answers "not done".** `P2_BREAK_GUEST=0x2f73f0,0x2f7369` with
+`P2_BREAK_HIT_CAP=64` (`out/logs/kb4.log`, 110 s, exit 0, 25.4 flips/s) records **64** hits at
+`0x2f7369` (the instruction after the walk's `call 0x403630e0` at `0x402f7364`) and **0** hits at
+`0x2f73f0`, the dispatch after the jump table at `0x402f77f4`. So the predicate is called 64 times and
+returns zero every time; `0x402f7369: test %al,%al; jne 0x402f73cc` never takes the ready branch, and
+the phase-3 store `0x402f7426` stays unreachable.
+
+**The predicate is a one-byte flag.** `0x403630e0` is `mov (%rdi),%al; ret`; its setter is
+`0x403630d0` (`movb $0x1,(%rdi); ret`) and its clearer is `0x403630f0`
+(`movb $0x0,(%rdi); ret`), which the dispatch itself calls. The walk tests `[node+0x30]`, the one-byte
+allocation each job owns.
+
+**The jobs are built but never completed.** `0x402f6bd0` (hit 3 times in `out/logs/kb3.log`) allocates
+the 1-byte flag with `movb $0x0,(%rax)` at `0x402f6c21`, a `0x130`-byte task (`0x402e2b20`), stores the
+setter `0x403630d0` as its completion (`mov %rax,-0x58(%rbp)` at `0x402f6c5a`), hands a delegate
+(`0x40c194e0+0x10`, `0x407f2f00`) to `0x40774ad0(task+0x108, ...)`, allocates the `0xf8`-byte job
+(vtable `0x40c2da40+0x10`), and only then inserts it. The setter does run in the same run —
+`P2_BREAK_GUEST=0x3630d0` hits 3 times — but with `ret=0x40351dc8`, the title code's own caller, never
+with a return address inside this job pipeline. So the six jobs of the front-end parent are created and
+never run.
+
+**Classification.** Not (c): every address above is reached through the guest's own RELA-resolved
+vtable slot (`0x40c2f958` = slot `0x68` of the table at `0x40c2f8f0`, addend from the image's
+`DT_SCE_RELA`), and the messages arrive with the right `rdi`. Not (b): the predicate is a local byte,
+not an emulated return value. It is (d) with (b)'s shape: the guest's async job completion never
+happens in Symphony, so the byte stays 0 and the phase-3 dispatch never fires.
+
+**Verification.** `cmake --build build` warning-clean; `ctest --test-dir build` **34/34**;
+`scripts/headless_probe.sh --seconds 20` reads **51.1 flips/s** (935 buffers, 225,203 packets, 17,883
+draws, 0 unresolvable, 355 exports, rc 0) — inside the 44.6-52.9 band, not a regression. The switch
+still cycles `0 -> 1 -> 2 -> 5 -> 2`; no phase-3 write, no state 4, no installer run. No frame capture
+was made and this entry makes no claim about the picture.
+
+**Reference sweep.** `python3 tools/ref_search.py 'async job completion flag poll dispatch queue'` and
+`'task queue worker thread completion delegate'` — **NOT COVERED** by all 20 checkouts (ChonkyStation4,
+EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). Nothing was copied.
+
+**Reference comparison.** An emitter capture still cannot run on this machine (`docs/TOOLING.md`), so
+`scripts/reference_probe.sh` was not run and `tools/frame_compare.py` was not re-run; no drawing code
+changed, so the last recorded comparison (37 frames, best 1,354 colours, 100.0 % lit, colour ratio
+0.409) still stands and was not re-measured.
+
+**Next measurement.** Follow one of the six jobs from `0x402f6bd0`'s insert to its runner: record the
+guest address at the end of that function where the 0xf8-byte job is handed over, and break on the
+worker that should call its `Run`, then say whether the hand-over is refused (a full queue, a failed
+thread create) or the worker never picks it up, and name the emulated call that decides it.
