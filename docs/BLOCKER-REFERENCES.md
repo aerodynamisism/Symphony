@@ -4808,6 +4808,7 @@ table is **NOT COVERED** by any checkout.
 | B92 | (falsified) "the title's main thread is blocked in an HLE call we must finish" | all 19 live guest threads sit in idle waits a console also has; the thread inside guest-submitted work is `sceGnmSubmitAndFlipCommandBuffers`, so the title's loop runs | — | closed in (oc) | `work/logs/oc1.log` thread report and `scePthreadCreate` entries |
 | B93 | (fixed in oc) `sceKernelUsleep` returned early on a signal | `nanosleep(&ts, NULL)` does not report the remaining time | — | **implemented**: the full duration is now slept | `src/runtime/modules/libkernel.c:445-462` |
 | B84 | the profile's listener is not in the fan-out's four records | unchanged | the title's app layer | open | `work/logs/oc1.log` (`0 hit(s) at 0x3af0e0`) |
+| B66 | the title frame costs ~37M per-pixel evaluations per flip (~2.1 s) | one thread runs every full-target and batched quad through the per-pixel loop on a 2-core host; the 152 page draws are animated magnified atlas sub-rects, so no geometry-keyed batch path can copy them | the per-pixel loop in `quad_exec_one()`, and a byte-identical row split | **implemented** (interior fast path, `libgnmdriver.c:7214`), `unit-tested` (ctest 34/34), `guest-verified` (-2.2 % on the heaviest submission, flips/s unchanged) | `[dcost]` class totals; `[rowgate]` UV rects; `P2_GPU_COPY_TRACE` records 148 geometries / 0 replays |
 | B65 | the pump gate bit is never set | unchanged | B84 | open | `work/logs/oc1.log` |
 
 ## (ob) the 0x6b93d0 wait and the second NP delivery point

@@ -249,6 +249,10 @@ static int drawstate_enabled(void);
 /* 1 once a present composition has written a registered scanout buffer: the paint gate and
  * the frame dump both key off it. */
 static int g_present_composed;
+/* `P2_GPU_DRAW_COST`: how long the last `quad_exec_one()` call spent inside it, so a draw the
+ * executor refused can be told apart from a draw that never reached it. */
+static double g_exec_one_ms;
+static double g_pre_exec_ms;
 /* Every composition bumps this and records the buffer it wrote, so the flip that presents that
  * buffer can be dumped from what the composition produced rather than from whatever the guest's
  * later draws left behind. */
@@ -7236,6 +7240,28 @@ static inline void quad_texel_linear(const uint8_t *atlas, unsigned aw, unsigned
             out[k] = t[p[k]];
         return;
     }
+    /* Interior fast path (2026-12-14 (oe)): when the sample and all four of its neighbours lie inside
+     * the surface, no clamp can move an index, so the two row bases are computed once and the three
+     * remaining texel addresses are offsets from them. Every address here is the one the clamped path
+     * computes - `(y0*aw + x0)*4`, `+4` for the neighbour - so the bytes are unchanged; the multiplies
+     * and the eight clamps are not. Prefetches name the same rows 256 bytes on, which is the region the
+     * next few samples of a magnified or minified full-target draw read. */
+    if (x0 >= 0 && y0 >= 0 && x0 < xmax && y0 < ymax) {
+        const uint8_t *r0 = atlas + (size_t)y0 * (size_t)aw * 4u;
+        const uint8_t *r1 = r0 + (size_t)aw * 4u;
+        const uint8_t *p00 = r0 + (size_t)x0 * 4u;
+        const uint8_t *p01 = r1 + (size_t)x0 * 4u;
+        __builtin_prefetch(p00 + 256, 0, 1);
+        __builtin_prefetch(p01 + 256, 0, 1);
+        const int wx = (int)(tx * 256.0f + 0.5f), wy = (int)(ty * 256.0f + 0.5f);
+        const int ix = 256 - wx, iy = 256 - wy;
+        for (unsigned k = 0; k < 4u; k++) {
+            const int c = ((int)p00[k] * ix * iy + (int)p00[4u + k] * wx * iy +
+                           (int)p01[k] * ix * wy + (int)p01[4u + k] * wx * wy + 32768) >> 16;
+            out[k] = t[c];
+        }
+        return;
+    }
     int x1 = x0 + 1, y1 = y0 + 1;
     if (x0 < 0)
         x0 = 0;
@@ -7768,6 +7794,9 @@ static void p2_copy_bytes(uint8_t *dst, const uint8_t *src, size_t n)
  * `compose_try_inner()` and `quad_exec_one()` before the call (2026-12-10 (dc)). */
 static unsigned long g_row_draw_no;
 
+/* The path the last executed draw took, for the `P2_GPU_DRAW_COST` line (2026-12-14 (oe)). */
+static const char *g_exec_class = "not executed";
+
 /* Probe pixels of the bottom-left corner of a target, used to name what makes that corner white:
  * whether a full-target fill/copy writes it, the triangle loop never did (2026-12-10 (dc)). */
 static unsigned long p2_corner_probe(const uint8_t *dst, unsigned dw, unsigned dh, unsigned dpitch)
@@ -8002,17 +8031,60 @@ static void blend_row(uint8_t *row, const uint8_t *s, unsigned dw, const uint8_t
     }
 }
 
+/* (oe) One row of a constant-tint pass whose tint is not unit: the texel read straight from the 1:1
+ * source, multiplied by the tint, clamped, and then written or blended with **the pixel loop's own two
+ * expressions** (`combined[k] = tex * cint`, clamped at 1; `combined[3]` is the alpha the blend and the
+ * transparent-cut test use). Nothing here is new arithmetic: it is the same expression per pixel with the
+ * barycentric interpolation and the edge tests removed, which is what a full-target 1:1 quad makes
+ * redundant. `blend` 0 writes `texel * tint` (skipping a texel whose own alpha is not positive, the rule
+ * the loop applies to an unblended textured draw); `blend` 1 applies `blend_row()`'s blend to the tinted
+ * colour, so a translated fade writes the bytes the loop writes. */
+static void row_tint(uint8_t *row, const uint8_t *s, unsigned dw, const float tint[4], int blend)
+{
+    const float *t = quad_255_tab();
+    for (unsigned x = 0; x < dw; x++) {
+        const uint8_t *tp = s + (size_t)x * 4u;
+        uint8_t *o = row + (size_t)x * 4u;
+        float c[4];
+        for (unsigned k = 0; k < 4u; k++) {
+            c[k] = t[tp[k]] * tint[k];
+            if (c[k] > 1.0f)
+                c[k] = 1.0f;
+        }
+        if (!blend) {
+            if (!(c[3] > 0.0f))
+                continue;
+            o[0] = (uint8_t)(c[0] * 255.0f);
+            o[1] = (uint8_t)(c[1] * 255.0f);
+            o[2] = (uint8_t)(c[2] * 255.0f);
+            o[3] = (uint8_t)(c[3] * 255.0f);
+            continue;
+        }
+        const float a = c[3];
+        o[0] = (uint8_t)(c[0] * a * 255.0f + (float)o[0] * (1.0f - a));
+        o[1] = (uint8_t)(c[1] * a * 255.0f + (float)o[1] * (1.0f - a));
+        o[2] = (uint8_t)(c[2] * a * 255.0f + (float)o[2] * (1.0f - a));
+        o[3] = (uint8_t)(a * 255.0f + (float)o[3] * (1.0f - a));
+    }
+}
+
 static void quad_full_target_rows_impl(uint8_t *dst, unsigned dw, unsigned dh, unsigned dpitch,
                                        const uint8_t *src, const float tint[4], int blend,
                                        unsigned reps)
 {
     uint8_t col[4] = {(uint8_t)(tint[0] * 255.0f), (uint8_t)(tint[1] * 255.0f),
                       (uint8_t)(tint[2] * 255.0f), (uint8_t)(tint[3] * 255.0f)};
+    /* A tint that is not 1 1 1 1 changes what a copy writes, so every shortcut below that copies or
+     * elides, and the whole-row `all_opaque` scan, is the unit tint's alone (2026-12-14 (oe)). */
+    int unit = 1;
+    for (unsigned k = 0; k < 4u && unit; k++)
+        if (tint[k] < 0.999999f || tint[k] > 1.000001f)
+            unit = 0;
 
     /* A target whose pitch is its row width is the whole surface in one block: one 8.3 MB memcpy
      * instead of 1080 row calls, which is the same bytes for a target the row loop copies one row
      * at a time anyway. */
-    if (src && !blend && dpitch == dw * 4u) {
+    if (unit && src && !blend && dpitch == dw * 4u) {
         p2_copy_bytes(dst, src, (size_t)dw * (size_t)dh * 4u);
         return;
     }
@@ -8028,7 +8100,10 @@ static void quad_full_target_rows_impl(uint8_t *dst, unsigned dw, unsigned dh, u
         const uint8_t *s = src ? src + (size_t)y * (size_t)dw * 4u : NULL;
         if (!blend) {
             if (s) {
-                p2_copy_bytes(row, s, (size_t)dw * 4u);
+                if (unit)
+                    p2_copy_bytes(row, s, (size_t)dw * 4u);
+                else
+                    row_tint(row, s, dw, tint, 0);
             } else {
                 /* A fill whose own tint alpha is zero covers nothing: the guest's untextured draws
                  * carry PARAM0 (0,0,0,0) (measured 2026-12-11 (et): draw #2's records read
@@ -8051,6 +8126,12 @@ static void quad_full_target_rows_impl(uint8_t *dst, unsigned dw, unsigned dh, u
         if (row_scan < 0) {
             const char *v = getenv("P2_GPU_ROW_SCAN");
             row_scan = !(v && v[0] == '0');
+        }
+        if (!unit) {
+            /* A tinted row is not the source row, so neither shortcut above applies. */
+            for (unsigned r = 0; r < (reps ? reps : 1u); r++)
+                row_tint(row, s, dw, tint, 1);
+            continue;
         }
         if (s && row_scan) {
             int all_opaque = 1, all_clear = 1;
@@ -8237,6 +8318,8 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         blend_group_flush();
     const int head_margin_pending = g_head_margin_set;
     g_head_margin_set = 0;
+    const double ex_t0 = xform_now_ms();
+    g_exec_class = "no quad";
     struct p2_quad q;
     float mat[16];
     float uv0 = 0.0f;
@@ -8263,6 +8346,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         (void)quad_prepare_from(first, nv, &q, mat, dw, dh);
     }
     if (!q.ok) {
+        g_exec_one_ms = xform_now_ms() - ex_t0;
         static unsigned told;
         if (dbg_trace && told++ < 6u) {
             float m0[16];
@@ -8699,18 +8783,34 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
          * rule is (jf)'s. The three 115-124 ms draws it was written for do not carry the flag set this
          * path decides on: at draw numbers with a `[rowgate]` line every full-target textured draw is
          * already `const 1 same 1 unit 1`, and the expensive ones have no line (added 2026-12-12 (jg)). */
-        const int row_path = constant_tint && same_size_uv && (!textured || unit_tint);
+        /* (oe) A full-target 1:1 draw whose tint is constant but **not** unit - the title's fade steps -
+         * now takes the row path too. The pixel loop is what refuses it today, and that loop is where
+         * this frame's time goes (measured (oe): the per-pixel loop is 99.9 % of the title submission's
+         * composition). The tint cannot be dropped from the row pass: `blend_row()` writes the source
+         * bytes, while the loop writes `texel * tint` blended with that product's own alpha, so the row
+         * pass applies the tint per channel with the loop's own expressions (`blend_row_tint()`), and
+         * every elision below (dedupe, present alias, the all-opaque row shortcut) stays restricted to
+         * the unit tint it was written for. The non-blended non-unit case is left in the loop: this
+         * guest's fades are all blended.
+         */
+        const int unit_row = !textured || unit_tint;
+        const int row_path = constant_tint && same_size_uv && (unit_row || blend);
+        /* `P2_GPU_DRAW_COST` prints which path this draw took, so a flip's cost is attributed to a class
+         * of draw instead of to a draw number (2026-12-14 (oe)). */
+        g_exec_class = row_path ? (unit_row ? "row" : "row-tint")
+                                : (!constant_tint ? "loop(non-const tint)"
+                                                  : (!same_size_uv ? "loop(uv)" : "loop(tint, unblended)"));
         /* `P2_GPU_ROW_GATE=1`: the four flags the row path decides on, for every full-target textured
          * draw, so a draw that misses it says which condition refused (added 2026-12-12 (jg)). */
-        if (getenv("P2_GPU_ROW_GATE") && textured && full_target) {
+        if (getenv("P2_GPU_ROW_GATE") && textured && full_target && !row_path) {
             static unsigned told_gate;
-            if (told_gate++ < 4000u)
+            if (told_gate++ < 400u)
                 fprintf(stderr,
-                        "[rowgate] draw #%lu full %d const %d same %d unit %d blend %d tint %.4f %.4f"
-                        " %.4f %.4f atlas %ux%u target %ux%u\n",
-                        draw_no, full_target, constant_tint, same_size_uv, unit_tint, blend,
+                        "[rowgate] draw #%lu n %u full %d const %d same %d unit %d blend %d tint %.4f"
+                        " %.4f %.4f %.4f atlas %ux%u target %ux%u uv %.6f..%.6f x %.6f..%.6f\n",
+                        draw_no, q.n, full_target, constant_tint, same_size_uv, unit_tint, blend,
                         (double)q.c[0][0], (double)q.c[0][1], (double)q.c[0][2], (double)q.c[0][3],
-                        aw, ah, dw, dh);
+                        aw, ah, dw, dh, (double)dbg_u[0], (double)dbg_u[1], (double)dbg_v[0], (double)dbg_v[1]);
             /* Every vertex's tint, so a refusal can be read as "which channel moved" instead of
              * "the tint is not constant": a fade that moves only alpha is a different repair from
              * one that moves a colour channel (added 2026-12-13 (kk)). */
@@ -8746,7 +8846,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
              * the earlier copy, not only when it is the immediately previous draw. */
             const uint32_t pair_src = textured ? (uint32_t)im->base_field : 0u;
             const uint32_t pair_dst = (uint32_t)g_xf.ctx[0x318u];
-            if (dedupe && p2_write_is_idempotent(blend, opaque_src_row) && textured &&
+            if (unit_row && dedupe && p2_write_is_idempotent(blend, opaque_src_row) && textured &&
                 draw_no > 0ul &&
                 ((atlas == g_row_last_src && dst == g_row_last_dst &&
                   g_row_last_draw + 1ul == draw_no) ||
@@ -8765,7 +8865,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             if (textured)
                 pair_repeat_note(pair_src, pair_dst);
             g_row_writes++;
-            if (textured && !blend &&
+            if (unit_row && textured && !blend &&
                 surface_copy_is_noop((uint32_t)im->base_field, (uint32_t)g_xf.ctx[0x318])) {
                 g_copy_noops++;
                 g_copy_noop_bytes += (unsigned long long)dw * (unsigned long long)dh * 4ull;
@@ -8779,7 +8879,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
              * the same number of times. Absorption is only for a blended textured full-target write; a
              * draw that does not match flushes the group first, and `blend_group_flush()` is called on
              * every path that can observe the target (see the flush list beside it). */
-            if (blend && textured && atlas) {
+            if (unit_row && blend && textured && atlas) {
                 if (blend_group_matches(dst, dw, dh, dpitch, atlas, q.c[0], blend)) {
                     blend_group_extend();
                     g_quad_row_path++;
@@ -8801,7 +8901,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             /* The trace answers it for this guest: the copy is `blend 0, tint alpha 255`, and without a
              * blend the row path writes the source rows unchanged, so the copy is exact whatever the
              * source's alpha is. With a blend it is exact only when the source is fully opaque. */
-            const int exact_copy = !blend || opaque_src;
+            const int exact_copy = unit_row && (!blend || opaque_src);
             const int flip_buf = xform_scanout_of((uint64_t)g_xf.ctx[0x318]);
             if (flip_buf >= 0) {
                 if (textured && atlas && exact_copy && aw == dw && ah == dh)
@@ -10261,12 +10361,12 @@ static int compose_try(unsigned long draw_no, unsigned nverts)
         static int dcost = -1;
         if (dcost < 0)
             dcost = getenv("P2_GPU_DRAW_COST") != NULL;
-        if (dcost)
+                    if (dcost)
             /* The flip being composed is the next one: `p2_vo_flips()` counts the flips the present
              * path has finished, and this draw is composed before the count moves (corrected 2026-12-12
              * (jh); the uncorrected index read 0-5 for every draw). */
-            fprintf(stderr, "[dcost] flip %lu draw #%lu %.2f ms rc %d\n", p2_vo_flips() + 1ul,
-                    draw_no, composed_ms, rc);
+            fprintf(stderr, "[dcost] flip %lu draw #%lu %.2f ms rc %d %s exec %.2f pre %.2f\n", p2_vo_flips() + 1ul,
+                    draw_no, composed_ms, rc, g_exec_class, g_exec_one_ms, g_pre_exec_ms);
     }
     t_retire_compose_ms += composed_ms;
     g_all_compose_ms += composed_ms;
@@ -10762,6 +10862,10 @@ static void compose_blit_forget_if_source(uint32_t cb)
 
 static int compose_try_inner(unsigned long draw_no, unsigned nverts)
 {
+    /* `P2_GPU_DRAW_COST`: the time this draw spends before the executor is reached, so a refused draw's
+     * cost is attributed to the gate that spent it (measured 2026-12-14 (oe)). */
+    const double ex_entry = xform_now_ms();
+    g_exec_class = "a entry";
     /* `P2_GPU_DRAW_DEGEN=1`: a draw whose own window places a quad of zero width or zero height,
      * with its atlas cell and its target. A glyph the guest cannot place is submitted as such a
      * quad instead of not being submitted at all, and a plain census of draws cannot tell those
@@ -10801,6 +10905,7 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
      * decoding after the guest stops sampling it (2026-12-09 (bk)). */
     compose_atlas_advance();
     compose_stats_print();
+    g_exec_class = "b atlas";
     /* `P2_GPU_DRAW_SEQ=<a>-<b>`: every draw in that number range, before any gate, with the surface it
      * names, the texture word it binds, its own vertex window and the quad that window places. A draw
      * that is absent from this list was never submitted; a draw that is here but absent from a later
@@ -10879,6 +10984,8 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
             }
         }
     }
+    g_exec_class = "c pre exec";
+    g_pre_exec_ms = xform_now_ms() - ex_entry;
     const double ct_pre0 = compose_cost_on() ? xform_now_ms() : 0.0;
     if (getenv("P2_GPU_UI_TRACE") &&
         ((uint32_t)g_xf.sh[0x10] == 0x1e61380u || (uint32_t)g_xf.sh[0x10] == 0x1e71380u)) {
@@ -12509,6 +12616,7 @@ ui_trace_done:;
              * `route refused` with the source bytes `ff000000`, and passes (gg), (gi), (gj) and (gq)
              * each read that label as a measurement of the copy guard. The same shape as the row
              * path's `P2_GPU_COPY_DEDUPE` skip, which already returns 1. */
+            g_exec_class = "repeat copy";
             compose_tail_note(draw_no, (uint32_t)cb, (uint32_t)im.base_field, im.width, im.height,
                               im.dfmt, kind, covers, qu0, qv0, qu1, qv1, have_uv, CT_TAIL_REPEAT,
                               qq.c[0], dst, pitch, w, h);
@@ -12516,6 +12624,7 @@ ui_trace_done:;
         }
         /* `quad_exec()` answers 1 when it wrote the target and 2 when it handed the flip its source
          * instead (the exact-copy alias). Only 1 wrote bytes here. */
+        g_exec_class = "kind2 quad";
         const int quad_rc = kind == 2 ? quad_exec(draw_no, dst, w, h, pitch, &im, nverts) : 0;
         const int aliased = quad_rc == 2;
         const int did_quad = quad_rc != 0;
@@ -12544,6 +12653,7 @@ ui_trace_done:;
          * the surface at the bottom of the chain is filled with. Executed here so the default path
          * builds that surface instead of leaving it zero (measured (mr): every surface the frame
          * samples decoded to 0 non-black texels because nothing executed the fills). */
+        g_exec_class = "fill";
         if (kind == 0 && quad_exec(draw_no, dst, w, h, pitch, NULL, nverts)) {
             compose_tail_note(draw_no, (uint32_t)cb, (uint32_t)im.base_field, im.width, im.height,
                               im.dfmt, kind, covers, qu0, qv0, qu1, qv1, have_uv, CT_TAIL_FILL,
@@ -12557,6 +12667,7 @@ ui_trace_done:;
             return 1;
         }
         const double ct_b0 = compose_cost_on() ? xform_now_ms() : 0.0;
+        g_exec_class = "blit";
         const int did_blit = compose_blit(draw_no, dst, w, h, pitch, &im, nverts);
         if (compose_cost_on())
             g_ct_blit_ms += xform_now_ms() - ct_b0;

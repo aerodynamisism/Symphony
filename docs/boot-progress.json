@@ -104,8 +104,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 100,
-   "detail":    "(od) 10 title frames at median 1,293 colours, 100.0 % lit, ratio 0.949; the sampler filters as the S# asks (bilinear), so the clouds are smooth",
-   "gap": "colour ratio 0.949; text loses its leading cell (B63, the guest submits none); the title phase runs at 7.8 flips/s"
+   "detail": "(oe) 16 title frames at median 1,316 colours, 100.0 % lit, ratio 0.966; the 152 page draws are animated magnified atlas sub-rects, so no batch path can copy them",
+   "gap": "colour ratio 0.966; text loses its leading cell (B63, the guest submits none); 7.8 flips/s and 2,077 ms heaviest"
   },
   {
    "name": "Audio, input, save, profile",
@@ -114,7 +114,7 @@
    "gap": "no guest thread is parked in a completable HLE call; the profile's arm 0x403af0e0 and the pump 0x40014030 stay at 0 hits because the title's app layer never starts."
   }
  ],
- "next_measurement": "Run P2_GPU_COMPOSE_STATS=1 over a 75 s run and attribute the title submission's ~2.1 s to its stages and draw classes, then take the largest one - the blended full-target fades that run through the per-pixel loop - to the row path.",
+ "next_measurement": "Split the per-pixel loop's rows across the host's two cores (P2_GPU_DRAW_COST attributes ~37M pixel evaluations per flip at ~58 ns each), and confirm the flip stays byte-identical.",
  "verified": [
   "(ob) build clean, ctest 34/34, 80 s runs: deliveries happen from the notification thread; 0x3af0e0 and 0x14030 still 0 hits.",
   "(oc) build clean, ctest 34/34, 80 s run: 19-thread inventory, usleep fixed, 0x3af0e0 and 0x14030 still 0 hits.",

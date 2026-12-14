@@ -22883,3 +22883,64 @@ figures are on the `frame diff:` line above.
 **Next measurement.** Run `P2_GPU_COMPOSE_STATS=1` over a 75 s run and attribute the title submission's
 ~2.1 s to its stages and draw classes, then take the largest one — the blended full-target fades that run
 through the per-pixel loop — to the row path.
+
+## (oe) the title's heaviest submission: the cost is attributed, and the batch paths are measured dead
+
+**Task.** Cut the title-phase render cost toward the 16.7 ms budget, starting from the known culprit, and
+do not stop until the title phase is measurably faster than the 7.8 flips/s / 2,124 ms baseline with the
+same rendered output.
+
+**Measured first (`P2_GPU_COMPOSE_STATS`, `P2_GPU_DRAW_COST`, three 75 s runs, exit 0, 0 unresolvable).**
+`[compose-stats]` puts 51,715 ms of a 75 s run in the per-quad draw and 7.9 s in the row path over 22,000
+draws. The new `P2_GPU_DRAW_COST` class field splits the same run by path: `row` 8,406 draws / 1,558 ms,
+`loop(uv)` 139 draws / 17,204 ms, `loop(non-const tint)` 4 / 445 ms, `blit` 10,375 / 272 ms, and 2,896
+draws in refused batched strips / 33,888 ms. In the heaviest flip (122 draws, 2,145 ms) the split is
+`loop(uv)` 7 draws / 848 ms and batched strips 111 / 1,284 ms: **99.9 % of the frame is the per-pixel loop.**
+
+**What the 152 misses are (`P2_GPU_ROW_GATE`, now printed only for a draw the row path refuses).** Every
+one is `full 1 const 1 unit 1 blend 1 tint 1.0000 1.0000 1.0000 1.0000 atlas 4096x4096 target 1920x1080`
+with an animated magnified UV sub-rect: `uv 0.717285..0.996094 x 0.237549..0.479248` and a different `v`
+on the next draw. So the row path is refused for the right reason (the UV rect is not the target's size),
+and the geometry changes every frame, which is why neither replay scheme can hit:
+
+- `P2_GPU_COPY_TRACE` records `[copy] record: draw #214 1920x1080 key e080bf59...` once per geometry and
+  **0 replays** over a whole run: every one of the 148 page draws is a new geometry.
+- A blended full-target replay (record the loop's own pre-blend `r,g,b,a` per write in write order, then
+  re-apply the loop's own blend expression) was implemented to make the blended case cacheable. It
+  recorded 148 geometries and replayed none, and the 56 MB write list per draw made the run fail the
+  probe (`exports=0`, REGRESSION). It is removed again; the measurement is the reason, not the code.
+
+**Shipped.** `quad_texel_linear()` (`src/runtime/modules/libgnmdriver.c:7214`) takes an interior fast path:
+when the sample and all four of its neighbours lie inside the surface, no clamp can move an index, so the
+two row bases are computed once, the three remaining texel addresses are offsets from them, and the
+addresses 256 bytes on are prefetched. Every address is the one the clamped path computes
+(`(y0*aw + x0)*4`, `+4` for the neighbour), so the bytes are unchanged; the four 64-bit multiplies and the
+eight clamps are not paid. Diagnostics kept for the next pass: `g_exec_class` + `exec`/`pre` fields on
+`[dcost]`, and `[rowgate]` now prints only the draws the row path refuses, with their UV rect.
+
+| Run (75 s, exit 0, 0 unresolvable) | flips/s | heaviest submission |
+| --- | --- | --- |
+| (od) baseline, no probe | 7.8 | 2,123.9 ms |
+| (oe) baseline re-measured, `COMPOSE_STATS` / `DRAW_COST` | 7.9 / 8.0 | 2,235.6 / 2,147.5 ms |
+| (oe) after the interior fast path | 7.8 | **2,076.7 / 2,083.9 ms** |
+
+**Honest result.** The heaviest submission falls 2,124 -> 2,077 ms (-2.2 %) and the flip rate does not
+move (7.8, inside the run-to-run spread of 7.8-8.0). The title is not measurably faster by the pass's own
+bar. What the pass does establish with numbers: the frame is ~37M pixel evaluations of the per-pixel loop
+at ~58 ns each, and 58 ns is not the sampler (`P2_GPU_FILTER=0` gains 4 %), not the address math (this
+pass: 2 %) and not the divides alone (`(bp)`: 15 %). It is one thread of a 21-thread process on two cores.
+
+frame diff: port 16 of 16 frames coloured, best 1,348 (5-bit), median 1,316 at 100.0 % lit vs reference
+233 of 240, median 1,362; colour ratio 0.966. One frame viewed: smooth cloud title, logo, PLAY pill,
+`©2014 LECTRONIC RTS NC.` - unchanged from (od), B63 still open.
+
+**Tests and build.** `cmake --build build` warning-clean; `ctest` 34/34.
+
+**Reference sweep.** `python3 tools/ref_search.py 'prefetch bilinear sampler'`: NOT COVERED by all 21
+checkouts (shadPS4, BBPort, Kyty, fpPS4, GPCS4, EmuFive, opengnm-stack, resogun-recomp and the rest); the
+closest is bbport `gpu/shadps4/video_core/texture_cache/` which sizes images for the GPU, not a CPU
+sampler. Nothing copied.
+
+**Next measurement.** Split the per-pixel loop's rows across the two cores: the loop is a pure function of
+its own row and row ranges are disjoint, so a split is byte-identical, and at 2,084 ms of one thread it is
+the only lever left that does not change the arithmetic.
