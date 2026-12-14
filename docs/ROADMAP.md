@@ -771,6 +771,12 @@ route and not a fallback (ah): the app's state-1 branch returns 2 because the
 and activates is the intro video. The front-end screen's creation body also returns early, because no
 profile is marked active: `OrbisProfileData+0xbc` stays 0 unless the runtime delivers NP state 2 (av).
 
+Measured (js): a Cross press now moves the front end. The press starts the
+`GetNetworkPrivlegesThread` body `0x403b0ea0`, its call `0x403b1470` answers
+`sceNpCheckNpAvailability` and `0x403b154a` stores `OrbisProfileData+0xb0` bit 0 (4/4 hits), the App
+pump `0x40014030` runs (4 hits), and the screen switch moves `state(0x220) 0 -> 1 -> 2`, reaches 5 and
+falls back to 2. The exit criterion stays unmet: no menu is installed and no pad is opened.
+
 ## M5 — Saves, dialogs, content — in progress (10)
 
 `libSceSaveData` and the save-data dialog writing PS4-format saves,

@@ -3122,6 +3122,20 @@ Measured with `P2_NP_STATE=2`: `OrbisProfileData+0xb0 = 0xd`, so the parent take
 bit is set by `orb $0x1,0xb0(%r14)` at `0x403b154a`, in the profile completion routine that also calls
 the lambda `0x402f7bd0` (`0x403b14be` clears the dword first, and `0x403b173f`/`0x403b182c` set bit 5).
 
+**Follow-up (js).** The bit-0 store is reached, and the address the earlier notes watched is a getter,
+not a writer: `0x403b1460` is `mov 0xc7(%rdi),%al ; ret`. The store `orb $0x1,0xb0(%r14)` at
+`0x403b154a` sits inside `0x403b1470`, which has exactly one caller, `0x403b0ebe`, in the
+`GetNetworkPrivlegesThread` body `0x403b0ea0` (it prints `Running GetNetworkPrivlegesThread()` and
+`GetNetworkPrivlegesThread() - Completed!`, strings at `0x4096c34a`/`0x4096c36f`). That body calls
+`sceNpSetContentRestriction` (`0x403b1514`), `sceNpCreateRequest`, `sceNpCheckNpAvailability(req,
+profile+0x90)` (`0x403b153b`) and stores the bit only when the availability answer is not negative.
+Measured: the guest starts the thread at `0x403afa6e` (only when `profile+0xb4 != 0` and
+`profile+0x30` is null) and `0x403b154a` stores **4/4** times under a Cross (`0x4000`) press, while a
+`0x2000` press never starts it. The module's `sceNpCheckNpAvailability` answers non-negative for the
+identity it hands out, so this path now completes; the parent then reads `vt[0xc0]` (`+0xb0 & 1`) as
+1, the App pump `0x40014030` runs, and the front-end switch moves `0 -> 1 -> 2`, reaches state 5 and
+falls back to 2 (docs/BOOTLOG.md (js), `out/logs/js6.log`, `out/logs/js7.log`).
+
 **Follow-up (ax).** The module models the console instead of a session-less host: one local user,
 signed in, with an identity. `sceNpCheckCallback` delivers state 2 by default (`P2_NP_STATE=0/1/2`
 remains the lever and is read on every call); `sceNpGetNpId`/`sceNpGetOnlineId` answer the host

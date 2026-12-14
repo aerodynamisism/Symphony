@@ -4652,3 +4652,18 @@ shadPS4, uplift, vulkan-ps4).
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 | B51 | `__dynamic_cast` faults in `__do_upcast` reading `0x6` | the loader discarded the RELA addend on every `R_X86_64_64` data import; each RTTI slot has `A = 0x10` (Itanium vtable address point), so the slot held `_ZTV...` instead of `_ZTV...+0x10`; the host `__do_upcast` read the word before the type_info and followed `0x6` | none | `implemented`, `unit-tested`, `guest-verified` | ctest `data_slot_addend`; `out/logs/jr7.log` (pre-fix SIGSEGV address 0x6) vs `out/logs/jr9.log` (exit 0, 880 flips, state 3); `out/logs/jr11.log` (cast answers) |
+
+## (js) the TitleScene's readiness slot and the profile's bit-0 writer
+
+**Pattern.** `python3 tools/ref_search.py 'sceNpCheckNpAvailability availability online id'` and
+`'map find widget readiness loader request done'` — **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). Nothing was copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B50 | the App's pump `0x40014030` never runs | **Superseded by B52**: the "only writer `0x403b1460`" is a getter (`mov 0xc7(%rdi),%al ; ret`); the writer is `0x403b154a` inside the `GetNetworkPrivlegesThread` body `0x403b0ea0`, and it is reached when the guest presses Cross | the guest's own thread start at `0x403afa6e` | closed by measurement | `out/logs/js6.log` (4/4 hits at `0x3b154a`) |
+| B52 | `SingleplayerModeState` readiness and the profile completion were read as one term | `0x402bc200` (`TitleScene vt[0x50]`) is `0x402be7f0(widget) && 0x402cf1c0(loader)`; `0x402be7f0` is true when a key is absent **or** its value byte `+0x8` is non-zero, and `widget+0x5c` is 0. The widget map holds key `0` with `val+8 = 1`, key `64` is absent and `+0x5c = 0`, so the term answers 1. The vtable slots were read from the RELA table, not assumed | none | `implemented`, `guest-verified` | `out/logs/js3.log` (`[title] ready … term=1`), `out/logs/js6.log` |
+| B53 | the profile bit `+0xb0` bit 0 was reported never set | `0x403b1470` clears `+0xb0`, then `sceNpCheckNpAvailability(req, profile+0x90)` at `0x403b153b` must answer non-negative before `0x403b154a`; the thread is only started when `profile+0xb4 != 0` and `profile+0x30` is null, which a Cross press drives | the pad script | `guest-verified`: 4/4 hits | `out/logs/js6.log` (`0x3b0ebe` 4/4, `0x3b154a` 4/4, `[watch] … sceNpCheckNpAvailability … 0x55f7fa5172a0`); `out/logs/js5.log` (mask `0x2000`, 0 hits) |
+| B54 | the front-end switch reaches state 5 and falls back to state 2 | open: the pending transition installed at that edge is not yet read | B53 | open, measured | `out/logs/js6.log` (`state(0x220)=5` then `2`), `out/logs/js7.log` (`state 0 -> 1 -> 2`) |

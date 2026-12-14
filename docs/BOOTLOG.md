@@ -20873,3 +20873,89 @@ frames at this run's own dump index: A `out/jr9` 10 frames, median 117 colours a
 **Next measurement.** At a `0x351c0d` hit, walk the pending `TitleScene`'s widget map (`0x402be7f0`:
 map at widget+0x38, key at widget+0x54, node flag at +0x19) to print which term of the readiness slot
 `0x402bc200` is false, and name the writer of `SingleplayerModeState+0x118 = 0x12`.
+
+## (js) the TitleScene's readiness is already true, and the profile's bit-0 store is reached: the GetNetworkPrivlegesThread body 0x403b1470 runs and sets OrbisProfileData+0xb0 bit 0 at 0x403b154a when the guest presses Cross, 2026-12-14
+
+**What was changed.** `src/boot/boot.c` gained `p2_map_find_u32()` and a `[title] ready` line inside
+the `P2_SM` reader (`0x351c0d` hit). The title scene's readiness slot `0x402bc200` is
+`0x402be7f0(widget)` AND `0x402cf1c0(loader)`, and `0x402be7f0` is not "the map is empty": it answers
+ready when the map is null, or when each key it looks up is either absent or present with its value
+byte `+0x8` non-zero, and `widget+0x5c` is zero (`0x402be85e`, `0x402be8cc`). The new line walks the
+widget's own map with the guest's comparison (MSVC `std::map`: sentinel at `map+0x18`, root at
+sentinel `+0x8`, left `+0x0`, parent `+0x8`, right `+0x10`, `_Isnil` `+0x19`, key `+0x20`, value
+`+0x28`) for both keys, prints each node and that value byte, and prints the verdict `term`. Two more
+lines print the found node's eight qwords (`[title] node54`) and the map header's eight
+(`[title] map`). Read-only: nothing is written to guest memory and no guest code is called.
+`docs/ENVIRONMENT.md`'s `P2_SM` row documents the new lines. Status: `implemented`, `guest-verified`
+(the reader ran on every hit below).
+
+**The readiness question is answered, and the previous pass's guess is refuted.** The last entry said
+the state-4 wait "can only be waiting on the widget-map term" because the loader's request vector was
+empty. Measured (`out/logs/js3.log`, 22 s, `P2_BREAK_GUEST=0x351c0d P2_BREAK_HIT_CAP=4 P2_SM=1`):
+`[title] ready map=0x55cea46c2700 k54=0 k58=64 k5c=0 found54=1 node=0x7f513401dcb0 val=0x0 val+8=1
+found58=0 node=0x0 ... term=1`. Key `0` is present and its value byte `+0x8` is **1** (done), key `64`
+is absent, `+0x5c` is zero, so `0x402be7f0` answers **1**; the loader vector is empty and
+`0x402cf1c0` answers 1 as well. The map is not waiting on anything, and its size is 5 (`map+0x20 =
+0x5`). The vtable slots were read from the image's own RELA table instead of assumed: the
+`TitleScene` vtable `0x40c2bde0` slot `+0x50` has addend `0x2bc200` (so the slot is `0x402bc200`),
+and the fade object's vtable `0x40c2b5f0` has `+0x40 = 0x2ae7f0`, `+0x48 = 0x2ae830`, `+0x50 =
+0x2ae7a0` (the state-4 state machine calls its target's `vt[0x50]`, i.e. `0x402bc200`).
+
+**The profile bit is set, and the address the earlier passes measured was a getter.** The last entry
+and blocker B50 said "its only writer `0x403b1460` counts 0 hits". `0x403b1460` is
+`mov 0xc7(%rdi),%al ; ret` - a one-byte getter, not a writer. The writer is `0x403b154a`
+(`orb $0x1,0xb0(%r14)`) inside `0x403b1470`, which has exactly one caller, `0x403b0ebe`, in the body
+of the thread `0x403b0ea0`. That body prints `Running GetNetworkPrivlegesThread()` and
+`GetNetworkPrivlegesThread() - Completed!` (`0x4096c34a`, `0x4096c36f`), calls `0x403b1470`, then
+calls each vector listener. `0x403b1470` clears `+0xb0`, calls `sceNpSetContentRestriction`
+(`0x403b1514`), `sceNpCreateRequest`, and `sceNpCheckNpAvailability(req, profile+0x90)` at
+`0x403b153b`; a negative answer jumps to `0x403b1665` before the store.
+
+**It is reached, on a Cross press.** The thread is started at `0x403afa6e` only when
+`profile+0xb4 != 0` and `profile+0x30` (the running-thread handle) is null. Two 120 s runs differ
+only in the pad mask: with `0x2000` (`out/logs/js5.log`) the four armed sites
+(`0x3b0ebe`, `0x3b154a`, `0x3afa6e`, `0x3b1665`) report **zero hits**; with `0x4000` (Cross,
+`out/logs/js6.log`) `0x3b0ebe` hits 4/4 and `0x3b154a` hits **4/4**, each a few lines after a
+`scePthreadCreate` for entry `0x403b0ea0` at the scripted press, with `r14=0x55f7fa517210` and
+`r14vt=0x40c3b540` (`N4Sexy16OrbisProfileDataE`). `P2_WATCH_NID=0xDABB059A519695E4` names the check
+that succeeded: `[watch] ... sceNpCheckNpAvailability called from guest 0x3b1540 with 0x1,
+0x55f7fa5172a0, 0x0` (then request ids 3, 5, 7, 9 for the later presses). Status: `guest-verified`.
+
+**What the press does to the front end.** `P2_GATE_TERMS=1` in the same run
+(`out/logs/js6.log`): the screen switch moves `state(0x220)=1 -> 2` (`+0x1c=1`, `[0x90]+0x48=0`),
+then reaches `state(0x220)=5` (`[0x90]+0x48=1`) and falls back to `state(0x220)=2`;
+`SingleplayerModeState+0x118` stays `0x0` throughout, so the `0x12` the last entry asked for is not
+written on this path. The App pump `0x40014030` is reached: `[gate] code count summary: 4 hit(s) at
+guest 0x14030 (limit 4, last rdi 0x5646889ed460)` in `out/logs/js7.log`. The pump no longer skips
+while the profile bit is set, which is the opposite of what the last entry's stop sentence says.
+
+**Frame.** `out/logs/js7.log` wrote 37 PNGs (`out/js7`, flip 640..2040). This dump is flow evidence
+(the frames carry the guest's own composition), not a Gate 3 capture.
+frame diff: `python3 tools/frame_compare.py out/js7 --against out/ref-reference/frames` -> A `out/js7`
+37 frames, best 1,354 colours at 100.0 % lit, median 557 colours at 49.4 % lit; B
+`out/ref-reference/frames` 180 frames, median 1,361 colours (best 1,449) at 100.0 % lit; colour ratio
+0.409, median lit +50.6 pp.
+
+**Regression gate.** `scripts/headless_probe.sh --seconds 20` exits **1**: `flips=44.6/s` against
+`--min-flips 50`, with 909 buffers, 219,337 packets, 17,465 draws, 0 unresolvable and 355 exports
+(`out/logs/js-headless.txt`). The change is read-only and runs only when `P2_SM` is set, so it cannot
+move the frame path; the reading sits inside the 44.6-52.9 flips/s band this composed path shows on
+this machine ((jq) 52.9, (jr) 44.7, this pass 44.6). The gate is unmet in this pass and is recorded as
+such.
+
+**Reference sweep.** `python3 tools/ref_search.py 'sceNpCheckNpAvailability availability online id'`
+and `'map find widget readiness loader request done'` - **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). Nothing was copied; the readiness rule is read from the image's own
+`0x402be7f0` and the map layout from its own lookup code.
+
+**Reference comparison.** No reference-emitter capture is available on this machine
+(`docs/TOOLING.md`), so `scripts/reference_probe.sh` cannot run here and the comparison is
+`python3 tools/frame_compare.py out/js7 --against out/ref-reference/frames` at this run's own dump
+index: A 37 frames, best 1,354 colours at 100.0 % lit, median 557 at 49.4 %; B `out/ref-reference`'s
+180 frames, median 1,361 (best 1,449) at 100.0 %; colour ratio 0.409, median lit +50.6 pp.
+
+**Next measurement.** Name what moves the switch from `state(0x220)=5` back to `state(0x220)=2` in
+`out/logs/js6.log`: print the pending transition installed at `[switch+0x88]+0x80` and its target
+RTTI at that edge, and say whether the screen installed at state 5 is the title or the intro video.

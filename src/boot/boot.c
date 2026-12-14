@@ -3217,6 +3217,40 @@ static int p2_read_u32(uint64_t addr, uint32_t *out)
     return 1;
 }
 
+/* The widget's own resource map is an MSVC `std::map`: the header's sentinel node is at
+ * map+0x18, the sentinel's parent at +0x8 is the root, and a node has its left child at
+ * +0x0, its parent at +0x8, its right child at +0x10, its `_Isnil` byte at +0x19, the
+ * `uint32_t` key at +0x20 and the mapped value at +0x28. The readiness slot `0x402bc200`
+ * answers ready only when the map is null, or neither key (widget+0x54, widget+0x58) is
+ * present and widget+0x5c is zero (`0x402be7f0`). This find mirrors that walk, so a stalled
+ * state 4 names the term that is false instead of the map pointer that is not.
+ * Returns 1 when `key` is present, and writes the node address to `*node_out`. */
+static int p2_map_find_u32(uint64_t map, uint32_t key, uint64_t *node_out)
+{
+    uint64_t sentinel = 0, node = 0;
+    *node_out = 0;
+    if (!map || !p2_read_qword(map + 0x18, &sentinel) || !sentinel)
+        return 0;
+    if (!p2_read_qword(sentinel + 0x8, &node))
+        return 0;
+    for (int depth = 0; depth < 512 && node && node != sentinel; depth++) {
+        uint32_t nkey = 0;
+        if (!p2_hle_guest_pointer(node + 0x19, 1))
+            return 0;
+        if (*(const unsigned char *)(uintptr_t)(node + 0x19))
+            return 0;
+        if (!p2_read_u32(node + 0x20, &nkey))
+            return 0;
+        if (nkey == key) {
+            *node_out = node;
+            return 1;
+        }
+        if (!p2_read_qword(node + (nkey < key ? 0x10 : 0x0), &node))
+            return 0;
+    }
+    return 0;
+}
+
 /* P2_SCAN_VT=0x40c2fe30,0x40c2fd70
  *
  * Live instances of a class vtable. The guest allocates through the runtime's malloc, so
@@ -3775,6 +3809,74 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
                          (unsigned long long)loade,
                          loade >= loadb ? (long long)((loade - loadb) / 0x28) : -1);
                 write_str(line);
+                /* The widget term of `0x402bc200` is `0x402be7f0(widget + 0x10)`: ready when
+                 * the map is null, or neither key (+0x54, +0x58) is present and +0x5c is
+                 * zero. Print both keys, +0x5c, each lookup's node and that node's value
+                 * byte +0x8, and the verdict, so a stalled state 4 names the false term
+                 * instead of the term `map != 0`, which is not the question. Read-only. */
+                {
+                    uint32_t w58 = 0, w5c = 0, v54b = 0, v58b = 0;
+                    uint64_t n54 = 0, n58 = 0, v54 = 0, v58 = 0;
+                    int f54, f58, term;
+                    p2_read_u32(widget + 0x58, &w58);
+                    p2_read_u32(widget + 0x5c, &w5c);
+                    f54 = p2_map_find_u32(wparent, w54, &n54);
+                    f58 = p2_map_find_u32(wparent, w58, &n58);
+                    if (f54) {
+                        p2_read_qword(n54 + 0x28, &v54);
+                        /* The value is inline at node+0x28; its byte +0x8 is node+0x30 and
+                         * that is the byte `0x402be85e` tests (non-zero = done). */
+                        if (p2_hle_guest_pointer(n54 + 0x30, 1))
+                            v54b = *(const unsigned char *)(uintptr_t)(n54 + 0x30);
+                    }
+                    if (f58) {
+                        p2_read_qword(n58 + 0x28, &v58);
+                        if (p2_hle_guest_pointer(n58 + 0x30, 1))
+                            v58b = *(const unsigned char *)(uintptr_t)(n58 + 0x30);
+                    }
+                    /* `0x402be7f0` returns ready when the map is null, or every found
+                     * entry's value byte +0x8 is non-zero and widget+0x5c is zero: a found
+                     * entry whose byte is zero is a pending job. */
+                    term = (wparent == 0) ||
+                           ((!f54 || v54b) && (!f58 || v58b) && w5c == 0);
+                    snprintf(line, sizeof(line),
+                             "[title] ready map=0x%llx k54=%u k58=%u k5c=%u "
+                             "found54=%d node=0x%llx val=0x%llx val+8=%u "
+                             "found58=%d node=0x%llx val=0x%llx val+8=%u term=%d\n",
+                             (unsigned long long)wparent, w54, w58, w5c, f54,
+                             (unsigned long long)n54, (unsigned long long)v54, v54b, f58,
+                             (unsigned long long)n58, (unsigned long long)v58, v58b, term);
+                    write_str(line);
+                    /* The pending entry's own bytes, and the map header, so the job the
+                     * title waits on is read from that node instead of inferred from the
+                     * key. Eight qwords each, at fixed offsets. Read-only. */
+                    if (f54) {
+                        snprintf(line, sizeof(line),
+                                 "[title] node54 0x%llx:", (unsigned long long)n54);
+                        write_str(line);
+                        for (unsigned k = 0; k < 8; k++) {
+                            uint64_t q = 0;
+                            p2_read_qword(n54 + (uint64_t)k * 8, &q);
+                            snprintf(line, sizeof(line), " %02x=0x%llx",
+                                     (unsigned)(k * 8), (unsigned long long)q);
+                            write_str(line);
+                        }
+                        write_str("\n");
+                    }
+                    if (wparent) {
+                        snprintf(line, sizeof(line),
+                                 "[title] map 0x%llx:", (unsigned long long)wparent);
+                        write_str(line);
+                        for (unsigned k = 0; k < 8; k++) {
+                            uint64_t q = 0;
+                            p2_read_qword(wparent + (uint64_t)k * 8, &q);
+                            snprintf(line, sizeof(line), " %02x=0x%llx",
+                                     (unsigned)(k * 8), (unsigned long long)q);
+                            write_str(line);
+                        }
+                        write_str("\n");
+                    }
+                }
                 /* Each request slot is 0x28 bytes and holds its object first; the loader's own
                  * check calls `obj->vt[0x10]`. Print up to four objects and that slot, so the
                  * vtable that never answers can be named from the same line. */
