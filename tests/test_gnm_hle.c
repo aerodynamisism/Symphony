@@ -38,6 +38,11 @@
 #define OFF_POS 0x4400u
 #define OFF_COL 0x4500u
 #define OFF_UV 0x4600u
+#define OFF_ATTR 0x4700u
+#define OFF_VSBODY 0x4800u
+#define OFF_CONST 0x4900u
+#define OFF_VS_REAL 0x4A00u
+#define OFF_PS_REAL 0x4C00u
 
 #define OP_SET_SH_REG 0x76u
 #define OP_SET_RESOURCES 0xA0u
@@ -121,7 +126,7 @@ static uint32_t *emit_vertex_buffer_at(uint32_t *p, uint32_t slot, uint32_t vert
         vertex_gpu,
         ((stride & 0x3FFFu) << 16),
         count,
-        (dfmt << 15) | (nfmt << 19),
+        (nfmt << 12) | (dfmt << 15), /* shadPS4 amdgpu/resource.h:28-29 num_format[14:12], data_format[18:15] */
     };
     const uint32_t payload[5] = {0x54u + slot * 4u, values[0], values[1], values[2], values[3]};
     return emit(p, OP_SET_SH_REG, payload, 5u);
@@ -553,6 +558,86 @@ int main(void)
         } else {
             printf("ok: translated draw colour TL R: white=%u, texture A=%u, texture B=%u\n",
                    tl_r[0], tl_r[1], tl_r[2]);
+        }
+    }
+
+    /* ---- Real-profile guest shaders: VS trampoline + fetch body, compressed PS export ----
+     * The bytes below are the shapes Peggle 2 itself binds (measured in the guest run): the VS
+     * starts with S_SWAPPC_B64 s[0:1] to the fetch body at SH 0x4c/0x4d, the body loads three V#
+     * descriptors from the attribute table at SH 0x4e/0x4f with S_LOAD_DWORDX4 and fetches
+     * attributes with MUBUF op 3/1, the tail loads the transform constants with
+     * S_BUFFER_LOAD_DWORDX4 through the V# at SH 0x54 and exports POS0/PARAM0/PARAM1; the PS
+     * is the guest's 16-dword fcfffd00 program (V_INTERP, V_CVT_PKRTZ_F16_F32, compressed EXP). */
+    {
+        const float positions[6][2] = {{-0.5f, -0.5f}, {0.5f, -0.5f}, {0.5f, 0.5f},
+                                       {-0.5f, -0.5f}, {0.5f, 0.5f}, {-0.5f, 0.5f}};
+        const float colours[6][4] = {{1.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f, 1.0f},
+                                     {0.0f, 0.0f, 1.0f, 1.0f}, {1.0f, 0.0f, 0.0f, 1.0f},
+                                     {0.0f, 0.0f, 1.0f, 1.0f}, {1.0f, 1.0f, 1.0f, 1.0f}};
+        const float uvs[6][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 0}, {1, 1}, {0, 1}};
+        memcpy(g_block + OFF_POS, positions, sizeof positions);
+        memcpy(g_block + OFF_COL, colours, sizeof colours);
+        memcpy(g_block + OFF_UV, uvs, sizeof uvs);
+        const float ident[16] = {1.5f, 0, 0, 0, 0, 1.5f, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        memcpy(g_block + OFF_CONST, ident, sizeof ident);
+        /* Attribute table: V#0 position (32_32 float at OFF_POS), V#1 UV (32_32 float at
+         * OFF_UV), V#2 colour (32_32_32_32 float at OFF_COL) - the guest's table order. */
+        const uint32_t attr_vsharp[12] = {
+            gpu_at(OFF_POS), 8u << 16, 6u, 0x20000000u | 0xfacu | (7u << 12) | (11u << 15),
+            gpu_at(OFF_UV), 8u << 16, 6u, 0x20000000u | 0xfacu | (7u << 12) | (11u << 15),
+            gpu_at(OFF_COL), 16u << 16, 6u, 0x20000000u | 0xfacu | (7u << 12) | (14u << 15),
+        };
+        memcpy(g_block + OFF_ATTR, attr_vsharp, sizeof attr_vsharp);
+        const uint32_t body[12] = {0xc0860300u, 0xc0880304u, 0xc08a0308u, 0xbf8c007fu,
+                                   0xe00c2000u, 0x80030400u, 0xe0042000u, 0x80040800u,
+                                   0xe00c2000u, 0x80050c00u, 0xbf8c0000u, 0xbe802000u};
+        memcpy(g_block + OFF_VSBODY, body, sizeof body);
+        uint32_t *vs = (uint32_t *)(g_block + OFF_VS_REAL);
+        uint32_t *q = vs;
+        *q++ = 0xBEEB03FFu;
+        *q++ = 0x11u;
+        *q++ = 0xbe802100u; /* S_SWAPPC_B64 s[0:1], s[0:1] */
+        *q++ = 0xc2800900u; /* S_BUFFER_LOAD_DWORDX4 s0,  sbase s4, offset 0 */
+        *q++ = 0xc2820904u; /* s4,  offset 4 */
+        *q++ = 0xc2860908u; /* s12, offset 8 */
+        *q++ = 0xc284090cu; /* s8,  offset 12 */
+        *q++ = 0xbf8c007fu; /* s_waitcnt */
+        *q++ = 0x10000800u; *q++ = 0x10020801u; *q++ = 0x10040802u; *q++ = 0x10060803u;
+        *q++ = 0x3e000a04u; *q++ = 0x3e020a05u; *q++ = 0x3e040a06u; *q++ = 0x3e060a07u;
+        *q++ = 0x3e000c0cu; *q++ = 0x3e020c0du; *q++ = 0x3e040c0eu; *q++ = 0x3e060c0fu;
+        *q++ = 0x3e000e08u; *q++ = 0x3e020e09u; *q++ = 0x3e040e0au; *q++ = 0x3e060e0bu;
+        *q++ = 0x7e080280u; *q++ = 0x7e0a02f2u;
+        *q++ = 0xf80008cfu; *q++ = 0x03020100u; /* EXP POS0  (target 12) v0..v3 */
+        *q++ = 0xf800020fu; *q++ = 0x0f0e0d0cu; /* EXP PARAM0 (target 32) v12..v15 */
+        *q++ = 0xf800021fu; *q++ = 0x05040908u; /* EXP PARAM1 (target 33) v4..v7? real: v8..v11 */
+        *q++ = 0xbf810000u;
+        const uint32_t ps_real[16] = {0xBEEB03FFu, 0x7u, 0xbefc0302u, 0xc8080000u, 0xc8090001u,
+                                      0xc80c0100u, 0xc80d0101u, 0xc8100200u, 0xc8110201u,
+                                      0xc8000300u, 0xc8010301u, 0x5e020702u, 0x5e000104u,
+                                      0xf8001c0fu, 0x00000001u, 0xbf810000u};
+        memcpy(g_block + OFF_PS_REAL, ps_real, sizeof ps_real);
+        uint32_t *p = (uint32_t *)(g_block + OFF_CMDS);
+        p = emit_program_bind(p, 0x48u, gpu_at(OFF_VS_REAL));
+        p = emit_program_bind(p, 0x08u, gpu_at(OFF_PS_REAL));
+        const uint32_t shptr[5] = {0x4cu, gpu_at(OFF_VSBODY), 0u, gpu_at(OFF_ATTR), 0u};
+        p = emit(p, OP_SET_SH_REG, shptr, 5u);
+        const uint32_t constv[5] = {0x54u, gpu_at(OFF_CONST), 16u << 16, 4u, 0x20077facu};
+        p = emit(p, OP_SET_SH_REG, constv, 5u);
+        p = emit_draw_index_auto(p, 6u);
+        const uint32_t bytes = (uint32_t)((unsigned char *)p - (g_block + OFF_CMDS));
+        int have_pixels = 0;
+        if (!submit_and_read(submit, bytes, px, &have_pixels)) {
+            ok = 0;
+        } else {
+            ok = validate_with_spirv_val(0, "real-vs") && ok;
+            ok = validate_with_spirv_val(1, "real-ps") && ok;
+            const struct probe probes[] = {
+                {42, 27, 3, 0, 252, 12, "TL red of real-profile translated quad"},
+                {160, 100, 128, 0, 127, 12, "centre interpolated (real-profile)"},
+                {5, 5, 76, 51, 25, 3, "corner clear (real-profile)"},
+            };
+            ok = check_readback(px, probes, sizeof probes / sizeof probes[0], 36000u,
+                                "real-profile") && ok;
         }
     }
 

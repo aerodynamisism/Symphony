@@ -18,7 +18,9 @@
 #include <cstring>
 #include <algorithm>
 #include <bit>
+#include <map>
 #include <vector>
+#include <sys/stat.h>
 
 namespace p2gpu {
 
@@ -62,11 +64,84 @@ size_t PipelineKeyHash::operator()(const PipelineKey& key) const {
     return h;
 }
 
+namespace {
+/* SH register instrumentation (P2_GPU_SH_TRACE=1): every offset the guest writes with its
+ * write count, non-zero count, first and last value, plus the value sequence for the
+ * program and descriptor offsets.  Printed at shutdown and alongside each traced draw, so
+ * the register state a draw actually sees is the guest's own writes, not a guess. */
+struct ShTrace {
+    bool enabled = false;
+    bool read_env = false;
+    struct Slot {
+        uint64_t writes = 0;
+        uint64_t nonzero = 0;
+        uint32_t first = 0;
+        uint32_t last = 0;
+    };
+    std::map<uint32_t, Slot> hist;
+    std::vector<std::string> log;
+    bool header_printed = false;
+
+    void init() {
+        if (read_env) return;
+        read_env = true;
+        const char* v = getenv("P2_GPU_SH_TRACE");
+        enabled = v && v[0] && v[0] != '0';
+    }
+    bool key_offset(uint32_t reg) const {
+        return (reg >= 0x08u && reg <= 0x0au) || (reg >= 0x0cu && reg < 0x2cu) ||
+               (reg >= 0x48u && reg <= 0x4au) || (reg >= 0x4cu && reg < 0x6cu) ||
+               (reg >= 0x54u && reg < 0x64u);
+    }
+    void write(uint32_t reg, uint32_t value) {
+        init();
+        if (!enabled) return;
+        Slot& s = hist[reg];
+        if (s.writes == 0) s.first = value;
+        s.writes++;
+        if (value) s.nonzero++;
+        s.last = value;
+        if (key_offset(reg)) {
+            char buf[160];
+            snprintf(buf, sizeof buf, "[sh-trace] SET SH 0x%02x = 0x%08x (write #%llu)\n",
+                     reg, value, (unsigned long long)s.writes);
+            if (log.size() < 20000) log.emplace_back(buf);
+        }
+        uint64_t total = 0;
+        for (const auto& kv : hist) total += kv.second.writes;
+        if (total == 64)
+            report("after 64 SH writes");
+    }
+    void report(const char* where) {
+        init();
+        if (!enabled) return;
+        fprintf(stderr, "[sh-trace] %s: SH register write histogram (%zu offset(s))\n", where,
+                hist.size());
+        for (const auto& [reg, s] : hist) {
+            fprintf(stderr, "[sh-trace]   SH 0x%02x: writes=%llu nonzero=%llu first=0x%08x last=0x%08x%s\n",
+                    reg, (unsigned long long)s.writes, (unsigned long long)s.nonzero,
+                    s.first, s.last, key_offset(reg) ? " *" : "");
+        }
+        if (!header_printed && !log.empty()) {
+            header_printed = true;
+            fprintf(stderr, "[sh-trace] %zu traced key-offset write(s):\n", log.size());
+            size_t show = log.size();
+            for (size_t i = 0; i < show; i++)
+                fputs(log[i].c_str(), stderr);
+        }
+    }
+};
+ShTrace g_sh_trace;
+} // namespace
+
 CommandProcessor::CommandProcessor() {
     resetFrame();
+    g_sh_trace.init();
 }
 
-CommandProcessor::~CommandProcessor() = default;
+CommandProcessor::~CommandProcessor() {
+    g_sh_trace.report("shutdown");
+}
 
 void CommandProcessor::resetFrame() {
     state_ = CommandProcessorState();
@@ -92,29 +167,74 @@ bool CommandProcessor::decodeAndExecute(const uint8_t* cmd_buffer, size_t cmd_by
 
     bool has_draws = false;
 
+    auto known_it = [](uint32_t op) {
+        switch (op) {
+        case 0x10: case 0x11: case 0x12: case 0x13: case 0x15: case 0x16: case 0x1D:
+        case 0x1E: case 0x1F: case 0x20: case 0x21: case 0x22: case 0x24: case 0x25:
+        case 0x26: case 0x27: case 0x28: case 0x2A: case 0x2D: case 0x2F: case 0x30:
+        case 0x33: case 0x35: case 0x36: case 0x37: case 0x3C: case 0x3F: case 0x40:
+        case 0x41: case 0x43: case 0x46: case 0x47: case 0x48: case 0x49: case 0x4A:
+        case 0x50: case 0x58: case 0x5F: case 0x68: case 0x69: case 0x76: case 0x77:
+        case 0x78: case 0x79: case 0x81: case 0x9B: case 0xA0:
+            return true;
+        default:
+            return false;
+        }
+    };
+
     while (ptr < end) {
+        /* The engine pads reserved regions with zero dwords.  The runtime walker treats a
+         * run of zeros with command data behind it as a gap to step over, and zeros to the
+         * end as padding (libgnmdriver.c:15496-15535). */
+        if (*ptr == 0u) {
+            const uint32_t* rest = ptr;
+            while (rest < end && *rest == 0u)
+                rest++;
+            if (rest == end)
+                break;
+            state_.packets_skipped += static_cast<uint64_t>(rest - ptr);
+            ptr = rest;
+            continue;
+        }
+
         const uint32_t offset = static_cast<uint32_t>(ptr - dwords);
         const uint32_t header = *ptr;
 
         /* GCN/Orbis PM4 header, the encoding the guest's own bytes use (docs/GRAPHICS.md,
          * "Type-3 packet length, settled"): type in bits[31:30], opcode in bits[15:8], and the
-         * count field in bits[29:16] is the payload dword count minus one. A NOP is a single
-         * dword with count 0. The earlier parse (type in bits[1:0]) was a placeholder and read
-         * every guest packet with the wrong length. */
+         * count field in bits[29:16] is the payload dword count minus one.  Type-3 NOP is a
+         * single dword with a zero count; a dword that claims a non-zero-count NOP, a type-1
+         * packet or an unknown type-3 opcode is inline constant data and is stepped over one
+         * dword at a time, the same rule and guards as libgnmdriver.c:15478-15573. */
         const uint32_t type = (header >> 30) & 0x3u;
         const uint32_t opcode = (header >> 8) & 0xFFu;
+        const uint32_t count = (header >> 16) & 0x3FFFu;
         uint32_t payload_words = 0;
         if (type == 3u) {
-            const uint32_t count = (header >> 16) & 0x3FFFu;
-            payload_words = (opcode == static_cast<uint32_t>(Pm4Opcode::NOP) && count == 0u)
-                                ? 0u
-                                : count + 1u;
+            payload_words = (opcode == static_cast<uint32_t>(Pm4Opcode::NOP)) ? 0u : count + 1u;
         } else if (type == 0u) {
-            /* Type 0: base register in bits[15:0], one payload dword per count. */
-            payload_words = ((header >> 16) & 0x3FFFu) + 1u;
+            /* Type 0: base register in bits[15:0], count+1 payload dwords. */
+            payload_words = count + 1u;
+        } else if (type == 2u) {
+            /* Type 2 (fill): count payload dwords (libgnmdriver.c:15517). */
+            payload_words = count;
         } else {
-            /* Type 2 (fill) carries one data dword after the header. */
-            payload_words = 1u;
+            payload_words = 0u;
+        }
+
+        const bool stray = type == 1u || (type == 0u && payload_words > 256u) ||
+                           (type == 3u && (!known_it(opcode) ||
+                                           (opcode == static_cast<uint32_t>(Pm4Opcode::NOP) && count != 0u)));
+        if (stray) {
+            state_.packets_skipped++;
+            ptr++;
+            continue;
+        }
+        if (ptr + 1 + payload_words > end) {
+            // A candidate that runs past the buffer is data, not a packet: step one dword.
+            state_.packets_skipped++;
+            ptr++;
+            continue;
         }
 
         Pm4Packet packet;
@@ -126,16 +246,7 @@ bool CommandProcessor::decodeAndExecute(const uint8_t* cmd_buffer, size_t cmd_by
         packet.offset = offset;
 
         state_.packets_decoded++;
-
-        if (ptr + 1 + payload_words > end) {
-            // Packet runs past the buffer: skip this dword so a stray word cannot swallow the stream.
-            state_.packets_skipped++;
-            ptr = dwords + offset + 1;
-            continue;
-        }
-
-        ptr +=
-            1 + payload_words;
+        ptr += 1 + payload_words;
         if (type != 3u)
             continue;
 
@@ -292,9 +403,9 @@ static BufferDescriptor decode_vsharp(const uint32_t d[4]) {
     b.base = static_cast<uint64_t>(d[0]) | (static_cast<uint64_t>(d[1] & 0xFFu) << 32);
     b.stride = (d[1] >> 16) & 0x3FFFu;
     b.records = d[2];
-    b.data_format = (d[3] >> 15) & 0xFu;
-    b.num_format = (d[3] >> 19) & 0x7u;
-    b.type = (d[3] >> 30) & 0x3u;
+    b.data_format = (d[3] >> 15) & 0xFu;   /* resource.h:29 data_format[18:15] */
+    b.num_format = (d[3] >> 12) & 0x7u;    /* resource.h:28 num_format[14:12] */
+    b.type = (d[3] >> 30) & 0x3u;          /* resource.h:35 type[31:30] */
     return b;
 }
 
@@ -412,6 +523,21 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
     const uint64_t ps_addr =
         (static_cast<uint64_t>(readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_LO_PS))) << 8) |
         (static_cast<uint64_t>(readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_HI_PS)) & 0xFFu) << 40);
+    g_sh_trace.init();
+    if (g_sh_trace.enabled) {
+        static uint64_t shown;
+        if (shown < 24) {
+            shown++;
+            fprintf(stderr,
+                    "[sh-trace] draw #%llu: SH48=%08x SH49=%08x -> VS 0x%llx, SH08=%08x SH09=%08x -> PS 0x%llx, V#0=%08x %08x %08x %08x\n",
+                    (unsigned long long)state_.draws_decoded, readShReg(0x48), readShReg(0x49),
+                    (unsigned long long)vs_addr, readShReg(0x08), readShReg(0x09),
+                    (unsigned long long)ps_addr, readShReg(0x54), readShReg(0x55), readShReg(0x56),
+                    readShReg(0x57));
+        }
+        if (state_.draws_decoded == 9u)
+            g_sh_trace.report("draw #9");
+    }
 
     auto load_program = [&](uint64_t addr, const char* stage,
                             std::vector<uint32_t>& body) -> bool {
@@ -452,51 +578,175 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
     if (!load_program(vs_addr, "VS", vs_code) || !load_program(ps_addr, "PS", ps_code))
         return false;
 
-    /* The draw's fetch descriptors: V# n at SH 0x54 + 4n.  Each descriptor that carries
-     * records becomes Vulkan binding n with attribute n at offset 0, its stride and format
-     * taken from the descriptor.  The mapping of slots to shader semantics through
-     * VGT_VERTEX_BUFFER_TABLE is not decoded yet (B71); the slot order is the guest's. */
+    /* The draw's fetch descriptors.  Two layouts are understood:
+     *
+     * - Real Peggle 2 vertex programs are a trampoline: the first body word is
+     *   S_SWAPPC_B64 s[0:1], s[0:1] (SOP1 opcode 33), the fetch body is at the 64-bit
+     *   pointer the guest writes to SH 0x4c/0x4d (s0:s1), and body's S_LOAD_DWORDX4
+     *   reads three V# descriptors from the attribute table at SH 0x4e/0x4f (s2:s3);
+     *   the transform loads its 16-dword constant buffer through the V# at SH 0x54
+     *   (s8..s11).  The descriptors are decoded here from those guest pointers.
+     * - The guest-shaped HLE test programs have no trampoline: V# n is at SH 0x54+4n.
+     *
+     * Each descriptor becomes Vulkan binding n with attribute n at offset 0, stride and
+     * format taken from the descriptor. */
     VkVertexInputBindingDescription bindings[4]{};
     VkVertexInputAttributeDescription attributes[4]{};
     Renderer::TranslatedVertexStream streams[4]{};
     GcnVertexLayout layout;
     uint32_t binding_count = 0;
-    for (uint32_t i = 0; i < 4u; i++) {
-        const uint32_t reg = static_cast<uint32_t>(RegAddr::SH_VS_VERTEX_BUFFER) + i * 4u;
-        uint32_t d[4];
+    uint32_t first_vertex = 0;
+    const bool real_trampoline = vs_code.size() > 1u && ((vs_code[0] >> 23) & 0x1FFu) == 0x17Du &&
+                                 ((vs_code[0] >> 8) & 0xFFu) == 33u;
+    if (real_trampoline) {
+        const uint64_t body_addr = static_cast<uint64_t>(readShReg(0x4Cu)) |
+                                   (static_cast<uint64_t>(readShReg(0x4Du)) << 32);
+        if (!body_addr) {
+            fprintf(stderr, "[draw] guest-program draw: VS trampoline has no fetch body pointer at "
+                            "SH 0x4c/0x4d\n");
+            return false;
+        }
+        const uint8_t* bp = nullptr;
+        size_t bbytes = 0;
+        static const size_t btries[] = {512, 256, 128, 64, 32, 16, 8, 4};
+        for (size_t n : btries) {
+            bp = resolveGpuAddress(body_addr, n);
+            if (bp) {
+                bbytes = n;
+                break;
+            }
+        }
+        if (!bp) {
+            fprintf(stderr, "[draw] guest-program draw: VS fetch body at 0x%llx does not resolve\n",
+                    (unsigned long long)body_addr);
+            return false;
+        }
+        const size_t bw = std::min<size_t>(bbytes / 4u, 64u);
+        layout.vs_body.assign(bw, 0u);
+        memcpy(layout.vs_body.data(), bp, bw * 4u);
+        size_t keep = bw;
+        for (size_t i = 0; i < bw; i++) {
+            const uint32_t w = layout.vs_body[i];
+            if (((w >> 23) & 0x1FFu) == 0x17Du && ((w >> 8) & 0xFFu) == 32u) {
+                keep = i + 1u; /* through S_SETPC_B64 s[0:1] */
+                break;
+            }
+        }
+        layout.vs_body.resize(keep);
+
+        const uint64_t attr_ptr = static_cast<uint64_t>(readShReg(0x4Eu)) |
+                                  (static_cast<uint64_t>(readShReg(0x4Fu)) << 32);
+        const uint8_t* tab = attr_ptr ? resolveGpuAddress(attr_ptr, 48u) : nullptr;
+        if (!tab) {
+            fprintf(stderr, "[draw] guest-program draw: VS attribute table at 0x%llx does not resolve\n",
+                    (unsigned long long)attr_ptr);
+            return false;
+        }
+        uint32_t attr_d[12];
+        memcpy(attr_d, tab, sizeof attr_d);
+        first_vertex = readContextReg(0x102u); /* VGT_INDX_OFFSET */
+        for (uint32_t i = 0; i < 3u; i++) {
+            const BufferDescriptor v = decode_vsharp(attr_d + i * 4u);
+            if (v.type != 0u) {
+                fprintf(stderr, "[draw] guest-program draw: attribute V#%u is not a buffer (type %u)\n",
+                        i, v.type);
+                return false;
+            }
+            VkFormat format = VK_FORMAT_UNDEFINED;
+            uint32_t components = 0;
+            if (!vertex_format(v.data_format, v.num_format, format, components)) {
+                fprintf(stderr, "[draw] guest-program draw: attribute V#%u data_format %u / "
+                                "num_format %u is not a vertex format this port maps\n",
+                        i, v.data_format, v.num_format);
+                return false;
+            }
+            if (v.stride == 0 || v.records < first_vertex + index_count) {
+                fprintf(stderr, "[draw] guest-program draw: attribute V#%u stride %u, %u records, "
+                                "index range %u+%u\n", i, v.stride, v.records, first_vertex,
+                        index_count);
+                return false;
+            }
+            const size_t bytes = static_cast<size_t>(v.stride) * v.records;
+            const uint8_t* src = resolveGpuAddress(v.base, bytes);
+            if (!src) {
+                fprintf(stderr, "[draw] guest-program draw: attribute V#%u window 0x%llx+%zu does "
+                                "not resolve\n", i, (unsigned long long)v.base, bytes);
+                return false;
+            }
+            bindings[binding_count] = {binding_count, v.stride, VK_VERTEX_INPUT_RATE_VERTEX};
+            attributes[binding_count] = {binding_count, binding_count, format, 0};
+            streams[binding_count] = {src, bytes};
+            layout.components.push_back(components);
+            binding_count++;
+        }
+        uint32_t cd[4];
         for (uint32_t k = 0; k < 4u; k++)
-            d[k] = readShReg(reg + k);
-        const BufferDescriptor v = decode_vsharp(d);
-        if (v.base == 0 || v.records == 0)
-            break;
-        if (v.type != 0u) {
-            fprintf(stderr, "[draw] guest-program draw: V#%u is not a buffer (type %u)\n", i, v.type);
+            cd[k] = readShReg(static_cast<uint32_t>(RegAddr::SH_VS_VERTEX_BUFFER) + k);
+        const BufferDescriptor cv = decode_vsharp(cd);
+        const uint8_t* cbuf = cv.base ? resolveGpuAddress(cv.base, 64u) : nullptr;
+        if (!cbuf) {
+            fprintf(stderr, "[draw] guest-program draw: VS constant buffer V# at SH 0x54 "
+                            "(base 0x%llx) does not resolve\n", (unsigned long long)cv.base);
             return false;
         }
-        VkFormat format = VK_FORMAT_UNDEFINED;
-        uint32_t components = 0;
-        if (!vertex_format(v.data_format, v.num_format, format, components)) {
-            fprintf(stderr, "[draw] guest-program draw: V#%u data_format %u / num_format %u is "
-                            "not a vertex format this port maps\n", i, v.data_format, v.num_format);
-            return false;
+        layout.constants.assign(16u, 0u);
+        memcpy(layout.constants.data(), cbuf, 64u);
+        g_sh_trace.init();
+        if (g_sh_trace.enabled) {
+            static unsigned shown;
+            if (shown < 2u) {
+                shown++;
+                fprintf(stderr,
+                        "[sh-trace] real VS: body 0x%llx (%zu dwords), attr table 0x%llx V#s "
+                        "{%08x %08x %08x %08x | %08x %08x %08x %08x | %08x %08x %08x %08x}, "
+                        "const V# base 0x%llx stride %u records %u, first vertex %u\n",
+                        (unsigned long long)body_addr, layout.vs_body.size(),
+                        (unsigned long long)attr_ptr, attr_d[0], attr_d[1], attr_d[2], attr_d[3],
+                        attr_d[4], attr_d[5], attr_d[6], attr_d[7], attr_d[8], attr_d[9],
+                        attr_d[10], attr_d[11], (unsigned long long)cv.base, cv.stride,
+                        cv.records, first_vertex);
+            }
         }
-        if (v.stride == 0 || v.records < index_count) {
-            fprintf(stderr, "[draw] guest-program draw: V#%u stride %u, %u records, %u indexes\n",
-                    i, v.stride, v.records, index_count);
-            return false;
+    } else {
+        for (uint32_t i = 0; i < 4u; i++) {
+            const uint32_t reg = static_cast<uint32_t>(RegAddr::SH_VS_VERTEX_BUFFER) + i * 4u;
+            uint32_t d[4];
+            for (uint32_t k = 0; k < 4u; k++)
+                d[k] = readShReg(reg + k);
+            const BufferDescriptor v = decode_vsharp(d);
+            if (v.base == 0 || v.records == 0)
+                break;
+            if (v.type != 0u) {
+                fprintf(stderr, "[draw] guest-program draw: V#%u is not a buffer (type %u)\n", i,
+                        v.type);
+                return false;
+            }
+            VkFormat format = VK_FORMAT_UNDEFINED;
+            uint32_t components = 0;
+            if (!vertex_format(v.data_format, v.num_format, format, components)) {
+                fprintf(stderr, "[draw] guest-program draw: V#%u data_format %u / num_format %u is "
+                                "not a vertex format this port maps\n", i, v.data_format,
+                        v.num_format);
+                return false;
+            }
+            if (v.stride == 0 || v.records < index_count) {
+                fprintf(stderr, "[draw] guest-program draw: V#%u stride %u, %u records, %u indexes\n",
+                        i, v.stride, v.records, index_count);
+                return false;
+            }
+            const size_t bytes = static_cast<size_t>(v.stride) * v.records;
+            const uint8_t* src = resolveGpuAddress(v.base, bytes);
+            if (!src) {
+                fprintf(stderr, "[draw] guest-program draw: V#%u window 0x%llx+%zu does not resolve\n", i,
+                        (unsigned long long)v.base, bytes);
+                return false;
+            }
+            bindings[binding_count] = {i, v.stride, VK_VERTEX_INPUT_RATE_VERTEX};
+            attributes[binding_count] = {i, i, format, 0};
+            streams[binding_count] = {src, bytes};
+            layout.components.push_back(components);
+            binding_count++;
         }
-        const size_t bytes = static_cast<size_t>(v.stride) * v.records;
-        const uint8_t* src = resolveGpuAddress(v.base, bytes);
-        if (!src) {
-            fprintf(stderr, "[draw] guest-program draw: V#%u window 0x%llx+%zu does not resolve\n", i,
-                    (unsigned long long)v.base, bytes);
-            return false;
-        }
-        bindings[binding_count] = {i, v.stride, VK_VERTEX_INPUT_RATE_VERTEX};
-        attributes[binding_count] = {i, i, format, 0};
-        streams[binding_count] = {src, bytes};
-        layout.components.push_back(components);
-        binding_count++;
     }
     if (binding_count == 0) {
         fprintf(stderr, "[draw] guest-program draw: no V# descriptors at SH 0x54\n");
@@ -505,22 +755,59 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
 
     GcnTranslation vs = translateGcnProgram(vs_code.data(), vs_code.size(), GcnStage::Vertex, layout);
     if (!vs.ok) {
-        fprintf(stderr, "[draw] guest-program draw refused: vertex shader: %s\n", vs.error.c_str());
+        fprintf(stderr, "[draw] guest-program draw refused: vertex shader 0x%llx: %s\n",
+                (unsigned long long)vs_addr, vs.error.c_str());
         return false;
     }
     fprintf(stderr, "[shader] VS 0x%llx: %u instructions -> %zu SPIR-V words\n",
             (unsigned long long)vs_addr, vs.instructions, vs.spirv.size());
     GcnTranslation ps = translateGcnProgram(ps_code.data(), ps_code.size(), GcnStage::Fragment, layout);
     if (!ps.ok) {
-        fprintf(stderr, "[draw] guest-program draw refused: pixel shader: %s\n", ps.error.c_str());
+        fprintf(stderr, "[draw] guest-program draw refused: pixel shader 0x%llx: %s\n",
+                (unsigned long long)ps_addr, ps.error.c_str());
         return false;
     }
     fprintf(stderr, "[shader] PS 0x%llx: %u instructions -> %zu SPIR-V words\n",
             (unsigned long long)ps_addr, ps.instructions, ps.spirv.size());
+    const char* spirv_dir = getenv("P2_GPU_SPIRV_DIR");
+    if (spirv_dir && *spirv_dir) {
+        mkdir(spirv_dir, 0777);
+        auto dump = [&](const char* stage, uint64_t addr, const std::vector<uint32_t>& w) {
+            char path[512];
+            snprintf(path, sizeof path, "%s/%s-%08llx.spv", spirv_dir, stage,
+                     (unsigned long long)(uint32_t)addr);
+            static std::map<std::string, bool> written;
+            if (written[path])
+                return;
+            written[path] = true;
+            FILE* f = fopen(path, "wb");
+            if (f) {
+                fwrite(w.data(), 4, w.size(), f);
+                fclose(f);
+                fprintf(stderr, "[shader] %s SPIR-V %zu words -> %s\n", stage, w.size(), path);
+            }
+        };
+        dump("vs", vs_addr, vs.spirv);
+        dump("ps", ps_addr, ps.spirv);
+    }
+    g_sh_trace.init();
+    if (g_sh_trace.enabled)
+        fprintf(stderr, "[shader] translated guest programs=%llu unsupported events=%llu\n",
+                (unsigned long long)translatedShaderCount(),
+                (unsigned long long)unsupportedOpcodeCount());
+
+    /* A pixel shader that samples needs an uploaded texture.  The guest's T# at SH 0x10 is
+     * tiled (tiling_index 10); the uploader only reads linear RGBA8, so the draw is refused
+     * with that cause instead of sampling a stale or default image. */
+    if (ps.uses_texture && !ps_texture_valid_) {
+        fprintf(stderr, "[draw] guest-program draw refused: pixel shader IMAGE_SAMPLE needs the T# "
+                        "at SH 0x10, which is not an uploaded linear RGBA8 texture\n");
+        return false;
+    }
 
     std::vector<uint16_t> indices(index_count);
     for (uint32_t i = 0; i < index_count; i++)
-        indices[i] = static_cast<uint16_t>(i);
+        indices[i] = static_cast<uint16_t>(first_vertex + i);
 
     Renderer::TranslatedDraw draw;
     draw.vs = &vs.spirv;
@@ -710,7 +997,7 @@ void CommandProcessor::handleSetResources(const Pm4Packet& packet) {
         const uint32_t at = 1u + r * 4u;
         if (at + 4u > packet.count)
             break;
-        bindImageDescriptor(&packet.payload[at], "SET_RESOURCES");
+        ps_texture_valid_ = bindImageDescriptor(&packet.payload[at], "SET_RESOURCES");
     }
 }
 
@@ -718,12 +1005,12 @@ void CommandProcessor::tryBindPsTexture() {
     uint32_t d[4];
     for (uint32_t i = 0; i < 4u; i++)
         d[i] = readShReg(static_cast<uint32_t>(RegAddr::SH_PS_TEX_RESOURCE) + i);
-    bindImageDescriptor(d, "PS T# SH 0x10");
+    ps_texture_valid_ = bindImageDescriptor(d, "PS T# SH 0x10");
 }
 
-void CommandProcessor::bindImageDescriptor(const uint32_t d[4], const char* what) {
+bool CommandProcessor::bindImageDescriptor(const uint32_t d[4], const char* what) {
     if (!renderer_ || !resolve_)
-        return;
+        return false;
 
     const uint64_t lo = (uint64_t)d[0] | ((uint64_t)d[1] << 32);
     const uint64_t base_field = lo & 0x3FFFFFFFFFull;
@@ -738,14 +1025,14 @@ void CommandProcessor::bindImageDescriptor(const uint32_t d[4], const char* what
     if (!base_field || !(type & 0x8u)) {
         fprintf(stderr, "[resources] %s: not an image resource (base 0x%llx, type %u)\n", what,
                 (unsigned long long)base_field, type);
-        return;
+        return false;
     }
     /* DATA_FORMAT 10 = 8_8_8_8, NUM_FORMAT 0 = UNORM: the only texel layout the bootstrap
      * sampler reads (GCN data formats, docs/MODULES.md "Resource descriptor decode"). */
     if (dfmt != 10u || nfmt != 0u) {
         fprintf(stderr, "[resources] %s: data_format %u / num_format %u is not RGBA8 UNORM\n",
                 what, dfmt, nfmt);
-        return;
+        return false;
     }
     /* Tiling 8 (DisplayLinearAligned) and 31 (DisplayLinearGeneral) are row-major, which is the
      * layout the upload writes. The guest's composition surfaces are tiled (tile 10, measured),
@@ -753,7 +1040,7 @@ void CommandProcessor::bindImageDescriptor(const uint32_t d[4], const char* what
     if (tile != 8u && tile != 31u) {
         fprintf(stderr, "[resources] %s: tiling_index %u is tiled; only linear (8/31) is "
                         "uploaded yet\n", what, tile);
-        return;
+        return false;
     }
 
     const uint64_t bytes = (uint64_t)width * height * 4u;
@@ -761,18 +1048,20 @@ void CommandProcessor::bindImageDescriptor(const uint32_t d[4], const char* what
     if (!src) {
         fprintf(stderr, "[resources] %s: texture 0x%llx+%llu does not resolve\n", what,
                 (unsigned long long)base, (unsigned long long)bytes);
-        return;
+        return false;
     }
 
     char err[128] = {0};
     if (!renderer_->bindTexture(src, width, height, err, sizeof err)) {
         fprintf(stderr, "[resources] %s: %s\n", what, err[0] ? err : "bind failed");
-        return;
+        return false;
     }
     state_.pipeline.dirty = true;
+    return true;
 }
 
 void CommandProcessor::writeShReg(uint32_t reg, uint32_t value) {
+    g_sh_trace.write(reg, value);
     state_.sh_regs[reg] = value;
 
     // Track important SH registers

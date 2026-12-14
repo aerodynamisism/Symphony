@@ -4197,3 +4197,31 @@ guest, same 115 s probe: title median interval 844.0/864.3 ms before, 817.5/829.
 0.949). Two candidates measured in the same pass were reverted because they did not move wall clock: an
 alpha-of-one store that skips the destination read (861.2 ms) and a fourth row part (845.7 ms). Status
 `done`, guest-verified.
+
+
+### Real guest shader programs reach translation (on)
+
+The vendored `gpu/` backend no longer only translates guest-shaped test bytes. The PM4 walk in
+`gpu/command_processor.cpp` mirrors the runtime's rules (`src/runtime/modules/libgnmdriver.c:15478-15573`):
+a type-3 NOP is one dword even when its count field is non-zero, type-1 / unknown type-3 / oversized
+type-0 words are inline constants skipped one dword at a time, zero gaps resync to the next non-zero
+dword, and type-2 packets keep their payload count. Without those rules the guest's inline constants
+desynchronised the walker and skipped its `SET_SH_REG` binds, leaving PS/VS addresses at 0.
+
+With the walk fixed, the real stream resolves VS 0x6001fcffff00 from SH 0x48/0x49 and PS
+0x6001fcfffd00 or 0x6001fcfffe00 from SH 0x08/0x09; the VS is a trampoline whose S_SWAPPC_B64 jumps to
+a fetch body at SH 0x4c/0x4d that loads three V#s from the attribute table at SH 0x4e/0x4f with
+`BUFFER_LOAD_FORMAT_XY/XYZW` and then reads a 16-dword constant buffer V# at SH 0x54 with
+`S_BUFFER_LOAD_DWORDX4`. The translator decodes those (plus SOP1 mov_b64/wqm_b64 null idioms,
+`V_CVT_PKRTZ_F16_F32` and compressed EXP) into SPIR-V accepted by `spirv-val`. The V# decoder now
+reads `num_format` bits[14:12] and `data_format` bits[18:15] (`shadPS4 video_core/amdgpu/resource.h:28`).
+Unsupported opcodes still refuse the draw with name, encoding and dword offset; a translated pixel
+shader that samples with a non-linear (tiled) T# at SH 0x10 refuses with that cause rather than
+sampling a wrong image.
+
+Diagnostics: `P2_GPU_SH_TRACE=1` prints the SH register write histogram and key-offset values plus
+per-draw SH/V# state; `P2_GPU_SPIRV_DIR=<dir>` writes each translated module for `spirv-val`.
+Measured guest run (`P2_GPU_BACKEND=1 ... --timeout 45`): 30,878 translations, 0 unsupported opcode
+events, `spirv-val` exit 0 on all three guest-origin modules; textured PS draws still refuse the
+tiled T# (tiling_index 10) and 20 malformed draw packets refuse with their index count. Rendering
+of these real draws is not guest-verified (headless target only); status `partial`.

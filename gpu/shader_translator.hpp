@@ -25,6 +25,14 @@ enum class GcnStage { Vertex, Fragment };
  * component count (1..4) decoded from the V# descriptor. */
 struct GcnVertexLayout {
     std::vector<uint32_t> components;
+    /* Real Peggle 2 vertex programs are a trampoline (S_SWAPPC_B64 s[0:1] to the bound fetch
+     * shader body) followed by the transform and exports.  `vs_body` holds that body's raw
+     * dwords when the caller resolved it from the guest's user-data pointer (SH 0x4c/0x4d);
+     * `constants` holds the dwords of the V# buffer the transform loads with
+     * S_BUFFER_LOAD_DWORDX4, resolved from the guest's user-data V# (SH 0x54..0x57, s8..s11).
+     * Both are empty for the flat guest-shaped test programs. */
+    std::vector<uint32_t> vs_body;
+    std::vector<uint32_t> constants;
 };
 
 struct GcnTranslation {

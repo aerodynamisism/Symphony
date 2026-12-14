@@ -23620,3 +23620,141 @@ against the composer's known clear colour and interpolation pattern.
 **Next step.** Decode the real guest stream's PS program binding, SMRD user-data loads and
 VGT_VERTEX_BUFFER_TABLE so the game's own VS/PS binaries reach translation, then check their
 readback against the composer oracle.
+
+## (on) the real guest's VS/PS programs translate: PM4 walk fixed, fetch body and compressed export decoded
+
+**State.** Gate 3 is still NOT MET. A real `P2_GPU_BACKEND=1` run now resolves the guest's own
+SH program registers, translates the game's VS and PS blobs (not test bytes) to SPIR-V, and
+`spirv-val` accepts all three emitted modules. Remaining draw refusals name concrete causes
+(tiled T# upload, malformed draw packets), not zero program addresses.
+
+**Root cause of the 0-address refusals.** The guest did program SH 0x08/0x09 and 0x48/0x49, but
+`gpu/command_processor.cpp` decoded inline constant dwords as PM4 packets: the guest's frame
+constants include `0xc0401000` (a type-3 NOP with non-zero count) and other non-packet words.
+The CP consumed `count + 1` payload words for them and stepped past the later `SET_SH_REG`
+packets, so its SH state stayed zero. The runtime's own walker already had the guards
+(`src/runtime/modules/libgnmdriver.c:15478-15573`): type-3 NOP is always one dword, a non-zero
+count NOP / unknown type-3 opcode / type-1 packet is data skipped one dword at a time, type-0
+wider than 256 words is data, a candidate past the buffer is data, and zero gaps resync to the
+next non-zero dword. The CP walk now mirrors those rules and keeps the type-2 payload count
+(`count` dwords). `gpu/command_processor.cpp` also gained SH tracing (`P2_GPU_SH_TRACE=1`):
+an offset histogram (writes, non-zero count, first/last value), the key-offset value sequence,
+and per-draw SH 0x48/0x49/0x08/0x09 and V#0 values; `P2_GPU_SPIRV_DIR` dumps each translated
+module for `spirv-val`.
+
+**Second root cause.** The V# decoder read `num_format` from bits[19:21] instead of
+shadPS4 `video_core/amdgpu/resource.h:28` `num_format[14:12]` (`data_format[18:15]`). The
+guest's real attribute V#s are `32_32_32 float` (`dfmt 13`, `nfmt 7`) and were refused as
+`data_format 13 / num_format 0`; the test helper also packed nfmt at bit 19 and was corrected
+to the same reference layout.
+
+**Shipped translation.** `gpu/shader_translator.cpp` now decodes the real programs' shapes:
+- SOP1 `s_mov_b64` null-pair idioms (`0x7e` = s[126:127] null), `s_wqm_b64` null write, and
+  `s_setpc_b64`/`s_swappc_b64` call/return control flow followed by the caller;
+- VOP2 `v_cvt_pkrtz_f16_f32` (op 47) lowered as a vec2 pair and consumed by compressed EXP;
+- EXP `compr` bit 10 (`frontend/instruction.h:239-246`) with R,G from src0 and B,A from src1
+  (`frontend/translate/export.cpp:197-224`);
+- VS trampoline: S_SWAPPC_B64 s[0:1] to the fetch body at SH 0x4c/0x4d, body S_LOAD_DWORDX4 of
+  the three V# descriptors from SH 0x4e/0x4f, MUBUF `BUFFER_LOAD_FORMAT_XY` (op 1) /
+  `XYZW` (op 3) lowered to Vulkan vertex-input loads from those guest descriptors, then the
+  tail S_BUFFER_LOAD_DWORDX4 of the constant V# at SH 0x54 resolved from guest memory (16
+  dwords), V_MUL/V_MAC transform, V_MOV and EXP POS0/PARAM0/PARAM1;
+- refusals now append `[encoding 0x........ at dword N]` to every unsupported-opcode error and
+  include the encoding class/word/dword for illegal encodings.
+`gpu/command_processor.cpp` resolves the trampoline body/attribute table/constant buffer from
+the guest's SH registers (not host stand-ins), validates each real V# through the same format
+table, uses `VGT_INDX_OFFSET` (ctx 0x102) as the base vertex, and refuses a translated draw
+whose pixel shader samples when its T# at SH 0x10 could not be uploaded.
+
+**Real guest run evidence** (`P2_GPU_BACKEND=1 P2_GPU_SH_TRACE=1
+P2_GPU_SPIRV_DIR=/tmp/spirv_on ./build/src/p2boot Game/CUSA00743 --timeout 45`, exit 0):
+
+```
+[sh-trace] draw #1: SH48=01fcffff SH49=00000060 -> VS 0x6001fcffff00, SH08=01fcfffd SH09=00000060 -> PS 0x6001fcfffd00, V#0=07e0012c 00100000 00000010 20077fac
+[sh-trace] real VS: body 0x600007ffff88 (12 dwords), attr table 0x600007bffea0 V#s {fb9f8000 00200001 00010000 2006f3ac | fb9f8018 00200001 00010000 2005f22c | fb9f8010 00200001 00010000 20050fac}, const V# base 0x7e0012c stride 16 records 16, first vertex 0
+[shader] VS 0x6001fcffff00: 35 instructions -> 361 SPIR-V words
+[shader] PS 0x6001fcfffd00: 13 instructions -> 149 SPIR-V words
+[shader] vs SPIR-V 361 words -> /tmp/spirv_on/vs-fcffff00.spv
+[shader] ps SPIR-V 149 words -> /tmp/spirv_on/ps-fcfffd00.spv
+[shader] translated guest programs=2 unsupported events=0
+[sh-trace] after 64 SH writes: SH register write histogram (16 offset(s))
+[sh-trace]   SH 0x08: writes=11 nonzero=10 first=0x00000000 last=0x01fcfffd *
+[sh-trace]   SH 0x09: writes=11 nonzero=10 first=0x00000000 last=0x00000060 *
+[sh-trace]   SH 0x48: writes=2 nonzero=2 first=0x01fcffff last=0x01fcffff *
+[sh-trace]   SH 0x49: writes=2 nonzero=2 first=0x00000060 last=0x00000060 *
+[sh-trace]   SH 0x4c: writes=2 nonzero=2 first=0x07ffff88 last=0x07ffff88 *
+[sh-trace]   SH 0x4d: writes=2 nonzero=2 first=0x00006000 last=0x00006000 *
+[sh-trace]   SH 0x4e: writes=2 nonzero=2 first=0x07bffea0 last=0x07bffea0 *
+[sh-trace]   SH 0x4f: writes=2 nonzero=2 first=0x00006000 last=0x00006000 *
+[sh-trace]   SH 0x54: writes=2 nonzero=2 first=0x07e0012c last=0x07e007d8 *
+[sh-trace]   SH 0x55: writes=2 nonzero=2 first=0x00100000 last=0x00100000 *
+[sh-trace]   SH 0x56: writes=2 nonzero=2 first=0x00000010 last=0x00000004 *
+[sh-trace]   SH 0x57: writes=2 nonzero=2 first=0x20077fac last=0x20077fac *
+[sh-trace] 53 traced key-offset write(s):
+[sh-trace] SET SH 0x08 = 0x00000000 (write #1)
+...
+[sh-trace] SET SH 0x48 = 0x01fcffff (write #1)
+...
+[sh-trace] SET SH 0x4c = 0x07ffff88 (write #1)
+...
+[sh-trace] SET SH 0x08 = 0x01fcfffe (write #2)
+...
+[sh-trace] SET SH 0x08 = 0x01fcfffd (write #3)
+...
+[sh-trace] SET SH 0x4e = 0x07bffea0 (write #1)
+...
+[sh-trace] draw #9: SH48=01fcffff SH49=00000060 -> VS 0x6001fcffff00, SH08=01fcfffe SH09=00000060 -> PS 0x6001fcfffe00, V#0=07e0183c 00100000 00000004 20077fac
+[shader] VS 0x6001fcffff00: 35 instructions -> 361 SPIR-V words
+[shader] PS 0x6001fcfffe00: 26 instructions -> 258 SPIR-V words
+[shader] ps SPIR-V 258 words -> /tmp/spirv_on/ps-fcfffe00.spv
+[shader] translated guest programs=18 unsupported events=0
+[draw] guest-program draw refused: pixel shader IMAGE_SAMPLE needs the T# at SH 0x10, which is not an uploaded linear RGBA8 texture
+...
+[shader] translated guest programs=30878 unsupported events=0
+```
+
+The refusal line above occurs 2,011 times in the log; the other concrete refusal is
+`[draw] guest-program draw: attribute V#0 stride 32, 65536 records, index range 4+3221321984`
+(20 times).
+
+`/usr/sbin/spirv-val /tmp/spirv_on/vs-fcffff00.spv`, `ps-fcfffd00.spv` and `ps-fcfffe00.spv`
+all exit 0. The guest's PS at 0x6001fcfffe00 is the texture-sampling program (`IMAGE_SAMPLE
+vaddr=v2 vdata=v2 srsrc=s1 ssamp=s3 dmask=15`, VINTRP attr0/attr1, V_CVT_PKRTZ, compressed
+EXP MRT0); its T# at SH 0x10 has `tiling_index 10` (measured), so its draws refuse before
+sampling a wrong image rather than drawing garbage. 20 draws carry an invalid index count
+3,221,321,984 against 6-record V#s and refuse with that cause. No address-0 refusal remains.
+
+**Host verification.** `gnm_hle` adds a real-profile case using the guest's 16-dword
+fcfffd00 PS and a VS trampoline with S_SWAPPC, fetch body, S_LOAD_DWORDX4, MUBUF op 3/1,
+S_BUFFER_LOAD_DWORDX4 constant V# at SH 0x54, attribute table at SH 0x4e/0x4f and guest
+identity*1.5 transform: spirv-val accepts the real-vs (336 words) and real-ps (149 words)
+modules; readback TL B4 G2 R252, centre B128 G0 R127, corner B76 G51 R25, 36,000 drawn
+pixels. Existing gpu_frame, gpu_stream, bootstrap HLE and translated-draw assertions are
+unchanged. Build warning-clean; `ctest` 37/37.
+
+**Remaining, recorded in B71.** Tiled T# decode/upload (tiling_index 10) is the blocker for
+the guest's textured PS draws; the translator still binds the sampler at set 0 binding 1
+instead of through the T#/S# SGPRs; VS constants are baked into each module (a pipeline per
+constant set, not a UBO); SMRD/MUBUF lowering covers the guest's VS fetch/constant pattern
+only; other GCN encodings remain refused by name/encoding/offset; real guest draws render
+only to the headless 320x200 target (no guest-target readback or composer presenter claim).
+
+**Reference sweep.** `python3 tools/ref_search.py 'MUBUF BUFFER_LOAD_FORMAT S_SWAPPC
+S_BUFFER_LOAD_DWORDX4 V_CVT_PKRTZ_F16_F32 compressed EXP'`: NOT COVERED by all 21 checkouts.
+The ported layouts come from the vendored shadPS4 tree with `file:line` in
+`gpu/shader_translator.cpp` and `gpu/VENDOR.txt` (`amdgpu/resource.h:16-35`,
+`frontend/opcodes.h:86-114,199-205,1227-1236`, `frontend/decode.cpp:650-705,896-914`,
+`frontend/instruction.h:239-246`, `frontend/translate/export.cpp:197-224`,
+`frontend/translate/vector_alu.cpp:852-857`, `frontend/translate/scalar_memory.cpp:51-92`),
+and the PM4 walk parity from this repo's `libgnmdriver.c:15478-15573`. The sweep section for
+(on) is in `docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run and `tools/frame_compare.py`
+was not re-run: no composer pixel path changed this pass, and the guest's real textured draws
+are still refused by the tiled T# so there is no new guest frame to diff; the comparison used
+is the host readback of the real-profile `gnm_hle` case plus the `spirv-val` acceptance of the
+three guest-origin modules quoted above.
+
+**Next step.** Decode the guest's tiled T# at SH 0x10 (`tiling_index 10`) so the PS at
+0x6001fcfffe00 draws with the guest's own sampled texture, and bind the VS constants as a
+uniform buffer instead of baking them into a module per draw.

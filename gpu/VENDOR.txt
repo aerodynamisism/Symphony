@@ -71,3 +71,14 @@ Local fixes recorded
   previous local stub translator was removed. command_processor.cpp resolves SH program
   addresses, decodes V#s at 0x54/0x58/0x5C into a Vulkan vertex layout, and refuses unsupported
   opcodes/descriptor formats. renderer.cpp adds drawTranslated() with translated pipelines.
+- 2026-12-14 (on): shader_translator.cpp extends the shadPS4 shader_recompiler port:
+  V# num_format/data_format field positions from video_core/amdgpu/resource.h:16-35 (num_format
+  bits[14:12], data_format bits[18:15]); opcode numbers from frontend/opcodes.h:86-114,199-205,
+  1227-1236 (SOP1 mov_b64/wqm_b64/setpc_b64/swappc_b64, SMRD load_dwordx4/buffer_load_dwordx4,
+  MUBUF buffer_load_format_xy/xyzw); SMRD sbase/offset fields and MUBUF two-dword layout from
+  frontend/decode.cpp:650-705,896-914; compressed EXP compr bit 10 from frontend/instruction.h:
+  239-246 and unpack semantics from frontend/translate/export.cpp:197-224; V_CVT_PKRTZ_F16_F32
+  from frontend/translate/vector_alu.cpp:852-857; SMRD load semantics from
+  frontend/translate/scalar_memory.cpp:51-92. Downloader/CP changes are local; PM4 walk parity
+  rules are transcribed from this repository's src/runtime/modules/libgnmdriver.c:15478-15573.
+  The real-profile GCN test blob and SPIR-V dump are local.

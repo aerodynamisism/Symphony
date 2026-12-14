@@ -57,7 +57,7 @@
    "Next: decode the guest stream's PS program binding, SMRD user-data loads and the vertex fetch table so the game's own shaders translate, then compare readback against the composer."
   ]
  },
- "stop": "(om) the vendored gpu/ path loads GCN VS/PS from SH program registers, translates a ported shadPS4 opcode subset to spirv-val-accepted SPIR-V and draws guest-shaped shaders through sceGnmSubmitCommandBuffers (TL R252/R63/R0, 36000 px); 0 real guest shaders translated.",
+ "stop": "(on) PM4 walk and SH state resolve the real programs: P2_GPU_BACKEND=1 translates VS 0x6001fcffff00 + PS 0x6001fcfffd00/fe00 (30,878 translations, 0 unsupported ops, spirv-val ok); textured draws still refuse tiled T# at SH 0x10.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,8 +104,8 @@
   {
    "name": "GPU (software composition)",
    "value": 100,
-   "detail": "(om) GCN VS/PS bytes from SH 0x48/0x08 translate (ported shadPS4 tables/ops) and draw through the HLE export: spirv-val ok, TL R252/63/0, 36000 px; 0 real guest shaders translated.",
-   "gap": "real guest shaders untranslated (1319 draws refused pre-decode), SMRD/fetch-table/user-data, tiled T# and composer presenter open (B71)"
+   "detail": "(om) guest-shaped GCN VS/PS translate (spirv-val ok, TL R252/63/0, 36000 px); (on) PM4 walk fix resolves real SH programs and a P2_GPU_BACKEND=1 run translates VS 0x6001fcffff00 + PS 0x6001fcfffd00/fe00 (30,878 translations, 0 unsupported ops, spirv-val ok).",
+   "gap": "tiled T# upload, T#/S# sampler SGPR binding, VS constants UBO, wider GCN coverage, real-target readback and composer presenter open (B71)"
   },
   {
    "name": "Audio, input, save, profile",
@@ -114,11 +114,11 @@
    "gap": "no guest thread is parked in a completable HLE call; the profile's arm 0x403af0e0 and the pump 0x40014030 stay at 0 hits because the title's app layer never starts."
   }
  ],
- "next_measurement": "Decode the guest stream's PS program binding, SMRD user-data loads and VGT_VERTEX_BUFFER_TABLE so the game's own VS/PS binaries reach translation.",
+ "next_measurement": "Decode/upload the guest tiled T# (tiling_index 10) so PS fcfffe00 IMAGE_SAMPLE draws run, and bind VS constants as a UBO instead of baking them per pipeline.",
  "verified": [
-  "(ok) build clean, ctest 36/36; gpu_stream draws a textured quad from a PM4 stream via p2_gpu_submit - host-only.",
   "(ol) build clean, ctest 37/37; gnm_hle submits only via sceGnmSubmitCommandBuffers and reads a textured quad - host-only.",
-  "(om) ctest 37/37; gnm_hle translates guest-shaped GCN shaders via the HLE export, spirv-val ok, TL R252/63/0, 36000 px - host-only."
+  "(om) ctest 37/37; gnm_hle translates guest-shaped GCN shaders via the HLE export, spirv-val ok, TL R252/63/0, 36000 px - host-only.",
+  "(on) ctest 37/37; real guest run translates VS/PS blobs (30878, spirv-val ok), 0 unsupported ops; textured draws refuse tiled T# - host-only."
  ],
  "phases": [
   {

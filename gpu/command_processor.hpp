@@ -307,8 +307,11 @@ private:
     void handleSetResources(const Pm4Packet& packet);
     /* Decodes one 4-dword GCN image resource descriptor (T#) and binds its texels to the
      * fragment sampler; used by SET_RESOURCES and by the PS user-data window SH 0x10. */
-    void bindImageDescriptor(const uint32_t d[4], const char* what);
+    bool bindImageDescriptor(const uint32_t d[4], const char* what);
     void tryBindPsTexture();
+    /* True when the current pixel T# at SH 0x10 produced an uploaded linear RGBA8 image;
+     * a translated draw whose PS samples is refused with that cause otherwise. */
+    bool ps_texture_valid_ = false;
 
     // Register access
     void writeShReg(uint32_t reg, uint32_t value);

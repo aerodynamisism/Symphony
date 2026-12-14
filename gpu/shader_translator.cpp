@@ -60,6 +60,7 @@ enum class Enc {
     Vop2,
     Vop3,
     Smrd,
+    Mubuf,
     Vintrp,
     Mimg,
     Exp,
@@ -87,11 +88,18 @@ struct Inst {
     // EXP
     uint32_t en = 0;
     uint32_t target = 0;
+    bool exp_compr = false;
     // MIMG
     uint32_t dmask = 0;
     bool unrm = false;
     int vaddr = -1;
     int vdata = -1;
+    // SMRD / MUBUF
+    uint32_t smrd_offset = 0;
+    int mubuf_vaddr = -1;
+    int mubuf_vdata = -1;
+    uint32_t mubuf_srsrc = 0;
+    uint32_t mubuf_offset = 0;
 };
 
 static uint32_t bits(uint64_t v, uint32_t hi, uint32_t lo) {
@@ -130,6 +138,7 @@ static const char* enc_name(Enc e) {
         case Enc::Vop2: return "VOP2";
         case Enc::Vop3: return "VOP3";
         case Enc::Smrd: return "SMRD";
+        case Enc::Mubuf: return "MUBUF";
         case Enc::Vintrp: return "VINTRP";
         case Enc::Mimg: return "MIMG";
         case Enc::Exp: return "EXP";
@@ -139,9 +148,19 @@ static const char* enc_name(Enc e) {
 }
 
 static const char* sop1_name(uint32_t op) {
-    static const char* const n[] = {"s_mov_b32", "s_mov_b64", "s_cmov_b32", "s_cmov_b64",
-                                    "s_not_b32", "s_not_b64", "s_wqm_b32", "s_wqm_b64"};
-    return op < 8 ? n[op] : "s_op_sop1";
+    switch (op) {
+        case 3: return "s_mov_b32";
+        case 4: return "s_mov_b64";
+        case 5: return "s_cmov_b32";
+        case 6: return "s_cmov_b64";
+        case 7: return "s_not_b32";
+        case 8: return "s_not_b64";
+        case 9: return "s_wqm_b32";
+        case 10: return "s_wqm_b64";
+        case 32: return "s_setpc_b64";
+        case 33: return "s_swappc_b64";
+        default: return "s_op_sop1";
+    }
 }
 static const char* sopp_name(uint32_t op) {
     switch (op) {
@@ -166,7 +185,8 @@ static const char* vop2_name(uint32_t op) {
         case 8: return "v_mul_f32";
         case 15: return "v_min_f32";
         case 16: return "v_max_f32";
-        case 31: return "v_mad_f32";
+        case 31: return "v_mac_f32";
+        case 47: return "v_cvt_pkrtz_f16_f32";
         default: return "v_op_vop2";
     }
 }
@@ -234,7 +254,7 @@ static Enc detect(uint32_t w) {
         case 0x3Cu: return Enc::Mimg;
         case 0x33u: return Enc::Other; // VOP3P
         case 0x36u: return Enc::Other; // DS
-        case 0x38u: return Enc::Other; // MUBUF
+        case 0x38u: return Enc::Mubuf;
         case 0x3Au: return Enc::Other; // MTBUF
         default: break;
     }
@@ -329,11 +349,33 @@ static void decode(const uint32_t* code, size_t count, size_t at, Inst& inst, st
             return;
         }
         case Enc::Smrd: {
+            /* shadPS4 frontend/decode.cpp:650-705 (InstControlSMRD): opcode bits[26:22],
+             * sdst bits[21:15], sbase bits[14:9] in SGPR pairs, offset bits[7:0] in dwords. */
             inst.opcode = bits(w, 26, 22);
             inst.sdst = static_cast<int>(bits(w, 21, 15));
             inst.src[0].kind = Operand::Kind::Sgpr;
             inst.src[0].code = bits(w, 14, 9);
+            inst.smrd_offset = bits(w, 7, 0);
             inst.src_count = 1;
+            return;
+        }
+        case Enc::Mubuf: {
+            /* shadPS4 frontend/decode.cpp:896-914 (MUBUF): two dwords; opcode bits[24:18]
+             * of the low dword, fields in the high dword: vaddr[7:0] (bits 39:32 of the
+             * instruction), vdata (47:40), srsrc (52:48), soffset (63:56); the 12-bit
+             * byte offset lives in low-dword bits[11:0]. */
+            if (at + 1 >= count) {
+                err = "MUBUF runs past the program";
+                return;
+            }
+            inst.length = 2;
+            inst.raw[1] = code[at + 1];
+            inst.opcode = bits(w, 24, 18);
+            inst.mubuf_vaddr = static_cast<int>(bits(inst.raw[1], 7, 0));
+            inst.mubuf_vdata = static_cast<int>(bits(inst.raw[1], 15, 8));
+            inst.mubuf_srsrc = bits(inst.raw[1], 20, 16);
+            inst.mubuf_offset = bits(w, 11, 0);
+            inst.src_count = 0;
             return;
         }
         case Enc::Vintrp: {
@@ -375,6 +417,7 @@ static void decode(const uint32_t* code, size_t count, size_t at, Inst& inst, st
             inst.opcode = 0;
             inst.en = bits(q, 3, 0);
             inst.target = bits(q, 9, 4);
+            inst.exp_compr = bits(q, 10, 10) != 0; /* InstControlEXP, instruction.h:239-246 */
             for (uint32_t i = 0; i < 4; i++) {
                 inst.src[i].kind = Operand::Kind::Vgpr;
                 inst.src[i].code = bits(q, 39 + i * 8, 32 + i * 8);
@@ -594,6 +637,7 @@ public:
         : m_(m), stage_(stage), layout_(layout) {}
 
     bool run(const std::vector<Inst>& insts, GcnTranslation& out);
+    const Inst* current_inst() const { return cur_; }
 
 private:
     uint32_t sreg(uint32_t reg) {
@@ -624,6 +668,11 @@ private:
     GcnVertexLayout layout_;
     std::unordered_map<uint32_t, uint32_t> sgprs_, vgprs_;
     std::unordered_map<uint32_t, uint32_t> ps_inputs_;
+    /* Real VS: location -> input variable, loaded by the fetch body's MUBUF instructions. */
+    struct VsInput { uint32_t type, var, comps; };
+    std::unordered_map<uint32_t, VsInput> vs_inputs_;
+    /* VGPRs written by V_CVT_PKRTZ_F16_F32 as a packed two-component value. */
+    std::unordered_map<uint32_t, uint32_t> packed_vgprs_;
     std::unordered_map<uint32_t, uint32_t> vs_params_;   // param -> output var
     std::vector<uint32_t> ps_param_ids_;
     uint32_t pos_out_ = 0;
@@ -634,6 +683,7 @@ private:
     uint32_t out_max_sgpr_ = 0;
     uint32_t out_max_vgpr_ = 0;
     bool uses_texture_ = false;
+    const Inst* cur_ = nullptr;
 };
 
 uint32_t Lowering::value(const Operand& o, bool as_int) {
@@ -692,7 +742,10 @@ bool Lowering::run(const std::vector<Inst>& insts, GcnTranslation& out) {
             const uint32_t var = m_.variable(m_.typePtr(1, ty), 1);
             m_.location(var, i);
             m_.add_interface(var);
-            pending_inputs.push_back({ty, var, comps});
+            if (layout_.vs_body.empty())
+                pending_inputs.push_back({ty, var, comps});
+            else
+                vs_inputs_[i] = {ty, var, comps};
         }
         // Position builtin output.
         const uint32_t v4 = m_.typeVec(f32, 4);
@@ -734,10 +787,30 @@ bool Lowering::run(const std::vector<Inst>& insts, GcnTranslation& out) {
     }
 
     for (const Inst& in : insts) {
+        cur_ = &in;
         switch (in.enc) {
             case Enc::Sop1:
                 if (in.opcode == 3) { // s_mov_b32
-                    set_s(static_cast<uint32_t>(std::max(0, in.sdst)), value(in.src[0]));
+                    const uint32_t dst = static_cast<uint32_t>(in.sdst >= 0 ? in.sdst : 0);
+                    if (dst < 104u)
+                        set_s(dst, value(in.src[0]));
+                } else if (in.opcode == 4) { // s_mov_b64 (real guest null-pair idioms)
+                    const uint32_t dst = static_cast<uint32_t>(bits(in.raw[0], 22, 16));
+                    const uint32_t src = bits(in.raw[0], 7, 0);
+                    if (dst < 104u) {
+                        if (src < 104u && src != 102u && src != 103u) {
+                            set_s(dst, sreg(src));
+                            if (dst + 1u < 104u)
+                                set_s(dst + 1u, sreg(src + 1u));
+                        } else {
+                            set_s(dst, zero());
+                            if (dst + 1u < 104u)
+                                set_s(dst + 1u, zero());
+                        }
+                    }
+                } else if (in.opcode == 10) { // s_wqm_b64
+                    /* Writes the whole-quad mask (or the null pair the real pixel programs use).
+                     * No backend operation is needed for the null destination. */
                 } else {
                     out.error = std::string(sop1_name(in.opcode)) + " is not supported (SOP1 opcode " +
                                 std::to_string(in.opcode) + " at dword " + std::to_string(in.offset) + ")";
@@ -760,9 +833,20 @@ bool Lowering::run(const std::vector<Inst>& insts, GcnTranslation& out) {
                             std::to_string(in.opcode) + " at dword " + std::to_string(in.offset) + ")";
                 return false;
             case Enc::Vop2:
-                if (in.opcode == 31 && in.vdst >= 0) { // v_mad_f32: D = S0*S1 + D
+                if (in.opcode == 31 && in.vdst >= 0) { // v_mac_f32: D = S0*S1 + D
                     const uint32_t p = m_.fop(133, value(in.src[0]), value(in.src[1]));
                     set_v(static_cast<uint32_t>(in.vdst), m_.fop(129, p, vreg(in.vdst)));
+                    break;
+                }
+                if (in.opcode == 47 && in.vdst >= 0) { // v_cvt_pkrtz_f16_f32
+                    /* Real pixel programs pack two f32 operands into one VGPR (shadPS4
+                     * frontend/translate/vector_alu.cpp:852-857, Pack2x16 Float).  The module
+                     * keeps the pair as a vec2<f32>; the compressed EXP unpacks it, which
+                     * preserves the value through the export without a Float16 capability. */
+                    const uint32_t ty2 = m_.typeVec(f32, 2);
+                    const uint32_t pair = m_.construct(ty2, {value(in.src[0]), value(in.src[1])});
+                    set_v(static_cast<uint32_t>(in.vdst), pair);
+                    packed_vgprs_[static_cast<uint32_t>(in.vdst)] = ty2;
                     break;
                 }
                 if (in.opcode == 15 || in.opcode == 16) {
@@ -851,9 +935,29 @@ bool Lowering::run(const std::vector<Inst>& insts, GcnTranslation& out) {
             case Enc::Exp: {
                 const uint32_t v4 = m_.typeVec(f32, 4);
                 std::array<uint32_t, 4> comps = {zero(), zero(), zero(), zero()};
-                for (uint32_t c = 0; c < 4; c++) {
-                    if ((in.en >> c) & 1u)
-                        comps[c] = value(in.src[c]);
+                if (in.exp_compr) {
+                    /* InstControlEXP.compr (shadPS4 instruction.h:239-246): src0 packs R,G and
+                     * src1 packs B,A (frontend/translate/export.cpp:197-224). */
+                    for (uint32_t pair = 0; pair < 2u; pair++) {
+                        if (!(in.en & (1u << (pair * 2u))))
+                            continue;
+                        const int src = in.src[pair].kind == Operand::Kind::Vgpr ? in.src[pair].code : -1;
+                        auto it = src >= 0 ? packed_vgprs_.find(static_cast<uint32_t>(src))
+                                           : packed_vgprs_.end();
+                        if (it == packed_vgprs_.end()) {
+                            out.error = "compressed export source is not a packed V_CVT_PKRTZ_F16_F32 result"
+                                        " (EXP at dword " + std::to_string(in.offset) + ")";
+                            return false;
+                        }
+                        const uint32_t packed = vreg(static_cast<uint32_t>(src));
+                        comps[pair * 2u] = m_.extract(f32, packed, 0);
+                        comps[pair * 2u + 1u] = m_.extract(f32, packed, 1);
+                    }
+                } else {
+                    for (uint32_t c = 0; c < 4; c++) {
+                        if ((in.en >> c) & 1u)
+                            comps[c] = value(in.src[c]);
+                    }
                 }
                 const uint32_t vec = m_.construct(v4, {comps[0], comps[1], comps[2], comps[3]});
                 if (stage_ == GcnStage::Vertex) {
@@ -888,8 +992,72 @@ bool Lowering::run(const std::vector<Inst>& insts, GcnTranslation& out) {
                 break;
             }
             case Enc::Smrd: {
+                if (in.opcode == 2 && stage_ == GcnStage::Vertex && !layout_.vs_body.empty()) {
+                    /* Fetch-shader body: S_LOAD_DWORDX4 s12/s16/s20 from the attribute table
+                     * pointer in s[2:3] (SH 0x4e/0x4f).  The descriptors were resolved from
+                     * that guest pointer by the caller and are the Vulkan input bindings. */
+                    break;
+                }
+                if (in.opcode == 10 && stage_ == GcnStage::Vertex && !layout_.vs_body.empty()) {
+                    /* S_BUFFER_LOAD_DWORDX4 sbase=4 (s8..s11 = SH 0x54..0x57, the V# of the
+                     * constant buffer): load the dwords the caller resolved from that V#'s
+                     * base (shadPS4 frontend/translate/scalar_memory.cpp:51-92). */
+                    const uint32_t sbase = in.src[0].code;
+                    if (sbase != 4u) {
+                        out.error = std::string(smrd_name(in.opcode)) + " sbase " +
+                                    std::to_string(sbase) + " is not the guest's constant-buffer V#"
+                                    " (SMRD opcode 10 at dword " + std::to_string(in.offset) + ")";
+                        return false;
+                    }
+                    const uint32_t off = in.smrd_offset;
+                    if (in.sdst < 0 || off + 4u > layout_.constants.size()) {
+                        out.error = "S_BUFFER_LOAD_DWORDX4 reads past the resolved constant buffer"
+                                    " (SMRD opcode 10 at dword " + std::to_string(in.offset) + ")";
+                        return false;
+                    }
+                    for (uint32_t k = 0; k < 4u; k++) {
+                        uint32_t u = layout_.constants[off + k];
+                        float f;
+                        memcpy(&f, &u, 4);
+                        set_s(static_cast<uint32_t>(in.sdst) + k, m_.constFloat(f));
+                    }
+                    break;
+                }
                 out.error = std::string(smrd_name(in.opcode)) + " is not supported (SMRD opcode " +
                             std::to_string(in.opcode) + " at dword " + std::to_string(in.offset) + ")";
+                return false;
+            }
+            case Enc::Mubuf: {
+                if (stage_ == GcnStage::Vertex && !layout_.vs_body.empty() &&
+                    (in.opcode == 1 || in.opcode == 3) && in.mubuf_vdata >= 0) {
+                    /* Fetch-shader body: BUFFER_LOAD_FORMAT_XY (op 1) / XYZW (op 3) from one of
+                     * the attribute V#s the body loaded into s12..s23.  srsrc is in units of
+                     * four SGPRs: 3/4/5 name the first/second/third table descriptor.  The
+                     * caller resolved those V#s and bound them as vertex inputs; this lowers
+                     * to an input load with GCN's fill values (missing W = 1, others 0). */
+                    const int attr = static_cast<int>(in.mubuf_srsrc) - 3;
+                    auto it = attr >= 0 ? vs_inputs_.find(static_cast<uint32_t>(attr)) : vs_inputs_.end();
+                    if (it == vs_inputs_.end()) {
+                        out.error = "MUBUF " + std::to_string(in.opcode) + " reads V# " +
+                                    std::to_string(in.mubuf_srsrc) + " which no fetched attribute"
+                                    " descriptor names (dword " + std::to_string(in.offset) + ")";
+                        return false;
+                    }
+                    const uint32_t count = in.opcode == 1 ? 2u : 4u;
+                    const uint32_t vec = m_.load(it->second.type, it->second.var);
+                    for (uint32_t c = 0; c < count; c++) {
+                        uint32_t v = zero();
+                        if (c < it->second.comps)
+                            v = m_.extract(f32, vec, c);
+                        else if (c == 3u)
+                            v = m_.constFloat(1.0f);
+                        set_v(static_cast<uint32_t>(in.mubuf_vdata) + c, v);
+                    }
+                    break;
+                }
+                out.error = std::string("mubuf op ") + std::to_string(in.opcode) +
+                            " is not supported (MUBUF encoding, dword " +
+                            std::to_string(in.offset) + ")";
                 return false;
             }
             default:
@@ -917,21 +1085,57 @@ GcnTranslation translateGcnProgram(const uint32_t* code, size_t dword_count, Gcn
         return out;
     }
     std::vector<Inst> insts;
-    insts.reserve(dword_count);
-    size_t at = 0;
-    while (at < dword_count) {
-        Inst in;
-        std::string err;
-        decode(code, dword_count, at, in, err);
-        if (!err.empty()) {
-            out.error = err + " (dword " + std::to_string(at) + ")";
-            g_unsupported++;
-            return out;
+    insts.reserve(dword_count + layout.vs_body.size());
+    std::string err;
+    auto is_sop1 = [](uint32_t w, uint32_t op) {
+        return ((w >> 23) & 0x1FFu) == 0x17Du && ((w >> 8) & 0xFFu) == op;
+    };
+    auto decode_stream = [&](const uint32_t* base, size_t n, bool skip_swappc, bool stop_setpc,
+                             bool linear_offsets, size_t offset_base) -> bool {
+        size_t at = 0;
+        if (skip_swappc && at < n && is_sop1(base[at], 33u))
+            at++;
+        while (at < n) {
+            Inst in;
+            decode(base, n, at, in, err);
+            if (!err.empty()) {
+                char extra[64];
+                snprintf(extra, sizeof extra, " (encoding class %s, word 0x%08x, dword %zu)",
+                         enc_name(in.enc), base[at], offset_base + at);
+                out.error = err + extra;
+                g_unsupported++;
+                return false;
+            }
+            at += in.length;
+            if (stop_setpc && in.enc == Enc::Sop1 && in.opcode == 32)
+                break;
+            if (in.enc == Enc::Sop1 && (in.opcode == 32 || in.opcode == 33))
+                continue; /* call/return control flow already followed */
+            const bool endpgm = in.enc == Enc::Sopp && in.opcode == 1;
+            if (!linear_offsets)
+                in.offset = static_cast<uint32_t>(offset_base + in.offset);
+            insts.push_back(in);
+            if (endpgm) break;
         }
-        at += in.length;
-        const bool endpgm = in.enc == Enc::Sopp && in.opcode == 1;
-        insts.push_back(in);
-        if (endpgm) break;
+        return true;
+    };
+
+    const bool trampoline = stage == GcnStage::Vertex && !layout.vs_body.empty() &&
+                            is_sop1(code[0], 33u);
+    if (trampoline) {
+        /* The guest's vertex program is a trampoline: S_SWAPPC_B64 s[0:1] calls the fetch
+         * body (whose address came from the guest's user data s0:s1 = SH 0x4c/0x4d), the body
+         * returns with S_SETPC_B64 s[0:1], and the tail after S_SWAPPC runs the transform and
+         * exports.  The body is decoded as the first part of the logical program, the tail
+         * after the call as the second, so constants/attributes flow through one lowering. */
+        if (!decode_stream(layout.vs_body.data(), layout.vs_body.size(), false, true, true, 0))
+            return out;
+        const size_t tail_base = layout.vs_body.size();
+        if (!decode_stream(code, dword_count, true, false, false, tail_base))
+            return out;
+    } else {
+        if (!decode_stream(code, dword_count, false, false, true, 0))
+            return out;
     }
     out.instructions = static_cast<uint32_t>(insts.size());
 
@@ -940,9 +1144,17 @@ GcnTranslation translateGcnProgram(const uint32_t* code, size_t dword_count, Gcn
     mod.memory_model();
     Lowering lowering(mod, stage, layout);
     if (!lowering.run(insts, out)) {
-        if (!out.error.empty())
+        if (!out.error.empty()) {
+            const Inst* ci = lowering.current_inst();
+            if (ci) {
+                char extra[80];
+                snprintf(extra, sizeof extra, " [encoding 0x%08x at dword %u]", ci->raw[0],
+                         ci->offset);
+                out.error += extra;
+            }
             fprintf(stderr, "[shader] %s: %s\n",
                     stage == GcnStage::Vertex ? "VS" : "PS", out.error.c_str());
+        }
         out.spirv.clear();
         g_unsupported++;
         return out;
