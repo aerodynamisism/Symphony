@@ -3661,11 +3661,11 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
          * byte (+0x88 ready, +0x80 pending transition, +0x90 current screen, +0x48 timer) and the
          * pending transition's own class, state and timer. 0x402ad535 clears +0x88 whenever
          * +0x80 is non-null, so the pending transition is what keeps the controller in state 0;
-         * this line names it. The transition's state machine (FUN_002aeaf0) waits in state 3 on
-         * the done byte of the timer at transition+0x40, which is a *different* timer from the
-         * manager's +0x48; both are printed so a stalled fade can be attributed to the timer that
-         * is actually read. Read-only: nothing is written to guest memory and no guest code is
-         * called. The line repeats for as many hits as P2_BREAK_HIT_CAP allows. */
+         * this line names it. The transition's state machine (FUN_002aeaf0) runs 2 -> 3 -> 4: states
+         * 2 and 3 wait on the timer at transition+0x40, which is the *same* object as the manager's
+         * +0x48, and state 3's done byte is that timer's +0x8; all are printed. Read-only: nothing
+         * is written to guest memory and no guest code is called. The line repeats for as many hits
+         * as P2_BREAK_HIT_CAP allows. */
         if (getenv("P2_SM") &&
             (g_brk[i].host - (uintptr_t)g_image->base) == 0x351c0d && rdi) {
             const uint64_t mgr = rdi;
@@ -3721,6 +3721,108 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
                      (unsigned long long)pprev, (unsigned long long)pnext,
                      (unsigned long long)curvt, cvti);
             write_str(line);
+            /* The pending transition's `next` is the screen it is fading into. In the measured
+             * run that is `Sexy::TitleScene` (vtable 0x40c2bde0); its `vt[0x50]` readiness
+             * (`0x402bc200`) is `0x402be7f0(+0x10)` AND every request in the loader at `+0x610`
+             * done (`0x402cf1c0`). Print both terms and the loader's request objects on their own
+             * line, so a state-4 wait is attributed to a term instead of to "the target is not
+             * ready". Read-only. */
+            if (pnext) {
+                uint64_t nvt = 0, namep = 0, ti = 0, wparent = 0, loadb = 0, loade = 0;
+                uint64_t rec = 0, next10 = 0, next610 = 0;
+                uint32_t nstate = 0, w54 = 0, w8 = 0;
+                const uint64_t widget = pnext + 0x10;   /* embedded Widget subobject */
+                const uint64_t loader = pnext + 0x610;  /* embedded loader subobject */
+                p2_read_qword(pnext, &nvt);
+                p2_read_u32(pnext + 0x8, &nstate);
+                p2_read_qword(pnext + 0x10, &next10);
+                p2_read_qword(pnext + 0x608, &rec);
+                p2_read_qword(pnext + 0x610, &next610);
+                p2_read_qword(widget + 0x38, &wparent);
+                p2_read_u32(widget + 0x54, &w54);
+                p2_read_u32(widget + 0x8, &w8);
+                p2_read_qword(loader + 0xf8, &loadb);
+                p2_read_qword(loader + 0x100, &loade);
+                char rtti[48] = "?";
+                if (nvt && p2_read_qword(nvt - 8, &ti) && ti &&
+                    p2_read_qword(ti + 8, &namep) && namep) {
+                    for (int c = 0; c < 47; c++) {
+                        unsigned char ch = 0;
+                        if (!p2_hle_guest_pointer(namep + (uint64_t)c, 1))
+                            break;
+                        ch = *(const unsigned char *)(uintptr_t)(namep + (uint64_t)c);
+                        rtti[c] = (char)ch;
+                        rtti[c + 1] = '\0';
+                        if (!ch)
+                            break;
+                    }
+                }
+                /* `0x402bc200` (the scene's readiness slot) is
+                 * `0x402be7f0(widget + 0x10) && 0x402cf1c0(loader + 0x610)`. The first term
+                 * reads the widget's map pointer at `+0x38`, then looks the key at `+0x54` up;
+                 * the second walks the loader's request vector. Both are printed, so a stalled
+                 * state 4 names the term that has not answered. */
+                snprintf(line, sizeof(line),
+                         "[title] next=0x%llx vt=0x%llx name=%s state+8=%u "
+                         "widget=0x%llx wvt=0x%llx map=0x%llx key=%u w+8=0x%llx "
+                         "rec+0x608=0x%llx loader=0x%llx lvt=0x%llx req=0x%llx..0x%llx "
+                         "n=%lld\n",
+                         (unsigned long long)pnext, (unsigned long long)nvt, rtti, nstate,
+                         (unsigned long long)widget, (unsigned long long)next10,
+                         (unsigned long long)wparent, w54, (unsigned long long)w8,
+                         (unsigned long long)rec, (unsigned long long)loader,
+                         (unsigned long long)next610, (unsigned long long)loadb,
+                         (unsigned long long)loade,
+                         loade >= loadb ? (long long)((loade - loadb) / 0x28) : -1);
+                write_str(line);
+                /* Each request slot is 0x28 bytes and holds its object first; the loader's own
+                 * check calls `obj->vt[0x10]`. Print up to four objects and that slot, so the
+                 * vtable that never answers can be named from the same line. */
+                if (loadb && loade > loadb && p2_hle_guest_pointer(loadb, 0x28)) {
+                    unsigned n = (unsigned)((loade - loadb) / 0x28);
+                    if (n > 4)
+                        n = 4;
+                    for (unsigned k = 0; k < n; k++) {
+                        uint64_t obj = 0, ovt = 0, slot = 0, w18 = 0, wp = 0;
+                        uint32_t s14 = 0, s54 = 0, s58 = 0, s5c = 0;
+                        p2_read_qword(loadb + (uint64_t)k * 0x28, &obj);
+                        if (obj) {
+                            p2_read_qword(obj, &ovt);
+                            if (p2_hle_guest_pointer(obj + 0x14, 1))
+                                s14 = *(const unsigned char *)(uintptr_t)(obj + 0x14);
+                            p2_read_qword(obj + 0x18, &w18);
+                            p2_read_qword(obj + 0x50, &wp);
+                            p2_read_u32(obj + 0x6c, &s54);
+                            p2_read_u32(obj + 0x70, &s58);
+                            p2_read_u32(obj + 0x74, &s5c);
+                            if (ovt)
+                                p2_read_qword(ovt + 0x10, &slot);
+                        }
+                        char rn[40] = "?";
+                        if (ovt && p2_read_qword(ovt - 8, &ti) && ti &&
+                            p2_read_qword(ti + 8, &namep) && namep) {
+                            for (int c = 0; c < 39; c++) {
+                                unsigned char ch = 0;
+                                if (!p2_hle_guest_pointer(namep + (uint64_t)c, 1))
+                                    break;
+                                ch = *(const unsigned char *)(uintptr_t)(namep + (uint64_t)c);
+                                rn[c] = (char)ch;
+                                rn[c + 1] = '\0';
+                                if (!ch)
+                                    break;
+                            }
+                        }
+                        snprintf(line, sizeof(line),
+                                 "[title] req[%u] obj=0x%llx vt=0x%llx name=%s vt+0x10=0x%llx "
+                                 "obj+0x14=%u widget=0x%llx wvt=0x%llx wparent=0x%llx "
+                                 "w54=%u w58=%u w5c=%u\n",
+                                 k, (unsigned long long)obj, (unsigned long long)ovt, rn,
+                                 (unsigned long long)slot, s14, (unsigned long long)(obj + 0x18),
+                                 (unsigned long long)w18, (unsigned long long)wp, s54, s58, s5c);
+                        write_str(line);
+                    }
+                }
+            }
             /* The pending pointer and the ready byte both decide the gate, so the watch covers the
              * manager span that holds them (+0x80 pending through +0x98), and every report prints
              * its offset from the object it watched. */

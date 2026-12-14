@@ -20782,3 +20782,94 @@ colours at 100.0 % lit, colour ratio 0.024, median lit +50.2 pp.
 **Next measurement.** Name the pending fade's target class (vtable `0x40c2bde0`) and its `vt[0x50]`
 readiness, whose duration varies (immediate in `jq15`, 60 reports in `jq23`) and has not cleared in a plain
 run.
+
+## (jr) the loader dropped the RELA addend: RTTI vptrs pointed 16 bytes before their vtables and `__dynamic_cast` faulted; S + A fixes it and the 90 s run now reaches switch state 3, 2026-12-13
+
+**What was changed.** `p2_dynlib_apply_data_slots()` (`src/loader/dynlib.c`) now applies the RELA
+addend: an `R_X86_64_64` slot is written `S + A`, a `GLOB_DAT` slot stays `S` (the ELF ABI gives
+`GLOB_DAT` no addend). The addend is not decoration in this image: every C++ RTTI slot is relocated
+with `A = 0x10`, the Itanium vtable address point (`_ZTV... + 16`), so the bare host symbol installed
+each `type_info`'s vptr 16 bytes early. The host-object log line now prints the applied addend
+(`(+0x10)`) beside the symbol. New `tests/test_data_slot_addend.c` (ctest `data_slot_addend`) builds a
+one-symbol module by hand and pins `R_X86_64_64 = S + A`, `GLOB_DAT = S`, and the unresolved count.
+`h_dynamic_cast` gained opt-in `P2_CAST_LOG=1` (first 32 casts: source, source/destination
+`type_info`, `src2dst`, answer), because a null answer on this path is silent. The `[frontmgr]` switch
+line now names `[sw+0xb0]`'s class, `+0x19` and `+0x118` (state 3's own gate) and deduplicates on
+those fields. `boot.c` adds the `[title]` readiness line behind `P2_SM`: at a `0x351c0d` hit it reads
+the pending transition's target vtable/RTTI name, its state, the embedded widget's map pointer and
+key, and the loader request vector, so a state-4 wait is attributed to a term. Read-only; nothing is
+written to guest memory and no guest code is called. Status: loader fix `implemented`,
+`unit-tested`, `guest-verified`; `P2_CAST_LOG` and `[title]` `implemented`, `guest-verified`.
+
+**The crash, and why the addend is the cause.** Pre-fix, a 90 s scripted run exits **139** with
+`SIGSEGV: address 0x6 (outside the image, unmapped)`, `rip ... _ZNK10__cxxabiv117__class_type_info11__do_upcastEPKS0_PPv+0x3c`,
+call `libc.__dynamic_cast(0x55fa8ee1d850, 0x40c26f00, 0x40c23320) from guest 0x185020` (image offset;
+biased `0x40185020`), after flip 720 (`out/logs/jr7.log`). The dump's `rax` is `0x7fd97ab1d7f0`, the
+`_ZTVN10__cxxabiv121__vmi_class_type_infoE` group start, 16 bytes before the address point a
+`type_info` vptr must hold; `rdi=0x40c26f00` is `GameRules` and `r12=0x40c23320` is `NetPartyRules`
+(an `__si_class_type_info` whose base word is `0x40c26f00`), so the hierarchy is legitimate and the
+cast is a derived-to-base upcast. The loader read `r_addend` and discarded it, so the slot held
+`_ZTV...` instead of `_ZTV...+0x10`; the host `__do_upcast` then read the vtable word before the
+type_info and followed `0x6`. With the fix the same call answers a real pointer.
+
+**Post-fix runs.** `P2_PAD_SCRIPT="12000:2000,12400:0,...72000:4000,72400:0" P2_FLIP_EVERY=40
+P2_FRAME_AFTER=500 P2_FRAME_DIR=out/jr9 ./build/src/p2boot Game/CUSA00743 --timeout 90` -> exit 0,
+**880 flips**, no `SIGSEGV`, 10 PNGs (flip 536..880), and the switch reaches
+`state(0x220)=3` at the 36.077 s pad read (`out/logs/jr9.log:29123`:
+`state(0x220)=3 ... +0x1c=1 +0x90=0x...e840 [0x90]+0x48=2`; the same run at 90 s is inside
+`sceGnmSubmitAndFlipCommandBuffers`, 38,760,351 imports served, 0 trapped syscalls, so the timeout is
+the harness's 90 s, not a fault). The pre-fix run died after flip 720, so this run passed the crash
+site. `P2_CAST_LOG=1` on a 75 s run reports its first cast answered
+(`src_type=0x40c3f720`, `dst_type=0x40c1f6f0`, same pointer, `out/logs/jr11.log:12292`); the same run
+reaches switch state 2 at `[0x90]+0x48=0` and later returns to state 1 with `[0x90]+0x48=7`, with
+`SingleplayerModeState+0x118=0` throughout (`out/logs/jr11.log:12345`, `:21569`).
+
+**The title reader, exercised.** `P2_BREAK_GUEST=0x351c0d P2_BREAK_HIT_CAP=64 P2_SM=1
+P2_CAST_LOG=1 ./build/src/p2boot Game/CUSA00743 --timeout 95` -> exit 0, 64 hits, 706 flips,
+130 `[title]` lines (`out/logs/jr19.log`). Every line names the pending target as
+`next=0x562991b21620 vt=0x40c2bde0 name=10TitleScene state+8=1`, with
+`widget=0x...1630 wvt=0x40c2bf10 map=0x56299156a700 key=0 w+8=0x40c20220` and
+`loader=0x...1c30 lvt=0x40c2cde0 req=0x0..0x0 n=0`: the target is the title scene, its widget map
+exists, the search key is 0, and the loader's request vector is empty, so the readiness slot
+`0x402bc200` can only be waiting on the widget-map term. A trimmed re-run
+(`P2_BREAK_HIT_CAP=16`, 25 s, `out/logs/jr20.log`) prints 16 lines and exits 0, so the reader is
+exercised after the trim.
+
+**Timing probes that did not reach state 3.** Presses every 4 s from 20 s to 72 s (`jr13`), every
+1 s from 15 s to 60 s (`jr14`), 44-64 s (`jr15`/`jr16`) and 54-66 s (`jr17`) all stop at switch state 2
+and none sets `+0x118=0x12`; a gdb breakpoint on `h_dynamic_cast` (`out/logs/jr18.gdb.txt`) records
+no hit because its timing differs, and is not used as evidence. `P2_PAD_SCRIPT` holds at most **16**
+steps (`p2_input_step steps[16]`, printed as `scripted input 16 step(s)`), so the one-per-second
+script was truncated at 21.4 s; the limit is documented and the later probes stay inside it. The
+state-3 entry is therefore timing-sensitive, and `jr9`'s 36.077 s press is the only measured one.
+
+**Frame.** `out/jr9` holds 10 PNGs from the title fade, not a settled title: best 1,301 colours at
+100.0 % lit, median 117 colours at 49.8 % lit, last frame 116 colours at 0.6 % lit (the fade has
+painted most of the frame black). This dump is flow evidence (the frames are written and carry the
+guest's own composition), not a Gate 3 capture; the settled title capture remains (jb)/(jp).
+frame diff: `python3 tools/frame_compare.py out/jr9 --against out/ref-reference/frames` -> A `out/jr9`
+10 frames, median 117 colours (best 1,301) at 49.8 % lit; B `out/ref-reference/frames` 180 frames,
+median 1,361 colours (best 1,449) at 100.0 % lit; colour ratio 0.086, median lit +50.2 pp.
+
+**Regression gate.** `scripts/headless_probe.sh --seconds 20` reads **44.7 flips/s**
+(913 buffers, 220,346 packets, 17,543 draws, 0 unresolvable, 355 exports) and exits 1 on
+`--min-flips 50`; the same probe with only `src/loader/dynlib.c` stashed and the tree rebuilt reads
+**46.1 flips/s**, also below 50. The shortfall is therefore not attributable to this change, but the
+gate is unmet in this pass and is recorded as such; the 52.9 flips/s (jq) and 44.7 (jr) readings are
+the composed-frame path's run-to-run spread on this machine.
+
+**Reference sweep.** `python3 tools/ref_search.py 'R_X86_64_64 addend RELA data relocation'` and
+`'Itanium vtable address point dynamic_cast type_info'` both report **NOT COVERED** by all 20
+checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). Nothing was copied; the fix follows the ELF gABI and
+the Itanium C++ ABI, and the evidence is the image's own RELA table.
+
+**Reference comparison.** No reference-emitter capture is available on this machine
+(`docs/TOOLING.md`), so the comparison is `tools/frame_compare.py` against the stored reference
+frames at this run's own dump index: A `out/jr9` 10 frames, median 117 colours at 49.8 % lit, B
+`out/ref-reference/frames` median 1,361 at 100.0 % lit, colour ratio 0.086, median lit +50.2 pp.
+
+**Next measurement.** At a `0x351c0d` hit, walk the pending `TitleScene`'s widget map (`0x402be7f0`:
+map at widget+0x38, key at widget+0x54, node flag at +0x19) to print which term of the readiness slot
+`0x402bc200` is false, and name the writer of `SingleplayerModeState+0x118 = 0x12`.

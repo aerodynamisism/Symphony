@@ -16666,20 +16666,39 @@ static void front_switch_watch(void)
     }
     const uint64_t o90 = front_mapped(sw + 0x90, 8) ? *(volatile uint64_t *)(uintptr_t)(sw + 0x90) : 0;
     const int v48 = (o90 && front_mapped(o90 + 0x48, 4)) ? *(volatile int *)(uintptr_t)(o90 + 0x48) : -1;
-    static int last_p1 = -2, last_p2 = -2, last_st = -2, last_1c = -2, last_48 = -2;
+    /* State 3's whole body is `mov 0xb0(%rbx),%rcx; cmpl $0x12,0x118(%rcx)` (0x4030013e), so
+     * the object at [sw+0xb0], its class and those two fields are the gate's own terms. */
+    const uint64_t b0 = front_mapped(sw + 0xb0, 8) ? *(volatile uint64_t *)(uintptr_t)(sw + 0xb0) : 0;
+    const uint64_t b0vt = b0 && front_mapped(b0, 8) ? *(volatile uint64_t *)(uintptr_t)b0 : 0;
+    const int b0_118 =
+        b0 && front_mapped(b0 + 0x118, 4) ? *(volatile int *)(uintptr_t)(b0 + 0x118) : -1;
+    const int b0_19 =
+        b0 && front_mapped(b0 + 0x19, 1) ? *(volatile unsigned char *)(uintptr_t)(b0 + 0x19) : -1;
+    char b0name[96] = "?";
+    if (b0vt) {
+        uint64_t b0ti = 0;
+        if (!p2_rtti_class_name(gnm_rtti_read, NULL, b0vt, &b0ti, b0name, sizeof(b0name)))
+            snprintf(b0name, sizeof(b0name), "?");
+    }
+    static int last_p1 = -2, last_p2 = -2, last_st = -2, last_1c = -2, last_48 = -2, last_b118 = -2,
+               last_b19 = -2;
     if (t_p1 == last_p1 && t_p2 == last_p2 && (int)st == last_st && f1c == last_1c &&
-        v48 == last_48)
+        v48 == last_48 && b0_118 == last_b118 && b0_19 == last_b19)
         return;
     last_p1 = t_p1;
     last_p2 = t_p2;
     last_st = (int)st;
     last_1c = f1c;
     last_48 = v48;
+    last_b118 = b0_118;
+    last_b19 = b0_19;
     fprintf(stderr,
             "[frontmgr] screen switch 0x%llx state(0x220)=%u p1(app+0x6ee)=%d p2(module+0x3c)=%d "
-            "+0x88=0x%llx +0x1c=%d +0x90=0x%llx [0x90]+0x48=%d\n",
+            "+0x88=0x%llx +0x1c=%d +0x90=0x%llx [0x90]+0x48=%d b0=0x%llx vt=0x%llx \"%s\" "
+            "b0+0x19=%d b0+0x118=0x%x\n",
             (unsigned long long)sw, st, t_p1, t_p2, (unsigned long long)o88, f1c,
-            (unsigned long long)o90, v48);
+            (unsigned long long)o90, v48, (unsigned long long)b0, (unsigned long long)b0vt,
+            b0name, b0_19, b0_118);
     /* Once, when the switch first reaches a state above 0: the controller's own header and the
      * container `0x40353470` looks its scene up in. `0x403598a0` walks a vector of 0x150-byte records
      * (`[rdi+8]`..`[rdi+0x10]`, stride 0x150) and compares each record's `std::string` at `+8` (size at

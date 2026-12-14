@@ -64,6 +64,14 @@ target_link_libraries(test_rela_ref PRIVATE p2core)
 p2_warnings(test_rela_ref)
 add_test(NAME rela_ref COMMAND test_rela_ref)
 
+# ELF64 R_X86_64_64 is S + A. The C++ RTTI vptrs in this image use A = 0x10 (the
+# Itanium vtable address point); dropping it made the host __dynamic_cast
+# dispatch through the wrong vtable word.
+add_executable(test_data_slot_addend test_data_slot_addend.c)
+target_link_libraries(test_data_slot_addend PRIVATE p2core)
+p2_warnings(test_data_slot_addend)
+add_test(NAME data_slot_addend COMMAND test_data_slot_addend)
+
 add_executable(test_classname test_classname.c)
 target_link_libraries(test_classname PRIVATE p2core)
 p2_warnings(test_classname)

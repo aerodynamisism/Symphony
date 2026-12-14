@@ -445,6 +445,7 @@ unsigned p2_dynlib_apply_data_slots(const p2_dynlib *dl, uint8_t *image, uint64_
         const uint8_t *r = dl->data + at;
         uint64_t r_offset = rd64(r);
         uint64_t r_info = rd64(r + 8);
+        int64_t r_addend = (int64_t)rd64(r + 16);
         uint32_t type = (uint32_t)(r_info & 0xffffffffu);
         if (type != R_X86_64_64 && type != R_X86_64_GLOB_DAT)
             continue;
@@ -464,17 +465,28 @@ unsigned p2_dynlib_apply_data_slots(const p2_dynlib *dl, uint8_t *image, uint64_
             continue;
         uint64_t address = 0;
         if (lookup(lib, nid, &address) && address) {
-            *(uint64_t *)(image + r_offset) = address;
+            /* ELF64 R_X86_64_64 is S + A. The addend is not decoration: every C++ RTTI
+             * vptr in this image is relocated with A = 0x10, the Itanium address point
+             * (`_ZTV...` + 16), and the guest never adds it itself. Writing the bare
+             * symbol address there put each type_info's vptr 16 bytes before its vtable,
+             * so the host `__dynamic_cast` dispatched through the vtable's typeinfo word
+             * and faulted (measured 2026-12-13 (jr): `src_type` 0x40c26f00, `dst_type`
+             * 0x40c23320, host `__do_upcast` read 0x6). GLOB_DAT is S by the ABI and its
+             * addend is not applied. */
+            const uint64_t value =
+                address + (type == R_X86_64_64 ? (uint64_t)r_addend : 0ull);
+            *(uint64_t *)(image + r_offset) = value;
             resolved++;
             /* A data import that resolves outside the guest image is a *host* object: the port's own
              * C object, handed to guest code, which will read it and call through it as if it lived
              * in the guest. Name the first few, with the guest slot that holds them, so a host object
              * that the guest later treats as a guest one is in the log instead of in a fault. */
-            if ((address < 0x40000000ull || address >= 0x40000000ull + span) && named_host < 4000) {
+            if ((value < 0x40000000ull || value >= 0x40000000ull + span) && named_host < 4000) {
                 fprintf(stderr,
-                        "[reloc] data import %s 0x%016llx (%s) -> host object 0x%llx at guest slot "
-                        "0x%llx\n",
+                        "[reloc] data import %s 0x%016llx (%s) -> host object 0x%llx (+0x%llx) at "
+                        "guest slot 0x%llx\n",
                         lib, (unsigned long long)nid, nid_text, (unsigned long long)address,
+                        (unsigned long long)(value - address),
                         (unsigned long long)(0x40000000ull + r_offset));
                 named_host++;
             }

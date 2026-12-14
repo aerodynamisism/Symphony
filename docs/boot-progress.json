@@ -49,7 +49,7 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.960-0.967. Gate 3 is NOT MET. A repeatable INT3 probe shows the front end's pending FadeToBlackTransition running its full state machine (states 2 and 3 each wait 500 ms; state 4 waits on its target) and clearing the screen manager's gate. At the state-2 edge the App's pump is still skipped because OrbisProfileData+0xb0 bit 0 is 0, and its only writer 0x403b1460 counts no hits.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.960-0.967. Gate 3 is NOT MET. The loader now applies the RELA addend (R_X86_64_64 is S + A), so every RTTI vptr is the Itanium vtable address point and the host __dynamic_cast no longer faults: the pre-fix 90 s run died in __do_upcast at address 0x6, the fixed run exits 0 with 880 flips and reaches switch state 3. A repeatable INT3 probe shows the front end's pending FadeToBlackTransition running its full state machine (states 2 and 3 each wait 500 ms; state 4 waits on its target) and clearing the screen manager's gate. At the state-2 edge the App's pump is still skipped because OrbisProfileData+0xb0 bit 0 is 0, and its only writer 0x403b1460 counts no hits.",
     "points": [
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
       "GPU: 100 % - the title page is the guest's own composite. The flip capture is repaired (au): it reads the guest's recorded composed page instead of the usually-unwritten flip buffer, so captures are no longer black. The visible fidelity defect is the PLAY label losing its first two glyphs (LAY).",
@@ -57,7 +57,7 @@
       "Next: name the pending fade's target class (vtable 0x40c2bde0) and its vt[0x50] readiness, which varies by run and has not cleared in a plain run; then count the profile completion 0x403b1460 and its bit-0 store 0x403b154a."
     ]
   },
-  "stop": "(jq) the pending FadeToBlackTransition is not stuck: its update runs state 2 (timer 0->500 ms), state 3 (timer 0->500 ms again) and state 4 (60 reports waiting on the target's vt[0x50]), then the pending clears and cur becomes the target (vt 0x40c2bde0); the earlier elapsed=0.0 was an 8-byte read of a 4-byte field. The App pump still skips at the state-2 edge because OrbisProfileData+0xb0 bit 0 is 0 (0x403b1460: 0 hits); a plain 45 s run still holds switch state 1.",
+  "stop": "(jr) the loader now applies the RELA addend for R_X86_64_64 (S + A), so RTTI vptrs are the Itanium address point and __dynamic_cast no longer faults: pre-fix jr7 died at address 0x6 in __do_upcast after flip 720; jr9 exits 0 with 880 flips and reaches switch state 3 at the 36.077 s press. The FadeToBlackTransition runs state 2 (0->500 ms) -> state 3 (0->500 ms) -> state 4 (waiting on vt[0x50]) -> clears. The App pump still skips at the state-2 edge because OrbisProfileData+0xb0 bit 0 is 0 (0x403b1460: 0 hits).",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,10 +114,11 @@
       "gap": "the profile completion 0x403b1460 never runs (0 hits), so the pump skips and input never reaches the title controller"
     }
   ],
-  "next_measurement": "Name the pending fade's target class (vtable 0x40c2bde0) and its vt[0x50] readiness, whose duration varies (immediate in jq15, 60 reports in jq23) and has not cleared in a plain run.",
+  "next_measurement": "At a 0x351c0d hit, walk the pending TitleScene's widget map (0x402be7f0: map at widget+0x38, key at widget+0x54, node flag at +0x19) to print which term of the readiness slot 0x402bc200 is false, and name the writer of SingleplayerModeState+0x118 = 0x12.",
   "verified": [
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0",
-    "(jq) exit 0: 128-hit INT3 probe at 0x351c0d; fade states 2/3/4 measured, pending clears; plain 60 s run still state 1."
+    "(jq) exit 0: 128-hit INT3 probe at 0x351c0d; fade states 2/3/4 measured, pending clears; plain 60 s run still state 1.",
+    "(jr) exit 0: loader RELA addend (S + A); 90 s scripted 880 flips, no SIGSEGV, state 3 at 36.077 s; ctest data_slot_addend; frame diff ratio 0.086."
   ],
   "phases": [
     {

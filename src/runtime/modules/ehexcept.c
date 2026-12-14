@@ -313,10 +313,26 @@ static uint64_t h_dynamic_cast(uint64_t src_ptr, uint64_t src_type, uint64_t dst
     (void)a6;
     if (!src_ptr || !src_type || !dst_type)
         return 0;
-    return (uint64_t)(uintptr_t)__dynamic_cast((const void *)(uintptr_t)src_ptr,
-                                               (const void *)(uintptr_t)src_type,
-                                               (const void *)(uintptr_t)dst_type,
-                                               (long)src2dst);
+    void *result = __dynamic_cast((const void *)(uintptr_t)src_ptr,
+                                  (const void *)(uintptr_t)src_type,
+                                  (const void *)(uintptr_t)dst_type, (long)src2dst);
+    /* P2_CAST_LOG=1: the first casts and their answers. `__dynamic_cast` is reached from the
+     * front end's getter at guest 0x40185020, so a null here is a message path that drops
+     * silently; naming the answer is how a failed hierarchy is told from an absent object.
+     * Read-only, opt-in. */
+    const char *gate = getenv("P2_CAST_LOG");
+    if (gate && *gate && *gate != '0') {
+        static unsigned calls;
+        if (calls < 32)
+            fprintf(stderr,
+                    "[cast] #%u src=0x%llx src_type=0x%llx dst_type=0x%llx src2dst=%lld -> "
+                    "0x%llx\n",
+                    calls, (unsigned long long)src_ptr, (unsigned long long)src_type,
+                    (unsigned long long)dst_type, (long long)src2dst,
+                    (unsigned long long)(uintptr_t)result);
+        calls++;
+    }
+    return (uint64_t)(uintptr_t)result;
 }
 
 const p2_hle_export p2_hle_ehexcept[] = {

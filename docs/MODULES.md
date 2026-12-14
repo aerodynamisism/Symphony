@@ -2363,7 +2363,7 @@ No export behaviour changed in (kv): the pass measured the front end's screen ta
 0x90-byte elements at `MainController+0x1a8`, one element pushed, selector `+0x78` never written) and confirmed
 the (ku) pad findings stand.
 
-## Guest RTTI and `__dynamic_cast` (2026-12-08 (jw)) — done
+## Guest RTTI and `__dynamic_cast` (2026-12-08 (jw), corrected 2026-12-13 (jr)) — done
 
 Observed: the loader reports every data import it cannot bind by name (`[reloc] data import libc
 0x<nid> (<stub>)`). In a 20 s run that list is 17 libc entries, and each NID resolves in fpPS4's
@@ -2371,9 +2371,9 @@ Observed: the loader reports every data import it cannot bind by name (`[reloc] 
 
 | NID | Symbol | Served as |
 | --- | --- | --- |
-| `0x6F257E1569409C1E` | `_ZTVN10__cxxabiv117__class_type_infoE` | the host vtable's symbol address |
-| `0xA59F565DC0A53CEF` | `_ZTVN10__cxxabiv120__si_class_type_infoE` | the host vtable's symbol address |
-| `0xF41C9131DA3BCB08` | `_ZTVN10__cxxabiv121__vmi_class_type_infoE` | the host vtable's symbol address |
+| `0x6F257E1569409C1E` | `_ZTVN10__cxxabiv117__class_type_infoE` | the host vtable's address point (`_ZTV... + 0x10`), applied from the slot's addend |
+| `0xA59F565DC0A53CEF` | `_ZTVN10__cxxabiv120__si_class_type_infoE` | the host vtable's address point (`_ZTV... + 0x10`), applied from the slot's addend |
+| `0xF41C9131DA3BCB08` | `_ZTVN10__cxxabiv121__vmi_class_type_infoE` | the host vtable's address point (`_ZTV... + 0x10`), applied from the slot's addend |
 | `0x9F6931F8E985522B` | `_ZTISt9exception` | the host type_info object |
 | `0x0F01F781D6D87D9A` | `_ZTISt9bad_alloc` | the host type_info object |
 | `0x0490A05BDFCEC4B0` | `_ZTISt8ios_base` | the host type_info object |
@@ -2384,10 +2384,14 @@ Observed: the loader reports every data import it cannot bind by name (`[reloc] 
 | `0xC8B1391F7D39F00A` | `_ZTVNSt8ios_base7failureE` | the host vtable's symbol address |
 
 Why the host's object is the faithful answer, not a shortcut: the Itanium C++ ABI freezes these
-layouts, and the guest's own code adds the +16 address point to the vtable symbol exactly as host
-code does. The exception path already crosses this boundary in the other direction (`__cxa_throw` is
-the host's, and the guest's catch clauses match host type_info names by the ABI), so the two sides
-were already required to agree. Before the change all 1,049 unbound slots held the loader's
+layouts, and the vtable symbol's +16 address point is what a `type_info` vptr holds. (jw) read the
++16 as the guest's own addition; (jr) measured it in the RELA instead: each RTTI slot is an
+`R_X86_64_64` with addend `0x10`, so the loader must write `S + A`. Dropping the addend installed
+`_ZTV...` itself and put every vptr 16 bytes early; the host `__do_upcast` then read `0x6` from the
+word before the type_info and the run faulted (2026-12-13 (jr), `out/logs/jr7.log`). The exception
+path already crosses this boundary in the other direction (`__cxa_throw` is the host's, and the
+guest's catch clauses match host type_info names by the ABI), so the two sides were already required
+to agree. Before the change all 1,049 unbound slots held the loader's
 `mov eax, tag ; jmp dispatcher` thunk: measured, the `src_type` of the `__dynamic_cast` at guest
 `0x4033640b` (type_info `0x40c17e08`) had vptr `0x4154a710`, whose contents are not code pointers.
 
@@ -2402,6 +2406,13 @@ packets, no fault. `tests/test_rtti.cpp` pins it: the served vtables are the add
 `typeid()` uses, each served type_info carries its standard mangled name, and a real cast through the
 export table recovers a Derived object behind a Base pointer while refusing an unrelated class and a
 null source.
+
+Measured with the addend applied (2026-12-13 (jr)): the pre-fix 90 s scripted run faulted in
+`__do_upcast` at `address 0x6` after flip 720, its `rax` the `_ZTV...vmi...E` group start; the same
+run with `S + A` exits 0, writes 880 flips / 10 frames, and the front-end switch reaches state 3 at
+the 36.077 s press (`out/logs/jr9.log`). `tests/test_data_slot_addend.c` (ctest `data_slot_addend`)
+pins `R_X86_64_64 = S + A` and `GLOB_DAT = S`; `P2_CAST_LOG=1` reports the first cast answered
+(`out/logs/jr11.log:12292`).
 
 Still `unknown` (left as thunks, no guessed shape): `_ZSt4cout`, `_ZSt4cerr` (streams), `_Stderr`
 (a `FILE *` variable), `_ZSt4_Fpz`, `_ZSt7_BADOFF`, `Need_sceLibc`, plus the two remaining libc slots.
@@ -3877,9 +3888,13 @@ producer on this path. Status: `guest-verified` (measurement only; nothing to im
 `p2_hle_lookup_data` (`src/runtime/modules.c:77`) answers with the host object itself. That is correct
 for the C++ ABI exports: a vtable's identity *is* its address point (`&_ZTV...+16`), which the guest
 compares with what `typeid()` produces, so a copy would break the comparison (ctest `rtti`,
-`tests/test_rtti.cpp:69`). What was missing was visibility: `p2_dynlib_apply_data_slots`
-(`src/loader/dynlib.c:466`) now names a data import that resolves outside the image with its guest slot,
-and the run counts them (1,042 slots, `out/logs/gw3.log`). Status: `implemented`, `guest-verified`.
+`tests/test_rtti.cpp:69`). The slot is filled with `S + A` for `R_X86_64_64` (measured addend `0x10`
+on every RTTI slot, (jr)) and with `S` for `GLOB_DAT`, so the value at the slot is the address point
+the ABI names; a `GLOB_DAT` slot with an addend stays `S`. What was missing was visibility:
+`p2_dynlib_apply_data_slots` (`src/loader/dynlib.c`) names a data import that resolves outside the
+image with its guest slot and the applied addend, and the run counts them (1,042 slots,
+`out/logs/gw3.log`). Status: `implemented`, `unit-tested` (ctest `data_slot_addend`),
+`guest-verified`.
 
 ### The level-state class is not constructed at state 1 (gw)
 

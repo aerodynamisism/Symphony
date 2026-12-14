@@ -4640,3 +4640,15 @@ shadPS4, uplift, vulkan-ps4). Nothing was copied.
 | B48 | the pending `FadeToBlackTransition` was called stuck in state 3 | **Refuted by measurement**: the state machine runs 2 (31 hits, timer 0→500) → 3 (31 hits, timer 0→500) → 4 (60 hits waiting on the target's `vt[0x50]`), then state 5 and the pending clears. The transition's `+0x40` timer is the *same object* as the manager's `+0x48`, not a separate, unread timer | the target's readiness in state 4 | open, measured | `out/logs/jq23.log` (`pending state+0x8=2/3/4`, `ptdone=1`, `ptelapsed=…500.000`, final `pending+0x80=0x0`) |
 | B49 | the controller's state-0 gate read `[ctl+0x60]+0x88 == 0` | consequence of B48: while a pending transition exists the manager clears `+0x88`; only after the pending clears (hit 128 in the probe run) can the next tick open the gate | B48, then the controller's state-2 body | open, measured | `out/logs/jq23.log`; `out/logs/jq15.log` (`state(0x220)=2 … +0x1c=1` at flip 518) |
 | B50 | the App's pump `0x40014030` still skips at the state-2 edge | the scene is present (`[driver+0x38]` non-null) but `OrbisProfileData+0xb0` bit 0 is 0, so `pump_gate=0`; the only writer `0x403b1460` counts 0 hits in a plain 25 s run | the profile completion routine | open, measured | `out/logs/jq15.log`, `out/logs/jq20.log` (`0 hit(s) at guest 0x3b1460`) |
+
+## (jr) the loader dropped the RELA addend: RTTI vptrs pointed 16 bytes before their vtables and `__dynamic_cast` faulted
+
+**Pattern.** `python3 tools/ref_search.py 'R_X86_64_64 addend RELA data relocation'` and
+`'Itanium vtable address point dynamic_cast type_info'` — **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4).
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B51 | `__dynamic_cast` faults in `__do_upcast` reading `0x6` | the loader discarded the RELA addend on every `R_X86_64_64` data import; each RTTI slot has `A = 0x10` (Itanium vtable address point), so the slot held `_ZTV...` instead of `_ZTV...+0x10`; the host `__do_upcast` read the word before the type_info and followed `0x6` | none | `implemented`, `unit-tested`, `guest-verified` | ctest `data_slot_addend`; `out/logs/jr7.log` (pre-fix SIGSEGV address 0x6) vs `out/logs/jr9.log` (exit 0, 880 flips, state 3); `out/logs/jr11.log` (cast answers) |
