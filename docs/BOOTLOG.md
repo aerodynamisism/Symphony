@@ -20959,3 +20959,84 @@ index: A 37 frames, best 1,354 colours at 100.0 % lit, median 557 at 49.4 %; B `
 **Next measurement.** Name what moves the switch from `state(0x220)=5` back to `state(0x220)=2` in
 `out/logs/js6.log`: print the pending transition installed at `[switch+0x88]+0x80` and its target
 RTTI at that edge, and say whether the screen installed at state 5 is the title or the intro video.
+
+## (jt) B54 is refuted: state 5 has one exit by design (state 2) and the phase that installs a screen is never reached; the switch's state-5 gate is now measured field by field, 2026-12-14
+
+**What was changed.** `src/runtime/modules/libgnmdriver.c`: the `[frontmgr] screen switch` report now
+reads and prints the fields the switch's own state table tests, and arms a one-shot write watch on
+whichever object the current state waits on:
+* `[switch+0x98]` (the object state 5 reads), its vtable, its RTTI class, its `+0x19` byte, and the
+  `std::string` at `+0x78` (MSVC layout, `data +0`, `size +0x10`);
+* `[switch+0xc0]+0x19` (state 6) and `[switch+0xb8]+0x1c` (state 4's fallback);
+* `[switch+0x90]` and its RTTI class (the current screen whose `+0x48` phase state 2 maps to a next
+  state), plus `[app+0x900]` (the profile manager) and its `+0x38` scene;
+* a watch on `[screen+0x48]` armed at the first state-2 sample and a watch on `[switch+0x98]` armed at
+  the first state-5 sample, so each writer is named with its guest PC.
+`docs/ENVIRONMENT.md`'s `P2_GATE_TERMS` row documents the new lines. The change is read-only: it never
+calls guest code and never writes guest memory. Status: `implemented`, `guest-verified` (the lines ran
+on every switch change in `out/logs/js8.log`, `js11.log`).
+
+**The state table, read from the image.** The switch's update `0x403000a0` indexes a jump table at
+`0x40300220` by `[switch+0x220]`. Decoded from the image: `0 -> 0x403000ce` (gate `0x402ece70`; the next
+state is 1 only when it answers non-zero), `1 -> 0x403000e6` (`[switch+0x88]+0x1c == 1`, then
+`2 + 2*0x40352660()` = 2 or 4), `2 -> 0x40300108` (`[[switch+0x90]+0x48]`: 7 -> 1, 2 -> 3, 3 -> 4,
+1 -> 5, 6 -> 6, anything else stays), `3 -> 0x4030013e` (stays 3 until `[0xb0]+0x118 == 0x12`, then 2),
+`4 -> 0x4030015c` (the **installer**: service lookup `0x402df5d0([switch+0x10], 0x40c303b8)`, then
+`0x4034aae0` = `string::assign([switch+0x98]+0x78, name)`, `0x40769300`, then 5),
+`5 -> 0x403001a4` (`mov 0x98(%rbx),%rcx; mov $2,%eax; cmpb $0,0x19(%rcx)`: flag non-zero -> **2**, zero
+-> stays 5), `6 -> 0x403001b2` (`0x403630e0([0xa8]+0x19)`, non-zero -> 2), `7 -> 0x403001cf`
+(`[0xc0]+0x19`, non-zero -> 0).
+
+**The reversion is the guest's only exit from 5.** State 5's body has no other return path: it either
+returns 2 or returns 5 again. Forcing "no reversion" would make the switch spin in 5 for ever, because
+nothing else moves it. Measured at the edge (`out/logs/js8.log`, two full cycles, `out/logs/js11.log`,
+two more): at `state(0x220)=5` the holder is `[switch+0x98] = 0x55aa26de7ba0`, class
+`Sexy::StoreStateController` (vtable `0x40c36920`), `+0x19 = 0`; ~320 log lines later the state is 2 and
+`+0x19 = 1`. The write watch names the store: `[gate] write 0x55aa26de7bb9 (+0x19 of the watched
+object) ... at rip 0x403498d0`, with the caller chain `0x403498d0 <- 0x4034a222 <- 0x40349bb1 <-
+0x40806ada <- 0x4033e915 <- 0x402fb3ce <- 0x4030380c` — the guest's own message handler `0x40349b60`
+(type 8 -> `0x4034a140`) and the store controller's update. The store itself is guest code:
+`0x4034988e` calls `sceKernelUsleep(100000)` (PLT index `0x2b`, NID `0xD637D72D15738AC7`), then tests
+`[app+0x938]->vt[0x18]`, then calls `0x4039f670(...)` and executes `movb $0x1,0x19(%r13)` at `0x403498d0`.
+
+**The real stop is the phase the switch maps to state 4.** `[switch+0x90]` is
+`Sexy::MainMenuStateController` (vtable `0x40c2f8f0`); its `+0x48` is the profile job's sub-state, and
+state 2 installs a screen only when that value is **3**. The watch on `[screen+0x48]` reports every
+writer in a 150 s run (`out/logs/js11.log`): `0x402f7e43` (4), `0x402f7bd0` (5), `0x402f75b3` (0),
+`0x402f7672` (1), `0x402f6b03`, repeating as **5 -> 0 -> 1 -> 4 -> 5**. The value 3 is never written.
+The dispatcher that writes it is `0x402f7b40`, whose jump table at `0x402f7bb0` maps
+`0 -> +0x48 = 2`, `1 -> +0x48 = 3`, `2 -> tail-call vt[0x30]`, `3 -> job body 0x402f7d80`,
+`4 -> +0x48 = 6`, `-1 -> +0x48 = 7`; it is reached only as the `std::function` stored at
+`0x402f7e15`-`0x402f7e25` (target `0x402f7bd0`, invoker `0x40809ea0`) built by the job body when it
+reaches `0x402f7e43`. An armed probe on `0x2f7b40`, `0x2f7b60` and `0x2f7b7b` in a 100 s run
+(`out/logs/jt1.log`) reports **no hit**, but that run never reached state 5 either, so the probe is
+recorded as not exercised, not as a measured zero. The job body itself (`0x402f7d80`) skips to the
+`0x402f7ec5` path whenever `[[0x40ca8330]+0x900]->vt[0x70]()` (the scene) is non-null, because
+`Sexy::ProfileManager`'s `vt[0x88]` (`0x40448090`) forwards to `[[0x40d1d5a8]+0x40]->vt[0x88]` =
+`0x403b0430`, a function that calls `0x403a00b0` and returns **1** unconditionally; that path reports
+NP status `0x80550006` (SIGNED_OUT) through `0x4039fca0`.
+
+**Verification of the frame path.** `scripts/headless_probe.sh --seconds 20` reads **45.3 flips/s**
+(921 buffers, 222,178 packets, 17,692 draws, 0 unresolvable, 355 exports; `out/logs/jt-headless.txt`),
+inside the 44.6-52.9 flips/s band this composed path shows here ((jq) 52.9, (jr) 44.7, (js) 44.6). The
+gate is still unmet and is recorded as such. No frame capture was made this pass, so this entry makes
+no claim about frame content.
+
+**Reference sweep.** `python3 tools/ref_search.py 'screen manager state machine wait flag then home
+state'` and `'profile job sub-state phase store controller transition'` — **NOT COVERED** by all 20
+checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). Nothing was copied; every fact above is read from the
+image's own jump tables, vtables (through the RELA addends) and the guest's own write behaviour.
+
+**Reference comparison.** No reference-emitter capture is available on this machine
+(`docs/TOOLING.md`), so `scripts/reference_probe.sh` cannot run here and there is no new capture to
+diff with `tools/frame_compare.py`; the last recorded diff is (js)'s `out/js7` against
+`out/ref-reference/frames` (37 frames, best 1,354 colours at 100.0 % lit, colour ratio 0.409). This
+pass changed only a diagnostic print, so the frame is unchanged by construction and no new capture was
+written.
+
+**Next measurement.** At the first `0x2f7e43` write, step the queued `std::function` and record whether
+the invoker `0x40809ea0` ever calls `0x402f7b40` with argument 1 (the code that writes `+0x48 = 3`), or
+whether the task it belongs to never completes; that tells whether the missing phase-3 write is a port
+task/callback delivery defect or guest state.

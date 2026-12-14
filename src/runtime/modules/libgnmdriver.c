@@ -15976,6 +15976,10 @@ static uint64_t h_gnm_submit_command_buffers(uint64_t count, uint64_t dcbs, uint
  * fields are only valid when the guest has filled them, so a read is guarded by the map, not by hope. */
 static int front_mapped(uint64_t a, uint64_t n);
 
+/* The boot harness's object write watch (`src/boot/boot.c`). A store into a watched page reports the
+ * guest PC that made it. Used here to name the writer of the state-5 name holder's `+0x19`. */
+extern void p2_watch_write_obj(uintptr_t addr, uint64_t len);
+
 /* The image's own memory reader for `p2_rtti_class_name()`: an address is readable when the
  * mapping layer says its whole span is. Read-only. */
 static int gnm_rtti_read(void *ctx, uint64_t addr, void *dst, size_t n)
@@ -16680,10 +16684,56 @@ static void front_switch_watch(void)
         if (!p2_rtti_class_name(gnm_rtti_read, NULL, b0vt, &b0ti, b0name, sizeof(b0name)))
             snprintf(b0name, sizeof(b0name), "?");
     }
+    /* State 5's own body (`0x403001a4`) is `mov 0x98(%rbx),%rcx; mov $2,%eax; cmpb $0,0x19(%rcx)`:
+     * the switch goes back to state 2 while `[[switch+0x98]+0x19] != 0`, and stays in 5 while it is 0.
+     * The object at `+0x98` is the holder the state-4 push writes a `std::string` name into at `+0x78`
+     * (`0x4034aae0` is `string::assign(this+0x78, other)`), so its class, that flag and that name are
+     * read beside the state. States 6 and 7 read the same flag on `[switch+0xc0]` and `[switch+0xa8]`,
+     * and state 4's fallback reads `[switch+0xb8]+0x1c`; all three are printed too. Read-only. */
+    const uint64_t s98 = front_mapped(sw + 0x98, 8) ? *(volatile uint64_t *)(uintptr_t)(sw + 0x98) : 0;
+    const uint64_t s98vt = s98 && front_mapped(s98, 8) ? *(volatile uint64_t *)(uintptr_t)s98 : 0;
+    const int s98_19 =
+        s98 && front_mapped(s98 + 0x19, 1) ? (int)*(volatile unsigned char *)(uintptr_t)(s98 + 0x19) : -1;
+    const uint64_t s_c0 = front_mapped(sw + 0xc0, 8) ? *(volatile uint64_t *)(uintptr_t)(sw + 0xc0) : 0;
+    const int c0_19 =
+        s_c0 && front_mapped(s_c0 + 0x19, 1) ? (int)*(volatile unsigned char *)(uintptr_t)(s_c0 + 0x19) : -1;
+    const uint64_t s_b8 = front_mapped(sw + 0xb8, 8) ? *(volatile uint64_t *)(uintptr_t)(sw + 0xb8) : 0;
+    const int b8_1c =
+        s_b8 && front_mapped(s_b8 + 0x1c, 4) ? (int)*(volatile int *)(uintptr_t)(s_b8 + 0x1c) : -1;
+    char s98name[96] = "?";
+    if (s98vt) {
+        uint64_t s98ti = 0;
+        if (!p2_rtti_class_name(gnm_rtti_read, NULL, s98vt, &s98ti, s98name, sizeof(s98name)))
+            snprintf(s98name, sizeof(s98name), "?");
+    }
+    /* The name the state-4 push assigned: an MSVC `std::string` (`data +0`, `size +0x10`), small when
+     * the size is under 16, heap-backed otherwise. */
+    char scrname[64] = {0};
+    if (s98 && front_mapped(s98 + 0x78, 0x20)) {
+        const uint64_t ssz = *(volatile uint64_t *)(uintptr_t)(s98 + 0x78 + 0x10);
+        const uint64_t sdata = ssz >= 16 ? *(volatile uint64_t *)(uintptr_t)(s98 + 0x78)
+                                         : (s98 + 0x78);
+        for (int i = 0; i < 63 && front_mapped(sdata + (uint64_t)i, 1); i++) {
+            scrname[i] = *(volatile char *)(uintptr_t)(sdata + (uint64_t)i);
+            if (!scrname[i])
+                break;
+        }
+    }
+    /* The current screen `[switch+0x90]` is what state 2's body reads (`[0x90]+0x48`: 7 -> state 1,
+     * 2 -> 3, 3 -> 4, 1 -> 5, 6 -> 6). Name its class, so the phase beingread belongs to a named
+     * object instead of "the current screen". Read-only. */
+    char s90name[96] = "?";
+    const uint64_t s90vt = o90 && front_mapped(o90, 8) ? *(volatile uint64_t *)(uintptr_t)o90 : 0;
+    if (s90vt) {
+        uint64_t s90ti = 0;
+        if (!p2_rtti_class_name(gnm_rtti_read, NULL, s90vt, &s90ti, s90name, sizeof(s90name)))
+            snprintf(s90name, sizeof(s90name), "?");
+    }
     static int last_p1 = -2, last_p2 = -2, last_st = -2, last_1c = -2, last_48 = -2, last_b118 = -2,
-               last_b19 = -2;
+               last_b19 = -2, last_s98 = -2, last_c0 = -2, last_b8 = -2;
     if (t_p1 == last_p1 && t_p2 == last_p2 && (int)st == last_st && f1c == last_1c &&
-        v48 == last_48 && b0_118 == last_b118 && b0_19 == last_b19)
+        v48 == last_48 && b0_118 == last_b118 && b0_19 == last_b19 && s98_19 == last_s98 &&
+        c0_19 == last_c0 && b8_1c == last_b8)
         return;
     last_p1 = t_p1;
     last_p2 = t_p2;
@@ -16692,13 +16742,66 @@ static void front_switch_watch(void)
     last_48 = v48;
     last_b118 = b0_118;
     last_b19 = b0_19;
+    last_s98 = s98_19;
+    last_c0 = c0_19;
+    last_b8 = b8_1c;
     fprintf(stderr,
             "[frontmgr] screen switch 0x%llx state(0x220)=%u p1(app+0x6ee)=%d p2(module+0x3c)=%d "
             "+0x88=0x%llx +0x1c=%d +0x90=0x%llx [0x90]+0x48=%d b0=0x%llx vt=0x%llx \"%s\" "
-            "b0+0x19=%d b0+0x118=0x%x\n",
+            "b0+0x19=%d b0+0x118=0x%x | name98=0x%llx vt=0x%llx \"%s\" [+0x19]=%d scr98=\"%s\" "
+            "c0+0x19=%d b8+0x1c=%d\n",
             (unsigned long long)sw, st, t_p1, t_p2, (unsigned long long)o88, f1c,
             (unsigned long long)o90, v48, (unsigned long long)b0, (unsigned long long)b0vt,
-            b0name, b0_19, b0_118);
+            b0name, b0_19, b0_118, (unsigned long long)s98, (unsigned long long)s98vt, s98name,
+            s98_19, scrname, c0_19, b8_1c);
+    fprintf(stderr, "[frontmgr] current screen 0x%llx vt=0x%llx \"%s\" +0x48=%d\n",
+            (unsigned long long)o90, (unsigned long long)s90vt, s90name, v48);
+    /* The profile job body `0x402f7d80` tests `[app+0x900]` (Sexy::ProfileManager) -> the scene at
+     * `[PM+0x38]` -> that scene's `vt[0x88]`, which forwards to `[singleton+0x40]`
+     * (Sexy::OrbisProfileDriver) `vt[0x88]` = `0x403b0430`, a function that returns 1 unconditionally.
+     * So any non-null scene makes the job take the `0x402f7ec5` path, which reports NP status
+     * `0x80550006` (SIGNED_OUT) and never runs the step that would set the phase to 3 (the value the
+     * switch maps to state 4, the screen install). Print that scene and its class beside the phase. */
+    {
+        const uint64_t pm = app && front_mapped(app + 0x900, 8)
+                                ? *(volatile uint64_t *)(uintptr_t)(app + 0x900)
+                                : 0;
+        const uint64_t pmsc = pm && front_mapped(pm + 0x38, 8)
+                                  ? *(volatile uint64_t *)(uintptr_t)(pm + 0x38)
+                                  : 0;
+        char pmname[96] = "?";
+        if (pmsc) {
+            const uint64_t pvt = front_mapped(pmsc, 8) ? *(volatile uint64_t *)(uintptr_t)pmsc : 0;
+            uint64_t pti = 0;
+            if (pvt && !p2_rtti_class_name(gnm_rtti_read, NULL, pvt, &pti, pmname, sizeof(pmname)))
+                snprintf(pmname, sizeof(pmname), "?");
+        }
+        fprintf(stderr, "[frontmgr] profile manager 0x%llx scene(+0x38)=0x%llx class \"%s\"\n",
+                (unsigned long long)pm, (unsigned long long)pmsc, pmname);
+    }
+    /* The phase state 2 acts on: watch it once when it reads 1, so the store that asks for a
+     * transition is named with its guest PC instead of assumed. */
+    if (o90 && st >= 2 && st < 0x100u && front_mapped(o90 + 0x48, 4)) {
+        static int armed48;
+        if (!armed48) {
+            armed48 = 1;
+            p2_watch_write_obj((uintptr_t)(o90 + 0x48), 4);
+            fprintf(stderr, "[frontmgr] watch armed on [screen+0x90]+0x48 (screen 0x%llx \"%s\")\n",
+                    (unsigned long long)o90, s90name);
+        }
+    }
+    /* While the switch sits in state 5, watch the holder it tests so the store that sets `+0x19` is
+     * named with its guest PC. One-shot per run; the watch is the boot harness's own (no guest code
+     * is called and nothing is written by the port). */
+    if (st == 5 && s98) {
+        static int armed5;
+        if (!armed5) {
+            armed5 = 1;
+            p2_watch_write_obj((uintptr_t)s98, 0x100);
+            fprintf(stderr, "[frontmgr] watch armed on the state-5 name holder 0x%llx (+0x19 = %d)\n",
+                    (unsigned long long)s98, s98_19);
+        }
+    }
     /* Once, when the switch first reaches a state above 0: the controller's own header and the
      * container `0x40353470` looks its scene up in. `0x403598a0` walks a vector of 0x150-byte records
      * (`[rdi+8]`..`[rdi+0x10]`, stride 0x150) and compares each record's `std::string` at `+8` (size at
