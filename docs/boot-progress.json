@@ -57,7 +57,7 @@
    "Next: break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; (lh) proved the leading cell never reaches the guest's vertex records (21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, every draw op 0x2d) and that the missing cells are the large word-initial capitals."
   ]
  },
- "stop": "(nm) the parent screen's ring holds three queued messages (result codes -1, 0, 1) and the handler dispatches one only when the first byte of its payload object is 1 - it is 0 for all three at the press, so profile job 0x402f7d80 never runs, [profile+0xb4] stays 0 and the App pump stays shut. The port's ring probe was corrected and is guest-verified: it now walks the container the way the guest does and prints each node's code and ready byte.",
+ "stop": "(np) the ring's three messages (codes -1, 0, 1) never become ready: the ready setter 0x403630d0 ran once in 95 s, from the guest's listener fan-out (ret 0x402e31c2, object outside the ring), so profile job 0x402f7d80 never runs, [profile+0xb4] stays 0 and the App pump stays shut. The producer side is now measured with the probe armed, not assumed.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -110,15 +110,15 @@
   {
    "name": "Audio, input, save, profile",
    "value": 90,
-   "detail": "(nm) the parent ring holds three queued messages with codes -1, 0 and 1 and every payload's ready byte is 0, so the handler dispatches none of them.",
-   "gap": "the guest's own completions set the ready byte (48 callers of 0x403630d0); nothing the port answers feeds it, so the profile job and [profile+0xb4] never run."
+   "detail": "(np) the ready setter fired once in 95 s, from the guest's listener fan-out, and for an object outside the ring; the three queued payloads stay at ready 0.",
+   "gap": "the listener owners never complete these three messages; arming 0x403630d0 for a whole run proved no port answer is consulted on that path."
   }
  ],
- "next_measurement": "Break on the 48 callers of the ready setter 0x403630d0 (P2_CODE_COUNT=3630d0, cap 8) with the press active and read which payloads become ready and which never do; those messages name the subsystems that owe a completion.",
+ "next_measurement": "Break on the listener fan-out (0x402e31bf, guard 0x402e318d) with the press, and on the objects whose vectors at +0x110 are empty: they own the three unanswered messages, and +0x129 says which subsystem posted each one.",
  "verified": [
-  "(lp) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; SystemService imports complete (missing: none).",
   "(lq) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; sceKernelGetProcessTime answers 0.000 s on call #1 (guest-verified).",
-  "(nm) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,328 colours, 100.0 % lit, ratio 0.975; ring probe guest-verified (3 nodes, codes -1/0/1, ready=0)."
+  "(nm) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,328 colours, 100.0 % lit, ratio 0.975; ring probe guest-verified (3 nodes, codes -1/0/1, ready=0).",
+  "(np) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; ready setter armed all run: 1 hit, none of the three payloads."
  ],
  "phases": [
   {

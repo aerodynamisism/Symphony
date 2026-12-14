@@ -22009,3 +22009,69 @@ path (0 hits, `OK`, empty title folder), and it agrees with what the port answer
 **Next measurement.** Break on the 48 setter sites of `0x403630d0` (`P2_CODE_COUNT=3630d0`, cap 8) with the
 press active and read which payloads become ready and which never do: the three queued messages name the
 subsystems that owe a completion, and that is the path to the code 3 the profile job needs.
+
+## 2026-12-14 (np) — the ready setters do not run at all: one notification in 95 s, from a listener dispatch, and none of the three queued payloads
+
+**(nn) is taken and so is (nm); this pass is (np).**
+
+**The producer, measured, not assumed.** The ready setter `0x403630d0` was armed for the whole run
+(`P2_CODE_COUNT=3630d0`, `work/logs/nn1.log`):
+
+```
+[gate] code count armed at guest 0x3630d0 (page 0x40363000, read), max 8
+[gate] code count 1 at 0x403630d0: rdi=0x555f806e10e0 rsi=0x1 rdx=0x555f80704cb0 rcx=0x403630d0
+       rax=0x555f8046fcc0 rbx=0x207efbf8 ret=0x402e31c2, thread 479515 msg.type=0x0 ...
+[gate] code count summary: 1 hit(s) at guest 0x3630d0 (limit 8, last rdi 0x555f806e10e0)
+```
+
+One call in 95 s, and its `rdi` matches none of the three queued payloads. The return address names the
+caller: `0x402e31c2` sits inside a listener fan-out —
+`0x402e31bf: call *0x28(%rdi)` over a vector at `obj+0x110`..`obj+0x118` (stride 0x30, count divided by
+`0xaaaaaaaaaaaaaaab`), guarded by `0x402e318d: cmpb $0x0,0x129(%r14)`. So the flag is set by the guest's
+own notification, never by a message post, and the notification ran once in the whole run.
+
+**The three messages' payloads, read out of the live objects** (`work/logs/nn4.log`, 95 s, press active):
+
+```
+[frontmgr] ring node 0 ... code(+0x20)=-1 payload 0x55bcc7f41730 ready=0 vt=0x0 "?" payload q: 0 0 40 101 c0 ... 
+[frontmgr] ring node 1 ... code(+0x20)=0  payload 0x55bcc7f45730 ready=0 vt=0x0 "?"
+[frontmgr] ring node 2 ... code(+0x20)=1  payload 0x55bcc81d57b0 ready=0 vt=0x0 "?"
+```
+
+(`work/logs/nn2.log` has the full eight-word dumps: nodes 0 and 2 share the header `q[2]=0x40,
+q[3]=0x101, q[4]=0xc0, q[5]=payload+0x20`; node 1 differs in every word, so the three are not one kind of
+message.) `ready` is the payload's first byte and it is 0 for all three, all run.
+
+**The waiters.** The end-of-run thread table (`work/logs/nn1.log`) shows the guest's own threads blocked in
+`sceKernelWaitEventFlag(0x1, 0x1, 0x12)`, `sceKernelWaitEventFlag(0x2, 0x1, 0x12)`,
+`scePthreadCondWait`, five `sem_wait`s, `sceAudioOutOutputs` and one `recvfrom` — the last is the title's
+network thread, which has no peer on this port and is expected to wait.
+
+**What this decides.** The eight-word dumps and the single notification say the same thing: no port answer
+is consulted between the ring and the flag. The producers are guest listener callbacks, and the listener
+that would complete these three messages never runs. The (nm) claim that no port data feeds the byte is
+therefore *tested in this pass and stands*: arming the setter for the whole run produced one hit, from the
+listener fan-out, for an object outside the ring.
+
+**What was shipped.** `src/runtime/modules/libgnmdriver.c`: the ring line now also prints each payload's
+first eight words, which is what identified the three messages as different kinds and what named
+`payload+0x20` as a self-pointer in two of them. Reverted in this pass before the final build: a one-shot
+`fprintf` inside `host_fs_for`, which crashed the run with `exit=139` because that function runs with the
+guest's FS installed (`work/logs/nn3.log`) — recorded here so the next pass does not repeat it. No port
+answer, struct, event or thread was changed by this pass, and no claim is made that the press reaches a
+screen.
+
+frame diff: port `out/frames/current` 40 frames at a median of 1,329 colours (best 1,459) and 100.0 % lit against `out/frames/reference` 240 frames at a median of 1,362 colours (best 1,457) on the common 1280x720 grid, colour ratio 0.976 (`work/logs/nn4.log`, 95 s, 40 PNGs written).
+
+**Reference sweep.** `python3 tools/ref_search.py 'listener notification dispatch callback vector'`,
+`'sceKernelWaitEventFlag event flag clear 0x12'` and `'message ready flag set from notification'` — see the
+(np) section of `docs/BLOCKER-REFERENCES.md`. All three report `NOT COVERED` for this chain; the guest's
+listener fan-out is engine code with no reference counterpart.
+
+**Reference comparison.** No rendering path changed, so `scripts/reference_probe.sh` was not re-run;
+`python3 tools/frame_compare.py out/frames/current --against out/frames/reference` is the line above, on
+`work/logs/nn4.log`.
+
+**Next measurement.** Break on `0x402e31bf` (the fan-out call) and on its guard `0x402e318d` with the press
+active: the objects whose listener vectors are empty name the three messages' owners, and the flag at
+`obj+0x129` plus the vector at `obj+0x110` say which subsystem posted each message and never notified.

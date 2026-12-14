@@ -4796,6 +4796,20 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (np) the ready setters, measured with the probe armed
+
+**Pattern.** `python3 tools/ref_search.py 'listener notification dispatch callback vector'`,
+`'sceKernelWaitEventFlag event flag clear 0x12'` and `'message ready flag set from notification'`. All three
+report **NOT COVERED** for this chain: the listener fan-out at `0x402e3180` is engine code, and no checkout
+carries it. Nothing was copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B65 | the App pump stays shut, so no press reaches a screen | the ready byte is set only by the guest's listener fan-out (`0x402e31bf: call *0x28(%rdi)`, guard `0x402e318d: cmpb $0x0,0x129(%r14)`), which ran **once** in 95 s and for an object outside the ring; the ring's three payloads (`code -1/0/1`) stay at ready 0, so `0x402f7d80` never runs | the listener owners; no port-supplied answer is consulted | open, **next blocker**, producer measured with the armed setter | `work/logs/nn1.log:15273` (1 hit, `ret=0x402e31c2`), `:119425` (summary); `work/logs/nn4.log` (three payloads, ready 0); `work/logs/nn2.log` (eight-word payload dumps) |
+| B70 | `host_fs_for`'s miss path cannot log | it runs with the guest's FS installed, so a `fprintf` there crashes the run (`exit=139`) | none | reported, not a defect | `work/logs/nn3.log` (`run=139`), reverted before the final build |
+| B69 | the ring probe read the container wrongly | fixed in (nm) | none | **fixed in (nm)**, guest-verified | `work/logs/lr4.log` |
+| B63 | every text run loses its first cell | unchanged (ll) | the guest's own glyph list | open | `work/logs/lk3.log`, `ll2.log` |
+
 ## (nm) the parent ring's ready flag, and the corrected image scan
 
 **Pattern.** `python3 tools/ref_search.py 'message queue ready flag dispatch result code'`,

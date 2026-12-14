@@ -17059,7 +17059,8 @@ static void front_switch_watch(void)
                 }
                 fprintf(stderr,
                         "[frontmgr] ring node %u 0x%llx next 0x%llx done(+0x19)=%u code(+0x20)=%d "
-                        "payload 0x%llx ready=%d vt=0x%llx \"%s\"\n",
+                        "payload 0x%llx ready=%d vt=0x%llx \"%s\""
+                        " payload q: %llx %llx %llx %llx %llx %llx %llx %llx\n",
                         walked, (unsigned long long)node,
                         (unsigned long long)*(volatile uint64_t *)(uintptr_t)(node + 0x8),
                         (unsigned)*(volatile unsigned char *)(uintptr_t)(node + 0x19),
@@ -17067,7 +17068,23 @@ static void front_switch_watch(void)
                         (unsigned long long)(pl && front_mapped(pl, 8)
                                                  ? *(volatile uint64_t *)(uintptr_t)pl
                                                  : 0),
-                        payload);
+                        payload,
+                        (unsigned long long)(pl && front_mapped(pl, 0x40)
+                                                 ? *(volatile uint64_t *)(uintptr_t)(pl + 0x00) : 0),
+                        (unsigned long long)(pl && front_mapped(pl, 0x40)
+                                                 ? *(volatile uint64_t *)(uintptr_t)(pl + 0x08) : 0),
+                        (unsigned long long)(pl && front_mapped(pl, 0x40)
+                                                 ? *(volatile uint64_t *)(uintptr_t)(pl + 0x10) : 0),
+                        (unsigned long long)(pl && front_mapped(pl, 0x40)
+                                                 ? *(volatile uint64_t *)(uintptr_t)(pl + 0x18) : 0),
+                        (unsigned long long)(pl && front_mapped(pl, 0x40)
+                                                 ? *(volatile uint64_t *)(uintptr_t)(pl + 0x20) : 0),
+                        (unsigned long long)(pl && front_mapped(pl, 0x40)
+                                                 ? *(volatile uint64_t *)(uintptr_t)(pl + 0x28) : 0),
+                        (unsigned long long)(pl && front_mapped(pl, 0x40)
+                                                 ? *(volatile uint64_t *)(uintptr_t)(pl + 0x30) : 0),
+                        (unsigned long long)(pl && front_mapped(pl, 0x40)
+                                                 ? *(volatile uint64_t *)(uintptr_t)(pl + 0x38) : 0));
                 node = *(volatile uint64_t *)(uintptr_t)(node + 0x8);
                 walked++;
             }
