@@ -21228,3 +21228,62 @@ REGRESSION; the number is unchanged from (jr)'s 44.7 and (js)'s 44.6.
 **Next measurement.** Break on `0x402e2f20` (the sub-task's start) and on the callee it reaches, and
 read the sub-task object's own state, so the worker that should run it, and the emulated call that
 stops it, are named instead of assumed.
+
+## (kd) the runner hop is followed to a leaf start that is not a virtual call, and the trail ends in guest async state, 2026-12-14
+
+**State 4 was not reached and no fix was made.** This entry is the wall the last entry's next step
+reached. It ships no new instrumentation, on purpose: the hop produced no emulated call in Symphony to
+correct, and more probes would only restate that.
+
+**The hop, read from the image.** `0x402e2f20` (slot `0x28` of vtable `0x40c2d850`) is another *group*
+start: it returns at once when `+0x128` is already 1, else sets `+0x128 = 1`, walks the vector at
+`+0x70..+0x78` in 0x30-byte steps calling each element's `+0x28` field, then tail-jumps to its own
+`vt[0x38]` = `0x402e3050`. `0x402e3050` has the same shape over the vector at `+0xc0..+0xc8`, gated by
+`+0x129`. So the "start" chain is a tree of groups, not a worker.
+
+**The element call site is a raw function pointer, not a vtable slot.**
+`P2_BREAK_GUEST=0x2e34cb` (the `call *0x28(%rdi)` inside `0x402e3490`, `out/logs/kd1.log`, cap 3, 90 s,
+13.5 flips/s) hits three times with `rdi` = `0x7f2d4e4954a0`, `0x7f2d4e4954a0`, `0x55e83d5ea420` and
+`[rdi] = 0x40c1fd10`, which the RELA table shows is *data* (the qword at `0x40c1fd10` is `0x407aff30`
+and the RTTI pointer at `0x40c1fd08` names a type), not a vtable. The callee therefore comes from the
+element's own `+0x28` field. There is no vtable slot and no NID to mis-map on this hop.
+
+**What fills those elements.** `0x402e8ed0`, `0x402e8f10`, `0x402e8f50`, ... each add `8`, `0x28`,
+`0x48` to `rdi` and call `0x40806620(map, &int)`; `0x402f6bd0` calls `0x402e8ed0(&job+0x30, arg)` for
+each int in the caller's vector (`0x402f6dcd`-`0x402f6de6`). So the 0xf8 job holds maps of int-keyed
+tasks at `+0x30`, `+0x50`, `+0x70`... and the group's start walks one of them.
+
+**What the path tests.** Every condition on it is a guest field: `+0x128`, `+0x129`, the vector bounds
+at `+0x18/+0x20`, `+0x70/+0x78`, `+0xc0/+0xc8`, the element's own `+0x28`. The only imports in the
+neighbourhood are the allocator (`0x40914b30`) and the service lookup `0x402df5d0`, and both answer
+(jobs are built: `0x2f6bd0` hit 3 times in `out/logs/kb3.log`). No emulated export returns a value
+this path branches on, and no observed call fails.
+
+**The wall.** The completion that would set the done byte is delivered by the guest's own asynchronous
+task tree, which is entirely guest-side. To go further from here I would have to invent what the
+retail console's task manager does at this point, which the rules forbid. What is missing is ground
+truth, not code: a reference capture of the front end at this same point (what the console shows and
+what its tasks complete) to tell whether a real console's six jobs complete at all, or whether the
+front end's idle loop is exactly what it is here.
+
+**Verification.** `cmake --build build` warning-clean; `ctest --test-dir build` **34/34**. The switch
+still cycles `0 -> 1 -> 2 -> 5 -> 2`; no phase-3 write, no state 4, no installer, and no frame capture
+was made, so this entry makes no claim about the picture. `scripts/headless_probe.sh --seconds 20`
+reads **45.6 flips/s** (931 buffers, 224,508 packets, 17,868 draws, 0 unresolvable, 355 exports): the
+same number as (kc), inside the 44.6-52.9 band, and the script still prints **REGRESSION** against its
+`--min-flips 50` because this composed frame path cannot reach 50.
+
+**Reference sweep.** `python3 tools/ref_search.py 'task manager async tree element callback field'` and
+`'job scheduler completion callback registry'` — **NOT COVERED** by all 20 checkouts (ChonkyStation4,
+EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). Nothing was copied.
+
+**Reference comparison.** The emitter capture cannot run on this machine (`docs/TOOLING.md`), so
+`scripts/reference_probe.sh` was not run and `tools/frame_compare.py` was not re-run; the drawing path
+did not change, so the last recorded comparison (37 frames, best 1,354 colours, 100.0 % lit, colour
+ratio 0.409) stands and was not re-measured.
+
+**Decision needed (user).** Either the front-end home loop is accepted as the machine's idle state and
+the next pass moves to Gate 3 fidelity with a reference capture, or a reference/hardware capture of
+this exact screen is provided so the async completion can be compared against truth.

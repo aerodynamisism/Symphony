@@ -57,7 +57,7 @@
       "Next: step the std::function built at 0x402f7e15 (target 0x402f7bd0, invoker 0x40809ea0) and record whether 0x402f7b40 is ever called with argument 1, the only code that writes phase 3."
     ]
   },
-  "stop": "(kc) the queue holds the record the machine needs (node codes 0, 1 and 2 are seen), the 0x130 task group does start its sub-tasks (0x402e3490 enters its loop), but the done byte 0x403630e0 reads stays 0, so the phase-3 store 0x402f7426 still never runs and the switch stays out of state 4.",
+  "stop": "(kd) the runner hop ends in the guest's own async task tree: the leaf start is a raw function pointer at element +0x28 (not a vtable slot), every condition on the chain is a guest field, and no emulated call on it returns a wrong value. State 4 is not reached.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,9 +114,9 @@
       "gap": "the profile job's dispatcher 0x402f7b40, which alone writes phase 3, is reached only through the std::function at 0x402f7e15 and is not yet measured"
     }
   ],
-  "next_measurement": "Break on 0x402e2f20 (the sub-task start) and on the callee it reaches, and read the sub-task's state, to name the worker and the emulated call that stops the completion.",
+  "next_measurement": "Needs ground truth: a reference or hardware capture of this exact front-end screen, to say whether the console's six jobs complete here. Without it, the next pass should move to Gate 3 fidelity.",
   "verified": [
-    "(kc) queue node codes 0/1/2 read from the live map; the task group's start loop is entered twice; the done byte stays 0.",
+    "(kd) leaf start is a raw field call; no emulated export on the runner path; 45.6 flips/s, script verdict REGRESSION.",
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0",
     "(jq) exit 0: 128-hit INT3 probe at 0x351c0d; fade states 2/3/4 measured, pending clears; plain 60 s run still state 1."
   ],

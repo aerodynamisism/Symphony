@@ -4714,3 +4714,17 @@ Nothing was copied.
 | --- | --- | --- | --- | --- | --- |
 | B57 | the six queued records never report done, so the phase-3 dispatch never runs | the record the walk needs is present (codes 0, 1 and 2 are seen at `[node+0x20]`), but `0x403630e0([node+0x30])` reads a byte that stays 0. The 0x130 task group does start its sub-tasks (`0x402e3490` enters its loop), and the setter `0x403630d0` still never returns into this pipeline | the sub-task `0x402e2f20` starts and the worker it reaches | open, measured further | `out/logs/kb5.log` (walk hits, node codes 0/1/2, `[rdi]=0x0`), `out/logs/kb6.log` (`0x2e34c4` 2 hits), `out/logs/kb7.log` (node qwords) |
 | B59 | `[node+0x30]` is not the group base `0x402f6bd0` stores | at the walk's call the argument's `[0x40]` is `0x40c2d850` (the group vtable) and `[0x20]` is `0x130` (the group size), so the argument points inside a group-shaped block, not at a record field that holds the group. The map value's offset in the node is therefore not yet known: `+0x20` holds the code (0/1/2) and `+0x30` holds this pointer, which contradicts the insert's store order | the true value offset and the group base | open, measured | `out/logs/kb5.log` (`rdi`, `rdi20`, `rdi40`, `rdi.vt`), `out/logs/kb7.log` (node qwords), `0x402f6eaf`-`0x402f6ee3` stores |
+
+## (kd) B57/B55: the runner hop ends in guest async state, not in an emulated call
+
+**Pattern.** `python3 tools/ref_search.py 'task manager async tree element callback field'` and
+`'job scheduler completion callback registry'` — **NOT COVERED** by all 20 checkouts (ChonkyStation4,
+EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). Nothing was copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B55 | the switch never reaches state 4 | unchanged: phase 3 needs a ready queue record, and the record's done byte is set only by the guest's async completion | B57 | open, wall recorded | `out/logs/kb4.log` (64 predicate calls, 0 dispatches) |
+| B57 | the front-end jobs never report done | the start chain is a tree of groups (`0x402e3490` -> `0x402e2f20` -> `0x402e3050`, each a `+0x128`/`+0x129`-gated walk over a 0x30-byte vector) and the leaf is invoked through a **raw function-pointer field** at element `+0x28`, not a vtable slot. Every condition on the chain is a guest field; the only imports are the allocator and `0x402df5d0`, and both answer. No emulated export on this path returns a wrong value | ground truth of the retail console's task completion at this screen | open, **wall** | `out/logs/kd1.log` (element pointers, `[rdi]=0x40c1fd10` is data, not a vtable), `0x402e2f20`, `0x402e3050`, `0x402e8ed0` |
+| B59 | `[node+0x30]` is not the group base | still open; the record layout is not required to explain the wall above, because the done byte's setter is bound to a map element and not to a record field | - | open | `out/logs/kb5.log`, `out/logs/kb7.log` |
