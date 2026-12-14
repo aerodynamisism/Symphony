@@ -22743,3 +22743,66 @@ out/frames/reference` returns the `(nu)` figures above and nothing new was compa
 `P2_CODE_COUNT` on the four listener records' `+0x28` targets by logging `rcx` at `0x4039de96` (the first
 record's dispatch) and resolving that pointer's vtable, so the next pass can name which four subsystems
 registered and which one the profile's arm would have had to be.
+
+## 2026-12-14 (oc) — thread inventory: no guest thread is parked in a completable HLE call, and sceKernelUsleep now sleeps the whole time it was asked for
+
+**The premise of this pass is falsified again, by the port's own thread records.** A run creates 20 guest
+threads (`work/logs/oc1.log`, `scePthreadCreate -> thread ... for entry 0x...`): `0x4069f5a0`, `0x406b9390`
+(Wwise AkEvent, settled in (ob)), `0x407022a0` and `0x40701670` (audio out), `0x4039def0` (the title's
+notification thread), five `0x40907670` job workers, four `0x404b9a60`, two `0x405f2340`, `0x406403a0`,
+`0x40642e70`, `0x408e5050`. The exit thread report shows where each one sits:
+
+| Thread | HLE call | Guest caller |
+| --- | --- | --- |
+| 519515 | `libSceGnmDriver.sceGnmSubmitAndFlipCommandBuffers` | covers a submitted frame |
+| 519516 | `scePthreadCondWait` | `0x69f5eb` |
+| 519517 | `sceKernelWaitEventFlag(0x1, 0x1, 0x12)` | `0x6b93d0` (AkEvent, (ob)) |
+| 519518 | `libSceAudioOut.sceAudioOutOutputs` | `0x702402` |
+| 519519 | `sceKernelWaitEventFlag(0x2, 0x1, 0x12)` | `0x7016bf` (audio completion) |
+| 519520 | `sceKernelUsleep(0x186a0)` | `0x3a040f` (notification loop) |
+| 519563 | `sceKernelUsleep(0x2710)` | `0x642eed` (engine tick) |
+| 519523–519526 | `sem_wait` | `0x907e29` (job workers) |
+| 519550, 519785 | `pthread_cond_timedwait` | — |
+| 519562 | `recvfrom(0x3, …)` | `0x63fec8` (network) |
+| 519521, 519522, 519527, 519528 | none (inside guest code) | — |
+
+Every wait in that table is an *idle* wait a console also has: Wwise waits for the next sound event, the job
+workers wait for work, the network thread waits for a packet, and the two `usleep` loops are the title's own
+polls. The thread that is inside guest-submitted work is the one in `sceGnmSubmitAndFlipCommandBuffers`, i.e.
+the title's loop **is running** — it submits frames at the port's flip rate. So there is no main thread parked
+in an HLE call that a port fix could complete, and the stated premise ("the title's main thread is blocked in
+a syscall we must finish") is false for this title.
+
+**What shipped anyway, as a real correctness fix.** `sceKernelUsleep` slept with `nanosleep(&ts, NULL)`, which
+returns as soon as a signal arrives and hands the caller a *shorter* sleep than the firmware's. The two guest
+loops above are timed by exactly that call, so the port was drifting their periods against the frame clock.
+`src/runtime/modules/libkernel.c:445-462` now loops on the remaining time, the way the reference does
+(shadPS4 `src/core/libraries/kernel/time.cpp`, `sceKernelUsleep` -> `usleep`). No guest byte is written, no
+handler is forced, nothing is stubbed.
+
+**Verified** (fresh 80 s run, exit 0, `P2_PAD_SCRIPT="66000:4000,72000:0"`, `work/logs/oc1.log`):
+
+```
+[gate] code count summary: 0 hit(s) at guest 0x3af0e0 (limit 3)
+sceSystemServiceReceiveEvent -> type ... delivered   (2 lines, both seeds drained)
+sceKernelGetProcessTime: call #1 answers 0.000 s
+```
+
+No new guest site ran: `0x403af0e0`, `0x403b0f40`, `0x403af2d0` and `0x40014030` are all still 0 hits. **This
+pass did not meet its "done when" in the sense of unblocking a thread; it reports the falsified premise with
+the measurements above, which the pass's own contract allows.**
+
+frame diff: no capture and no rendering change this pass; the standing measurement remains `(nu)`'s — `out/frames/current` 40 frames at median 1,312 colours and 100.0 % lit against `out/frames/reference` 240 frames at median 1,362, ratio 0.963 (`work/logs/nu6.log`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'sceKernelUsleep sleep remaining time'` and
+`'PthreadCondWait guest thread inventory'` — see the (oc) section of `docs/BLOCKER-REFERENCES.md`. shadPS4
+`src/core/libraries/kernel/time.cpp` (`sceKernelUsleep` -> `usleep`) and RyGT
+`core/libs/prx/libkernel/EventFlag` for the wait contract.
+
+**Reference comparison.** No rendering change; `python3 tools/frame_compare.py out/frames/current --against
+out/frames/reference` returns the `(nu)` figures above and nothing new was compared.
+
+**Next measurement.** The title's loop runs and only skips the pump, so the next pass should stop hunting for a
+blocked thread and instead test the gate itself: arm `P2_CODE_COUNT` on the two instructions that read the
+gate (`0x40003108`-`0x40003111`) and log the object `[app+0x58]` it dereferences, to confirm the app calls the
+profile's `+0xc0` slot on every frame and the port's answer is the only thing between the loop and the pump.

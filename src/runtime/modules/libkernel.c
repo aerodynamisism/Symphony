@@ -427,8 +427,16 @@ static uint64_t h_get_process_time(uint64_t a1, uint64_t a2, uint64_t a3, uint64
 static uint64_t h_usleep(uint64_t usec, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
 {
     (void)b; (void)c; (void)d; (void)e; (void)f;
+    /* The guest asks to sleep for a duration and the firmware sleeps for all of it. `nanosleep` with
+     * a NULL remainder returns as soon as a signal arrives, which hands the caller a shorter sleep
+     * than it asked for: the title's notification thread (`0x403a040f`, 100 ms) and its engine tick
+     * (`0x642eed`, 10 ms) are the two loops that would then spin faster than the console's and drift
+     * away from the frame clock. Finish the requested time, the way the reference does (shadPS4
+     * `src/core/libraries/kernel/time.cpp`, `sceKernelUsleep` -> `usleep`). */
     struct timespec ts = {(time_t)(usec / 1000000ull), (long)((usec % 1000000ull) * 1000ull)};
-    nanosleep(&ts, NULL);
+    while (nanosleep(&ts, &ts) == -1) {
+        /* interrupted: `ts` now holds the remaining time, sleep again */
+    }
     return 0;
 }
 

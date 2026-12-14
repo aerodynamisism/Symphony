@@ -57,7 +57,7 @@
    "Next: break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; (lh) proved the leading cell never reaches the guest's vertex records (21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, every draw op 0x2d) and that the missing cells are the large word-initial capitals."
   ]
  },
- "stop": "(ob) the 0x6b93d0 wait is falsified as a blocker (Wwise AkEvent worker) and the NP state has a second delivery point on the title's notification thread; the profile arm and the pump still have 0 hits.",
+ "stop": "(oc) the thread inventory falsifies the blocked-main-thread premise and sceKernelUsleep now sleeps the full requested time; the profile arm and the pump still have 0 hits.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -110,14 +110,14 @@
   {
    "name": "Audio, input, save, profile",
    "value": 90,
-   "detail": "(ob) the wait at guest 0x6b93d0 is the Wwise AkEvent worker (flag handle 1, NULL timeout), not the title's main thread; audio output runs at real time (703 calls in 15 s).",
-   "gap": "the NP state is now delivered from the notification thread too, but no new guest site ran: the profile's arm 0x403af0e0 and the pump 0x40014030 stay at 0 hits."
+   "detail": "(oc) 20 guest threads are inventoried: Wwise, audio out, notification, job workers and network all sit in idle waits, and the thread inside guest-submitted work is sceGnmSubmitAndFlipCommandBuffers, so the title's loop runs.",
+   "gap": "no guest thread is parked in a completable HLE call; the profile's arm 0x403af0e0 and the pump 0x40014030 stay at 0 hits because the title's app layer never starts."
   }
  ],
- "next_measurement": "Log rcx at 0x4039de96 (the fan-out's first record dispatch) and resolve that pointer's vtable to name the four registered listeners and which one the profile's arm would have been.",
+ "next_measurement": "Arm the code count on the gate instructions 0x40003108-0x40003111 and log the [app+0x58] object they dereference, to confirm the app calls the profile's +0xc0 slot every frame and only its answer keeps the pump closed.",
  "verified": [
-  "(nz) build clean, ctest 34/34, 80 s run: NP callback delivered from the frame thread, wrapper 0x4039de50 entered, listener count 0, pump 0 hits.",
-  "(ob) build clean, ctest 34/34, 80 s runs: deliveries happen from the notification thread; 0x3af0e0 and 0x14030 still 0 hits."
+  "(ob) build clean, ctest 34/34, 80 s runs: deliveries happen from the notification thread; 0x3af0e0 and 0x14030 still 0 hits.",
+  "(oc) build clean, ctest 34/34, 80 s run: 19-thread inventory, usleep fixed, 0x3af0e0 and 0x14030 still 0 hits."
  ],
  "phases": [
   {

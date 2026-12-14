@@ -4796,6 +4796,20 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (oc) thread inventory and the sceKernelUsleep contract
+
+**Pattern.** `python3 tools/ref_search.py 'sceKernelUsleep sleep remaining time'`,
+`'PthreadCondWait guest thread inventory'`. shadPS4 `src/core/libraries/kernel/time.cpp` (`sceKernelUsleep`
+forwards to `usleep`, i.e. the whole requested time), RyGT `libkernel/EventFlag`. The title's own thread-entry
+table is **NOT COVERED** by any checkout.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B92 | (falsified) "the title's main thread is blocked in an HLE call we must finish" | all 19 live guest threads sit in idle waits a console also has; the thread inside guest-submitted work is `sceGnmSubmitAndFlipCommandBuffers`, so the title's loop runs | — | closed in (oc) | `work/logs/oc1.log` thread report and `scePthreadCreate` entries |
+| B93 | (fixed in oc) `sceKernelUsleep` returned early on a signal | `nanosleep(&ts, NULL)` does not report the remaining time | — | **implemented**: the full duration is now slept | `src/runtime/modules/libkernel.c:445-462` |
+| B84 | the profile's listener is not in the fan-out's four records | unchanged | the title's app layer | open | `work/logs/oc1.log` (`0 hit(s) at 0x3af0e0`) |
+| B65 | the pump gate bit is never set | unchanged | B84 | open | `work/logs/oc1.log` |
+
 ## (ob) the 0x6b93d0 wait and the second NP delivery point
 
 **Pattern.** `python3 tools/ref_search.py 'KernelWaitEventFlag wait mode clear'`,
