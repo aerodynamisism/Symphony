@@ -114,7 +114,7 @@
       "gap": "the profile job's dispatcher 0x402f7b40, which alone writes phase 3, is reached only through the std::function at 0x402f7e15 and is not yet measured"
     }
   ],
-  "next_measurement": "Break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; the field the guest reads to decide 'no quad' is the one the port is not supplying.",
+  "next_measurement": "Break at the text widget's `*+0x88` draw (called from 0x403bbb7c) and decompile the target: it is the run splitter that consumes the first letter of each uppercase run and emits the large capital.",
   "verified": [
     "(lg) exit 0 at 465 flips: P2_FRAME_DUMP=4 wrote 4 PNGs of 2,073,600 non-black (0 reverted); 40 frames graded 0.975 ratio; ctest 34/34.",
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0",

@@ -21551,3 +21551,58 @@ figures: median 1,328 colours, 100.0 % lit, colour ratio 0.975.
 **Next measurement.** Break on the guest's glyph-table entry (the structure whose cell rectangle the draw
 census reads as `T#`/uv) at the title, and compare the entry for `P`/`E`/`A`/`I` with the entry for a
 small-cap letter: the difference is the field the port is not supplying.
+
+## 2026-12-14 (lj) — the missing title glyphs are the first letter of each uppercase run; the append chain and the ctype sites are now named
+
+**What changed (diagnostics, all env-gated and silent by default).**
+1. `src/boot/boot.c:4509-4540` — `P2_WATCH_BT=1` prints the guest frame chain at a watched store. The
+   write watch named the writer's own frame but not its callers, and a store taken by the HLE
+   `libc.memcpy` hides exactly the frame that matters.
+2. `src/runtime/modules/libgnmdriver.c:11685-11705` — `P2_GLYPH_WATCH` now arms on a **glyph** draw (a
+   small quad in the copyright line's band) and uses `p2_watch_write_repeat`, so every store of the
+   window is reported. Before this it armed on any 2048-page draw, which the wordmark satisfies, and
+   every report landed at offset 0 of the window.
+3. `src/runtime/modules/libc.c:1066-1095, 1226` — `P2_CTYPE_SITES=1` prints each distinct guest code site
+   that asks for a case or class table: a text engine that chooses a size or a glyph by a case test
+   asks for one of these, so the site names the layout code without guessing its address.
+
+**What the measurement showed (`work/logs/lj1..lj5.log`).**
+- The glyph append chain, bottom up: HLE `libc.memcpy` ← guest `memcpy` `0x4154a03d` ← `0x4083ed9d` ←
+  `0x4083eac1` ← thunk `0x4083cfa1` ← the UI widget's own draw `0x403bbb7e` ← `0x446749`, `0x445dd0`,
+  `0x446abe`, `0x4016f171`. `0x4083ed97` is a **virtual call `*0x278(%rbx)` with `esi=4`**, and
+  `FUN_0083e580` (decompiled) is the quad-with-material routine behind it: `*0x2a8(…,0,param_4)` yields
+  the state, `*0xf0` accepts or refuses it, and the four corners are built from `state+0x20` and
+  `param_9`'s 3x3. `FUN_003bbac0` (decompiled) is the widget draw that selects its state and calls a
+  virtual at `+0x88`.
+- The ctype sites: `0x40373584` upper-cases a string in place through the 2-byte table
+  (`mov (%rax,%r12,2),%al`), and `0x4036caf9` / `0x4036cb48` are a trim that tests `$0x144` — the
+  guest's own `space` mask from `_Names` — against our `_Getpctype` entries. Both read what they should,
+  so the case and space tables are **not** the defect.
+- The pill decides the rule: its four letters are one size (`LAY` in the port, `PLAY` in the
+  reference), so the missing cell is not a capital-size glyph. The rule is **the first letter of each
+  run of uppercase letters**: `P` in `PLAY`, and `E`/`A`/`I` in `© 2014 ELECTRONIC ARTS INC.`; `©` and
+  `2014` are not uppercase runs and keep their first cell. The run-splitting code consumes that letter
+  and the separate large-capital emit produces nothing — no vertex record, no advance.
+
+**Honest status.** The capital entry itself is still not located, so there is no fix in this pass. What
+is new is that the emit path is named from the guest's own stack (three decompiled functions above) and
+that the case/space tables are excluded by measurement. A guess that the leading glyph was a
+capital-size font entry is **refuted** by the pill, which is one size.
+
+**Reference sweep.** `python3 tools/ref_search.py 'glyph cache atlas entry per font size missing quad'`
+and `'small caps text run drops first character'` - **NOT COVERED** by all 20 checkouts (ChonkyStation4,
+EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4); the run splitter and the glyph table are the game's own code. Nothing was copied.
+
+**Reference comparison.** The frame path did not change, and the graded run (`work/logs/lj6.log`,
+`P2_FRAME_DUMP=40 P2_FRAME_AFTER=400`, 75 s) confirms it: p2boot still writes 40 PNGs.
+
+frame diff: port `out/frames/current` 40 frames at a median of 1,328 colours (best 1,455) and 100.0 % lit against `out/frames/reference` 240 frames at a median of 1,362 colours (best 1,457, 233 lit) on the common 1280x720 grid, colour ratio 0.975; the crops and the ink-column runs recorded in (lh) still stand.
+
+**Verification.** `cmake --build build` warning-clean; `ctest --test-dir build` **34/34**; five fresh
+`./build/src/p2boot Game/CUSA00743 --timeout 75` runs, exit 0, no fault line, PNGs still written.
+
+**Next measurement.** Break at the text widget's `*+0x88` draw (called from `0x403bbb7c`) and decompile
+the target: it is the run splitter that consumes the first letter of each uppercase run and calls the
+large-capital emit.

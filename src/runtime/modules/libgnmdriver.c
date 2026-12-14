@@ -6803,6 +6803,7 @@ int p2_prim_quad_from_six(const float *x, const float *y, unsigned n)
 unsigned p2_vertex_window_first(uint32_t indx_offset);
 int p2_texel_writes(int textured, int blend, float texel_alpha);
 unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag);
+unsigned p2_watch_write_repeat(uintptr_t addr, uint64_t len, const char *tag);
 
 /* Whether a draw writes the pixel whose texel this is, from the draw's own state: a blend is the
  * guest asking for the whole texel including its alpha, so it always writes; an unblended textured
@@ -11680,14 +11681,26 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
         static int on = -1;
         if (on < 0)
             on = getenv("P2_GLYPH_WATCH") != NULL;
+        /* The window is armed on a *glyph* draw, not on any 2048-page draw: the wordmark quad shares the
+         * page and is appended once per frame at a fixed cursor, which is what the first arming
+         * measured (2026-12-14 (lj): every store landed at offset 0 of the window). A text glyph is a
+         * small quad low on the screen, so the arming waits for one. */
+        unsigned gcw = 0, gch = 0, gcp = 0;
+        struct p2_quad gq;
+        float gm[16];
+        memset(&gq, 0, sizeof(gq));
+        const int gsmall = p2_vo_surface(&gcw, &gch, &gcp) == 0 && gcw && gch &&
+                           quad_prepare_from(quad_draw_first(nverts), nverts, &gq, gm, gcw, gch) &&
+                           (gq.x1 - gq.x0) < 40.0f && (gq.y1 - gq.y0) < 45.0f &&
+                           gq.y0 > 1000.0f && gq.y1 < 1080.0f && gq.x0 > 780.0f && gq.x1 < 1130.0f;
         if (on && !armed && p2_vo_flips() >= 400u && im.dfmt == 37u && im.width == 2048u &&
-            nverts == 6u) {
+            nverts == 6u && gsmall) {
             xf_vsharp gw;
             if (xf_vsharp_at(g_xf_attr_tab, 0u, &gw) && gw.base && gw.stride == 32u) {
                 const unsigned gwf = quad_draw_first(nverts);
                 const uint64_t off = (uint64_t)gwf * 32ull;
                 const uint8_t *gh = xf_resolve(gw.base + off, 0x1000u);
-                if (gh && p2_watch_write_range((uintptr_t)gh, 0x1000u, "glyph-records")) {
+                if (gh && p2_watch_write_repeat((uintptr_t)gh, 0x1000u, "glyph-records")) {
                     armed = 1;
                     fprintf(stderr, "[glyphwatch] armed at draw #%lu: base 0x%llx first %u host %p\n",
                             draw_no, (unsigned long long)gw.base, gwf, (const void *)gh);

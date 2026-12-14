@@ -1060,12 +1060,35 @@ static void trie_probe(uint64_t caller)
     }
 }
 
+/* `P2_CTYPE_SITES=1`: every distinct guest code site that asks for a case or class table, once.
+ * A text engine that decides a character's size or glyph by a case test calls one of these, so the
+ * site names the layout code without having to guess its address. */
+static void ctype_site_probe(const char *which, uint64_t caller)
+{
+    static int on = -1;
+    static uint64_t seen[64];
+    static unsigned nseen;
+    if (on < 0)
+        on = getenv("P2_CTYPE_SITES") != NULL;
+    if (!on)
+        return;
+    for (unsigned i = 0; i < nseen; i++)
+        if (seen[i] == caller)
+            return;
+    if (nseen < 64u) {
+        seen[nseen++] = caller;
+        fprintf(stderr, "[ctype] %s asked from guest 0x%llx (site %u)\n", which,
+                (unsigned long long)caller, nseen);
+    }
+}
+
 static uint64_t h_getptoupper(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
                               uint64_t a6)
 {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     if (!g_case_tables_ready)
         build_case_tables();
+    ctype_site_probe("_Getptoupper", p2_guest_active_caller());
     trie_probe(p2_guest_active_caller());
     return (uint64_t)(uintptr_t)g_upper;
 }
@@ -1200,6 +1223,7 @@ static uint64_t h_getpctype(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, 
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     if (!g_ctype_std_ready)
         build_ctype_std_table();
+    ctype_site_probe("_Getpctype", p2_guest_active_caller());
     return (uint64_t)(uintptr_t)&g_ctype_std[1];
 }
 

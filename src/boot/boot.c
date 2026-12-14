@@ -4508,6 +4508,34 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                              g_write_ranges[i].f_import[0] ? g_write_ranges[i].f_import : "unknown",
                              g_write_ranges[i].f_caller);
                     write_str(line);
+                    /* `P2_WATCH_BT=1`: the guest frame chain at the first reported stores. A store
+                     * taken by an HLE libc call hides its caller one frame up, so the function that
+                     * performs the write has to be named together with the frames that called it. */
+                    {
+                        static int want_bt = -1;
+                        if (want_bt < 0)
+                            want_bt = getenv("P2_WATCH_BT") != NULL;
+                        if (want_bt) {
+                            char bt[192];
+                            uint64_t rbp = (uint64_t)uc->uc_mcontext.gregs[REG_RBP];
+                            for (unsigned k = 0; k < 12u && rbp; k++) {
+                                if (!p2_hle_guest_pointer((uintptr_t)rbp, 16))
+                                    break;
+                                const uint64_t next = *(const uint64_t *)(uintptr_t)rbp;
+                                const uint64_t ret = *(const uint64_t *)(uintptr_t)(rbp + 8);
+                                unsigned long long goff = 0;
+                                if (g_image && ret >= (unsigned long long)(uintptr_t)g_image->base)
+                                    goff = ret - (unsigned long long)(uintptr_t)g_image->base;
+                                snprintf(bt, sizeof(bt),
+                                         "[writewatch]   frame %u rbp 0x%llx ret 0x%llx (guest 0x%llx)\n",
+                                         k, (unsigned long long)rbp, (unsigned long long)ret, goff);
+                                write_str(bt);
+                                if (next <= rbp)
+                                    break;
+                                rbp = next;
+                            }
+                        }
+                    }
                 }
             }
             /* The store has not run yet, so its value is read from the source register the instruction
