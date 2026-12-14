@@ -269,7 +269,8 @@ for example `0x4019b141 (guest 0x19b141 (LOAD 0 rx))`. The second is **image-rel
 base `0x40000000` before looking it up, otherwise `0x19b141` looks like code in a separate low-loaded
 module that does not exist (pass (bd) lost a pass to that). The same rule applies to
 `P2_CODE_COUNT`, whose argument is an offset (`2fb020` for `0x402fb020`), and to `P2_BREAK_GUEST`,
-whose argument is an absolute address (`0x402fb020`). `tools/disasm_range.py` takes absolute addresses
+which accepts either the offset (`351c0d`) or the biased guest address (`0x40351c0d`); the base is
+added exactly once. `tools/disasm_range.py` takes absolute addresses
 because it disassembles with `--adjust-vma=0x40000000`.
 
 objdump -D -b binary -m i386:x86-64 --adjust-vma=0x40000000 \
@@ -560,3 +561,7 @@ Every hit prints the object it names (`rdi`, its vtable, `rdi+0x18/0x1c/0x20/0x4
 needed because an object can hold its `Widget` base at `+8`: `Widget::SetVisible` stores visibility at
 `Widget+0x84` (`0x405d3828`), so on the object the vtable names that byte is `+0x8c`, and `+0x84` of the object
 itself is some other field. Reading only `+0x84` gives a false "hidden".
+
+Since (jq) a hit line starts with `hit=N/cap`: the site reports once by default, and
+`P2_BREAK_HIT_CAP=<n>` (2..1024) single-steps and re-arms it for a bounded run of hits, which is how the
+publish and the detach were separated on the same address.

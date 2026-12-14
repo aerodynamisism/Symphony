@@ -20682,3 +20682,103 @@ at 100.0 % lit, B `out/lz-settled/flip-0460.png` 1,433 colours at 100.0 % lit, r
 **Next measurement.** Make the INT3 probe report every hit at `0x4017a230` (a hit cap instead of one per
 address) and read `rsi` on each: the hit with `rsi = 0` is the detach, and the same log line then carries its
 `ret`, which is the caller the driver field could not give.
+## (jq) the repeatable INT3 probe and the fade's real state machine: two 500 ms phases, then the target wait, 2026-12-13
+
+**What was changed.** `src/boot/boot.c` / `boot.h`: the INT3 probe now accepts `P2_BREAK_HIT_CAP=<n>`
+(default `1`, maximum `1024`). Each hit prints `hit=N/cap`, the original instruction is single-stepped, and
+the site is re-armed only after that instruction executes; the pending step is matched by host TID and
+site, so another probe's `SIGTRAP` is not swallowed. The first-hit register handoff (`g_brk_seen_rax/rdi`)
+is deduplicated on the site, so a repeat run does not fill all six historical slots. Malformed, zero,
+negative and overflowing caps fall back to `1`. New `tests/test_breakpoint.c` (registered as ctest
+`breakpoint`) pins those cases. The same file adds `p2_read_u32()` and the `P2_SM` line now reads the
+pending transition's state (`+0x8`) and its own timer (`+0x40`: done byte, elapsed, duration) beside the
+manager's timer. Status: `implemented`, `unit-tested`, `guest-verified` (probe); the 4-byte reader is
+`implemented`, `guest-verified`.
+
+**Commands and results.** `cmake --build build` (warning-clean); `ctest --test-dir build -E pass_commit`
+32/32 (the total is 33 with `pass_commit`, and `breakpoint` is one of the 32);
+
+```
+P2_BREAK_GUEST=0x351c0d P2_BREAK_HIT_CAP=64 P2_SM=1 ./build/src/p2boot Game/CUSA00743 --timeout 45
+  -> exit 0, 622 flips, 19.3 flips/s, out/logs/jq15.log
+P2_BREAK_GUEST=0x351c0d P2_BREAK_HIT_CAP=128 P2_SM=1 ./build/src/p2boot Game/CUSA00743 --timeout 60
+  -> exit 0, 540 flips, 11.6 flips/s, 128 hits, out/logs/jq23.log
+./build/src/p2boot Game/CUSA00743 --timeout 25   -> exit 0, 507 flips, 42.0/s, out/logs/jq21.log
+./build/src/p2boot Game/CUSA00743 --timeout 45   -> exit 0, 535 flips, 16.7/s, out/logs/jq22.log
+./build/src/p2boot Game/CUSA00743 --timeout 60   -> exit 0, 548 flips, 11.9/s, out/logs/jq24.log
+P2_CODE_COUNT=0x403b1460 P2_CODE_COUNT_MAX=2 ./build/src/p2boot Game/CUSA00743 --timeout 25
+  -> exit 0, 0 hit(s), 51.8/s, out/logs/jq20.log
+```
+
+**The repeatable probe, guest-verified.** `0x351c0d` is the controller's state-0 gate (`mov 0x60(%rbx),%rdi;
+call 0x402ac130`). The 64-hit run reports `hit=1/64` … `hit=64/64`, all with `ret=0x4035167b`, `rbx` =
+`TitleStateController` (`vt 0x40c37300`) and `rdi` = the screen manager (`[ctl+0x60]`). The 128-hit run does
+the same and also reaches the pending transition's final line. The probe costs about 3 ms per hit:
+19.3 flips/s at 64 hits and 11.6 flips/s at 128 hits against 42–55 flips/s for a plain run, and it is
+opt-in.
+
+**The timer was misread, not stopped.** Before the reader fix the `P2_SM` line printed
+`telapsed=0x0(0.000) tdur=0xff43fa0000` (`out/logs/jq14.log`): `p2_read_qword` requires an 8-byte-aligned
+address and the field is at `timer+0xc`, so it refused the read and left the caller's zero. With
+`p2_read_u32` the same field reads `0x43fa0000`, exactly 500.000 ms, and advances in 16.667 ms steps
+(`out/logs/jq23.log`). The transition's own timer at `+0x40` is the **same object** as the manager's
+`+0x48` in every line (`timer+0x40=0x…4980`, `timer+0x48=0x…4980`), so there is no second, unread timer.
+
+**What the state machine actually does, measured at 123 reports.** The pending
+`FadeToBlackTransition` (`vt 0x40c2b5f0`) runs:
+
+| reports | transition state `+0x8` | timer `+0x40` / manager `+0x48` | next |
+| --- | --- | --- | --- |
+| 31 | 2 | `0.000` → `500.000` ms, done byte still 0 at the 500.000 sample | state 3, timer reset to 0, duration 500 |
+| 31 | 3 | `0.000` → `500.000` ms, then done = 1 | state 4 |
+| 60 | 4 | stays `500.000`, done = 1 | calls the target's `vt[0x60]` and checks its `vt[0x50]` |
+| 1 | — (`pending+0x80=0x0`) | — | `cur+0x90` becomes the target `0x…af9620`, `vt 0x40c2bde0` |
+
+So the fade is **not stuck in state 3**: state 2 and state 3 each wait on the same 500 ms timer, and state 4
+waits on its target's readiness (`vt[0x50]`). In the 64-hit run the pending cleared early enough for the
+switch to reach `state(0x220)=2` with `+0x1c=1` at flip 518, and `[driver+0x38]` was republished to the
+scene key (`out/logs/jq15.log`). The state-2 line's `[pump]` reading is `scene(mgr+0x38)=0x…18d0`,
+`profile(scene+0x58)=0x…b210`, `+0xb0=0x00`, `pump_gate=0 pump_would=1`: the scene exists, but the App's
+pump is still skipped on the profile flag's bit 0.
+
+**What this corrects.** The pass's own earlier reading — `FadeToBlackTransition` stuck in state 3 because
+`transition+0x40`'s done flag never becomes true, with the manager timer frozen at `0.0` — was a reader
+artifact. The timer reaches 500.000 ms twice, the transition runs 2→3→4, and the pending is consumed. This
+entry supersedes that unrecorded reading; no earlier `BOOTLOG` conclusion is edited.
+
+**What is still open.** State 4's wait is the target's readiness, and its length varies: immediate in
+`jq15`, 60 reports in `jq23`, and **no plain run** (25 s, 45 s, 60 s; 507, 535, 548 flips) has shown the
+switch leave state 1. The run that cleared the pending ended on that same report, before the controller's
+next state-0 tick could be captured, so the state-2 entry is observed (`jq15`) but the tick that follows
+`pending=0` is not. `0x403b1460`, the only writer of `OrbisProfileData+0xb0` bit 0 (store `0x403b154a`),
+counts **0 hits** in a plain 25 s run (`jq20.log`), so the pump gate that remains at the observed state-2
+edge is still unexplained by a running guest function.
+
+**Regression gate and a startup fault.** `scripts/headless_probe.sh --seconds 20` reports **OK**,
+52.9 flips/s, 704 buffers, 170,654 packets, 13,453 draws, 0 unresolvable, 355 exports
+(`out/logs/jq-headless.txt`), so the diagnostic changes do not move the frame path. One capture attempt
+(`P2_FLIP_AT_DRAW=17000`, `out/logs/jq18.log`) faulted during start-up at guest `0x766388` with
+`SIGSEGV address 0x0`, exit 139; it did not recur in the later runs, and it is before the capture point,
+so it is recorded as an intermittent start-up fault rather than a frame-dump result.
+
+**Frame.** `out/jq16/flip-0456.png`: the title has already been replaced by a partially composed next
+surface — black upper left, a diagonal grey-to-white lower right, and one small glyph near the centre; 32
+colours at 49.8 % lit. The title itself was captured in (jp) at flip 443, ten flips before this pass's
+window; this capture is recorded as a partial composition, not as the title.
+
+frame diff: `python3 tools/frame_compare.py out/jq16 --against out/ref-reference/frames` -> A `out/jq16`:
+1 frame, 32 colours at 49.8 % lit; B `out/ref-reference/frames`: 180 frames, median 1,361 colours (best
+1,449) at 100.0 % lit; colour ratio 0.024, median lit +50.2 pp.
+
+**Reference sweep.** `python3 tools/ref_search.py 'INT3 breakpoint trap restore single step hit cap'` and
+`'hardware breakpoint perf_event_open write watch'` report **NOT COVERED** by all 20 checkouts, so nothing
+was copied.
+
+**Reference comparison.** No reference emitter capture is available on this machine (`docs/TOOLING.md`), so
+the comparison is `tools/frame_compare.py` against the stored reference frames at this run's own dump
+index: A `out/jq16/flip-0456.png` 32 colours at 49.8 % lit, B `out/ref-reference/frames` median 1,361
+colours at 100.0 % lit, colour ratio 0.024, median lit +50.2 pp.
+
+**Next measurement.** Name the pending fade's target class (vtable `0x40c2bde0`) and its `vt[0x50]`
+readiness, whose duration varies (immediate in `jq15`, 60 reports in `jq23`) and has not cleared in a plain
+run.

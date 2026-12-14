@@ -3622,6 +3622,19 @@ on, a guest run reaches `+0x1c = 1` and switch state 2 (`out/logs/mv9.log`) but 
 (`+0x330 = 0x40cb09a0`) is not the title scene. Default runs are unchanged: 44.4 flips/s, state 1, title
 drawn. Status of the phase advance: **partial** (reaches the phase, wrong scene).
 
+### The pending fade's state machine, measured, 2026-12-13 (jq)
+
+The switch state 0 is held by the screen manager's `+0x88` membership byte while a pending
+`FadeToBlackTransition` (vtable `0x40c2b5f0`, ctor `0x402ae9e0`) exists. Its update `0x402aeaf0` runs
+state 2 -> 3 -> 4: states 2 and 3 each wait on the timer at `transition+0x40`, which is the **same
+object** as the manager's `+0x48`, and it reads `0.000` -> `500.000` ms with its done byte at `+0x8`
+set; state 4 calls the target's `vt[0x60]` and waits for the target's `vt[0x50]`; only then state 5 and
+the manager consumes the pending at `0x402ad3a5`. Measured with `P2_BREAK_HIT_CAP` at `0x351c0d`
+(`out/logs/jq23.log`): 31 reports in state 2, 31 in state 3, 60 in state 4, then `pending+0x80=0x0`
+and `cur` becomes the target (`vt` `0x40c2bde0`). `0x402ad568` writes `+0x88=1` only when the pending
+is null, so the controller's next state-0 tick at `0x40351c0d` opens the gate. No export behaviour
+changed; the phase advance remains **partial** and the opt-in `P2_CTRL_ADVANCE` path is untouched.
+
 ### The scene registry behind `+0x48`, measured empty, 2026-12-13 (ak)
 
 `0x40353470` (TitleStateController, vtable slot 0x1b8) fills `[this+0x48]` from

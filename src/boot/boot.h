@@ -93,4 +93,8 @@ void p2_boot_run(p2_image *img, int timeout_seconds);
 /* Reports where a guest address (a host address in the image) lives. */
 const char *p2_guest_label(const p2_image *img, uint64_t addr, char *buf, size_t buf_len);
 
+/* Per-address report limit for P2_BREAK_GUEST. Kept here so the parser and its
+ * boundary cases can be tested without entering a guest image. */
+unsigned p2_break_hit_cap(const char *text);
+
 #endif /* P2_BOOT_BOOT_H */

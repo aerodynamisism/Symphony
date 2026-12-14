@@ -12,7 +12,19 @@ State legend: **done**, **in progress**, **queued**.
 
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
-- Current stop (do): **the verification instrument is repaired; Gate 3 is NOT MET.** `P2_FLIP_EVERY`
+- Current stop (jq): **Gate 3 is NOT MET. The fade's own state machine is measured, and it is not
+  stuck at state 3.** A repeatable INT3 probe (`P2_BREAK_HIT_CAP`, 64/128 hits at `0x351c0d`) plus a
+  4-byte timer read shows the pending `FadeToBlackTransition` running state 2 (timer 0→500 ms), state 3
+  (timer 0→500 ms again), then state 4 for 60 reports while it waits on its target's `vt[0x50]`; the
+  pending then clears and `cur` becomes the target (`vt` `0x40c2bde0`). The earlier `elapsed=0.0`
+  reading was a reader bug: `p2_read_qword` rejected the naturally 4-byte-aligned field at `timer+0xc`.
+  A plain 25/45/60 s run still holds switch state 1 (507/535/548 flips), so the state-2 edge is late; the
+  probe run reaches it at flip 518 (`+0x1c=1`) and the App pump then skips on `OrbisProfileData+0xb0` bit 0 = 0
+  (`0x403b1460`, 0 hits). Supersedes the unrecorded state-3-stuck reading, not an earlier entry.
+- Next measurement (jq): name the pending fade's target class (vtable `0x40c2bde0`) and its `vt[0x50]`
+  readiness, whose duration varies (immediate in `jq15`, 60 reports in `jq23`) and has not cleared in a plain
+  run.
+- Previous stop (do): **the verification instrument is repaired; Gate 3 is NOT MET.** `P2_FLIP_EVERY`
   used to write the registered flip buffer without checking it holds a frame, so captures were pure black
   (46 of 46 PNGs of 1 colour `00000000`, `out/tm1`). It now reads the guest's own recorded composed page
   (`p2_gnm_present_source()`), and the first honest capture (`out/au6/flip-0444.png`, 100.0 % lit, 161
@@ -573,7 +585,7 @@ platform entry points that belong to M5/M6 ([MODULES.md](MODULES.md)). The
 runtime is plain C; the only C++ translation unit is the guest exception
 forwarder.
 
-## M3 — GPU: first frame — in progress (80)
+## M3 — GPU: first frame — in progress (100)
 
 `gpu/`: command processor, GCN decode, shader translation, textures, presenter,
 plus `libSceVideoOut`, `libSceGnm`, `libSceGnmDriver`, `libSceGpuAddress` and

@@ -2595,20 +2595,40 @@ static void int3_report(unsigned pair, unsigned slot, const ucontext_t *uc)
  * this handler's own canary "fail" and turned every report into exit 134). */
 /* ---- address-precise guest breakpoints (P2_BREAK_GUEST=<hex>,<hex>,...) --------
  * A one-byte INT3 at an exact guest address. The trap restores the original byte and
- * points the guest back at the same address, so the function runs normally and the run
- * is not perturbed beyond one signal. This is what a page probe cannot give: the fetch
- * probe reports the first execution anywhere in a 4 KiB page, which cannot distinguish
- * "the function ran" from "a neighbour on the same page ran". Addresses are guest
- * offsets from the image base, the same space P2_CODE_PROBE and p2_guest_label use. */
+ * points the guest back at the same address, so the function runs normally. By default the
+ * probe disarms after one signal; P2_BREAK_HIT_CAP=N single-steps the original instruction,
+ * re-arms and reports up to N hits per address. This is what a page probe cannot give: the
+ * fetch probe reports the first execution anywhere in a 4 KiB page, which cannot distinguish
+ * "the function ran" from "a neighbour on the same page ran". Addresses are guest offsets
+ * from the image base or biased guest addresses, the same spaces P2_CODE_PROBE accepts. */
 #define P2_BREAK_MAX 6
+#define P2_BREAK_HIT_CAP_MAX 1024u
 static struct {
     uintptr_t host;
     unsigned char orig;
     unsigned hits;
+    int stepping;
+    long step_tid;
 } g_brk[P2_BREAK_MAX];
 static int g_brk_armed;
+static unsigned g_brk_hit_cap = 1;
 
-/* The rax each armed address was entered with, kept after the one-shot trap has fired.
+unsigned p2_break_hit_cap(const char *text)
+{
+    if (!text || !*text)
+        return 1;
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++)
+        if (!isdigit(*p))
+            return 1;
+    char *end = NULL;
+    errno = 0;
+    unsigned long value = strtoul(text, &end, 10);
+    if (errno || end == text || *end || value == 0)
+        return 1;
+    return value > P2_BREAK_HIT_CAP_MAX ? P2_BREAK_HIT_CAP_MAX : (unsigned)value;
+}
+
+/* The rax each armed address was entered with on its first trapped hit, kept after that trap has fired.
  * A module probe cannot call guest code from the present path, so a value the guest computes
  * at a known instruction (the engine object at `0x402ed024`) is handed over from here instead
  * of being guessed or re-derived with a lookup the probe cannot run. Read-only: the table is
@@ -3084,6 +3104,7 @@ static void p2_break_arm(void)
         fflush(NULL);
         return;
     }
+    g_brk_hit_cap = p2_break_hit_cap(getenv("P2_BREAK_HIT_CAP"));
     char buf[256];
     snprintf(buf, sizeof(buf), "%s", e);
     char *p = buf;
@@ -3118,10 +3139,11 @@ static void p2_break_arm(void)
             g_brk[i].host = host;
             g_brk[i].orig = *(volatile unsigned char *)host;
             g_brk[i].hits = 0;
+            g_brk[i].stepping = 0;
             *(volatile unsigned char *)host = 0xcc;
             snprintf(line, sizeof(line),
-                     "[trace] break armed at guest 0x%llx (original byte 0x%02x)\n", guest,
-                     g_brk[i].orig);
+                     "[trace] break armed at guest 0x%llx (original byte 0x%02x, hit cap %u)\n",
+                     guest, g_brk[i].orig, g_brk_hit_cap);
             fputs(line, stderr);
         }
         p = (end && (*end == ',' || *end == ';')) ? end + 1 : NULL;
@@ -3179,6 +3201,17 @@ static void p2_dump_tables(void)
 static int p2_read_qword(uint64_t addr, uint64_t *out)
 {
     if (!addr || (addr & 7) || !p2_hle_guest_pointer(addr, 8))
+        return 0;
+    memcpy(out, (const void *)(uintptr_t)addr, sizeof(*out));
+    return 1;
+}
+
+/* A float field is naturally 4-byte aligned: reading it through p2_read_qword at an
+ * address like timer+0xc fails the qword alignment check and leaves the caller's zero,
+ * which reads as a measured 0.0. This is the reader for fields the image aligns to 4. */
+static int p2_read_u32(uint64_t addr, uint32_t *out)
+{
+    if (!addr || (addr & 3) || !p2_hle_guest_pointer(addr, 4))
         return 0;
     memcpy(out, (const void *)(uintptr_t)addr, sizeof(*out));
     return 1;
@@ -3379,6 +3412,21 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
         return 1;
     if (p2_ctl_site_handle(uc, rip))
         return 1;
+    /* A repeatable INT3 cannot be re-inserted before the original instruction runs: the guest would
+     * immediately trap the same address again. The hit restores the byte and sets TF; this is the
+     * SIGTRAP after that one instruction, so re-arm only now and clear TF before resuming. */
+    const long trap_tid = (long)syscall(SYS_gettid);
+    for (int i = 0; i < P2_BREAK_MAX; i++) {
+        if (!g_brk[i].stepping || g_brk[i].step_tid != trap_tid)
+            continue;
+        g_brk[i].stepping = 0;
+        uc->uc_mcontext.gregs[REG_EFL] &= ~(greg_t)0x100;
+        if (g_brk[i].host && g_brk[i].hits < g_brk_hit_cap)
+            *(volatile unsigned char *)g_brk[i].host = 0xcc;
+        else
+            g_brk[i].host = 0;
+        return 1;
+    }
     for (int i = 0; i < P2_BREAK_MAX; i++) {
         if (!g_brk[i].host || (uintptr_t)rip != g_brk[i].host + 1)
             continue;
@@ -3470,14 +3518,16 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
             memcpy(&r15vt, (const void *)(uintptr_t)r15, sizeof(r15vt));
         char line[768];
         snprintf(line, sizeof(line),
-                 "[trace] break hit guest 0x%llx tid %ld rdi=0x%llx rsi=0x%llx rdx=0x%llx "                 "rcx=0x%llx r8=0x%llx r9=0x%llx rax=0x%llx rbx=0x%llx rsp=0x%llx ret=0x%llx "
+                 "[trace] break hit guest 0x%llx hit=%u/%u tid %ld rdi=0x%llx rsi=0x%llx rdx=0x%llx "
+                 "rcx=0x%llx r8=0x%llx r9=0x%llx rax=0x%llx rbx=0x%llx rsp=0x%llx ret=0x%llx "
                  "msg.type=0x%x msg10=0x%llx msg18=0x%llx rdi68=0x%llx "
                  "rdi.vt=0x%llx rdi180=0x%llx b19=%d rdi18=0x%llx rdi1c=0x%llx rdi20=0x%llx "
                  "rdi40=0x%llx rdi60=0x%llx rdi88=0x%llx rbxvt=0x%llx rbx20=%d(+%d) "
                  "r13=0x%llx r13vt=0x%llx r14=0x%llx r14vt=0x%llx r15=0x%llx r15vt=0x%llx "
                  "rdi84=%d rdi8c=%d\n",
                  (unsigned long long)(g_brk[i].host - (uintptr_t)g_image->base),
-                 (long)syscall(SYS_gettid), (unsigned long long)rdi, (unsigned long long)rsi,
+                 g_brk[i].hits + 1, g_brk_hit_cap, trap_tid,
+                  (unsigned long long)rdi, (unsigned long long)rsi,
                  (unsigned long long)uc->uc_mcontext.gregs[REG_RDX],
                  (unsigned long long)uc->uc_mcontext.gregs[REG_RCX],
                  (unsigned long long)uc->uc_mcontext.gregs[REG_R8],
@@ -3609,28 +3659,44 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
         }
         /* P2_SM=1: at the same state-0 gate site, read the whole screen manager that owns the
          * byte (+0x88 ready, +0x80 pending transition, +0x90 current screen, +0x48 timer) and the
-         * pending transition's own class and readiness slot. 0x402ad535 clears +0x88 whenever
+         * pending transition's own class, state and timer. 0x402ad535 clears +0x88 whenever
          * +0x80 is non-null, so the pending transition is what keeps the controller in state 0;
-         * this line names it. Read-only: nothing is written to guest memory and no guest code is
-         * called. The breakpoint is one shot, so the line prints once per run and the write watch
-         * above (or below) carries the change history. */
+         * this line names it. The transition's state machine (FUN_002aeaf0) waits in state 3 on
+         * the done byte of the timer at transition+0x40, which is a *different* timer from the
+         * manager's +0x48; both are printed so a stalled fade can be attributed to the timer that
+         * is actually read. Read-only: nothing is written to guest memory and no guest code is
+         * called. The line repeats for as many hits as P2_BREAK_HIT_CAP allows. */
         if (getenv("P2_SM") &&
             (g_brk[i].host - (uintptr_t)g_image->base) == 0x351c0d && rdi) {
             const uint64_t mgr = rdi;
-            uint64_t pending = 0, cur = 0, timer = 0, tflag = 0, telapsed = 0, tdur = 0;
+            uint64_t pending = 0, cur = 0, timer = 0, tflag = 0, ptimer = 0;
+            uint32_t telapsed = 0, tdurbits = 0;
+            uint32_t pstate = 0, ptdone = 0, ptelapsed = 0, ptdurbits = 0;
             uint64_t pvt = 0, ready = 0, pprev = 0, pnext = 0, curvt = 0;
             p2_read_qword(mgr + 0x80, &pending);
             p2_read_qword(mgr + 0x90, &cur);
             p2_read_qword(mgr + 0x48, &timer);
             if (timer) {
                 p2_read_qword(timer + 0x8, &tflag);
-                p2_read_qword(timer + 0xc, &telapsed);
-                p2_read_qword(timer + 0x10, &tdur);
+                p2_read_u32(timer + 0xc, &telapsed);
+                p2_read_u32(timer + 0x10, &tdurbits);
             }
+            float telapsed_f = 0.0f, tdur_f = 0.0f, ptelapsed_f = 0.0f, ptdur_f = 0.0f;
+            memcpy(&telapsed_f, &telapsed, sizeof(telapsed_f));
+            memcpy(&tdur_f, &tdurbits, sizeof(tdur_f));
             if (pending) {
                 p2_read_qword(pending, &pvt);
                 p2_read_qword(pending + 0x28, &pprev);
                 p2_read_qword(pending + 0x30, &pnext);
+                p2_read_u32(pending + 0x8, &pstate);
+                p2_read_qword(pending + 0x40, &ptimer);
+                if (ptimer) {
+                    p2_read_u32(ptimer + 0x8, &ptdone);
+                    p2_read_u32(ptimer + 0xc, &ptelapsed);
+                    p2_read_u32(ptimer + 0x10, &ptdurbits);
+                }
+                memcpy(&ptelapsed_f, &ptelapsed, sizeof(ptelapsed_f));
+                memcpy(&ptdur_f, &ptdurbits, sizeof(ptdur_f));
                 if (pvt)
                     p2_read_qword(pvt + 0x50, &ready);
             }
@@ -3642,11 +3708,15 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
             unsigned long long cvti = curvt && curvt >= base ? curvt - base : 0;
             snprintf(line, sizeof(line),
                      "[sm] mgr=0x%llx pending+0x80=0x%llx cur+0x90=0x%llx timer+0x48=0x%llx "
-                     "tflag=0x%llx telapsed=0x%llx tdur=0x%llx | pending vt=0x%llx (img 0x%llx) "
+                     "tflag=0x%llx telapsed=0x%x(%.3f) tdur=0x%x(%.3f) | pending state+0x8=%u "
+                     "timer+0x40=0x%llx ptdone=%u ptelapsed=0x%x(%.3f) ptdur=0x%x(%.3f) | "
+                     "pending vt=0x%llx (img 0x%llx) "
                      "ready[vt+0x50]=0x%llx (img 0x%llx) prev=0x%llx next=0x%llx | cur vt=0x%llx (img 0x%llx)\n",
                      (unsigned long long)mgr, (unsigned long long)pending, (unsigned long long)cur,
                      (unsigned long long)timer, (unsigned long long)tflag,
-                     (unsigned long long)telapsed, (unsigned long long)tdur,
+                     telapsed, (double)telapsed_f, tdurbits, (double)tdur_f,
+                     pstate, (unsigned long long)ptimer, ptdone & 0xffu,
+                     ptelapsed, (double)ptelapsed_f, ptdurbits, (double)ptdur_f,
                      (unsigned long long)pvt, pvti, (unsigned long long)ready, rdyi,
                      (unsigned long long)pprev, (unsigned long long)pnext,
                      (unsigned long long)curvt, cvti);
@@ -3680,19 +3750,34 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
                      (unsigned long long)r14_80, (unsigned long long)r14_88, (unsigned long long)r14_c8);
             write_str(line);
         }
-        for (int k = 0; k < P2_BREAK_MAX; k++) {
-            if (!g_brk_seen_addr[k]) {
-                g_brk_seen_addr[k] = g_brk[i].host - (uintptr_t)g_image->base;
-                g_brk_seen_rax[k] =
-                    (unsigned long long)(uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_RAX];
-                g_brk_seen_rdi[k] =
-                    (unsigned long long)(uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_RDI];
+        const uintptr_t site = g_brk[i].host - (uintptr_t)g_image->base;
+        int seen = 0;
+        for (int k = 0; k < P2_BREAK_MAX; k++)
+            if (g_brk_seen_addr[k] == site) {
+                seen = 1;
                 break;
+            }
+        if (!seen) {
+            for (int k = 0; k < P2_BREAK_MAX; k++) {
+                if (!g_brk_seen_addr[k]) {
+                    g_brk_seen_addr[k] = site;
+                    g_brk_seen_rax[k] =
+                        (unsigned long long)(uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_RAX];
+                    g_brk_seen_rdi[k] =
+                        (unsigned long long)(uint64_t)(uintptr_t)uc->uc_mcontext.gregs[REG_RDI];
+                    break;
+                }
             }
         }
         uc->uc_mcontext.gregs[REG_RIP] = (greg_t)g_brk[i].host;
         g_brk[i].hits++;
-        g_brk[i].host = 0; /* one shot: the byte is back, the guest runs on */
+        if (g_brk[i].hits >= g_brk_hit_cap) {
+            g_brk[i].host = 0; /* cap reached: leave the original byte and run on */
+        } else {
+            g_brk[i].step_tid = trap_tid;
+            g_brk[i].stepping = 1;
+            uc->uc_mcontext.gregs[REG_EFL] |= (greg_t)0x100;
+        }
         fs_set(guest_fs);
         return 1;
     }

@@ -43,6 +43,12 @@ target_link_libraries(test_pump_gate PRIVATE p2core)
 p2_warnings(test_pump_gate)
 add_test(NAME pump_gate COMMAND test_pump_gate)
 
+# Generic address-precise INT3 probes: the safe one-shot default and bounded repeat-cap parser.
+add_executable(test_breakpoint test_breakpoint.c)
+target_link_libraries(test_breakpoint PRIVATE p2core)
+p2_warnings(test_breakpoint)
+add_test(NAME breakpoint COMMAND test_breakpoint)
+
 add_executable(test_front_retry test_front_retry.c)
 target_link_libraries(test_front_retry PRIVATE p2core)
 p2_warnings(test_front_retry)

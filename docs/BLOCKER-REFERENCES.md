@@ -4623,3 +4623,20 @@ COVERED** by all 20 checkouts.
 | --- | --- | --- | --- | --- | --- |
 | B37 | the App's pump `0x40014030` never runs | the detach is announced to `[[[0x40d1d5a8]+0x900]+0x8]` (thunk `0x4017a230`) whose measured caller is the observer broadcast `0x4039eb50` (`call *0x28`), but the sampled hit is the publish (`rsi` non-null) | a hit cap on the INT3 probe so the detach's `rsi = 0` hit is captured | open, measured | `out/logs/jp6.log`, `out/logs/jp1.log` |
 | B46 | the INT3 probe reports one hit per address | the detach and the publish both enter `0x4017a230`, and only the first is logged | none | open, measured | `out/logs/jp6.log` (1 hit, `rsi` non-null) |
+
+
+## (jq) the repeatable INT3 probe, the 4-byte timer read, and the fade's real state machine
+
+**Pattern.** `python3 tools/ref_search.py 'INT3 breakpoint trap restore single step hit cap'` and
+`'hardware breakpoint perf_event_open write watch'` — **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). Nothing was copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B46 | the INT3 probe reports one hit per address | **Fixed**: `P2_BREAK_HIT_CAP` (default 1, cap 1024) single-steps and re-arms a bounded number of times; malformed input falls back to 1; pending step matched by host TID and site | none | `implemented`, `unit-tested`, `guest-verified` | ctest `breakpoint`; `out/logs/jq15.log` (64 hits at `0x351c0d`), `out/logs/jq23.log` (128) |
+| B47 | the screen-manager timer read as `0.0` | `p2_read_qword` rejects an 8-byte read at `timer+0xc`, so the float at `+0xc` was never read; the fields are 4-byte aligned | none | **Fixed**: `p2_read_u32` | `out/logs/jq14.log` (`telapsed=0x0`) vs `jq23.log` (`0.000 -> 500.000`) |
+| B48 | the pending `FadeToBlackTransition` was called stuck in state 3 | **Refuted by measurement**: the state machine runs 2 (31 hits, timer 0→500) → 3 (31 hits, timer 0→500) → 4 (60 hits waiting on the target's `vt[0x50]`), then state 5 and the pending clears. The transition's `+0x40` timer is the *same object* as the manager's `+0x48`, not a separate, unread timer | the target's readiness in state 4 | open, measured | `out/logs/jq23.log` (`pending state+0x8=2/3/4`, `ptdone=1`, `ptelapsed=…500.000`, final `pending+0x80=0x0`) |
+| B49 | the controller's state-0 gate read `[ctl+0x60]+0x88 == 0` | consequence of B48: while a pending transition exists the manager clears `+0x88`; only after the pending clears (hit 128 in the probe run) can the next tick open the gate | B48, then the controller's state-2 body | open, measured | `out/logs/jq23.log`; `out/logs/jq15.log` (`state(0x220)=2 … +0x1c=1` at flip 518) |
+| B50 | the App's pump `0x40014030` still skips at the state-2 edge | the scene is present (`[driver+0x38]` non-null) but `OrbisProfileData+0xb0` bit 0 is 0, so `pump_gate=0`; the only writer `0x403b1460` counts 0 hits in a plain 25 s run | the profile completion routine | open, measured | `out/logs/jq15.log`, `out/logs/jq20.log` (`0 hit(s) at guest 0x3b1460`) |
