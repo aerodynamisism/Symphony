@@ -4796,6 +4796,21 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (nr) RyGT joins the sweep, and the four missing NpManager imports
+
+**Pattern.** `python3 tools/ref_search.py 'sceSaveDataDirNameSearch'`,
+`'sceNpGetState signed in'`, `'listener notify ready flag'`. Coverage: save-data search — ChonkyStation4
+`OS/Libraries/SceSaveData/SceSaveData.cpp:197`, GPCS4 `SceModules/SceSaveData/sce_savedata_export.cpp:12`,
+RyGT `core/libs/prx/libSceSaveData.native/Export.cpp:298`, Ryty `:264`. `sceNpGetState signed in` and
+`listener notify ready flag` — **NOT COVERED** by all 21 checkouts (RyGT included). The four NIDs were named
+from GPCS4 and answered from RyGT `core/libs/prx/libSceNpManager/Export.cpp`; nothing was copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B72 | `sceNpNotifyPlusFeature` (`0x19AC6BA7711663F3`), `sceNpSetContentRestriction` (`0x036090DE4812A294`), `sceNpUnregisterPlusEventCallback` (`0xC558AA25D0E02A5D`) and `sceNpUnregisterStateCallback` (`0x9A38D35E1F8D1D66`) were MISSING, so they answered 0 without clearing the port's stored callbacks | the exports were never registered | none | **implemented in (nr)**; import resolution guest-verified, bodies not guest-exercised (0 calls in `work/logs/nr1.log`) | `src/runtime/modules/libnpmanager.c`; `P2_IMPORT_TRACE=libSceNpManager` -> `missing: none` |
+| B65 | the App pump stays shut, so no press reaches a screen | unchanged from (np): the ready byte is set only by the guest's listener fan-out | the listener owners | open, **next blocker** | `work/logs/nr1.log` (`profile+0xb0=0 +0xb4=0`) |
+| B63 | every text run loses its first cell | unchanged (ll) | the guest's own glyph list | open | `work/logs/lk3.log`, `ll2.log` |
+
 ## (nq) the `_Stderr` data import, and the button test
 
 **Pattern.** `python3 tools/ref_search.py '_Stderr FILE stderr data export libc'`,

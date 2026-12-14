@@ -25,6 +25,7 @@ the change in `gpu/VENDOR.txt` or next to the file.
 | `bbport` (`bloodborne_pc`) | GPL-2.0 | PS4 → PC port of Bloodborne | The runtime model this project follows (`src/runtime_*.c`, pad, services) |
 | `Ryty` | GPL-2.0 | PS4/PS5 → native porting tool, C++ | Per-export implementations to adapt: `libSceSaveDataDialog/Export.cpp`, `libScePad/Export.cpp`, `libSceAudiodec/src/Codecs.cpp` |
 | `GPCS4` | GPL-2.0 | PS4 emulator | Module registration and `sceGnm*` API shape (`Emulator/RegisterModules.cpp`, `SceModules/ScePad/`) |
+| `RyGT` | GPL-2.0 | PS4 → PC recompilation of Gran Turismo Sport (`CUSA03220`) and Gran Turismo 7 (`CUSA24769`) on the Ryty runtime, with the renderer in-tree; the successor of the `Ryty` checkout and a much larger `core/libs/prx` library set | Per-export behaviour for the libraries this port models: `libSceNpManager` (RytyNet's signed-in presence), `libSceSaveData`, `libSceSystemService`, `libScePad`, kernel event queues and libc exception/allocation paths |
 | `Kyty` | MIT | PS4/PS5 emulator, C++ | Dialog and audio emulation (`src/Dialog.cpp`, `src/Audio.cpp`) |
 | `fpPS4` | LGPL | PS4 emulator | Shader/audio tooling; no Pad/SaveData coverage |
 | `obliteration` | Apache-2.0 | PS4 **kernel** rewritten in Rust | Kernel-side reference only: memory, threads, event queues, module loading. No userland Pad/GNM/SaveData |

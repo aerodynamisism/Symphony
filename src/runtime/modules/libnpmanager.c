@@ -411,12 +411,72 @@ static uint64_t h_get_online_id(uint64_t user_id, uint64_t online_id, uint64_t c
     return P2_NP_OK;
 }
 
+/* The four NpManager exports this image imports that the port answered through the
+ * unimplemented-import path (measured 2026-12-14 (nr): `P2_IMPORT_TRACE=libSceNpManager`
+ * -> `missing: Gaxrp3EWY-M mjjTXh+NHWY xViqJdDgKl0 A2CQ3kgSopQ`). Names and answers are
+ * the references', not guesses:
+ *   - GPCS4 `SceModules/SceNpManager/sce_npmanager_export.cpp:27,30,31,21` names
+ *     `sceNpSetContentRestriction` (0x036090DE4812A294), `sceNpUnregisterPlusEventCallback`
+ *     (0xC558AA25D0E02A5D), `sceNpUnregisterStateCallback` (0x9A38D35E1F8D1D66) and
+ *     `sceNpNotifyPlusFeature` (0x19AC6BA7711663F3).
+ *   - RyGT `core/libs/prx/libSceNpManager/Export.cpp`: `sceNpSetContentRestriction` returns
+ *     0 (`:250`), `sceNpUnregisterStateCallback` clears the stored callback and returns 0
+ *     (`:288`), `sceNpUnregisterPlusEventCallback` returns 0 (`:296`), and the plus/notification
+ *     export returns 0 (`sceNpNotifyPremiumFeature`, `:270`).
+ *
+ * The unregister is the one with behaviour behind it: this port delivers the sign-in state
+ * from `sceNpCheckCallback` to whatever callback it stored, so a title that unregisters and
+ * then keeps polling must not have the old pointer called - after the change the port's own
+ * registration state is what decides, exactly as the reference does. The other three have no
+ * state in this port (there is no content restriction to apply and no plus event to send), so
+ * answering 0 is the API's own "done", not a placeholder. */
+static uint64_t h_unregister_state_callback(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
+                                            uint64_t a5, uint64_t a6)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    g_state_callback.fn = 0;
+    g_state_callback.userdata = 0;
+    g_state_delivered = 0;
+    fprintf(stderr, "[hle] sceNpUnregisterStateCallback: the state callback is cleared\n");
+    return 0;
+}
+
+static uint64_t h_unregister_plus_event_callback(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
+                                                 uint64_t a5, uint64_t a6)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    g_plus_callback.fn = 0;
+    g_plus_callback.userdata = 0;
+    return 0;
+}
+
+static uint64_t h_notify_plus_feature(uint64_t param, uint64_t b, uint64_t c, uint64_t d, uint64_t e,
+                                      uint64_t f)
+{
+    (void)param; (void)b; (void)c; (void)d; (void)e; (void)f;
+    return 0;
+}
+
+static uint64_t h_set_content_restriction(uint64_t restriction, uint64_t b, uint64_t c, uint64_t d,
+                                          uint64_t e, uint64_t f)
+{
+    (void)restriction; (void)b; (void)c; (void)d; (void)e; (void)f;
+    return 0;
+}
+
 const p2_hle_export p2_hle_npmanager[] = {
     {"libSceNpManager", 0x55F45298F9A3F10Full, "sceNpRegisterStateCallback",
      h_register_state_callback},
     {"libSceNpManager", 0x1889880A787E6E80ull, "sceNpRegisterPlusEventCallback",
      h_register_plus_event_callback},
     {"libSceNpManager", 0xDD997C05E3D387D6ull, "sceNpCheckCallback", h_check_callback},
+    {"libSceNpManager", 0x9A38D35E1F8D1D66ull, "sceNpUnregisterStateCallback",
+     h_unregister_state_callback},
+    {"libSceNpManager", 0xC558AA25D0E02A5Dull, "sceNpUnregisterPlusEventCallback",
+     h_unregister_plus_event_callback},
+    {"libSceNpManager", 0x036090DE4812A294ull, "sceNpSetContentRestriction",
+     h_set_content_restriction},
+    {"libSceNpManager", 0x19AC6BA7711663F3ull, "sceNpNotifyPlusFeature", h_notify_plus_feature},
     {"libSceNpManager", 0x11CEB7CB9F65F6DCull, "sceNpSetNpTitleId", h_set_np_title_id},
     {"libSceNpManager", 0xA7FA3BE029E83736ull, "sceNpGetNpId", h_get_np_id},
     {"libSceNpManager", 0x5C39DC5D02095129ull, "sceNpGetOnlineId", h_get_online_id},

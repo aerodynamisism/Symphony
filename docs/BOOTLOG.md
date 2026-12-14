@@ -22123,3 +22123,62 @@ the signature; nothing was copied.
 **Next measurement.** Bind the remaining six thunked data imports the same way once a reference names their
 shape, and keep the ring hunt on the listener owner: break on `0x402e31bf` and on the objects whose `+0x110`
 vectors are empty.
+
+## 2026-12-14 (nr) — four `libSceNpManager` imports were MISSING and now answer, with RyGT added as a reference
+
+**A new reference in the tree.** `RyGT` (`https://github.com/RyGT-Team/RyGT`, GPL-2.0) is now the 21st
+checkout: `scripts/fetch_refs.py` clones it into `third_party/refs/RyGT`, `docs/REFERENCES.md` records its
+licence and what it is used for, and `tools/ref_search.py` sweeps it with the others (its
+`core/libs/prx/libSceSaveData.native/Export.cpp:298` and `libSceNpManager/Export.cpp` already answer in the
+sweeps below). It is Ryty's successor with a much larger `core/libs/prx` set, which is exactly what this
+port needs for the NP and save-data answers.
+
+**What the new reference found in one command.** `P2_IMPORT_TRACE=libSceNpManager` on the committed tree:
+
+```
+[import] libSceNpManager 0x19ac6ba7711663f3 (Gaxrp3EWY-M) MISSING
+[import] libSceNpManager 0x9a38d35e1f8d1d66 (mjjTXh+NHWY) MISSING
+[import] libSceNpManager 0xc558aa25d0e02a5d (xViqJdDgKl0) MISSING
+[import] libSceNpManager 0x036090de4812a294 (A2CQ3kgSopQ) MISSING
+[import] libraries matching "libSceNpManager": 15 import(s); missing: Gaxrp3EWY-M mjjTXh+NHWY xViqJdDgKl0 A2CQ3kgSopQ
+```
+
+GPCS4 names them (`SceModules/SceNpManager/sce_npmanager_export.cpp:21,27,30,31`):
+`sceNpNotifyPlusFeature`, `sceNpSetContentRestriction`, `sceNpUnregisterPlusEventCallback` and
+`sceNpUnregisterStateCallback`. On the previous tree all four fell through to the unimplemented-import path,
+which answers 0 without doing anything — and for the unregister that is wrong in a way this port can feel:
+`sceNpCheckCallback` delivers the sign-in state to the stored callback, so a title that unregisters and
+keeps polling would still have its old pointer called.
+
+**The fix.** `src/runtime/modules/libnpmanager.c` now implements all four, with the references' answers:
+`sceNpSetContentRestriction` returns 0 (RyGT `libSceNpManager/Export.cpp:250`),
+`sceNpUnregisterStateCallback` clears the stored callback, its userdata and the delivered flag and returns 0
+(`:288`; GPCS4 `:31`), `sceNpUnregisterPlusEventCallback` clears the plus callback and returns 0
+(`:296`), and `sceNpNotifyPlusFeature` returns 0 (`:270`, RyGT names the same behaviour
+`sceNpNotifyPremiumFeature`). After the change the same trace reads
+`[import] libraries matching "libSceNpManager": 15 import(s); missing: none` (`work/logs/nr1.log`).
+
+**Honest tag.** *implemented*, and the import resolution is *guest-verified* in a 95 s run. The four bodies
+are **not** guest-exercised: the run printed no `[hle] sceNpUnregisterStateCallback` line, so the title path
+never calls them, and this entry does not claim otherwise. What the fix removes is a class of wrong answers
+on a library this chain depends on.
+
+**Gate state.** Unchanged: `profile+0xb0=0 +0xb4=0 +0xbc=2 +0x30=0x0` (`work/logs/nr1.log`), 926 flips, 40
+PNGs. The ring's three messages still never become ready, and no claim is made that the press reaches a
+screen.
+
+frame diff: port `out/frames/current` 40 frames at a median of 1,329 colours (best 1,459) and 100.0 % lit against `out/frames/reference` 240 frames at a median of 1,362 colours (best 1,457) on the common 1280x720 grid, colour ratio 0.976 (`work/logs/nr1.log`, 95 s, 926 flips, 40 PNGs).
+
+**Reference sweep.** `python3 tools/ref_search.py 'sceSaveDataDirNameSearch'`,
+`'sceNpGetState signed in'` and `'listener notify ready flag'` — see the (nr) section of
+`docs/BLOCKER-REFERENCES.md`. The save-data search is covered by ChonkyStation4, GPCS4, RyGT and Ryty; the
+NP-state and listener patterns report `NOT COVERED` by all 21 checkouts, and the four NIDs were named from
+GPCS4 with RyGT giving their answers.
+
+**Reference comparison.** No rendering path changed, so `scripts/reference_probe.sh` was not re-run;
+`python3 tools/frame_compare.py out/frames/current --against out/frames/reference` is the line above, on
+`work/logs/nr1.log`.
+
+**Next measurement.** With RyGT in the sweep, its `libSceNpManager` and `libSceSaveData.native` bodies are
+now diffable line by line against this port; use that on the ring owner next, and arm the fan-out
+`0x402e31bf` in the same run.

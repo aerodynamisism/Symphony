@@ -47,6 +47,7 @@ REPOS = [
     ("peggle2recomp", "https://github.com/Tacitts/Peggle2Recomp"),
     ("PopCapFramework", "https://github.com/PeggleCommunity/PopCapFramework"),
     ("resogun-recomp", "https://github.com/rcostanza/resogun-recomp"),
+    ("RyGT", "https://github.com/RyGT-Team/RyGT"),
     ("Ryty", "https://github.com/aarvsn/Ryty"),
     ("shadPS4", "https://github.com/shadps4-emu/shadPS4"),
     ("uplift", "https://github.com/idc/uplift"),
