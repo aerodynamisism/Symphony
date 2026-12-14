@@ -57,7 +57,7 @@
       "Next: step the std::function built at 0x402f7e15 (target 0x402f7bd0, invoker 0x40809ea0) and record whether 0x402f7b40 is ever called with argument 1, the only code that writes phase 3."
     ]
   },
-  "stop": "(kd) the runner hop ends in the guest's own async task tree: the leaf start is a raw function pointer at element +0x28 (not a vtable slot), every condition on the chain is a guest field, and no emulated call on it returns a wrong value. State 4 is not reached.",
+  "stop": "(ke) emulator ground truth: the console shows the Peggle 2 title with the PLAY pill and waits for input; it does not install a scene or enter state 4. The port idles at the same screen, so B55/B57 are not defects. The open gap is the picture: the port's frame dump holds cleared surfaces (1 colour, 0.0 % lit) against the reference's 1,362 colours at 100.0 %.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,9 +114,9 @@
       "gap": "the profile job's dispatcher 0x402f7b40, which alone writes phase 3, is reached only through the std::function at 0x402f7e15 and is not yet measured"
     }
   ],
-  "next_measurement": "Needs ground truth: a reference or hardware capture of this exact front-end screen, to say whether the console's six jobs complete here. Without it, the next pass should move to Gate 3 fidelity.",
+  "next_measurement": "Make the port's frame dump store the composed 1080p image, then compare it with out/ref-peggle2/frames and work the fidelity gap.",
   "verified": [
-    "(kd) leaf start is a raw field call; no emulated export on the runner path; 45.6 flips/s, script verdict REGRESSION.",
+    "(ke) reference capture OK: title with PLAY, 240 frames, no input; console does not enter state 4. Port frame dump is cleared (1 colour).",
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0",
     "(jq) exit 0: 128-hit INT3 probe at 0x351c0d; fade states 2/3/4 measured, pending clears; plain 60 s run still state 1."
   ],

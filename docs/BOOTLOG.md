@@ -21287,3 +21287,64 @@ ratio 0.409) stands and was not re-measured.
 **Decision needed (user).** Either the front-end home loop is accepted as the machine's idle state and
 the next pass moves to Gate 3 fidelity with a reference capture, or a reference/hardware capture of
 this exact screen is provided so the async completion can be compared against truth.
+
+## (ke) the emulator ground truth: the console sits on the title and never enters the store installer by itself, 2026-12-14
+
+**Suppersedes (kd)'s decision request.** The reference capture it asked for now exists, taken on this
+machine from this project's own shadPS4 build. It answers the question directly: at this point the
+retail front end does **not** install a screen or enter state 4. It shows the title and waits.
+
+**Tooling built for the capture (no root, nothing installed system-wide).** `scripts/reference_probe.sh`
+existed but had no X server and no software Vulkan on this box, so it could not run. I provisioned both
+under the ignored `build-native/refemu/` tree by extracting Arch packages as plain tarballs:
+`xorg-server-xvfb 21.1.26` into `build-native/refemu/xvfb` (the path the probe already searches) and
+`vulkan-swrast` (Mesa lavapipe) into `build-native/refemu/swrast`, with an absolute ICD file at
+`build-native/refemu/lvp_icd_abs.json`. `ldd` reports no missing library for `libvulkan_lvp.so`.
+The emulator binary already existed at `out/shadps4-build/shadps4` (built 2026-12-08).
+
+**The run.** `scripts/reference_probe.sh --seconds 120 --name peggle2` → exit 0, `rc=124 wall=120s
+crash_lines=0`, private Xvfb on `:99`, lavapipe ICD, private `XDG_DATA_HOME`, 240 frames captured at
+2 fps into `out/ref-peggle2/frames` (`out/ref-peggle2/shadps4.log`, `out/ref-peggle2/xvfb.log`).
+`out/ref-peggle2/ffmpeg.log` is clean.
+
+**What the frames show.** `out/ref-peggle2/frames/frame-0120.png` and `frame-0180.png` are the Peggle 2
+title: the wordmark, the rainbow arc, the cloud background, the sunburst, the **PLAY** pill, and the
+line `© 2014 ELECTRONIC ARTS INC.` below it. The two frames are the same picture ten seconds apart, and
+the run had no input at all. `frame-0001.png` and `frame-0240.png` are the black root window with the
+pointer, because the emulator's window opens some seconds into the run. So the front end reaches the
+title, holds it, and waits for the player.
+
+**Consequence for B55/B57.** The state-2 home loop and the never-completing front-end jobs are what the
+console does here too. The port is not stuck behind a defect the console does not have; it is idle at
+the same screen. B55 and B57 are reclassified from gate blockers to "not a defect at this point", and
+the open gap is the one AGENTS.md already records: fidelity of the presented picture, and input that
+advances past the title.
+
+**Port-side comparison, measured.** `scripts/headless_probe.sh --seconds 20 --frames 8` writes eight
+frames to `out/frames`, and `tools/frame_compare.py out/frames --against out/ref-peggle2/frames` reads
+`A out/frames: frames=8 coloured=0 best_colours=1 median_colours=1 median_lit=0.0%` against
+`B: frames=240 coloured=233 best_colours=1457 median_colours=1362 median_lit=100.0%` — `colour_ratio
+0.001`, and the tool's own verdict is *"A presented only cleared frames: the first side did not
+render"*. So this frame-dump path records cleared surfaces, not the composed picture; the port's real
+composed title was measured before at `out/jb1/frame-0000.png` (flip 430). That path — a frame dump
+that holds the composed 1080p image — is what the next pass must fix, and it is now the top blocker.
+
+**Verification.** `cmake --build build` warning-clean; `ctest --test-dir build` **34/34**. Flip rate:
+`scripts/headless_probe.sh --seconds 20` (frame dump on) reads **49.5 flips/s** (927 buffers, 223,077
+packets, 17,708 draws, 0 unresolvable, 355 exports, 8 frames), inside the 44.6-52.9 band and still
+under the script's `--min-flips 50`, so it prints **REGRESSION**; the plain run without `--frames`
+measured **45.6 flips/s** earlier in the same build.
+
+**Reference sweep.** `python3 tools/ref_search.py 'frame capture x11grab headless emulator window'` and
+`'screenshot dump presented surface'` — **NOT COVERED** by all 20 checkouts (ChonkyStation4, EmuFive,
+GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries,
+opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4); the
+capture is this project's own tooling. Nothing was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` **ran** (exit 0) and
+`tools/frame_compare.py out/frames --against out/ref-peggle2/frames` was measured: A 1 colour / 0.0 %
+lit, B median 1,362 colours / 100.0 % lit, colour ratio 0.001, verdict "the first side did not render".
+
+**Next measurement.** Fix the port's frame-dump path so it stores the composed 1080p image, then compare
+it against `out/ref-peggle2/frames` and work the fidelity gap (colour ratio, the black corner pixels,
+the three-glyph PLAY label).

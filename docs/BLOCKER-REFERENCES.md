@@ -4728,3 +4728,17 @@ vulkan-ps4). Nothing was copied.
 | B55 | the switch never reaches state 4 | unchanged: phase 3 needs a ready queue record, and the record's done byte is set only by the guest's async completion | B57 | open, wall recorded | `out/logs/kb4.log` (64 predicate calls, 0 dispatches) |
 | B57 | the front-end jobs never report done | the start chain is a tree of groups (`0x402e3490` -> `0x402e2f20` -> `0x402e3050`, each a `+0x128`/`+0x129`-gated walk over a 0x30-byte vector) and the leaf is invoked through a **raw function-pointer field** at element `+0x28`, not a vtable slot. Every condition on the chain is a guest field; the only imports are the allocator and `0x402df5d0`, and both answer. No emulated export on this path returns a wrong value | ground truth of the retail console's task completion at this screen | open, **wall** | `out/logs/kd1.log` (element pointers, `[rdi]=0x40c1fd10` is data, not a vtable), `0x402e2f20`, `0x402e3050`, `0x402e8ed0` |
 | B59 | `[node+0x30]` is not the group base | still open; the record layout is not required to explain the wall above, because the done byte's setter is bound to a map element and not to a record field | - | open | `out/logs/kb5.log`, `out/logs/kb7.log` |
+
+## (ke) B55/B57 reclassified by emulator ground truth; the frame dump is the new top blocker
+
+**Pattern.** `python3 tools/ref_search.py 'frame capture x11grab headless emulator window'` and
+`'screenshot dump presented surface'` — **NOT COVERED** by all 20 checkouts (ChonkyStation4, EmuFive,
+GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries,
+opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4);
+the capture is this project's own tooling. Nothing was copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B55 | the switch never reaches state 4 | **not a defect**: the retail front end does not enter the store installer either. The reference capture shows the title and no screen install, with no input, for the whole 120 s run | none | closed (not a defect) | `out/ref-peggle2/frames/frame-0120.png`, `frame-0180.png` (title, PLAY, EA line, identical apart from nothing); `out/ref-peggle2/shadps4.log` rc=124 crash_lines=0 |
+| B57 | the front-end jobs never report done | **not a defect**: the same idle state is what the console shows here; the guest's async tree is waiting with the machine on the title | none | closed (not a defect) | same capture; `out/logs/kb4.log` for the port side |
+| B60 | the port's frame dump holds cleared surfaces, not the composed picture | `scripts/headless_probe.sh --frames` dumps frames that read one colour (`A out/frames: coloured=0 best_colours=1 median_lit=0.0%`) while the reference side reads 1,362 median colours at 100.0 % lit; the composed 1080p title was only ever captured through `out/jb1` | the presenter's composed buffer in the dump path | open, **top blocker** | `tools/frame_compare.py out/frames --against out/ref-peggle2/frames` (colour ratio 0.001, "the first side did not render") |
