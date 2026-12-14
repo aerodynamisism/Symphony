@@ -56,7 +56,7 @@ def walk(data):
 
 
 def main(argv):
-    root = "out/dcb"
+    root = "work/dcb"
     ndraws = 20
     want_state = True
     i = 1

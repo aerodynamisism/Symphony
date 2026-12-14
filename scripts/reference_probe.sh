@@ -6,7 +6,7 @@
 #
 # Everything is discovered from what is on disk:
 #   binary    --shadps4 PATH | $SHADPS4_BIN | a build of this project's shadPS4
-#             checkout (out/shadps4-build/shadps4, third_party/refs/shadPS4/
+#             checkout (work/shadps4-build/shadps4, third_party/refs/shadPS4/
 #             build*/shadps4) | shadps4 on PATH. With --build the checkout is
 #             patched (tools/shadps4-softvk.patch), configured and compiled.
 #   display   --display :N | a private Xvfb (on PATH, or one a previous reference
@@ -15,7 +15,7 @@
 #   Vulkan    --icd file | $VK_ICD_FILENAMES | Mesa's lavapipe if a provisioned
 #             copy exists (a virtual X server has no DRI3, so the hardware driver
 #             cannot present into it) | the system default.
-#   user dir  a private XDG_DATA_HOME under out/ref-<name>/xdg, seeded from the
+#   user dir  a private XDG_DATA_HOME under work/ref-<name>/xdg, seeded from the
 #             user's own shadPS4 config so the run has a known-good config while
 #             the user's ~/.local/share/shadPS4 is never written to.
 #
@@ -71,7 +71,7 @@ for n in "$SECONDS_BUDGET" "$MIN_COLORS" "$FPS"; do
 done
 
 CHECKOUT="$ROOT/third_party/refs/shadPS4"
-BUILD_DIR="$ROOT/out/shadps4-build"
+BUILD_DIR="$ROOT/work/shadps4-build"
 PATCH="$ROOT/tools/shadps4-softvk.patch"
 
 # --- the emulator binary ------------------------------------------------------
@@ -105,16 +105,16 @@ if { [ -z "$SHADPS4_BIN" ] || [ ! -x "$SHADPS4_BIN" ]; } && [ "$DO_BUILD" -eq 1 
     cmake -S "$CHECKOUT" -B "$BUILD_DIR" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}" \
-        -DENABLE_SYSTEM_LIBRARIES=OFF > "$ROOT/out/shadps4-configure.log" 2>&1
+        -DENABLE_SYSTEM_LIBRARIES=OFF > "$ROOT/work/shadps4-configure.log" 2>&1
     if [ $? -ne 0 ]; then
-        echo "reference probe: cmake configure failed, see out/shadps4-configure.log" >&2
-        tail -15 "$ROOT/out/shadps4-configure.log" >&2
+        echo "reference probe: cmake configure failed, see work/shadps4-configure.log" >&2
+        tail -15 "$ROOT/work/shadps4-configure.log" >&2
         exit 1
     fi
-    cmake --build "$BUILD_DIR" --target shadps4 -j "${JOBS:-2}" > "$ROOT/out/shadps4-build.log" 2>&1
+    cmake --build "$BUILD_DIR" --target shadps4 -j "${JOBS:-2}" > "$ROOT/work/shadps4-build.log" 2>&1
     if [ $? -ne 0 ]; then
-        echo "reference probe: the shadPS4 build failed, see out/shadps4-build.log" >&2
-        tail -20 "$ROOT/out/shadps4-build.log" >&2
+        echo "reference probe: the shadPS4 build failed, see work/shadps4-build.log" >&2
+        tail -20 "$ROOT/work/shadps4-build.log" >&2
         exit 1
     fi
     SHADPS4_BIN="$BUILD_DIR/shadps4"
@@ -133,7 +133,7 @@ if [ ! -d "$GAME" ]; then
 fi
 
 # --- the display -------------------------------------------------------------
-OUT="out/ref-${NAME}"
+OUT="work/ref-${NAME}"
 # The capture the port is graded against lives in out/frames/reference, beside the
 # port's own frames in out/frames/current. Old captures are in out/frames/oldframes.
 FRAMES="$ROOT/out/frames/reference"

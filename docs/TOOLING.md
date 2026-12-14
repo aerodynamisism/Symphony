@@ -87,13 +87,15 @@ design, the work per buffer must not.
 
 ## Frame folders — `out/frames`
 
-Every frame picture lives under `out/frames`, in three folders and nothing else:
+Every frame picture lives under `out/frames`, in three folders and nothing else. Everything a run
+writes that is not a picture — logs, the shader, DCB, xform and atlas dumps, the prepared image and
+the reference emulator build — goes to `work/`, so `out/` holds pictures only:
 
 | Folder | Holds |
 | --- | --- |
 | `reference/` | the emulator capture the port is graded against (240 frames of the title screen, `capture/` holds its logs and XDG data) |
 | `current/` | the port's own frames, written by `P2_FRAME_DUMP`; cleared at the start of each probe |
-| `oldframes/` | every earlier capture and test dump, one folder per run name, kept for comparison and never graded |
+| `oldframes/` | every earlier capture and test dump, one folder per run name, kept for comparison and never graded. A new probe moves the frames of the pass before it here as `<run name>-<time>/`, so a capture is kept and a fresh run is still graded on its own frames only |
 
 Grading reads the other two by name, so no run has to change a default:
 

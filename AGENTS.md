@@ -73,7 +73,7 @@ the surfaces the presenter reads are exempt from it (`libgnmdriver.c`, the budge
 - `gpu/` — C++20 + Vulkan, mirrors shadPS4's layout (command processor, GCN decode, shader
   frontend/backend, renderer, platform).
 - `scripts/`, `tools/` — Python 3.10+, standard library only. `tools/` is read-only inspection;
-`scripts/` writes build products into `out/`. One deliberate exception: `scripts/progress_image.py`
+`scripts/` writes build products into `work/` and frame pictures into `out/frames/`. One deliberate exception: `scripts/progress_image.py`
 writes `docs/boot-progress.png`, because that image is documentation rendered from
 `docs/boot-progress.json`. That script, and only that script, uses Pillow and a system TrueType
 face (Liberation Sans, metric-compatible with Arial, with DejaVu as the fallback): the dashboard
@@ -217,7 +217,10 @@ A pass that works a blocker without a recorded sweep is not finished.
 
 ## Repository hygiene
 
-- Generated output goes to `build/`, `out/` and `user/` — all ignored.
+- Generated output goes to `build/`, `work/`, `out/` and `user/` — all ignored. `out/` holds
+  frame pictures only, in the three folders `out/frames/reference`, `out/frames/current` and
+  `out/frames/oldframes`; logs, dumps, the prepared image and the reference emulator build go to
+  `work/`.
 - One logical change per commit; the message says why, not just what.
 - Do not commit editor or OS files (`.idea/`, `.vscode/` unless the project needs shared
   settings, `*.swp`, `Thumbs.db`).

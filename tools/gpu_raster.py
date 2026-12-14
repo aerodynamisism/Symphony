@@ -107,7 +107,7 @@ def png_rgb(path: str) -> tuple[int, int, list[bytes]]:
 
 
 def main(argv: list[str]) -> int:
-    dir_path = argv[1] if len(argv) > 1 else "out/xform"
+    dir_path = argv[1] if len(argv) > 1 else "work/xform"
     frame = argv[2] if len(argv) > 2 else "out/frames/current/frame-0000.png"
     if not os.path.isdir(dir_path):
         print(f"no such directory: {dir_path}", file=sys.stderr)

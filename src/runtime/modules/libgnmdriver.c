@@ -1641,7 +1641,7 @@ static void xf_print_floats(const uint8_t *p, unsigned n, const char *what)
  * rather than by the one that printed it. */
 static void xf_write(const char *name, const void *data, size_t len)
 {
-    const char *dir = gpu_dump_dir("out/xform");
+    const char *dir = gpu_dump_dir("work/xform");
     mkdir(dir, 0777);
     char path[512];
     snprintf(path, sizeof(path), "%s/%s", dir, name);
@@ -7564,7 +7564,7 @@ static int p2_program_tint(float out[4], char *how, size_t howlen)
                 static unsigned dumps;
                 if (dumps < 8u) {
                     char name[128];
-                    snprintf(name, sizeof(name), "out/shaders/tint-%04x.bin", dumps * 16u);
+                    snprintf(name, sizeof(name), "work/shaders/tint-%04x.bin", dumps * 16u);
                     FILE *fp = fopen(name, "wb");
                     if (fp) {
                         fwrite(code, 1, bytes, fp);
@@ -8352,7 +8352,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                 const uint64_t total = xf_texel_bytes(im->dfmt, im->width, im->height);
                 len = total < 4194304ull ? total : 4194304ull;
                 char name[128];
-                snprintf(name, sizeof(name), "out/memdump/sampled-%llx.bin",
+                snprintf(name, sizeof(name), "work/memdump/sampled-%llx.bin",
                          (unsigned long long)(uint32_t)im->base_field);
                 FILE *fp = fopen(name, "wb");
                 if (fp) {
@@ -8434,9 +8434,9 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                     seen = 1;
             if (!seen && dumped_atlas < 8u) {
                 dumped_addr[dumped_atlas] = this_addr;
-                mkdir("out", 0777);
+                mkdir("work", 0777);
                 char path[128];
-                snprintf(path, sizeof(path), "out/atlas-%08x-%ux%u.rgba",
+                snprintf(path, sizeof(path), "work/atlas-%08x-%ux%u.rgba",
                          (unsigned)(uint32_t)im->base_field, aw, ah);
                 FILE *fp = fopen(path, "wb");
                 if (fp) {
@@ -8450,7 +8450,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                 const uint64_t raw_need = xf_texel_bytes(im->dfmt, im->width, im->height);
                 const uint8_t *raw = xf_resolve_gcn((uint32_t)im->base_field, raw_need);
                 if (raw) {
-                    snprintf(path, sizeof(path), "out/atlas-raw-%08x.bin",
+                    snprintf(path, sizeof(path), "work/atlas-raw-%08x.bin",
                              (unsigned)(uint32_t)im->base_field);
                     FILE *rf = fopen(path, "wb");
                     if (rf) {
@@ -9401,9 +9401,9 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                 const uint8_t *b = xf_resolve(vs.base, 512u);
                 if (b) {
                     char path[128];
-                    mkdir("out", 0777);
-                    mkdir("out/memdump", 0777);
-                    snprintf(path, sizeof(path), "out/memdump/draw%lu.bin", draw_no);
+                    mkdir("work", 0777);
+                    mkdir("work/memdump", 0777);
+                    snprintf(path, sizeof(path), "work/memdump/draw%lu.bin", draw_no);
                     FILE *f = fopen(path, "wb");
                     if (f) {
                         fwrite(b, 1, 512u, f);
@@ -9912,7 +9912,7 @@ static void target_ppm_dump(const char *list, unsigned w, unsigned h)
             continue;
         }
         char path[160];
-        snprintf(path, sizeof(path), "out/target-%08x.ppm", base);
+        snprintf(path, sizeof(path), "work/target-%08x.ppm", base);
         FILE *f = fopen(path, "wb");
         if (!f) {
             fprintf(stderr, "[target] 0x%08x: cannot write %s\n", base, path);
@@ -9963,7 +9963,7 @@ static void surf_trace_present(unsigned long present_no, uint32_t src_word, unsi
                     src_word);
         } else {
             const uint8_t *px = (const uint8_t *)(uintptr_t)reg;
-            FILE *f = fopen("out/flip-own.ppm", "wb");
+            FILE *f = fopen("work/flip-own.ppm", "wb");
             unsigned long lit = 0;
             if (f) {
                 fprintf(f, "P6\n%u %u\n255\n", src_w, src_h);
@@ -12270,9 +12270,9 @@ ui_trace_done:;
             const uint64_t need = (uint64_t)im.width * (uint64_t)im.height * 4u;
             const uint8_t *surf = xf_resolve_gcn((uint32_t)im.base_field, need);
             if (surf) {
-                mkdir("out", 0777);
+                mkdir("work", 0777);
                 char path[128];
-                snprintf(path, sizeof(path), "out/surface-%08x.rgbx", (unsigned)(uint32_t)im.base_field);
+                snprintf(path, sizeof(path), "work/surface-%08x.rgbx", (unsigned)(uint32_t)im.base_field);
                 FILE *fp = fopen(path, "wb");
                 if (fp) {
                     fwrite(surf, 1, (size_t)need, fp);
@@ -14143,8 +14143,8 @@ static void xf_mem_dump(void)
     if (!list || !list[0])
         return;
     done = 1;
-    mkdir("out", 0777);
-    mkdir("out/memdump", 0777);
+    mkdir("work", 0777);
+    mkdir("work/memdump", 0777);
     const char *p = list;
     while (*p) {
         while (*p == ',' || *p == ' ')
@@ -14159,7 +14159,7 @@ static void xf_mem_dump(void)
             continue;
         }
         char path[256];
-        snprintf(path, sizeof(path), "out/memdump/%08x.bin", word);
+        snprintf(path, sizeof(path), "work/memdump/%08x.bin", word);
         FILE *f = fopen(path, "wb");
         if (!f) {
             fprintf(stderr, "[memdump] cannot write %s\n", path);
@@ -14971,7 +14971,7 @@ static void gpu_dump_shader(const char *stage, uint64_t prog)
                 (unsigned long long)prog);
         return;
     }
-    const char *dir = gpu_dump_dir("out/shaders");
+    const char *dir = gpu_dump_dir("work/shaders");
     mkdir(dir, 0777);
     char path[512];
     snprintf(path, sizeof(path), "%s/%s-%08llx.bin", dir, stage, (unsigned long long)(uint32_t)prog);
@@ -15019,7 +15019,7 @@ static void gpu_dump_cb(const uint8_t *bytes, uint32_t len, const char *label)
     unsigned long idx = seen++;
     if (idx < (unsigned long)skip || written >= (unsigned long)cap)
         return;
-    const char *dir = gpu_dump_dir("out/dcb");
+    const char *dir = gpu_dump_dir("work/dcb");
     mkdir(dir, 0777);
     char path[512];
     snprintf(path, sizeof(path), "%s/%05lu-%s.bin", dir, idx, label);

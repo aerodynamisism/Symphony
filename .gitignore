@@ -1,6 +1,7 @@
 # Build output
 build/
 out/
+work/
 bin/
 *.o
 *.a

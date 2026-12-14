@@ -50,7 +50,7 @@ one observed call at a time.
                  offline (scripts/)                    at run time (src/, gpu/)
  ┌──────────────────────────────────────┐   ┌──────────────────────────────────────┐
  │ Game/CUSA00743/eboot.bin (SELF + ELF64)   │   │ p2probe: map image, jump to entry    │
- │   prepare.py ──► out/game_image.bin  │   │   loader/  SELF, program headers     │
+ │   prepare.py ──► work/game_image.bin  │   │   loader/  SELF, program headers     │
  │              └─► out/image.json      │   │   runtime/ HLE modules (C)           │
  │ Game/CUSA00743/game_data/main.rsb (2.15G) │──►│     /app0 ──► game folder            │
  │ Game/CUSA00743/sce_sys/param.sfo          │   │   gpu/     PM4 + GCN ──► Vulkan      │
@@ -73,7 +73,7 @@ one observed call at a time.
 
 1. `p2probe`/launcher resolves the game folder, refuses anything without
    `sce_sys/param.sfo` and a `CUSA00743` title id.
-2. The prepared image (`out/game_image.bin`, built by `scripts/prepare.py`) is
+2. The prepared image (`work/game_image.bin`, built by `scripts/prepare.py`) is
    mapped at its link addresses in one reserved arena (see MEMORY.md).
 3. The runtime installs its module table: the game's imports are resolved by NID
    to the C functions in `src/runtime/modules/`.

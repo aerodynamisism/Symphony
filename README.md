@@ -152,7 +152,7 @@ With your dump in place (see [Your dump](#your-dump)), then:
 
 ```bash
 python3 tools/gameinfo.py Game/CUSA00743          # inspect the dump
-python3 scripts/prepare.py Game/CUSA00743         # write out/game_image.bin and out/image.json
+python3 scripts/prepare.py Game/CUSA00743         # write work/game_image.bin and work/image.json
 ./build/src/p2probe Game/CUSA00743                # check the dump end to end
 ./build/src/p2boot Game/CUSA00743 --timeout 20    # map the image and run the game's code
 ```
@@ -165,7 +165,7 @@ before 10 seconds.
 
 ```bash
 scripts/headless_probe.sh --seconds 20            # grade a run; exit 1 on a regression
-python3 tools/emu_debug.py out/logs/headless.log  # read the stop and the metrics
+python3 tools/emu_debug.py work/logs/headless.log  # read the stop and the metrics
 python3 scripts/progress_image.py                 # re-render the dashboard from the JSON
 ```
 

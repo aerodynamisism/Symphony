@@ -9,9 +9,9 @@ with 0, the audio/pad device lines, the GPU counters, and the first fault.
 This is a reader only: it opens the log, prints a report and touches nothing.
 
 Usage:
-    python3 tools/emu_debug.py out/logs/headless.log
-    python3 tools/emu_debug.py out/logs/x.log --imports 15 --json
-    python3 tools/emu_debug.py --compare out/logs/a.log out/logs/b.log
+    python3 tools/emu_debug.py work/logs/headless.log
+    python3 tools/emu_debug.py work/logs/x.log --imports 15 --json
+    python3 tools/emu_debug.py --compare work/logs/a.log work/logs/b.log
 """
 
 from __future__ import annotations

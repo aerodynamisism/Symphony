@@ -130,10 +130,10 @@ mid-instruction and contradict all three, so they are wrong. `scripts/prepare.py
 writes the derived base into `out/image.json` as `image_base`.
 
 The rule describes **`eboot.bin`**, the container. The image that
-`scripts/prepare.py` writes beside it, `out/game_image.bin`, is flat: each
+`scripts/prepare.py` writes beside it, `work/game_image.bin`, is flat: each
 `PT_LOAD` is copied to `dst = vaddr`, so in that file **`file_offset ==
 guest_vaddr`** and no base applies. (Measured in (az): guest `0x82af4a` is at
-file `0x82af4a` of `out/game_image.bin` and at `0x83173a` of `eboot.bin`.)
+file `0x82af4a` of `work/game_image.bin` and at `0x83173a` of `eboot.bin`.)
 `image_base` in `out/image.json` is the source-container offset of guest 0, not
 an offset into the image.
 

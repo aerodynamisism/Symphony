@@ -47,7 +47,7 @@ def match(target: int, buffers: list[int]) -> int:
 
 
 def main(argv: list[str]) -> int:
-    dir_path = argv[1] if len(argv) > 1 else "out/xform"
+    dir_path = argv[1] if len(argv) > 1 else "work/xform"
     path = os.path.join(dir_path, "targets.txt")
     if not os.path.exists(path):
         print(f"{path} missing: a run with P2_GPU_XFORM=1 writes it at the first draw",

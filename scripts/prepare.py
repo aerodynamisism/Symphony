@@ -7,9 +7,9 @@ emulator would, this step flattens the executable once into a memory image plus
 a manifest; the loader then maps that image and jumps into it. Doing it offline
 is what keeps the boot path a few hundred lines instead of a kernel.
 
-    python3 scripts/prepare.py Game/CUSA00743 [--out out]
+    python3 scripts/prepare.py Game/CUSA00743 [--out work]
 
-Writes out/game_image.bin and out/image.json. Nothing is decrypted here: the
+Writes work/game_image.bin and work/image.json. Nothing is decrypted here: the
 input must already be a decrypted dump, and the step only copies PT_LOAD ranges
 that the file actually contains.
 """
@@ -37,7 +37,7 @@ def page_align(value: int) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("game_dir", type=Path, help="extracted game folder, e.g. Game/CUSA00743")
-    ap.add_argument("--out", type=Path, default=REPO / "out", help="output directory (default: out/)")
+    ap.add_argument("--out", type=Path, default=REPO / "work", help="output directory (default: work/)")
     args = ap.parse_args()
 
     eboot_path = args.game_dir / "eboot.bin"

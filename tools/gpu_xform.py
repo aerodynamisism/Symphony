@@ -123,7 +123,7 @@ def read_src(src: int, sgpr: list[float], vgpr: list[float]) -> float:
 
 
 def main(argv: list[str]) -> int:
-    dir_path = argv[1] if len(argv) > 1 else "out/xform"
+    dir_path = argv[1] if len(argv) > 1 else "work/xform"
     if not os.path.isdir(dir_path):
         print(f"no such directory: {dir_path}", file=sys.stderr)
         print("run once with P2_GPU_XFORM=1 to write the draw's program, constants and "

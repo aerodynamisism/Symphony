@@ -550,7 +550,7 @@ State legend: **done**, **in progress**, **queued**.
 Layout, build, docs, dump inspection, image preparation, loader, unit tests.
 
 Exit (met): `cmake --build build` and `ctest` are green; `p2probe CUSA00743`
-reports a usable dump; `scripts/prepare.py` writes `out/game_image.bin` and
+reports a usable dump; `scripts/prepare.py` writes `work/game_image.bin` and
 records the `image_base` that [GAME_FILES.md](GAME_FILES.md) documents.
 
 ## M1 — Boot to the entry point — done

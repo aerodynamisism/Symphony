@@ -85,14 +85,19 @@ if [ ! -d "$ROOT/$DUMP" ]; then
     exit 2
 fi
 
-LOG_DIR="$ROOT/out/logs"
+LOG_DIR="$ROOT/work/logs"
 mkdir -p "$LOG_DIR"
 LOG="$LOG_DIR/${NAME}.log"
 
 # A probe starts from a clean frame directory so a stale frame from an earlier
 # run can never be graded as this run's output.
-if [ "$KEEP_FRAMES" -eq 0 ]; then
-    rm -rf "$ROOT/out/frames/current"
+# The frames of the pass before this one are kept: a new run moves them to
+# out/frames/oldframes/<run name>-<time>/ first, so a fresh run can never be graded
+# against a stale picture and no capture is lost. --keep-frames keeps them in place.
+if [ "$KEEP_FRAMES" -eq 0 ] && [ -n "$(ls -A "$ROOT/out/frames/current" 2>/dev/null)" ]; then
+    STASH="$ROOT/out/frames/oldframes/${NAME}-$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$STASH"
+    mv "$ROOT/out/frames/current"/* "$STASH"/ 2>/dev/null
 fi
 mkdir -p "$ROOT/out/frames/current"
 
