@@ -22375,3 +22375,83 @@ line above from `work/logs/nu6.log`.
 `0x402e3180`'s listener fan-out; arm `P2_CODE_COUNT` on `0x403b0450` together with a probe that dumps each
 listener's class (`node+0x38`) to find which controller would call it, then check what that controller's
 entry condition reads.
+
+## 2026-12-14 (nw) — the three audits are run, and all three come back empty
+
+**What this pass is.** The three execution checks the previous pass left open, run to settle whether the profile
+gate's deadlock is the guest's own or a port answer upstream of it. No runtime change ships with it, and this
+entry does not pretend otherwise: the audits were asked to find a producer, and none exists (evidence below).
+
+**(a) Whole-load-segment scan for a producer of `[profile+0xb4]` and of `[profile+0xb0]` bit 0.** Every store
+form was scanned across segment 0 (`c6/c7/80/41 c6/41 c7/41 80` with displacement `0xb0`/`0xb4`, plus `bts`):
+
+```
+movb imm,0xb4(reg)   [('0x403af147',1), ('0x403af313',1), ('0x403af33c',1), ('0x403afa67',0), ('0x403b0457',1), ('0x403b069f',0)]
+movb imm,0xb4(r8-15) [('0x403afa66',0)]
+```
+
+So `0x403b0450` is not the only writer of `+0xb4`: `0x403af147`, `0x403af313` and `0x403af33c` set it to 1 as well.
+All three sit in the profile's own per-user state functions, and the state updater that would reach them,
+`0x403af2d0`, is itself never entered — `code count summary: 0 hit(s) at guest 0x3af2d0` (`work/logs/nw1.log`,
+trap in force). That function reads the app's lifecycle word `[[0x40d1d5a8]+0x10]+0x1e0` and branches on `3`:
+
+```
+0x403af2d4: mov 0xc(%rdi),%ecx
+0x403af2d7: lea 0x96e2ca(%rip),%rax        # 0x40d1d5a8
+0x403af2e1: mov 0x10(%rax),%rax
+0x403af2e5: mov 0x1e0(%rax),%eax
+0x403af2ee: cmp $0x3,%ecx
+...
+0x403af2fb: cmp $0x3,%eax ; jne ...
+```
+
+The only stores of an immediate into that word in the whole image are stores of 0; nothing in the image writes 3
+to it. The bit-0 writers found earlier (`0x403b154a`, `0x40192250`, `0x403dcd37`) are all in the same profile
+family and all downstream of this same updater.
+
+**(b) The listener identities at the event fan-out.** Armed at `0x4039e055` (`work/logs/nw2.log`), the entry
+pointer is `0x55918c5d2820` and its qwords are:
+
+```
+peek reg+0x0 [0x55918c5d2820] = 40c17200 4039d7f0 0 55918c5bdc10 1 40837e30 40c17200 40002cc0
+```
+
+Two listeners, stride `0x30`, both of vtable `0x40c17200`: entries `{callback 0x4039d7f0, handler 0x40837e30}` and
+`{callback 0x40002cc0, handler ...}`, reached through `call *0x28(%entry)`. Delivering both available system events
+(`work/logs/nu8.log`: `type 0x10000005`, `type 0x10000000`) left `0x403b0450` at `0 hit(s)` (`work/logs/nv4.log`,
+trap in force), so no listener at that fan-out reaches the privileges request.
+
+**(c) Other ways into the pump.** `0x4000a550` — the body's message post — has exactly one caller in the image,
+`0x40003246`, inside the same gated body that skips `0x40014030`. `CheckCallbackThread` `0x4039def0` runs
+`0x403a03f0`, whose whole loop is a stub call plus a 100 ms sleep:
+
+```
+0x403a0400: call 0x409157d0
+0x403a0405: mov $0x186a0,%edi
+0x403a040a: call 0x40914bc0
+0x403a040f: jmp 0x403a0400
+```
+
+so it posts no message. No third path fills the queue the pump drains.
+
+frame diff: no new capture was taken this pass (no rendering change); the standing measurement is `(nu)`'s, `out/frames/current` 40 frames at median 1,312 colours and 100.0 % lit against `out/frames/reference` 240 frames at median 1,362, ratio 0.963 (`work/logs/nu6.log`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'PlusEventCallback'` — hits in shadPS4
+(`src/core/libraries/np/np_manager.cpp:1072-1189`, which stores the callback and never invokes it), RyGT/Ryty
+(`libSceNpManager/Export.cpp:225` / `:180`), Kyty (`Network.cpp:1554`), bbport, GPCS4, ChonkyStation4; **NOT
+COVERED** by EmuFive, OrbisGL, PopCapFramework, liborbis, obliteration, oosdk_libraries, opengnm,
+opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4. No reference delivers a plus event either, so
+delivering one here would be an invented fact and was not done.
+
+**Reference comparison.** The rendering path did not change, so `scripts/reference_probe.sh` was not re-run and
+`python3 tools/frame_compare.py out/frames/current --against out/frames/reference` returns the `(nu)` figures
+above; nothing new was compared.
+
+**Conclusion (guest-side).** The profile's gate has no producer reachable without the gated body: `0x403b0450`
+and the three other `+0xb4` writers sit behind the state updater `0x403af2d0`, which needs an app lifecycle word
+that no code in the image ever sets to 3, and the app's only message post has a single caller inside the body
+that the gate skips. The port answers on this path are already the console's: state 1→2 delivered, `+0xbc = 2`,
+NpId filled, availability `+0xe0 = 0`, both system events drained.
+
+**Next measurement.** Find the writer of `[[0x40d1d5a8]+0x10]+0x1e0` — it is compared with 3 by two places and
+stored only as 0 in the image, so it is written from a register whose source is the next question.

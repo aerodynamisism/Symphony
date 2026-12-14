@@ -4796,6 +4796,23 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (nw) the three audits, and the writers of the profile request flag
+
+**Pattern.** `python3 tools/ref_search.py 'PlusEventCallback'`. Hits: shadPS4
+`src/core/libraries/np/np_manager.cpp:1072-1189` (stores the callback, never invokes it), RyGT
+`core/libs/prx/libSceNpManager/Export.cpp:225`, Ryty `:180`, Kyty `src/emulator/src/Network.cpp:1554`, bbport
+`src/runtime_services.c:430`, GPCS4 `SceNpManager/sce_npmanager.h:71`, ChonkyStation4
+`OS/Libraries/SceNpManager/SceNpManager.cpp:47`. **NOT COVERED** by EmuFive, OrbisGL, PopCapFramework, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, uplift, vulkan-ps4.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B65 | no press reaches a screen | `[profile+0xb4]` has four writers (`0x403b0450`, `0x403af147`, `0x403af313`, `0x403af33c`), all behind the profile state updater `0x403af2d0`, which needs `[[0x40d1d5a8]+0x10]+0x1e0 == 3`; no code in the image writes 3 there; the app's only message post `0x4000a550` has one caller inside the gated body | the app lifecycle word, written from a register by code not yet found | open, **guest-side deadlock, audits (a)(b)(c) empty** | `work/logs/nw1.log` (`0 hit(s) at 0x3af2d0`), `nw2.log` (listener vtables), `nv4.log` (`0 hit(s) at 0x3b0450`) |
+| B78 | (audit) another `+0xb4` producer outside the pump | three extra writers exist but all are downstream of `0x403af2d0` | — | closed in (nw) | segment-wide store scan in the (nw) BOOTLOG entry |
+| B79 | (audit) listener at the fan-out reaching `0x403b0450` | two listeners, vtable `0x40c17200`, neither reaches it | — | closed in (nw) | `work/logs/nw2.log`, `nv4.log` |
+| B80 | (audit) another way into the pump | `0x4000a550` one caller; `0x4039def0` loop is a stub + 100 ms sleep | — | closed in (nw) | (nw) BOOTLOG entry |
+| B63 | every text run loses its first cell | unchanged (ll) | the guest's own glyph list | open | `work/logs/lk3.log`, `ll2.log` |
+
 ## (nu) the pump's gate is a profile flag; the event queue is real now
 
 **Pattern.** `python3 tools/ref_search.py 'system service event queue'`, `'event_num GetStatus'`,
