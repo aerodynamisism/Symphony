@@ -2606,8 +2606,25 @@ extern char _ZTVNSt8ios_base7failureE[];
  * (bb) served it as the host classic locale's `_Impl`; (cc) put a hardware read
  * watchpoint on the exported object and it never fired before the terminate, so
  * the guest never reads it and the bridge was unvalidated. Dropped. */
+/* `_Stderr` (libc NID 0x1FC029ACA799B4D8, name from GPCS4
+ * `SceModules/SceLibc/sce_libc_export.cpp:23` `{ 0x1FC029ACA799B4D8, "_Stderr" }`). The
+ * symbol is the guest's `FILE *_Stderr` **variable**, not a function: the loader binds
+ * the slot to the variable's address and the guest's own code loads the FILE* out of it
+ * (`mov slot(%rip),%rax; mov (%rax),%rdi` before a stdio call). Left unbound, the slot
+ * held the 16-byte call thunk, so a guest stdio call on stderr would hand the runtime a
+ * pointer to code. It now holds the host's own stderr, which is the same stream the
+ * port's stdio exports already write to, so a guest `fputs(s, _Stderr)` reaches this
+ * process's stderr whichever of the two paths the guest takes. The variable is filled by
+ * a constructor because `stderr` is not a constant initialiser.
+ *
+ * `Need_sceLibc` (0x3F7DF43F774517AF) stays a thunk: no reference gives the object's
+ * shape or its expected value, and AGENTS.md forbids inventing one. */
+static void *g_sce_stderr;
+__attribute__((constructor)) static void p2_sce_stderr_init(void) { g_sce_stderr = stderr; }
+
 const p2_hle_data_export p2_hle_libc_data[] = {
     {"libc", 0xC6C44DEA0531FC31ull, "_ZNSt13_Regex_traitsIwE6_NamesE", &kRegexNamesObject},
+    {"libc", 0x1FC029ACA799B4D8ull, "_Stderr", &g_sce_stderr},
     /* RTTI descriptors: the three `__class_type_info` vtables a type_info object's
      * vptr names, and the four standard type_info singletons. */
     {"libc", 0x6F257E1569409C1Eull, "_ZTVN10__cxxabiv117__class_type_infoE",

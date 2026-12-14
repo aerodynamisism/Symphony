@@ -22075,3 +22075,51 @@ listener fan-out is engine code with no reference counterpart.
 **Next measurement.** Break on `0x402e31bf` (the fan-out call) and on its guard `0x402e318d` with the press
 active: the objects whose listener vectors are empty name the three messages' owners, and the flag at
 `obj+0x129` plus the vector at `obj+0x110` say which subsystem posted each message and never notified.
+
+## 2026-12-14 (nq) — the guest's `_Stderr` data import is bound, and the CROSS button proves the button is not the wall
+
+**A real data import, fixed at its origin.** The loader reported seven libc data imports left holding
+the 16-byte call thunk. One of them is `_Stderr` (NID `0x1FC029ACA799B4D8`, name from GPCS4
+`SceModules/SceLibc/sce_libc_export.cpp:23`), the guest's `FILE *_Stderr` **variable**. A slot left holding
+a thunk hands a guest stdio call a pointer to code instead of a stream. `src/runtime/modules/libc.c` now
+publishes it in `p2_hle_libc_data` as a variable filled with the host's own `stderr` (a constructor, because
+`stderr` is not a constant initialiser), so a guest `fputs(s, _Stderr)` reaches this process's stderr along
+either path. Before and after, from two runs of the same harness (`work/logs/nq1.log`, `work/logs/nq2.log`):
+
+```
+nq1: [boot] 1042 data import slot(s) given their object address, 8 left a thunk
+nq2: [boot] 1043 data import slot(s) given their object address, 7 left a thunk
+     [reloc] data import libc 0x1fc029aca799b4d8 (H8AprKeZtGe...) -> host object 0x5640bf17f2d8 (+0x0) at guest slot 0x40c51...
+```
+
+That is guest-verified in the only sense available for a data import: the loader's own line names the guest
+slot it wrote and the object it wrote there, in a run that presented 898 flips and wrote 40 PNGs. It does
+not move the gate, and this entry does not claim that it does. `Need_sceLibc` (`0x3F7DF43F774517AF`) stays a
+thunk: no reference gives its shape or its value, and guessing one is forbidden.
+
+**The button question, measured and closed.** The script pressed CROSS (`0x2000`) instead of CIRCLE for a
+whole run (`work/logs/nq1.log`): `[hle] libScePad: guest read #883, buttons 0x2000`, the probe's trap was in
+force (`[gate] code count page 0x402f7000: 21 fault(s) elsewhere`), and the profile job collected **0 hits**:
+`code count summary: 0 hit(s) at guest 0x2f7d80 (limit 4, last rdi 0x0)`. The ring printed no new node and
+`[frontmgr] current screen` stayed `vt=0x40c2f8f0 "23MainMenuStateController" +0x48=0`. So neither button
+makes a queued message ready: the wall is upstream of the input, as (np) wrote, and B65 keeps that root
+cause.
+
+**State of the gate.** `profile+0xb0=0 +0xb4=0 +0xbc=2 +0x30=0x0` at the end of `work/logs/nq3.log` (95 s,
+898 flips): the profile job never runs, `[profile+0xb4]` stays 0, thread `0x403b0ea0` never starts and the
+App pump stays shut. No claim is made that the press reaches a screen.
+
+frame diff: port `out/frames/current` 40 frames at a median of 1,328 colours (best 1,455) and 100.0 % lit against `out/frames/reference` 240 frames at a median of 1,362 colours (best 1,457) on the common 1280x720 grid, colour ratio 0.975 (`work/logs/nq3.log`, 95 s, 898 flips, 40 PNGs). A first run of the same build measured 1,312 / 0.963 (`work/logs/nq2.log`) and is recorded here rather than dropped: the dump window lands on different flips run to run.
+
+**Reference sweep.** `python3 tools/ref_search.py '_Stderr FILE stderr data export libc'`,
+`'Need_sceLibc libc data symbol'` and `'data import thunk pointer variable relocation'` — see the (nq)
+section of `docs/BLOCKER-REFERENCES.md`. GPCS4 `sce_libc_export.cpp:23` and `sce_libc.h:60` give the name and
+the signature; nothing was copied.
+
+**Reference comparison.** No rendering path changed, so `scripts/reference_probe.sh` was not re-run;
+`python3 tools/frame_compare.py out/frames/current --against out/frames/reference` is the line above, on
+`work/logs/nq3.log`.
+
+**Next measurement.** Bind the remaining six thunked data imports the same way once a reference names their
+shape, and keep the ring hunt on the listener owner: break on `0x402e31bf` and on the objects whose `+0x110`
+vectors are empty.

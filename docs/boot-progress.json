@@ -57,7 +57,7 @@
    "Next: break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; (lh) proved the leading cell never reaches the guest's vertex records (21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, every draw op 0x2d) and that the missing cells are the large word-initial capitals."
   ]
  },
- "stop": "(np) the ring's three messages (codes -1, 0, 1) never become ready: the ready setter 0x403630d0 ran once in 95 s, from the guest's listener fan-out (ret 0x402e31c2, object outside the ring), so profile job 0x402f7d80 never runs, [profile+0xb4] stays 0 and the App pump stays shut. The producer side is now measured with the probe armed, not assumed.",
+ "stop": "(nq) the input is not the wall: CROSS and CIRCLE are both read by the guest and the profile job 0x402f7d80 still gets 0 hits, so the ring's messages never become ready, [profile+0xb4] stays 0 and the App pump stays shut. Shipped this pass: _Stderr is bound as a real data import (8 thunks to 7).",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -110,15 +110,15 @@
   {
    "name": "Audio, input, save, profile",
    "value": 90,
-   "detail": "(np) the ready setter fired once in 95 s, from the guest's listener fan-out, and for an object outside the ring; the three queued payloads stay at ready 0.",
-   "gap": "the listener owners never complete these three messages; arming 0x403630d0 for a whole run proved no port answer is consulted on that path."
+   "detail": "(nq) the scripted CROSS press is read by the guest (#883, buttons 0x2000) and changes nothing: the parent screen stays MainMenuStateController and the profile job gets 0 hits.",
+   "gap": "the ring's three messages still never become ready; the guest's own listener fan-out is the only setter and it ran once in 95 s."
   }
  ],
- "next_measurement": "Break on the listener fan-out (0x402e31bf, guard 0x402e318d) with the press, and on the objects whose vectors at +0x110 are empty: they own the three unanswered messages, and +0x129 says which subsystem posted each one.",
+ "next_measurement": "Break on the listener fan-out 0x402e31bf and on the objects whose +0x110 vectors are empty; they own the three unanswered messages. Bind the remaining six thunked data imports once a reference names their shape.",
  "verified": [
-  "(lq) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; sceKernelGetProcessTime answers 0.000 s on call #1 (guest-verified).",
   "(nm) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,328 colours, 100.0 % lit, ratio 0.975; ring probe guest-verified (3 nodes, codes -1/0/1, ready=0).",
-  "(np) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; ready setter armed all run: 1 hit, none of the three payloads."
+  "(np) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; ready setter armed all run: 1 hit, none of the three payloads.",
+  "(nq) build clean, ctest 34/34, 95 s run: 898 flips, 40 PNGs, 1,328 colours, 100.0 % lit, ratio 0.975; _Stderr data import bound (8 thunks to 7)."
  ],
  "phases": [
   {

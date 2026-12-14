@@ -4796,6 +4796,20 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (nq) the `_Stderr` data import, and the button test
+
+**Pattern.** `python3 tools/ref_search.py '_Stderr FILE stderr data export libc'`,
+`'Need_sceLibc libc data symbol'` and `'data import thunk pointer variable relocation'`. The first reports
+GPCS4 `SceModules/SceLibc/sce_libc_export.cpp:23` (`{ 0x1FC029ACA799B4D8, "_Stderr" }`) and
+`sce_libc.h:60`; the other two report **NOT COVERED**. Nothing was copied: the port publishes the host's own
+`stderr` in its existing data-export table.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B71 | `_Stderr` (NID `0x1FC029ACA799B4D8`) kept a 16-byte call thunk, so a guest stdio call on stderr would pass the runtime a pointer to code instead of a `FILE*` | the import was never registered as a data export | none | **fixed in (nq)**, guest-verified | `src/runtime/modules/libc.c`; `work/logs/nq1.log` (`1042 ... 8 left a thunk`) vs `work/logs/nq2.log` (`1043 ... 7 left a thunk` plus the `[reloc] ... -> host object` line) |
+| B65 | the App pump stays shut, so no press reaches a screen | unchanged from (np): the ready byte is set only by the guest's listener fan-out; the CROSS test shows the button is not the cause (`0 hit(s) at guest 0x2f7d80`) | the listener owners | open, **next blocker** | `work/logs/nq1.log` (CROSS run: 0 hits), `work/logs/nq3.log` (`profile+0xb0=0 +0xb4=0`) |
+| B63 | every text run loses its first cell | unchanged (ll) | the guest's own glyph list | open | `work/logs/lk3.log`, `ll2.log` |
+
 ## (np) the ready setters, measured with the probe armed
 
 **Pattern.** `python3 tools/ref_search.py 'listener notification dispatch callback vector'`,
