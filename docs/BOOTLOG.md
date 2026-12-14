@@ -22507,3 +22507,55 @@ out/frames/reference` returns the `(nu)` figures above and nothing new was compa
 **Next measurement.** Find the vtable that owns `0x403af2d0` (zero direct callers) and the dispatcher that
 should call it: dump `[[0x40d1d5a8]+0x40]`'s live slots beside the profile container's, then arm
 `P2_CODE_COUNT` on each candidate slot target to see which are dispatched and which are dead.
+
+## 2026-12-14 (ny) — the profile's live slots are all populated, so the dead dispatch is not a port vtable defect
+
+**What was asked, and what the live dump answers.** Dump the profile's live slots beside the frame runner's
+and name which dispatch is dead. Armed with `P2_CODE_COUNT=3af8b0` (whose `rdi` is the profile object the
+guest itself passes), the object's own vtable was read (`work/logs/ny1.log`):
+
+```
+[slots] profile object 0x55e7234df210 vtable 0x40c3b540, 64 entries:
+[slots]   +0x60 = 0x403b1460
+[slots]   +0x68 = 0x403b0f40  <== named
+[slots]   +0x80 = 0x403b1150
+```
+
+Every slot the profile needs is populated with the address the image intends: `+0x68` is the start virtual
+`0x403b0f40` (state 2), `+0x60` is the refresh that sets `[profile+0xb0]` bit 0, `+0x80` is
+`0x403b1150`, and `+0x00`/`+0x08` are the destructor pair `0x403b0990`/`0x403b0970`. **The port installs this
+vtable correctly** — there is no wrong slot index, no wrong base and no empty slot to fix, so the pass's
+premise ("a wrong vtable slot/object pointer the port installs") is falsified by execution.
+
+**The dispatch that is dead.** `0x403af2d0` and `0x403b0f40` both have zero direct callers in the image and are
+reached only through slots; neither is entered in a run (`0 hit(s)` at `0x3af12e`, `0x3af147`, `0x3b1470`).
+The frame runner itself is alive (`ret=0x40447cad` through `[[0x40d1d5a8]+0x40]` slot `0x18`), and it calls
+`0x403af8b0`, whose state word `[profile+0xb8]` stays 0 because nothing dispatches the start virtual at slot
+`+0x68`.
+
+**The one runtime change I tried, and why it is not in this commit.** The `SignedOut` arm at `0x403af0f4`
+walks the title's per-user list and requests the privileges thread only through its match arm
+(`0x403af147: movb $1,0xb4(%rax)`), and the port delivers `SignedOut` on the very first
+`sceNpCheckCallback` poll. I added a hold (`P2_NP_FIRST_MS`, default 2500) so the login sequence starts after
+the title's own start-up, built it, and ran 80 s: `delivers state 1`, `delivers state 2`, and still
+`[gate] code count summary: 0 hit(s) at guest 0x14030`, with `0 hit(s) at guest 0x3af147` in a second 40 s run
+(`work/logs/ny4.log`, `ny5.log`). The hold did not move the needle, so it is reverted rather than shipped as an
+unproven behaviour change (`git checkout -- src/runtime/modules/libnpmanager.c`): an unverified timing change is
+exactly what this project treats as an invented fact.
+
+**Pump status:** `[gate] code count summary: 0 hit(s) at guest 0x14030`, 80 s, scripted press active
+(`work/logs/ny6.log`, exit 0).
+
+frame diff: no capture and no rendering change this pass; the standing measurement remains `(nu)`'s — `out/frames/current` 40 frames at median 1,312 colours and 100.0 % lit against `out/frames/reference` 240 frames at median 1,362, ratio 0.963 (`work/logs/nu6.log`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'profile start virtual dispatch'` and
+`'sceNpCheckCallback state delivery'` — see the (ny) section of `docs/BLOCKER-REFERENCES.md`. The
+app-profile start dispatcher is **NOT COVERED** by any checkout; the state delivery matches shadPS4
+`src/core/libraries/np/np_manager.cpp:1176-1189` and RyGT `libSceNpManager/Export.cpp:225`.
+
+**Reference comparison.** No rendering change; `python3 tools/frame_compare.py out/frames/current --against
+out/frames/reference` returns the `(nu)` figures above and nothing new was compared.
+
+**Next measurement.** Find the guest code that calls slot `+0x68` on `[app+0x58]`: the 134 `call *0x68(%rX)`
+sites are almost all other classes, so narrow by arming `P2_CODE_COUNT` on the few sites whose containing
+function also references `0x40c3b540` or `+0xb4`, and check which of those functions the run enters.

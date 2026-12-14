@@ -17212,6 +17212,36 @@ static void front_switch_watch(void)
                 p2_watch_write_repeat((uintptr_t)(target + 0x1e0u), 4, "app lifecycle +0x1e0");
         }
     }
+    /* The profile object's live vtable, dumped once: which slot holds the "start" virtual
+     * `0x403b0f40` (zero direct callers, never dispatched) and whether the slots the profile's
+     * own update uses are populated at all. Armed with P2_CODE_COUNT at `0x3af8b0`, whose rdi is
+     * the profile object, so the address is the object the guest itself passes. */
+    {
+        static int vtable_dumped;
+        extern uintptr_t p2_code_count_last(void);
+        const uint64_t obj = (uint64_t)p2_code_count_last();
+        if (!vtable_dumped && obj > 0x10000 && p2_hle_guest_pointer((uintptr_t)obj, 8)) {
+            vtable_dumped = 1;
+            uint64_t vt = 0;
+            memcpy(&vt, (const void *)(uintptr_t)obj, sizeof(vt));
+            char line[256];
+            snprintf(line, sizeof(line),
+                     "[slots] profile object 0x%llx vtable 0x%llx, 64 entries:\n",
+                     (unsigned long long)obj, (unsigned long long)vt);
+            write(2, line, strlen(line));
+            for (int i = 0; i < 64; i++) {
+                uint64_t v = 0;
+                if (!p2_hle_guest_pointer((uintptr_t)(vt + (uint64_t)i * 8u), 8))
+                    break;
+                memcpy(&v, (const void *)(uintptr_t)(vt + (uint64_t)i * 8u), sizeof(v));
+                snprintf(line, sizeof(line), "[slots]   +0x%02x = 0x%llx%s\n", i * 8,
+                         (unsigned long long)v,
+                         (v == 0x403b0f40ull || v == 0x403af2d0ull || v == 0x403b1470ull ||
+                          v == 0x403af8b0ull) ? "  <== named" : "");
+                write(2, line, strlen(line));
+            }
+        }
+    }
     /* The phase state 2 acts on: watch it once when it reads 1, so the store that asks for a
      * transition is named with its guest PC instead of assumed. */
     if (o90 && st >= 2 && st < 0x100u && front_mapped(o90 + 0x48, 4)) {

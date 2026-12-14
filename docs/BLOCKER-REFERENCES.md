@@ -4796,6 +4796,20 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (ny) the profile's slots are populated; the dead dispatch is guest code
+
+**Pattern.** `python3 tools/ref_search.py 'profile start virtual dispatch'`,
+`'sceNpCheckCallback state delivery'`. The start-virtual dispatcher is **NOT COVERED** by any of the 21
+checkouts. State delivery: shadPS4 `src/core/libraries/np/np_manager.cpp:1176-1189`, RyGT
+`core/libs/prx/libSceNpManager/Export.cpp:225`. Nothing copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B65 | no press reaches a screen | the profile's start virtual `0x403b0f40` (slot `+0x68` of vtable `0x40c3b540`) is never dispatched; the vtable is correctly populated, so this is not a port vtable defect | the guest code that should call slot `+0x68` | open, **dispatch is guest-side** | `work/logs/ny1.log` (live slot dump), `ny6.log` (`0 hit(s) at 0x14030`) |
+| B82 | (pass premise) "the port installs a wrong vtable slot/object pointer" | falsified: all 34 dumped slots hold the intended addresses | — | closed in (ny) | `[slots] +0x60/+0x68/+0x80` dump in the (ny) BOOTLOG entry |
+| B83 | (experiment) NP delivery ordering | holding the first delivery until after start-up (`P2_NP_FIRST_MS`) changed nothing (`0 hit(s) at 0x3af147`), so it was reverted | — | closed in (ny) | `work/logs/ny4.log`, `ny5.log` |
+| B63 | every text run loses its first cell | unchanged (ll) | the guest's own glyph list | open | `work/logs/lk3.log`, `ll2.log` |
+
 ## (nx) the lifecycle word is 3 already, and the state mirror is a dead virtual
 
 **Pattern.** `python3 tools/ref_search.py 'app lifecycle state foreground'`,
