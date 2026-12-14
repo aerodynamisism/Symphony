@@ -280,6 +280,21 @@ static uint64_t h_receive_event(uint64_t event, uint64_t b, uint64_t c, uint64_t
     return P2_SYSTEM_ERROR_NO_EVENT;
 }
 
+/* sceSystemServiceShowDisplaySafeAreaSettings(void), NID 0xB4F7D0536A43E3F3 (symbol id
+ * `tPfQU2pD4-M`) - the only libSceSystemService import this image names that the port answered
+ * through the unimplemented-import path, and `docs/MODULES.md` recorded it as such. The call asks
+ * the system to draw its safe-area settings screen; this port has no system overlay (see
+ * `sceSystemServiceReceiveEvent` above: no overlay, no resume, no invitation can ever be queued),
+ * so there is nothing to show and 0 is the API's own "done" answer rather than a placeholder. A
+ * failure code would tell the engine a settings screen is up when none is. It takes no arguments
+ * and touches no guest memory. */
+static uint64_t h_show_safe_area_settings(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4,
+                                          uint64_t a5, uint64_t a6)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    return 0;
+}
+
 const p2_hle_export p2_hle_systemservice[] = {
     {"libSceSystemService", 0xEB9E8B3104AB83A5ull, "sceSystemServiceReceiveEvent",
      h_receive_event},
@@ -290,6 +305,8 @@ const p2_hle_export p2_hle_systemservice[] = {
     {"libSceSystemService", 0x7D9A38F2E9FB2CAEull, "sceSystemServiceParamGetInt",
      h_param_get_int},
     {"libSceSystemService", 0xACFA3AB55F03F5B3ull, "sceSystemServiceGetStatus", h_get_status},
+    {"libSceSystemService", 0xB4F7D0536A43E3F3ull, "sceSystemServiceShowDisplaySafeAreaSettings",
+     h_show_safe_area_settings},
 
     {NULL, 0, NULL, NULL},
 };

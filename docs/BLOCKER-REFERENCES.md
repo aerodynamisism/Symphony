@@ -4796,6 +4796,19 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (lp) the dispatcher of the profile job body, and the last missing SystemService export
+
+**Pattern.** `python3 tools/ref_search.py 'job queue dispatch message node result code screen'`,
+`'sceSystemServiceShowDisplaySafeAreaSettings safe area'` and `'profile job posted message queue'`. The
+first two are **NOT COVERED** by all 20 checkouts; the third reports no hit that names this chain. Nothing
+was copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B65 | the App pump stays shut, so no press reaches a screen | the profile job body `0x402f7d80` never runs, and it has exactly one reference in the image: the call at `0x402f7444`, which the parent screen's message handler `0x402f7130` reaches only through the five-entry table `0x402f77f4` when a walked node's result code (`node+0x20`) is 3. The handler runs (8 hits), but the walk starts from `[parent+0x50]`, which is 0 while `[parent+0x60]` reads 6, so no node is dispatched | the guest's own screen controller builds and walks that list; nothing on the path is port-supplied | open, **next blocker**, dispatcher measured | `work/logs/lp1.log:15635-15637`, `:134495`; `work/logs/lp2.log:1070` (break armed), `:15626` (save-data search), `:15681` (queue head 0, size 6); `work/logs/lp4.log` (`profile+0xb0=0 +0xb4=0 +0xbc=2 +0x30=0x0`) |
+| B67 | `sceSystemServiceShowDisplaySafeAreaSettings` answered through the unimplemented-import path | the export was never registered | none | **implemented**, not guest-verified (the guest does not call it in the title path) | `src/runtime/modules/libsystemservice.c`; `P2_IMPORT_TRACE=SystemService` -> `missing: none`; 0 calls in `work/logs/lp4.log` |
+| B63 | every text run loses its first cell | unchanged (ll) | the guest's own glyph list | open | `work/logs/lk3.log`, `ll2.log` |
+
 ## (lo) test alignment for the sign-in transition
 
 **Pattern.** `python3 tools/ref_search.py 'sceNpCheckCallback state callback signed in transition'` -

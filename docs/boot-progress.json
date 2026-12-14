@@ -57,7 +57,7 @@
    "Next: break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; (lh) proved the leading cell never reaches the guest's vertex records (21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, every draw op 0x2d) and that the missing cells are the large word-initial capitals."
   ]
  },
- "stop": "(ln) the pad path is live and a press reaches the guest's screen switch (state 2), but the App's message pump stays shut: its gate is [profile+0xb0] bit 0, which needs the network-privileges thread, whose request flag [profile+0xb4] is never set because the profile job body 0x402f7d80 never runs (0 hits, trap verified). No port-supplied value feeds that byte today.",
+ "stop": "(lp) the dispatcher is measured: the profile job body 0x402f7d80 is called only from the parent screen's message handler 0x402f7130 at 0x402f7444, through a table entry for a message node's result code 3. The handler runs at the press, but the node list at [parent+0x58] has a null head (size reads 6), so no node is dispatched, [profile+0xb4] stays 0 and the App pump stays shut.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -110,15 +110,15 @@
   {
    "name": "Audio, input, save, profile",
    "value": 90,
-   "detail": "(ln) pad opened, 881+ reads, Cross 0x4000 consumed, switch reaches state 2, NP state now arrives as a transition (SignedOut->SignedIn).",
-   "gap": "[profile+0xb4] is never requested: the setter 0x403b0450's profile-path caller is inside the job body 0x402f7d80, which never runs (0 hits), so the pump stays shut."
+   "detail": "(lp) the parent screen's message handler runs at the press (8 hits) but its node list has a null head, so no result code is dispatched.",
+   "gap": "the only reference to the profile job body 0x402f7d80 is the handler's table entry for node result code 3; no node is ever walked, so [profile+0xb4] stays 0."
   }
  ],
- "next_measurement": "Find what posts the profile job body 0x402f7d80 (the job queue and its poster): it is the only route to the +0xb4 request, and until it runs the network-privileges thread never starts and the App pump stays shut.",
+ "next_measurement": "Find what fills the parent screen's node list at [parent+0x58] (the producer, the enqueue call and the result code it writes at node+0x20): a node with code 3 is the only route to the profile job.",
  "verified": [
-  "(ll) build warning-clean, ctest 34/34, 75 s run: 40 PNGs, median 1,328 colours, 100.0 % lit, ratio 0.975; the malformed-DCB line fires 0 times.",
   "(lm) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,328 colours, 100.0 % lit, ratio 0.975; guest read Cross 0x4000, switch reached state 2.",
-  "(lo) ctest 34/34 with the np test aligned; guest evidence from the (ln) run: state 1 then 2 delivered, profile+0xbc=2, 1,329 colours, ratio 0.976."
+  "(lo) ctest 34/34 with the np test aligned; guest evidence from the (ln) run: state 1 then 2 delivered, profile+0xbc=2, 1,329 colours, ratio 0.976.",
+  "(lp) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; SystemService imports complete (missing: none)."
  ],
  "phases": [
   {

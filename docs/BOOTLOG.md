@@ -21851,3 +21851,70 @@ copied.
 `python3 tools/frame_compare.py out/frames/current --against out/frames/reference`.
 
 **Next measurement.** Unchanged from (ln): find what posts the profile job body `0x402f7d80`.
+
+## 2026-12-14 (lp) — the dispatcher of the profile job body is the parent screen's message handler; its node list never yields a node
+
+**What was found, from the image first.** The profile job body `0x402f7d80` has exactly **one** reference
+in the whole image: the direct call at `0x402f7444`. Byte scans for `e8` rel32 calls, `lea` rip-relative
+addresses and absolute 32/64-bit pointers all agree (`tools/disasm_range.py`, a scan of
+`analysis/eboot.elf`): no other call, no vtable entry, no job-table entry. That call sits inside the parent
+screen's message handler `0x402f7130` (the vtable slot `0x68` of `0x40c2f8f0`), reached from a five-entry
+jump table at `0x402f77f4` on a *message node's result code*:
+
+```
+0x402f73cc: mov 0x30(%rbx),%rdi ; call 0x403630f0     ; the node's payload
+0x402f73d5: mov 0x20(%rbx),%ebx                       ; the node's result code
+0x402f73e8: mov %ebx,0x6c(%r13)                       ; parent+0x6c
+0x402f73f1: cmp $0x4,%ebx ; ja 0x402f7453
+0x402f73f8: lea 0x3f5(%rip),%rcx    # 0x402f77f4
+0x402f7406: jmp *%rdx                                 ; code 0->0x402f7408, 1->0x402f7426,
+                                                      ; 2->0x402f7430, 3->0x402f7441, 4->0x402f744b
+0x402f7441: mov %r13,%rdi ; call 0x402f7d80           ; code 3: the profile job
+```
+
+**What the guest does.** The handler *runs* at the scripted press — `P2_CODE_COUNT=2f7130` reports
+`[gate] code count 1 at 0x402f7130: rdi=0x563a4db3ed40 ... ret=0x40806ada` three times and
+`[gate] code count summary: 8 hit(s) at guest 0x2f7130 (limit 8, last rdi 0x563a4db3ed40)`
+(`work/logs/lp1.log:15635-15637`, `:134495`), a few lines after the guest's own save-data search
+(`work/logs/lp2.log:15626`: `sceSaveDataDirNameSearch: user 1, key 0, order 1, title '', pattern '' ->
+0 hit(s), 0 copied, store user/savedata`). But the dispatch line is **never reached**: a break armed at
+`0x402f73ec` (`work/logs/lp2.log:1070` `break armed at guest 0x2f73ec`) hits **0 times**, and the port's
+own queue probe says why:
+
+```
+[frontmgr] parent queue +0x50=0x0 +0x58=0x55af9e3568b0 size(0x60)=6 status(0x68)=3 |
+          child(0x98)=0x55af9dd7b470 vt=0x40c2f830 "18ChangeProfileState" active(0x18)=0 load(0x50)=0
+```
+(`work/logs/lp2.log:15681`) — the list the walk starts from has a null head (`+0x50 = 0`) while its size
+field reads 6, so the walk yields no node, no result code is dispatched, `0x402f7d80` never runs, the
+`+0xb4` request is never made, and the network-privileges thread `0x403b0ea0` never starts. The gate is
+still closed at the end of the run: `profile+0xb0=0 +0xb4=0 +0xbc=2 +0x30=0x0` (`work/logs/lp4.log`).
+
+**Whose data decides it.** Nothing on that path is port-supplied: the node list is built, walked and
+dispatched entirely inside the guest's own screen controller, and the only HLE call beside it — the
+save-data search — answered correctly for a store with no save (`0 hit(s)`, `docs/MODULES.md` libSceSaveData).
+So this pass reports the dispatcher and its exact blocking predicate rather than claiming input reaches a
+screen.
+
+**What was shipped.** `src/runtime/modules/libsystemservice.c`: the one `libSceSystemService` import this
+image names that the port still answered through the unimplemented-import path,
+`sceSystemServiceShowDisplaySafeAreaSettings` (NID `0xB4F7D0536A43E3F3`, symbol `tPfQU2pD4-M`), is now a
+real handler. It takes no arguments, touches no guest memory and answers 0 — the API's own "done" answer on
+a port with no system overlay, the same reasoning `sceSystemServiceReceiveEvent` already documents. Verified
+by the import trace: `[import] libraries matching "SystemService": 6 import(s); missing: none`. It is not
+`guest-verified`: the guest never calls this export in the title path (0 log lines, `work/logs/lp4.log`).
+It unblocks nothing visible by itself; it removes the last missing export of a library that is on this
+chain, so a future pass cannot mistake a MISSING answer for guest behaviour.
+
+frame diff: port `out/frames/current` 40 frames at a median of 1,329 colours (best 1,459) and 100.0 % lit against `out/frames/reference` 240 frames at a median of 1,362 colours (best 1,457) on the common 1280x720 grid, colour ratio 0.976 (`work/logs/lp4.log`, 95 s). A 90 s run of the same build measured 1,312 colours and 0.963 (`work/logs/lp3.log`): the dump window then opens one flip later, so the 95 s figure is the one this pass reports and the shorter window is recorded too.
+
+**Reference sweep.** `python3 tools/ref_search.py 'job queue dispatch message node result code screen'`,
+`'sceSystemServiceShowDisplaySafeAreaSettings safe area'` and `'profile job posted message queue'` - see
+the (lp) section of `docs/BLOCKER-REFERENCES.md`. Nothing was copied.
+
+**Reference comparison.** No rendering change was made, so `scripts/reference_probe.sh` was not re-run;
+`python3 tools/frame_compare.py out/frames/current --against out/frames/reference` is the line above.
+
+**Next measurement.** Find what fills the parent screen's node list at `[parent+0x58]` (producer, enqueue
+call and the result code it writes at `node+0x20`): the dispatcher is measured, and a node with code 3 is
+the only way to the profile job.
