@@ -21705,3 +21705,67 @@ line above.
 **Next measurement.** The title's input poll: the guest imports `scePadReadState` and this runtime
 implements it, yet a 75 s run serves 0 pad reads (`work/logs/lk3.log`), so the screen can never be
 advanced past the title — name the guest code that should poll and why it does not run.
+
+## 2026-12-14 (lm) — the pad path is live and the guest consumes the press; the wall after it is the App's message pump, gated by `[profile+0xb0]&1`
+
+**What the input path does, measured.** The premise of this pass — "the guest never calls `scePadReadState`
+in 75 s" — is wrong, and the earlier figure was an artefact: the (ll) runs broke on hot guest addresses
+(`P2_BREAK_GUEST=0x83e580` and the inner accept/refuse sites), which stalled the title so the poll never
+ran. A plain 95 s run whose pad overlay presses Cross does all of this (`work/logs/lm4.log`):
+
+- `:1610` `[hle] scePadOpen(user 1, type 0, index 0) -> handle 1` — the guest opens the pad.
+- `:1721` `[hle] libScePad: guest read #1, buttons 0x0000, at 121856.050 s` and **881 reads** before the
+  press; the summary is `reads from 121856.050 s to 121941.375 s (20.3/s overall), longest gap 1807 ms`.
+- `:15589` `[hle] libScePad: guest read #881, buttons 0x4000, at 121923.235 s` — the guest read the
+  pressed state (Cross `0x4000`) out of `scePadReadState` itself. The `0x80550006` (SIGNED_OUT) error
+  dialog at `:1625` is not the pad's: it is the guest's own profile job reporting the NP status, below.
+- `:15644` `[frontmgr] screen switch ... state(0x220)=2 ... +0x1c=1 ...` — the guest's own front-manager
+  switch advanced 0 → 1 → 2 on that read, one state further than any earlier pass reached.
+
+**Where it stops, and whose code decides.** `:15643` is the decisive line:
+
+```
+[pump] ... scene(mgr+0x38)=0x5595564b4790 profile(scene+0x58)=0x559555efe210 +0xb0=0x00 pump_gate=0
+pump_would=1 wait=screen+0x48 in {2,7} (state 2, ctl+0x1c=1, screen+0x48=0, mode+0x118=0xffffffff)
+```
+
+The App update asks the scene's `Sexy::OrbisProfileData` vtable slot 0xc0 (`0x40849c40`, `mov 0xb0(%rdi),%al;
+and $1`) and skips its whole message pump `0x40014030` when the answer is 0 (`0x40003111: je 0x40003253`).
+The byte is 0, the pump is skipped, so the menu never receives the press, so the current screen's own
+`+0x48` — the field the switch's state 2 reads at `0x40300108` — stays 0 and the switch cannot leave state 2.
+The byte is set by the guest's own profile refresh `0x403b1460` when `sceNpCheckNpAvailability` succeeds
+(the port's own note, `src/runtime/modules/libnpmanager.c`), and **the guest never calls any NP request
+API**: `grep -c 'sceNpCreateRequest\|sceNpCheckNpAvailability' work/logs/lm4.log` is 0. Only
+`sceNpRegisterStateCallback` and `sceNpCheckCallback` are called (`:1547`, `:1611`).
+
+**The hypothesis that failed, and what it cost.** The port delivered the signed-in state exactly once, at
+the app's first poll, which is *before* the profile driver can listen. `P2_NP_REDELIVER` was added to
+repeat the delivery at 1 s intervals, and `work/logs/lm2.log` (8 repeats, 250 ms) and
+`work/logs/lm3.log` (60 repeats, 1 s, whole run) show the repeats arriving and the guest **still** never
+calling `sceNpCreateRequest`; `+0xb0` stayed 0 and `pump_gate` stayed 0. The change was reverted rather
+than kept as an unproven behaviour change: `git checkout src/runtime/modules/libnpmanager.c`.
+
+**What was shipped.** The screen switch's state table is now decoded past state 1, which is what names the
+wall above instead of calling it "other":
+`src/runtime/modules/p2gate.c` (`p2_switch_wait_reason()` now takes the screen's result code and the
+single-player mode state's phase) and `src/runtime/modules.h` (two new reasons,
+`P2_SWITCH_WAIT_SCREEN_RESULT`, `P2_SWITCH_WAIT_MODE_PHASE`), with the call site in
+`src/runtime/modules/libgnmdriver.c:16815-16840` reading `[[switch+0x90]]+0x48` and `[[switch+0xb0]]+0x118`
+and printing the reason. The eight table entries were read out of the image: table `0x40300220` →
+`0x403000ce`, `0x403000e6`, `0x40300108`, `0x4030013e`, `0x4030015c`, `0x403001a4`, `0x403001b2`,
+`0x403001cf`; state 2 maps the screen's `+0x48` (7 → 1, 2 → 3, 3 → 4, 1 → 5, 6 → 6) and state 3 advances
+only at `+0x118 == 0x12`. `tests/test_pump_gate.c` now holds every branch of that table.
+
+frame diff: port `out/frames/current` 40 frames at a median of 1,328 colours (best 1,455) and 100.0 % lit against `out/frames/reference` 240 frames at a median of 1,362 colours (best 1,457) on the common 1280x720 grid, colour ratio 0.975.
+
+**Reference sweep.** `python3 tools/ref_search.py 'sceNpCheckCallback state callback delivery signed in
+gate'`, `'scePadReadState pad poll frame input thread'` and `'screen switch state table result code 0x48'`
+— **NOT COVERED** by all 20 checkouts; the state table is this image's own code, recorded in the (lm)
+section of `docs/BLOCKER-REFERENCES.md`. Nothing was copied.
+
+**Reference comparison.** No rendering change was made, so `scripts/reference_probe.sh` was not re-run;
+`python3 tools/frame_compare.py out/frames/current --against out/frames/reference` is the line above.
+
+**Next measurement.** Find what makes the guest run its profile refresh `0x403b1460`: it is the only code
+that sets `[profile+0xb0]` bit 0, and until it runs the App's message pump stays shut and no press can
+reach a screen.

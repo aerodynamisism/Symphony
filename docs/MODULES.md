@@ -3992,12 +3992,17 @@ runs (`+0x3c=1`), the switch reaches `state(0x220)=1 p1=1 p2=1`, and `App::start
 `src/runtime/modules/p2gate.c` holds two branches decoded from the image, so the log, the test and the
 reading of the code cannot drift: `p2_pump_gate(b0)` is `Sexy::OrbisProfileData`'s vtable slot 0xc0
 (`0x40849c40: mov 0xb0(%rdi),%al; and $1,%al`) that the App update asks at `0x40003109` before it runs its
-message pump `0x40014030`, and `p2_switch_wait_reason(state, ctl_phase, gate)` is the screen switch's state
-table (`0x403000a0`, table `0x40300220`, state 1 gate `0x403000ed: cmpl $0x1,0x1c(%rdi)`). Measured
-2026-12-13: the scene manager's current scene `[singleton 0x40d1d5a8]+0x40 -> +0x38` is 0 for the whole
-run, so `0x400030c3 je 0x40003253` skips the pump and the controller's phase stays 0. Tests: ctest
-`pump_gate`, `front_retry`. Tags: `implemented`, `unit-tested`, `integration-tested` (the `[pump]` line
-prints the live chain), not `guest-verified` for the pump itself (it never runs).
+message pump `0x40014030`, and `p2_switch_wait_reason(state, ctl_phase, gate, screen_result, mode_phase)`
+is the screen switch's state table (`0x403000a0`, table `0x40300220`, all eight entries decoded: state 0
+gate `0x403000ce`, state 1 `0x403000ed: cmpl $0x1,0x1c(%rdi)`, state 2 `0x40300108` reading the current
+screen's `+0x48` and mapping 7 -> 1, 2 -> 3, 3 -> 4, 1 -> 5, 6 -> 6, state 3 `0x4030013e: cmpl
+$0x12,0x118(%rcx)`). Measured 2026-12-13: the scene manager's current scene is 0 for the whole run, so the
+pump is skipped and the controller's phase stays 0. Measured 2026-12-14 (lm): the scene and its profile
+object exist, the guest reads a pressed Cross, the switch reaches state 2, and the pump is *still* skipped
+because `[profile+0xb0]` bit 0 is 0 - and the guest never runs the profile refresh `0x403b1460` that sets
+it (no `sceNpCreateRequest` or `sceNpCheckNpAvailability` call in 95 s). Tests: ctest `pump_gate`,
+`front_retry`. Tags: `implemented`, `unit-tested`, `integration-tested` (the `[pump]` line prints the live
+chain and names the wait), not `guest-verified` for the pump itself (it never runs).
 
 
 ### `Sexy::OrbisProfileDriver` (hi)

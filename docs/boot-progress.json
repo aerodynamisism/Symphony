@@ -5,7 +5,7 @@
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
-  "value": 88.56,
+  "value": 88.78,
   "approx": false
  },
  "gates": {
@@ -57,7 +57,7 @@
    "Next: break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; (lh) proved the leading cell never reaches the guest's vertex records (21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, every draw op 0x2d) and that the missing cells are the large word-initial capitals."
   ]
  },
- "stop": "(ll) Gate 3 still waits on two measured gaps: every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.), and a 75 s run serves 0 pad reads, so the title cannot be advanced. The painter behind *+0x88 is the generic quad path (~80 calls a frame), so no painter census can separate a text cell from art, and no port data feeds the leading-capital decision. (ll) fixed a silent draw loss instead: gnm_retire() dropped every buffer after one malformed DCB.",
+ "stop": "(lm) input works up to the guest's screen switch: the pad is opened and read 881 times, the pressed state is delivered, and the switch advances to state 2. It stops there because the App skips its message pump while [profile+0xb0]&1 is 0, and the guest never runs the profile refresh that sets that bit. B63 (leading capitals) is unchanged and its census stands.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -109,16 +109,16 @@
   },
   {
    "name": "Audio, input, save, profile",
-   "value": 88,
-   "detail": "(jt) state 5's exit is the guest's own flag store at 0x403498d0; the screen install is state 4 and needs phase 3, which the cycle 5-0-1-4-5 never writes",
-   "gap": "the profile job's dispatcher 0x402f7b40, which alone writes phase 3, is reached only through the std::function at 0x402f7e15 and is not yet measured"
+   "value": 90,
+   "detail": "(lm) pad opened, 881 reads in 95 s (20.3/s), Cross 0x4000 in the guest's own read, switch reached state 2.",
+   "gap": "[profile+0xb0]&1 stays 0 because the guest never runs refresh 0x403b1460, so the App pump is shut; state 2 waits for screen+0x48."
   }
  ],
- "next_measurement": "Name the guest code that should poll the title's input: the guest imports scePadReadState, this runtime implements it, yet a 75 s run serves 0 pad reads, so the screen cannot be advanced past the title.",
+ "next_measurement": "Find what makes the guest run its profile refresh 0x403b1460: it is the only code that sets [profile+0xb0] bit 0, and until it runs the App's message pump stays shut and no press can reach a screen.",
  "verified": [
-  "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0",
   "(jq) exit 0: 128-hit INT3 probe at 0x351c0d; fade states 2/3/4 measured, pending clears; plain 60 s run still state 1.",
-  "(ll) build warning-clean, ctest 34/34, 75 s run: 40 PNGs, median 1,328 colours, 100.0 % lit, ratio 0.975; the malformed-DCB line fires 0 times."
+  "(ll) build warning-clean, ctest 34/34, 75 s run: 40 PNGs, median 1,328 colours, 100.0 % lit, ratio 0.975; the malformed-DCB line fires 0 times.",
+  "(lm) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,328 colours, 100.0 % lit, ratio 0.975; guest read Cross 0x4000, switch reached state 2."
  ],
  "phases": [
   {

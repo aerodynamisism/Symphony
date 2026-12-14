@@ -14,7 +14,8 @@
  *   0x403000c5  movslq (%rax,%r15,4),%rcx (table 0x40300220)
  *   0x403000e6  state 1: mov 0x88(%rbx),%rdi
  *   0x403000ed  cmpl $0x1,0x1c(%rdi)      (advance only when the controller's phase is 1)
- *   0x40300117  state 2: cmp $0x7,0x48(%rax)
+ *   0x40300117  state 2: cmp $0x7,0x48(%rax)   (7 -> 1, 2 -> 3, 3 -> 4, 1 -> 5, 6 -> 6)
+ *   0x40300145  state 3: cmpl $0x12,0x118(%rcx)
  *
  *   0x403b01ff  mov %rsi,0x38(%rbx)       (the app's setter: 48 89 73 38, value in RSI)
  *   0x403afda0  mov 0x38(%rdi),%rax       (the profile driver's active record; the chained watch
@@ -99,21 +100,41 @@ int main(void)
     CHECK(p2_scene_present(0x5566276d1f30ull) == 1, "a guest heap pointer reaches the pump");
 
     /* State 0 advances on the app's gate (`0x403000ce`), and only then. */
-    CHECK(p2_switch_wait_reason(0, 0, 0) == P2_SWITCH_WAIT_GATE, "state 0 waits for the gate");
-    CHECK(p2_switch_wait_reason(0, 0, 1) == P2_SWITCH_WAIT_NONE, "state 0 advances on the gate");
-    CHECK(p2_switch_wait_reason(0, 1, 1) == P2_SWITCH_WAIT_NONE, "state 0 ignores the phase");
+    CHECK(p2_switch_wait_reason(0, 0, 0, 0, 0) == P2_SWITCH_WAIT_GATE, "state 0 waits for the gate");
+    CHECK(p2_switch_wait_reason(0, 0, 1, 0, 0) == P2_SWITCH_WAIT_NONE, "state 0 advances on the gate");
+    CHECK(p2_switch_wait_reason(0, 1, 1, 0, 0) == P2_SWITCH_WAIT_NONE, "state 0 ignores the phase");
 
     /* State 1 needs the controller's own phase to be 1 (`0x403000ed`), whatever the phase was before. */
-    CHECK(p2_switch_wait_reason(1, 0, 1) == P2_SWITCH_WAIT_CTL_PHASE,
+    CHECK(p2_switch_wait_reason(1, 0, 1, 0, 0) == P2_SWITCH_WAIT_CTL_PHASE,
           "state 1 waits while the phase is 0");
-    CHECK(p2_switch_wait_reason(1, 1, 1) == P2_SWITCH_WAIT_NONE, "phase 1 releases state 1");
-    CHECK(p2_switch_wait_reason(1, 2, 1) == P2_SWITCH_WAIT_CTL_PHASE,
+    CHECK(p2_switch_wait_reason(1, 1, 1, 0, 0) == P2_SWITCH_WAIT_NONE, "phase 1 releases state 1");
+    CHECK(p2_switch_wait_reason(1, 2, 1, 0, 0) == P2_SWITCH_WAIT_CTL_PHASE,
           "phase 2 is not the value 0x403000ed compares against");
-    CHECK(p2_switch_wait_reason(1, -1, 1) == P2_SWITCH_WAIT_CTL_PHASE,
+    CHECK(p2_switch_wait_reason(1, -1, 1, 0, 0) == P2_SWITCH_WAIT_CTL_PHASE,
           "an unreadable phase is not phase 1");
 
-    /* States past 1 are not reached yet: none of them is reported as waiting on this chain. */
-    CHECK(p2_switch_wait_reason(2, 0, 1) == P2_SWITCH_WAIT_NONE, "state 2 is a later chain");
-    CHECK(p2_switch_wait_reason(7, 0, 0) == P2_SWITCH_WAIT_NONE, "state 7 is a later chain");
+    /* State 2 (`0x40300108`) advances only when the current screen's own `+0x48` is 2 or 7; 3, 1 and 6
+     * are mapped to other states there, and 0 is the value the menu was measured holding (lm). */
+    CHECK(p2_switch_wait_reason(2, 1, 1, 0, 0) == P2_SWITCH_WAIT_SCREEN_RESULT,
+          "state 2 waits while the screen holds 0");
+    CHECK(p2_switch_wait_reason(2, 1, 1, 2, 0) == P2_SWITCH_WAIT_NONE, "screen 2 releases state 2");
+    CHECK(p2_switch_wait_reason(2, 1, 1, 7, 0) == P2_SWITCH_WAIT_NONE, "screen 7 releases state 2");
+    CHECK(p2_switch_wait_reason(2, 1, 1, 3, 0) == P2_SWITCH_WAIT_SCREEN_RESULT,
+          "screen 3 is a mapping, not a release");
+    CHECK(p2_switch_wait_reason(2, 1, 1, -1, 0) == P2_SWITCH_WAIT_SCREEN_RESULT,
+          "an unreadable screen code is not a release");
+
+    /* State 3 (`0x4030013e`) advances at `[switch+0xb0]+0x118 == 0x12` and at nothing else. */
+    CHECK(p2_switch_wait_reason(3, 1, 1, 0, 0) == P2_SWITCH_WAIT_MODE_PHASE,
+          "state 3 waits while the mode phase is 0");
+    CHECK(p2_switch_wait_reason(3, 1, 1, 0, 0x12) == P2_SWITCH_WAIT_NONE,
+          "mode phase 0x12 releases state 3");
+    CHECK(p2_switch_wait_reason(3, 1, 1, 0, 0x13) == P2_SWITCH_WAIT_MODE_PHASE,
+          "another mode phase does not release it");
+
+    /* States 4 to 7 wait on fields this port does not model yet: they are not reported as the chain
+     * above, and nothing is invented for them. */
+    CHECK(p2_switch_wait_reason(4, 0, 0, 0, 0) == P2_SWITCH_WAIT_NONE, "state 4 is a later chain");
+    CHECK(p2_switch_wait_reason(7, 0, 0, 0, 0) == P2_SWITCH_WAIT_NONE, "state 7 is a later chain");
     return g_failures ? 1 : (printf("pump_gate: ok\n"), 0);
 }

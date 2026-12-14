@@ -4796,6 +4796,21 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (lm) the pad poll that was never dead, and the pump gate behind it
+
+**Pattern.** `python3 tools/ref_search.py 'sceNpCheckCallback state callback delivery signed in gate'`,
+`'scePadReadState pad poll frame input thread'` and `'screen switch state table result code 0x48'` -
+**NOT COVERED** by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The state table is this image's own code.
+Nothing was copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B64 | "the guest never polls the pad" | **withdrawn: it was an instrumentation artefact.** A plain 95 s run opens handle 1, reads the pad 881 times (20.3/s) and reads a pressed Cross (`0x4000`); the (ll) runs broke on hot guest addresses, which stalled the title so the poll never ran | none | **guest-verified**: pad open, poll, press delivery | `work/logs/lm4.log:1610`, `:1721`, `:15589`, `:15690` (summary) |
+| B65 | a press reaches the controller and the switch, but no screen sees it | the App update skips its message pump `0x40014030` while `[profile+0xb0]&1` is 0 (`0x40003111 je 0x40003253`); that bit is set only by the guest's profile refresh `0x403b1460` through `sceNpCheckNpAvailability`, and the guest calls no NP request API at all. Repeating the signed-in state (`P2_NP_REDELIVER`, 60 deliveries) did not make the guest run the refresh | the guest's own profile refresh; nothing this port supplies was measured to feed it | open, **next blocker**; state 2 is now named (`screen+0x48 in {2,7}`) | `work/logs/lm4.log:15643` (`[pump] ... +0xb0=0x00 pump_gate=0 pump_would=1 wait=screen+0x48 in {2,7}`), `:15644` (state 2), `work/logs/lm2.log`/`lm3.log` (re-delivery had no effect) |
+| B63 | every text run loses its first cell | unchanged (ll): the cell is never submitted, and no value this port supplies feeds the decision | the guest's own glyph list | open | `work/logs/lk3.log`, `ll2.log` |
+
 ## (ll) the painter census and the malformed-DCB draw loss
 
 **Pattern.** `python3 tools/ref_search.py 'gnm submit command buffers malformed size skip'` and

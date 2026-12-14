@@ -16814,17 +16814,32 @@ static void front_switch_watch(void)
                 }
             }
             const unsigned gate = p2_pump_gate(b0);
+            /* The whole state table, not only states 0 and 1: state 2 reads the current screen's
+             * own `+0x48` and state 3 the single-player mode state's `+0x118`, so both fields are
+             * read here and the line names which one the app is still waiting for. */
+            const int m118 = (b0 && front_mapped(b0 + 0x118, 4))
+                                 ? *(volatile int *)(uintptr_t)(b0 + 0x118)
+                                 : -1;
+            const uint64_t scr_probe =
+                front_mapped(sw + 0x90, 8) ? *(volatile uint64_t *)(uintptr_t)(sw + 0x90) : 0;
+            const int vres48 = (scr_probe && front_mapped(scr_probe + 0x48, 4))
+                                   ? *(volatile int *)(uintptr_t)(scr_probe + 0x48)
+                                   : -1;
+            const int reason = p2_switch_wait_reason(st, f1c, (int)gate, vres48, m118);
             fprintf(stderr,
                     "[pump] singleton=0x%llx [singleton+0x40]=0x%llx vt=0x%llx scene-slot(0x70)=0x%llx "
                     "scene(mgr+0x38)=0x%llx profile(scene+0x58)=0x%llx +0xb0=0x%02x pump_gate=%u "
-                    "pump_would=%d wait=%s (state %u, ctl+0x1c=%d)\n",
+                    "pump_would=%d wait=%s (state %u, ctl+0x1c=%d, screen+0x48=%d, mode+0x118=0x%x)\n",
                     (unsigned long long)single, (unsigned long long)mgr,
                     (unsigned long long)mvt, (unsigned long long)slot70,
                     (unsigned long long)scene, (unsigned long long)prof, b0, gate,
                     p2_scene_present(scene),
-                    p2_switch_wait_reason(st, f1c, 1) == P2_SWITCH_WAIT_CTL_PHASE ? "ctl+0x1c==1"
-                                                                                  : "other",
-                    st, f1c);
+                    reason == P2_SWITCH_WAIT_GATE            ? "gate"
+                    : reason == P2_SWITCH_WAIT_CTL_PHASE     ? "ctl+0x1c==1"
+                    : reason == P2_SWITCH_WAIT_SCREEN_RESULT ? "screen+0x48 in {2,7}"
+                    : reason == P2_SWITCH_WAIT_MODE_PHASE    ? "mode+0x118==0x12"
+                                                             : "none",
+                    st, f1c, vres48, (unsigned)m118);
         }
         pump_skip:;
     }

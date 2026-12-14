@@ -502,8 +502,16 @@ int p2_format_sprintf(char *dst, const char *fmt, uint64_t a, uint64_t b, uint64
 int p2_front_wait(unsigned attempts, unsigned limit);
 
 /* The screen switch's wait reasons, as `p2_switch_wait_reason()` answers (`src/runtime/modules/p2gate.c`):
- * the branch the app's own state table takes, named so a log line says which field is still missing. */
-enum { P2_SWITCH_WAIT_NONE = 0, P2_SWITCH_WAIT_GATE = 1, P2_SWITCH_WAIT_CTL_PHASE = 2 };
+ * the branch the app's own state table takes, named so a log line says which field is still missing.
+ * `SCREEN_RESULT` is the current screen's own `+0x48` (2 or 7 advance the state), and `MODE_PHASE` is
+ * the single-player mode state's `+0x118` (0x12 advances it). */
+enum {
+    P2_SWITCH_WAIT_NONE = 0,
+    P2_SWITCH_WAIT_GATE = 1,
+    P2_SWITCH_WAIT_CTL_PHASE = 2,
+    P2_SWITCH_WAIT_SCREEN_RESULT = 3,
+    P2_SWITCH_WAIT_MODE_PHASE = 4
+};
 
 /* `Sexy::OrbisProfileData` vtable slot 0xc0 (`0x40849c40`): `mov 0xb0(%rdi),%al; and $1,%al`. The App
  * update asks it at `0x40003109` and runs its message pump only when the answer is 1. */
@@ -511,8 +519,9 @@ int p2_pump_gate(unsigned b0);
 
 /* The screen switch's own state table (`0x403000a0`, table at `0x40300220`): 0 while the state advances,
  * otherwise the field the app is still waiting for. `state` is `[switch+0x220]`, `ctl_phase` is
- * `[switch+0x88]->+0x1c`, `gate` is the app's gate answer (1 when the switch may leave state 0). */
-int p2_switch_wait_reason(unsigned state, int ctl_phase, int gate);
+ * `[switch+0x88]->+0x1c`, `gate` is the app's gate answer (1 when the switch may leave state 0),
+ * `screen_result` is `[[switch+0x90]]+0x48`, and `mode_phase` is `[[switch+0xb0]]+0x118`. */
+int p2_switch_wait_reason(unsigned state, int ctl_phase, int gate, int screen_result, int mode_phase);
 
 /* The App update's scene test at `0x400030c0` (`test %r14,%r14; je 0x40003253`): 1 when the profile
  * driver's own `+0x38` (returned by its vtable slot 0x70, `0x403afda0: mov 0x38(%rdi),%rax`) is set.

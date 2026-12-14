@@ -8,10 +8,13 @@
  *     The App update asks it at `0x40003109` and skips its whole message pump when the answer is 0
  *     (`0x40003111: je 0x40003253`), and the pump is where `0x40014030` runs.
  *
- *   - `p2_switch_wait_reason(state, ctl_phase, gate)` is the screen switch's own state table
- *     (`0x403000a0`: `jmp *0x40300220[state]`): state 0 advances on the gate (`0x403000ce`), state 1
- *     advances only when the controller's `+0x1c` is 1 (`0x403000ed: cmpl $0x1,0x1c(%rdi)`), and the
- *     other states are not reached yet.
+ *   - `p2_switch_wait_reason(state, ctl_phase, gate, screen_result, mode_phase)` is the screen
+ *     switch's own state table (`0x403000a0`: `jmp *0x40300220[state]`, eight entries decoded from the
+ *     table): state 0 advances on the gate (`0x403000ce`), state 1 only when the controller's `+0x1c`
+ *     is 1 (`0x403000ed`), state 2 only when the current screen's `+0x48` is 2 or 7 (`0x40300108`,
+ *     which maps 7 -> 1, 2 -> 3, 3 -> 4, 1 -> 5, 6 -> 6), and state 3 only when the single-player
+ *     mode state's `+0x118` is `0x12` (`0x4030013e`). States 4 to 7 wait on fields this port does not
+ *     model yet and are reported as no wait rather than guessed.
  *
  *   - `p2_store_src_index()` decodes which register a store instruction's value comes from (or says the
  *     value is an immediate), so the write watch can print the value a guest store is about to write
@@ -111,11 +114,23 @@ int p2_scene_present(uint64_t record)
     return record != 0 ? 1 : 0;
 }
 
-int p2_switch_wait_reason(unsigned state, int ctl_phase, int gate)
+int p2_switch_wait_reason(unsigned state, int ctl_phase, int gate, int screen_result,
+                          int mode_phase)
 {
     if (state == 0u)
         return gate ? P2_SWITCH_WAIT_NONE : P2_SWITCH_WAIT_GATE;
     if (state == 1u)
         return ctl_phase == 1 ? P2_SWITCH_WAIT_NONE : P2_SWITCH_WAIT_CTL_PHASE;
+    /* 0x40300108 (table entry 2 of 0x40300220): `mov 0x90(%rbx),%rax; mov 0x48(%rax),%ecx` maps the
+     * current screen's own result code - 7 -> 1, 2 -> 3 (and clears `[b0+0x19]`), 3 -> 4, 1 -> 5,
+     * 6 -> 6 - so only 2 and 7 let the state advance without that mapping. Measured 2026-12-14 (lm):
+     * the menu's code stays 0, which this names instead of calling it "other". */
+    if (state == 2u)
+        return (screen_result == 2 || screen_result == 7) ? P2_SWITCH_WAIT_NONE
+                                                          : P2_SWITCH_WAIT_SCREEN_RESULT;
+    /* 0x4030013e (table entry 3): `mov 0xb0(%rbx),%rcx; cmpl $0x12,0x118(%rcx)` - the single-player
+     * mode state's own phase, and only 0x12 advances. */
+    if (state == 3u)
+        return mode_phase == 0x12 ? P2_SWITCH_WAIT_NONE : P2_SWITCH_WAIT_MODE_PHASE;
     return P2_SWITCH_WAIT_NONE;
 }
