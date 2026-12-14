@@ -65,7 +65,7 @@ one observed call at a time.
 | `src/loader/` | SELF container and ELF64 program headers | done |
 | `src/runtime/` | HLE: files (`/app0`), guest arena, threads, modules | partial (files, arena reserve) |
 | `src/main.c` (`p2probe`) | validates a dump end to end, no game code executed | done |
-| `gpu/` | command processor, GCN decode, shader translation, renderer | scaffold: executes a headless frame and reads it back (oi); no guest draw lifted, not linked into `p2boot` |
+| `gpu/` | command processor, GCN decode, shader translation, renderer | scaffold: renders a validated indexed quad headlessly and reads it back (oj); GCN translator still a stub, no guest draw lifted, not linked into `p2boot` |
 | `launcher/` | pick game folder, settings, *Start* | planned |
 | `patches/` | shadPS4-format XML sets | template present, compiler planned |
 

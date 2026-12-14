@@ -7,6 +7,7 @@ add_library(p2gpu STATIC
     p2gpu.cpp
     command_processor.cpp
     gcn_decode.cpp
+    bootstrap_shaders.cpp
     shader_translator.cpp
     renderer.cpp
     resources.cpp

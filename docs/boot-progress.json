@@ -57,7 +57,7 @@
    "Next: attribute the title submission's ~2.1 s with P2_GPU_COMPOSE_STATS=1, stage by stage and draw class by draw class, then take the largest one - the blended full-target fades that run through the per-pixel loop - to the row path."
   ]
  },
- "stop": "(oi) the composer is measured at 57-62 % of its own per-pixel ceiling and cannot meet 16.6 ms at 37M px/frame, so it stays the correctness oracle; gpu/ now executes a headless frame and reads it back, but no guest draw is lifted to Vulkan yet.",
+ "stop": "(oj) gpu/ renders a real indexed draw on the host's Vulkan device with validated SPIR-V modules and interpolated colour readback, but the GCN translator, descriptor binding and guest wiring are still missing, so no guest geometry reaches Vulkan.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,8 +104,8 @@
   {
    "name": "GPU (software composition)",
    "value": 100,
-   "detail": "(oi) the composer executes every title draw and cannot reach 60 fps: 37M px/frame at 44.6 Mpx/s against a measured stand-alone ceiling of 78.2 Mpx/s. gpu/ now renders and reads back a headless frame on the host's Vulkan device; no guest draw reaches it yet",
-   "gap": "colour ratio 0.949; text loses its leading cell (B63); the title frame is ~830 ms of ~37M pixel evaluations and the GPU path is an empty scaffold (B70, B71)"
+   "detail": "(oj) gpu/ draws a validated indexed quad on radv: spirv-val accepts both SPIR-V modules, vkCmdDrawIndexed reads back 16,000 interpolated pixels; the composer is still ~830 ms/frame",
+   "gap": "colour ratio 0.949; text loses its leading cell (B63); GPU path has no GCN translator, descriptor binding or guest wiring (B70, B71)"
   },
   {
    "name": "Audio, input, save, profile",
@@ -114,11 +114,11 @@
    "gap": "no guest thread is parked in a completable HLE call; the profile's arm 0x403af0e0 and the pump 0x40014030 stay at 0 hits because the title's app layer never starts."
   }
  ],
- "next_measurement": "Replace the stub SPIR-V builder with shadPS4's backend and validate the title's own vertex and pixel shaders with spirv-val; then record one real vkCmdDraw and compare that draw class with the composer's frame for the same flip.",
+ "next_measurement": "Translate the guest's own vertex and pixel programs with the corrected builder (port shadPS4's backend) and validate them with spirv-val, then feed one guest draw's vertex window through drawIndexed.",
  "verified": [
-  "(oc) build clean, ctest 34/34, 80 s run: 19-thread inventory, usleep fixed, 0x3af0e0 and 0x14030 still 0 hits.",
   "(od) build clean, ctest 34/34, 75 s runs: bilinear 7.8 flips/s against point 8.1; 10 title frames at median 1,293 colours, 100.0 % lit, ratio 0.949.",
-  "(oi) build clean, ctest 35/35; the GPU module renders and reads back a 320x200 frame on radv - host-only, not guest-verified."
+  "(oi) build clean, ctest 35/35; the GPU module renders and reads back a 320x200 frame on radv - host-only, not guest-verified.",
+  "(oj) build clean, ctest 35/35; gpu_frame draws an indexed quad through spirv-val'd shaders on radv - host-only, not guest-verified."
  ],
  "phases": [
   {

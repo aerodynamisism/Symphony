@@ -23249,3 +23249,81 @@ record a real `vkCmdDraw` with the draw's own vertex window. (3) Bind textures a
 `SET_RESOURCES` into the descriptor set instead of printing them. (4) Wire `libSceGnmDriver`'s submit to
 `p2_gpu_submit()` behind a flag and grade one draw class against the composer's own frame for the same
 flip. (5) Only then measure the title's GPU frame rate.
+
+## (oj) gpu/ draws a real indexed quad: SPIR-V modules that validate, real pipeline, vkCmdDrawIndexed with interpolated colour
+
+**Task.** Own the GPU outcome end to end: `gpu/` must render a real indexed draw - vertices through a
+working vertex shader into the fragment stage and out to the colour attachment - with the pixels read
+back proving it, shader modules validated by `spirv-val`, and a ctest asserting the drawn region.
+
+**What was wrong, at the root.** The SPIR-V builder (`gpu/gcn_decode.cpp`) could not emit a module any
+validator accepts, for five separate reasons, all fixed:
+- Every instruction word was written `(opcode << 16) | word_count`; the SPIR-V format is
+  `(word_count << 16) | opcode`. All 75 emission sites were corrected.
+- The constructor emitted thirty-two `OpCapability` instructions with the integers 0..31 as capability
+  codes - codes that are not capabilities - so every module was invalid before the first real line.
+- Most opcode numbers were wrong (`OpTypePointer` 25 instead of 32, `OpFAdd` 85 instead of 129,
+  `OpReturn` 254 instead of 253, `OpMemoryModel` 17 instead of 14, and so on), and literal strings had
+  no NUL-termination padding.
+- `OpTypeFunction` did not exist and the `OpFunction` result id was not the id `OpEntryPoint` named.
+  Added `addTypeFunction()`, `reserveId()` and `addVariableWithId()`, and the function now uses the
+  entry point's id; `addSimpleExecutionMode()` emits `OriginUpperLeft` with the right word count.
+
+**What was implemented.**
+- `gpu/bootstrap_shaders.cpp/.hpp`: two hand-built pass-through modules - a vertex shader that forwards
+  position (location 0) to `BuiltIn Position` and colour (location 1) to a smooth location-0 output, and
+  a fragment shader that stores its location-0 input. They are the pipeline the renderer uses until the
+  GCN translator is ported; the GCN translator (`gpu/shader_translator.cpp`) is still a stub.
+- `gpu/renderer.cpp` `createPipeline()`: real shader modules created from those two modules (instead of
+  two null handles), vertex input binding at stride 32 with location 0 = `vec4` position and location 1 =
+  `vec4` colour, triangle list, cull none, blend off; modules are destroyed after pipeline creation.
+- `gpu/renderer.cpp` `drawIndexed()`: host-visible vertex and index buffers, one command buffer with a
+  clear render pass, viewport/scissor, bind pipeline, `vkCmdBindVertexBuffers`, `vkCmdBindIndexBuffer`,
+  `vkCmdDrawIndexed`, submit and fence wait. The headless framebuffer is passed in with
+  `setHeadlessTarget()`.
+- `gpu/include/p2gpu.h`: `p2_gpu_vertex`, `p2_gpu_draw_indexed()` and `p2_gpu_shader_spirv()` (returns a
+  module so a caller can validate it). `gpu/p2gpu.cpp` forwards them; `gpu/CMakeLists.txt` builds the
+  new file. Nothing is wired into `libSceGnmDriver` submission.
+
+**Verification on this host (AMD BC-250, radv, Vulkan 1.4 loader).** `spirv-val --target-env vulkan1.0`
+accepts both modules: vertex 94 words, fragment 72 words. `./build/tests/test_gpu_frame` prints:
+
+```
+ok: spirv-val accepted the vs module (94 words)
+ok: spirv-val accepted the fs module (72 words)
+ok: 320x200 frame rendered and read back, clear colour 76 51 25 255
+ok: quad readback: TL 14 5 246 255, TR 14 234 7 255, centre 129 0 127 255, corner 76 51 25 255, 16000 drawn / 48000 background pixels
+PASS: gpu_frame
+```
+
+`spirv-val` is installed at `/usr/sbin/spirv-val` on this machine, so it was used, not substituted. The
+test keeps the (oi) clear-and-readback assertion unchanged and adds the draw: a quad from (-0.5,-0.5) to
+(0.5,0.5) NDC covers pixels x=[80,240), y=[50,150) = 16,000 pixels on the 320x200 target; the probes
+check red top-left (B 14 G 5 R 246), green top-right (14 234 7), the centre on the red-to-blue diagonal
+(129 0 127, green weight 0 on that triangle edge), a red-green mix above it, and clear colour outside
+(76 51 25). A zero-pixel draw fails the drawn-count assertion (drawn must be 16,000 +/- 400) and the
+non-clear probes; the count is printed in the `ok:` line. Honest tag: **integration-tested on the host's
+Vulkan device**, not **guest-verified** - no guest geometry reaches Vulkan yet and `gpu/` is still not
+linked into `p2boot`.
+
+frame diff: no new dump, because nothing in the composer changed this pass; the last graded set stands at
+10 of 10 frames coloured, median 1,292 colours at 100.0 % lit, ratio 0.949, best 1,339 against the
+reference capture's median 1,362 at 100.0 % lit.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run this pass: no pixel path of the port
+changed, so `tools/frame_compare.py` over the composer's frame would re-measure the (oi) build. The
+figures above are that last graded pair.
+
+**Reference sweep.** `python3 tools/ref_search.py 'vkCmdDrawIndexed vertex input pipeline spirv'`:
+NOT COVERED by all 20 checkouts it lists (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework,
+RyGT, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). Nothing was copied: the builder fix is
+against the SPIR-V grammar, and the pipeline/draw code is Vulkan API plumbing. The GCN-to-SPIR-V
+reference remains shadPS4's backend, now with a working builder to target.
+
+**Tests and build.** `cmake --build build` warning-clean; `ctest` 35/35 (the extended `gpu_frame` plus
+the 34 that existed).
+
+**Next step.** Translate the guest's own vertex and pixel programs with the corrected builder (port
+shadPS4's backend) and validate them with `spirv-val`, then feed one guest draw's vertex window through
+`drawIndexed`.

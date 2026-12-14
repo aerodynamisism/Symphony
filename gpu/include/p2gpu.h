@@ -40,6 +40,22 @@ int p2_gpu_submit(p2_gpu *gpu, const void *dmem, size_t dmem_size, uint64_t cmd_
  * the frame is rendered into an offscreen image of the configured size instead. */
 int p2_gpu_present(p2_gpu *gpu);
 
+/* One vertex as the bootstrap pipeline reads it: NDC position then RGBA colour. */
+typedef struct {
+    float position[4];
+    float colour[4];
+} p2_gpu_vertex;
+
+/* Headless: records and submits one indexed draw (vkCmdDrawIndexed) into the offscreen target,
+ * using the bootstrap pass-through shaders, so the readback shows rasterized geometry. The
+ * command processor does not drive this yet: guest draws reach the GPU after this path is proven. */
+int p2_gpu_draw_indexed(p2_gpu *gpu, const p2_gpu_vertex *vertices, uint32_t vertex_count,
+                        const uint16_t *indices, uint32_t index_count);
+
+/* Copies the bootstrap shader module (stage 0 = vertex, 1 = fragment) so a caller can validate
+ * it with spirv-val. Writes at most `capacity` words; returns the module's word count, or 0. */
+size_t p2_gpu_shader_spirv(int stage, uint32_t *out, size_t capacity);
+
 /* Headless only: copies the last rendered frame back to the host, top row first, in the
  * render target's own byte order (B8G8R8A8: blue first). `bytes` must be at least
  * width*height*4. Returns 0 on success. */

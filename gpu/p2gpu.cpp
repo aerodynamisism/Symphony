@@ -6,6 +6,7 @@
  * corresponding source files. */
 #include "p2gpu.h"
 
+#include "bootstrap_shaders.hpp"
 #include "command_processor.hpp"
 #include "gcn_decode.hpp"
 #include "shader_translator.hpp"
@@ -187,6 +188,22 @@ struct P2GpuContext {
         return last_error;
     }
 
+    bool drawIndexed(const p2_gpu_vertex* vertices, uint32_t vertex_count,
+                     const uint16_t* indices, uint32_t index_count) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!initialized || !renderer || !headless_target) {
+            snprintf(last_error, sizeof(last_error), "No initialized headless GPU");
+            return false;
+        }
+        char err[128] = {0};
+        const auto* v = reinterpret_cast<const Renderer::Vertex*>(vertices);
+        if (!renderer->drawIndexed(v, vertex_count, indices, index_count, err, sizeof err)) {
+            snprintf(last_error, sizeof(last_error), "%s", err[0] ? err : "draw failed");
+            return false;
+        }
+        return true;
+    }
+
     /* Headless only: the last presented frame, top row first, B8G8R8A8. */
     bool readPixels(void* out, size_t bytes) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -310,6 +327,7 @@ private:
             if (err && err_len) strncpy(err, last_error, err_len - 1);
             return false;
         }
+        renderer->setHeadlessTarget(head_fb);
         headless_target = true;
         return true;
     }
@@ -806,6 +824,25 @@ int p2_gpu_present(p2_gpu* gpu) {
 
     auto* ctx = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
     return ctx->present();
+}
+
+int p2_gpu_draw_indexed(p2_gpu* gpu, const p2_gpu_vertex* vertices, uint32_t vertex_count,
+                        const uint16_t* indices, uint32_t index_count) {
+    if (!gpu) return -1;
+
+    auto* ctx = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
+    return ctx->drawIndexed(vertices, vertex_count, indices, index_count) ? 0 : -1;
+}
+
+size_t p2_gpu_shader_spirv(int stage, uint32_t* out, size_t capacity) {
+    const std::vector<uint32_t> words = (stage == 0) ? p2gpu::buildBootstrapVertexShader()
+                                                     : p2gpu::buildBootstrapFragmentShader();
+    if (out && capacity > 0) {
+        const size_t n = words.size() < capacity ? words.size() : capacity;
+        for (size_t i = 0; i < n; i++)
+            out[i] = words[i];
+    }
+    return words.size();
 }
 
 int p2_gpu_read_pixels(p2_gpu* gpu, void* out, size_t bytes) {

@@ -1,5 +1,6 @@
 /* Vulkan renderer implementation */
 #include "renderer.hpp"
+#include "bootstrap_shaders.hpp"
 #include "command_processor.hpp"
 #include "resources.hpp"
 #include <cstdio>
@@ -807,10 +808,16 @@ VkFormat Renderer::findSupportedFormat(const std::vector<VkFormat>& candidates,
 VulkanPipeline Renderer::createPipeline(const PipelineKey& key) {
     VulkanPipeline pipeline;
 
-    // Create shaders (simplified - would use translated SPIR-V)
-    // For now, create dummy shader modules
-    VkShaderModule vs_module = VK_NULL_HANDLE;
-    VkShaderModule ps_module = VK_NULL_HANDLE;
+    /* Real shader modules: the bootstrap pass-through shaders, both validated by spirv-val in
+     * the gpu_frame test. The previous version passed two null modules to
+     * vkCreateGraphicsPipelines, which creates no pipeline at all (2026-12-14 (oj)). */
+    VkShaderModule vs_module = createShaderModule(buildBootstrapVertexShader());
+    VkShaderModule ps_module = createShaderModule(buildBootstrapFragmentShader());
+    if (!vs_module || !ps_module) {
+        if (vs_module) vkDestroyShaderModule(config_.device, vs_module, nullptr);
+        if (ps_module) vkDestroyShaderModule(config_.device, ps_module, nullptr);
+        return pipeline;
+    }
 
     // Pipeline layout
     pipeline.layout = createPipelineLayout(desc_set_layout_);
@@ -830,13 +837,19 @@ VulkanPipeline Renderer::createPipeline(const PipelineKey& key) {
     shader_stages[1].module = ps_module;
     shader_stages[1].pName = "main";
 
-    // Vertex input
+    const VkVertexInputBindingDescription binding = {0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    const VkVertexInputAttributeDescription attributes[2] = {
+        {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
+        {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
+    };
+
+    // Vertex input: one interleaved stream, position at location 0 and colour at location 1
     VkPipelineVertexInputStateCreateInfo vertex_input = {};
     vertex_input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vertex_input.vertexBindingDescriptionCount = key.vertex_binding_count;
-    // vertex_input.pVertexBindingDescriptions = ... // Would fill from key
-    vertex_input.vertexAttributeDescriptionCount = key.vertex_attribute_count;
-    // vertex_input.pVertexAttributeDescriptions = ...
+    vertex_input.vertexBindingDescriptionCount = 1;
+    vertex_input.pVertexBindingDescriptions = &binding;
+    vertex_input.vertexAttributeDescriptionCount = 2;
+    vertex_input.pVertexAttributeDescriptions = attributes;
 
     // Input assembly
     VkPipelineInputAssemblyStateCreateInfo input_assembly = {};
@@ -905,14 +918,133 @@ VulkanPipeline Renderer::createPipeline(const PipelineKey& key) {
     pipeline_info.renderPass = config_.render_pass;
     pipeline_info.subpass = 0;
 
-    vkCreateGraphicsPipelines(config_.device, VK_NULL_HANDLE, 1, &pipeline_info,
-                              nullptr, &pipeline.pipeline);
+    const VkResult created = vkCreateGraphicsPipelines(config_.device, VK_NULL_HANDLE, 1,
+                                                        &pipeline_info, nullptr, &pipeline.pipeline);
+    vkDestroyShaderModule(config_.device, vs_module, nullptr);
+    vkDestroyShaderModule(config_.device, ps_module, nullptr);
+    if (created != VK_SUCCESS) {
+        pipeline.pipeline = VK_NULL_HANDLE;
+    }
 
     pipeline.desc_set_layout = desc_set_layout_;
     pipeline.desc_pool = desc_pool_;
     pipeline.desc_set = desc_sets_[config_.current_frame];
 
     return pipeline;
+}
+
+bool Renderer::drawIndexed(const Vertex* vertices, uint32_t vertex_count,
+                           const uint16_t* indices, uint32_t index_count,
+                           char* err, size_t err_len) {
+    const VkFramebuffer framebuffer = target_fb_ ? target_fb_ :
+        (config_.swapchain_framebuffers.empty() ? VK_NULL_HANDLE :
+         config_.swapchain_framebuffers[config_.current_frame % config_.swapchain_framebuffers.size()]);
+    if (!config_.device || !framebuffer) {
+        snprintf(err, err ? err_len : 0, "No render target");
+        return false;
+    }
+    if (!vertices || vertex_count == 0 || !indices || index_count < 3) {
+        snprintf(err, err ? err_len : 0, "Empty draw");
+        return false;
+    }
+    if (!have_draw_pipeline_) {
+        PipelineKey key;
+        key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        draw_pipeline_ = createPipeline(key);
+        have_draw_pipeline_ = draw_pipeline_.pipeline != VK_NULL_HANDLE;
+        if (!have_draw_pipeline_) {
+            snprintf(err, err ? err_len : 0, "Draw pipeline creation failed");
+            return false;
+        }
+    }
+
+    const VkDeviceSize vb_bytes = (VkDeviceSize)vertex_count * sizeof(Vertex);
+    const VkDeviceSize ib_bytes = (VkDeviceSize)index_count * sizeof(uint16_t);
+    if (!vbuf_.buffer || vbuf_.size < vb_bytes) {
+        const VkDeviceSize cap = vb_bytes > 64u * sizeof(Vertex) ? vb_bytes : 64u * sizeof(Vertex);
+        vbuf_ = createBuffer(cap, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (!vbuf_.buffer || !vbuf_.mapped) {
+            snprintf(err, err ? err_len : 0, "Vertex buffer creation failed");
+            return false;
+        }
+    }
+    if (!ibuf_.buffer || ibuf_.size < ib_bytes) {
+        const VkDeviceSize cap = ib_bytes > 256u * sizeof(uint16_t) ? ib_bytes : 256u * sizeof(uint16_t);
+        ibuf_ = createBuffer(cap, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (!ibuf_.buffer || !ibuf_.mapped) {
+            snprintf(err, err ? err_len : 0, "Index buffer creation failed");
+            return false;
+        }
+    }
+    updateBuffer(vbuf_, vertices, vb_bytes);
+    updateBuffer(ibuf_, indices, ib_bytes);
+
+    const size_t frame = config_.current_frame;
+    VkCommandBuffer cmd = config_.command_buffers[frame];
+    VkFence fence = config_.in_flight_fences[frame];
+    vkWaitForFences(config_.device, 1, &fence, VK_TRUE, UINT64_MAX);
+    vkResetFences(config_.device, 1, &fence);
+    vkResetCommandBuffer(cmd, 0);
+
+    VkCommandBufferBeginInfo begin_info = {};
+    begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(cmd, &begin_info) != VK_SUCCESS) {
+        snprintf(err, err ? err_len : 0, "Command buffer begin failed");
+        return false;
+    }
+
+    VkClearValue clear = {};
+    clear.color.float32[0] = 0.1f;
+    clear.color.float32[1] = 0.2f;
+    clear.color.float32[2] = 0.3f;
+    clear.color.float32[3] = 1.0f;
+    VkRenderPassBeginInfo rp_info = {};
+    rp_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rp_info.renderPass = config_.render_pass;
+    rp_info.framebuffer = framebuffer;
+    rp_info.renderArea.extent = config_.swapchain_extent;
+    rp_info.clearValueCount = 1;
+    rp_info.pClearValues = &clear;
+    vkCmdBeginRenderPass(cmd, &rp_info, VK_SUBPASS_CONTENTS_INLINE);
+
+    VkViewport viewport = {};
+    viewport.width = (float)config_.swapchain_extent.width;
+    viewport.height = (float)config_.swapchain_extent.height;
+    viewport.maxDepth = 1.0f;
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    VkRect2D scissor = {};
+    scissor.extent = config_.swapchain_extent;
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draw_pipeline_.pipeline);
+    VkDeviceSize offset = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &vbuf_.buffer, &offset);
+    vkCmdBindIndexBuffer(cmd, ibuf_.buffer, 0, VK_INDEX_TYPE_UINT16);
+    vkCmdDrawIndexed(cmd, index_count, 1, 0, 0, 0);
+    vkCmdEndRenderPass(cmd);
+
+    if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
+        snprintf(err, err ? err_len : 0, "Command buffer end failed");
+        return false;
+    }
+    VkSubmitInfo submit_info = {};
+    submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit_info.commandBufferCount = 1;
+    submit_info.pCommandBuffers = &cmd;
+    if (vkQueueSubmit(config_.graphics_queue, 1, &submit_info, fence) != VK_SUCCESS) {
+        snprintf(err, err ? err_len : 0, "Draw submit failed");
+        return false;
+    }
+    if (vkWaitForFences(config_.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+        snprintf(err, err ? err_len : 0, "Draw fence wait failed");
+        return false;
+    }
+    config_.current_frame = (config_.current_frame + 1) % config_.max_frames_in_flight;
+    stats_.draws_submitted++;
+    return true;
 }
 
 // Upload a guest-surface's bytes into an image through a host-visible staging

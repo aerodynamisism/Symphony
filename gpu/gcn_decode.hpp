@@ -228,8 +228,12 @@ public:
     uint32_t addEntryPoint(uint32_t execution_model, const std::string& name,
                            const std::vector<uint32_t>& interfaces);
     void addExecutionMode(uint32_t entry_point, uint32_t mode, uint32_t arg = 0);
+    void addSimpleExecutionMode(uint32_t entry_point, uint32_t mode);
     void addExecutionMode(uint32_t entry_point, uint32_t mode,
                           uint32_t arg1, uint32_t arg2);
+    uint32_t reserveId();
+    uint32_t addTypeFunction(uint32_t return_type, const std::vector<uint32_t>& params);
+    uint32_t addVariableWithId(uint32_t id, uint32_t type, uint32_t storage_class);
     void addDecorations(uint32_t target, uint32_t decoration, uint32_t arg = 0);
     void addMemberDecorate(uint32_t struct_type, uint32_t member,
                            uint32_t decoration, uint32_t arg = 0);

@@ -172,6 +172,23 @@ public:
     // Get statistics
     const RendererStats& getStats() const { return stats_; }
 
+    /* One vertex as the bootstrap pipeline reads it: NDC position then RGBA colour. */
+    struct Vertex {
+        float position[4];
+        float colour[4];
+    };
+
+    /* The target a draw renders into. Headless sets the offscreen framebuffer here; with no
+     * target set the draw uses the swapchain framebuffer of the current frame. */
+    void setHeadlessTarget(VkFramebuffer framebuffer) { target_fb_ = framebuffer; }
+
+    /* Records and submits one indexed draw into the target: clear, viewport, pipeline, vertex
+     * and index buffers, vkCmdDrawIndexed. Runs on the bootstrap shaders until the GCN
+     * translator replaces them (B71). */
+    bool drawIndexed(const Vertex* vertices, uint32_t vertex_count,
+                     const uint16_t* indices, uint32_t index_count,
+                     char* err, size_t err_len);
+
     // Resource management
     VulkanBuffer createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
                               VkMemoryPropertyFlags properties);
@@ -236,6 +253,13 @@ private:
     // Frame synchronization
     std::vector<VkFence> frame_fences_;
     size_t frame_index_ = 0;
+
+    // The bootstrap draw's target, pipeline and stream buffers, created on first use.
+    VkFramebuffer target_fb_ = VK_NULL_HANDLE;
+    VulkanPipeline draw_pipeline_;
+    bool have_draw_pipeline_ = false;
+    VulkanBuffer vbuf_;
+    VulkanBuffer ibuf_;
 
     // Vulkan helpers
     VkShaderModule createShaderModule(const std::vector<uint32_t>& spirv);

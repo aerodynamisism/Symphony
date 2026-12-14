@@ -19,6 +19,8 @@ Files in this implementation (all local, no upstream copies yet):
 - shader_translator.hpp/cpp - GCN to SPIR-V translation
 - renderer.hpp/cpp          - Vulkan renderer, pipeline management
 - resources.hpp/cpp         - Texture/buffer/sampler management
+- bootstrap_shaders.hpp/cpp - pass-through vertex/fragment SPIR-V modules (local, added
+                               2026-12-14 (oj); the GCN translator replaces them later)
 
 Local changes from shadPS4 architecture:
 1. Memory model: in-place GPU view of guest memory (bbport style) rather than
@@ -36,3 +38,13 @@ Rules for future vendoring
 3. Do not rename upstream types to look native; upstream names keep merges and
    bug reports legible.
 4. A vendored file that no longer matches upstream must say how it differs.
+
+Local fixes recorded
+--------------------
+- 2026-12-14 (oi): p2gpu.cpp/renderer.cpp - headless target, layout, readback; fixed the
+  double-destroy of the command pool, semaphores, fences and render pass.
+- 2026-12-14 (oj): gcn_decode.cpp SpirvBuilder corrected against the SPIR-V grammar
+  (instruction word is (word_count << 16) | opcode; OpCapability loop removed; opcode
+  numbers fixed; entry point/function id shared; NUL-padded literal strings; added
+  addTypeFunction/reserveId/addVariableWithId/addSimpleExecutionMode). renderer.cpp
+  creates real shader modules, a vertex-input pipeline and vkCmdDrawIndexed.

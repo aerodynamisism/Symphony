@@ -554,9 +554,10 @@ State legend: **done**, **in progress**, **queued**.
   (`tools/shadps4-softvk.patch`) and diff its per-draw log against this one to name the draws or
   packets the port never executes.
 - The Vulkan route (`gpu/`) is the only 60 fps path: the software composer is measured at 57-62 % of its
-  own per-pixel ceiling and cannot meet 16.6 ms at the title's 37M px/frame (oi, B70). `gpu/` now executes a
-  headless frame and reads it back on the host's Vulkan device (B71), but no guest draw is lifted yet and
-  it is not linked into `p2boot`.
+  own per-pixel ceiling and cannot meet 16.6 ms at the title's 37M px/frame (oi, B70). `gpu/` renders a real
+  indexed draw on the host's Vulkan device (oj, B71): both SPIR-V modules validate, a pipeline with vertex
+  input exists, and `vkCmdDrawIndexed` reads back an interpolated-colour quad. The GCN translator is still a
+  stub, no guest draw is lifted, and it is not linked into `p2boot`.
 
 ## M0 — Scaffold — done
 

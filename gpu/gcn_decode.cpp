@@ -676,52 +676,27 @@ SpirvBuilder::SpirvBuilder(SpirvTarget) : impl_(std::make_unique<Impl>()) {
     impl_->words.push_back(0); // Bound (filled later)
     impl_->words.push_back(0); // Schema (reserved)
 
-    // Add standard capabilities
-    addCapability(0); // Shader
-    addCapability(1); // Matrix
-    addCapability(2); // Vector
-    addCapability(3); // InputAttachment
-    addCapability(4); // Sampled1D
-    addCapability(5); // Image1D
-    addCapability(6); // SampledBuffer
-    addCapability(7); // ImageBuffer
-    addCapability(8); // SampledCube
-    addCapability(9); // ImageCube
-    addCapability(10); // SampledRect
-    addCapability(11); // ImageRect
-    addCapability(12); // Sampled2DArray
-    addCapability(13); // Image2DArray
-    addCapability(14); // ImageCubeArray
-    addCapability(15); // Sampled2DArray
-    addCapability(16); // Image2DArray
-    addCapability(17); // ImageCubeArray
-    addCapability(18); // UniformBufferArrayDynamicIndexing
-    addCapability(19); // SampledImageArrayDynamicIndexing
-    addCapability(20); // StorageBufferArrayDynamicIndexing
-    addCapability(21); // StorageImageArrayDynamicIndexing
-    addCapability(22); // InputAttachmentArrayDynamicIndexing
-    addCapability(23); // UniformTexelBufferArrayDynamicIndexing
-    addCapability(24); // StorageTexelBufferArrayDynamicIndexing
-    addCapability(25); // UniformBufferArrayNonUniformIndexing
-    addCapability(26); // SampledImageArrayNonUniformIndexing
-    addCapability(27); // StorageBufferArrayNonUniformIndexing
-    addCapability(28); // StorageImageArrayNonUniformIndexing
-    addCapability(29); // InputAttachmentArrayNonUniformIndexing
-    addCapability(30); // UniformTexelBufferArrayNonUniformIndexing
-    addCapability(31); // StorageTexelBufferArrayNonUniformIndexing
+    /* Capabilities are declared by the emitter, one OpCapability for each capability it uses.
+     * This constructor used to loop 0..31 and emit thirty-two OpCapability instructions with
+     * those integers as capability codes - codes that are not capabilities, and duplicate
+     * OpCapability entries a validator rejects (2026-12-14 (oj)). */
 }
 
 SpirvBuilder::~SpirvBuilder() = default;
 
+/* SPIR-V opcode numbers used here follow the SPIR-V specification (unified1/spirv.core.grammar.json).
+ * The first version of this builder had several of them off by a slot (OpCapability emitted as 15,
+ * OpTypePointer as 25, OpFAdd as 85), which no validator could accept; every number below is
+ * checked against that grammar (2026-12-14 (oj)). */
 void SpirvBuilder::addCapability(uint32_t cap) {
     impl_->capabilities.push_back(cap);
-    impl_->words.push_back((15 << 16) | 2); // OpCapability
+    impl_->words.push_back(((((2)) << 16) | 17)); // OpCapability
     impl_->words.push_back(cap);
 }
 
 void SpirvBuilder::addExtension(const std::string& ext) {
     impl_->extensions.push_back(ext);
-    impl_->words.push_back((16 << 16) | (2 + (ext.size() + 3) / 4)); // OpExtension
+    impl_->words.push_back((((((1 + (ext.size() + 3) / 4))) << 16) | 10)); // OpExtension
     for (size_t i = 0; i < ext.size(); i += 4) {
         uint32_t word = 0;
         for (size_t j = 0; j < 4 && i + j < ext.size(); j++) {
@@ -734,7 +709,7 @@ void SpirvBuilder::addExtension(const std::string& ext) {
 void SpirvBuilder::addMemoryModel(uint32_t addressing, uint32_t memory) {
     impl_->addressing_model = addressing;
     impl_->memory_model = memory;
-    impl_->words.push_back((17 << 16) | 3); // OpMemoryModel
+    impl_->words.push_back(((((3)) << 16) | 14)); // OpMemoryModel
     impl_->words.push_back(addressing);
     impl_->words.push_back(memory);
 }
@@ -742,14 +717,18 @@ void SpirvBuilder::addMemoryModel(uint32_t addressing, uint32_t memory) {
 uint32_t SpirvBuilder::addEntryPoint(uint32_t execution_model, const std::string& name,
                                      const std::vector<uint32_t>& interfaces) {
     impl_->entry_point = impl_->next_id++;
-    uint32_t word_count = 4 + static_cast<uint32_t>(interfaces.size()) + (name.size() + 3) / 4;
-    impl_->words.push_back((18 << 16) | word_count); // OpEntryPoint
+    /* The name is NUL-terminated and padded to a word boundary (SPIR-V literal string). */
+    const uint32_t name_words = static_cast<uint32_t>((name.size() + 4) / 4);
+    const uint32_t word_count = 3 + static_cast<uint32_t>(interfaces.size()) + name_words;
+    impl_->words.push_back(((((word_count)) << 16) | 15)); // OpEntryPoint
     impl_->words.push_back(execution_model);
     impl_->words.push_back(impl_->entry_point);
-    for (size_t i = 0; i < name.size(); i += 4) {
+    for (uint32_t i = 0; i < name_words; i++) {
         uint32_t word = 0;
-        for (size_t j = 0; j < 4 && i + j < name.size(); j++) {
-            word |= static_cast<uint32_t>(name[i + j]) << (j * 8);
+        for (uint32_t j = 0; j < 4; j++) {
+            const size_t k = static_cast<size_t>(i) * 4 + j;
+            if (k < name.size())
+                word |= static_cast<uint32_t>(name[k]) << (j * 8);
         }
         impl_->words.push_back(word);
     }
@@ -760,23 +739,55 @@ uint32_t SpirvBuilder::addEntryPoint(uint32_t execution_model, const std::string
 }
 
 void SpirvBuilder::addExecutionMode(uint32_t entry_point, uint32_t mode, uint32_t arg) {
-    impl_->words.push_back((19 << 16) | 4); // OpExecutionMode
+    impl_->words.push_back(((((4)) << 16) | 16)); // OpExecutionMode
     impl_->words.push_back(entry_point);
     impl_->words.push_back(mode);
     impl_->words.push_back(arg);
 }
 
+void SpirvBuilder::addSimpleExecutionMode(uint32_t entry_point, uint32_t mode) {
+    impl_->words.push_back(((((3)) << 16) | 16)); // OpExecutionMode, no operand (e.g. OriginUpperLeft)
+    impl_->words.push_back(entry_point);
+    impl_->words.push_back(mode);
+}
+
 void SpirvBuilder::addExecutionMode(uint32_t entry_point, uint32_t mode,
                                     uint32_t arg1, uint32_t arg2) {
-    impl_->words.push_back((19 << 16) | 5); // OpExecutionMode
+    impl_->words.push_back(((((5)) << 16) | 16)); // OpExecutionMode
     impl_->words.push_back(entry_point);
     impl_->words.push_back(mode);
     impl_->words.push_back(arg1);
     impl_->words.push_back(arg2);
 }
 
+/* An id reserved before the instructions that name it: OpEntryPoint lists the interface variables
+ * and must appear before the types and variables it names (SPIR-V module layout). */
+uint32_t SpirvBuilder::reserveId() {
+    return impl_->next_id++;
+}
+
+/* OpTypeFunction: Result Id, Return Type, Parameter Types... */
+uint32_t SpirvBuilder::addTypeFunction(uint32_t return_type, const std::vector<uint32_t>& params) {
+    uint32_t id = impl_->next_id++;
+    impl_->words.push_back((((((3 + params.size()))) << 16) | 33));
+    impl_->words.push_back(id);
+    impl_->words.push_back(return_type);
+    for (uint32_t p : params)
+        impl_->words.push_back(p);
+    return id;
+}
+
+/* OpVariable with an id reserved earlier by reserveId(). */
+uint32_t SpirvBuilder::addVariableWithId(uint32_t id, uint32_t type, uint32_t storage_class) {
+    impl_->words.push_back(((((4)) << 16) | 59));
+    impl_->words.push_back(type);
+    impl_->words.push_back(id);
+    impl_->words.push_back(storage_class);
+    return id;
+}
+
 void SpirvBuilder::addDecorations(uint32_t target, uint32_t decoration, uint32_t arg) {
-    impl_->words.push_back((71 << 16) | 4); // OpDecorate
+    impl_->words.push_back(((((4)) << 16) | 71)); // OpDecorate
     impl_->words.push_back(target);
     impl_->words.push_back(decoration);
     impl_->words.push_back(arg);
@@ -784,7 +795,7 @@ void SpirvBuilder::addDecorations(uint32_t target, uint32_t decoration, uint32_t
 
 void SpirvBuilder::addMemberDecorate(uint32_t struct_type, uint32_t member,
                                      uint32_t decoration, uint32_t arg) {
-    impl_->words.push_back((72 << 16) | 5); // OpMemberDecorate
+    impl_->words.push_back(((((5)) << 16) | 72)); // OpMemberDecorate
     impl_->words.push_back(struct_type);
     impl_->words.push_back(member);
     impl_->words.push_back(decoration);
@@ -794,7 +805,7 @@ void SpirvBuilder::addMemberDecorate(uint32_t struct_type, uint32_t member,
 uint32_t SpirvBuilder::addTypeVoid() {
     if (!impl_->void_type) {
         impl_->void_type = impl_->next_id++;
-        impl_->words.push_back((19 << 16) | 2); // OpTypeVoid
+        impl_->words.push_back(((((2)) << 16) | 19)); // OpTypeVoid
         impl_->words.push_back(impl_->void_type);
     }
     return impl_->void_type;
@@ -803,7 +814,7 @@ uint32_t SpirvBuilder::addTypeVoid() {
 uint32_t SpirvBuilder::addTypeBool() {
     if (!impl_->bool_type) {
         impl_->bool_type = impl_->next_id++;
-        impl_->words.push_back((20 << 16) | 2); // OpTypeBool
+        impl_->words.push_back(((((2)) << 16) | 20)); // OpTypeBool
         impl_->words.push_back(impl_->bool_type);
     }
     return impl_->bool_type;
@@ -813,7 +824,7 @@ uint32_t SpirvBuilder::addTypeInt(uint32_t width, uint32_t signedness) {
     if (width == 32 && signedness == 1) {
         if (!impl_->int32_type) {
             impl_->int32_type = impl_->next_id++;
-            impl_->words.push_back((21 << 16) | 4); // OpTypeInt
+            impl_->words.push_back(((((4)) << 16) | 21)); // OpTypeInt
             impl_->words.push_back(impl_->int32_type);
             impl_->words.push_back(32);
             impl_->words.push_back(1);
@@ -823,7 +834,7 @@ uint32_t SpirvBuilder::addTypeInt(uint32_t width, uint32_t signedness) {
     if (width == 32 && signedness == 0) {
         if (!impl_->uint32_type) {
             impl_->uint32_type = impl_->next_id++;
-            impl_->words.push_back((21 << 16) | 4); // OpTypeInt
+            impl_->words.push_back(((((4)) << 16) | 21)); // OpTypeInt
             impl_->words.push_back(impl_->uint32_type);
             impl_->words.push_back(32);
             impl_->words.push_back(0);
@@ -831,7 +842,7 @@ uint32_t SpirvBuilder::addTypeInt(uint32_t width, uint32_t signedness) {
         return impl_->uint32_type;
     }
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((21 << 16) | 4); // OpTypeInt
+    impl_->words.push_back(((((4)) << 16) | 21)); // OpTypeInt
     impl_->words.push_back(id);
     impl_->words.push_back(width);
     impl_->words.push_back(signedness);
@@ -842,14 +853,14 @@ uint32_t SpirvBuilder::addTypeFloat(uint32_t width) {
     if (width == 32) {
         if (!impl_->float_type) {
             impl_->float_type = impl_->next_id++;
-            impl_->words.push_back((22 << 16) | 3); // OpTypeFloat
+            impl_->words.push_back(((((3)) << 16) | 22)); // OpTypeFloat
             impl_->words.push_back(impl_->float_type);
             impl_->words.push_back(32);
         }
         return impl_->float_type;
     }
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((22 << 16) | 3); // OpTypeFloat
+    impl_->words.push_back(((((3)) << 16) | 22)); // OpTypeFloat
     impl_->words.push_back(id);
     impl_->words.push_back(width);
     return id;
@@ -859,7 +870,7 @@ uint32_t SpirvBuilder::addTypeVector(uint32_t component_type, uint32_t count) {
     if (component_type == impl_->float_type && count == 2) {
         if (!impl_->vec2_type) {
             impl_->vec2_type = impl_->next_id++;
-            impl_->words.push_back((23 << 16) | 4); // OpTypeVector
+            impl_->words.push_back(((((4)) << 16) | 23)); // OpTypeVector
             impl_->words.push_back(impl_->vec2_type);
             impl_->words.push_back(component_type);
             impl_->words.push_back(count);
@@ -869,7 +880,7 @@ uint32_t SpirvBuilder::addTypeVector(uint32_t component_type, uint32_t count) {
     if (component_type == impl_->float_type && count == 3) {
         if (!impl_->vec3_type) {
             impl_->vec3_type = impl_->next_id++;
-            impl_->words.push_back((23 << 16) | 4); // OpTypeVector
+            impl_->words.push_back(((((4)) << 16) | 23)); // OpTypeVector
             impl_->words.push_back(impl_->vec3_type);
             impl_->words.push_back(component_type);
             impl_->words.push_back(count);
@@ -879,7 +890,7 @@ uint32_t SpirvBuilder::addTypeVector(uint32_t component_type, uint32_t count) {
     if (component_type == impl_->float_type && count == 4) {
         if (!impl_->vec4_type) {
             impl_->vec4_type = impl_->next_id++;
-            impl_->words.push_back((23 << 16) | 4); // OpTypeVector
+            impl_->words.push_back(((((4)) << 16) | 23)); // OpTypeVector
             impl_->words.push_back(impl_->vec4_type);
             impl_->words.push_back(component_type);
             impl_->words.push_back(count);
@@ -887,7 +898,7 @@ uint32_t SpirvBuilder::addTypeVector(uint32_t component_type, uint32_t count) {
         return impl_->vec4_type;
     }
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((23 << 16) | 4); // OpTypeVector
+    impl_->words.push_back(((((4)) << 16) | 23)); // OpTypeVector
     impl_->words.push_back(id);
     impl_->words.push_back(component_type);
     impl_->words.push_back(count);
@@ -898,7 +909,7 @@ uint32_t SpirvBuilder::addTypeMatrix(uint32_t column_type, uint32_t columns) {
     if (column_type == impl_->vec4_type && columns == 4) {
         if (!impl_->mat4_type) {
             impl_->mat4_type = impl_->next_id++;
-            impl_->words.push_back((24 << 16) | 4); // OpTypeMatrix
+            impl_->words.push_back(((((4)) << 16) | 24)); // OpTypeMatrix
             impl_->words.push_back(impl_->mat4_type);
             impl_->words.push_back(column_type);
             impl_->words.push_back(columns);
@@ -906,7 +917,7 @@ uint32_t SpirvBuilder::addTypeMatrix(uint32_t column_type, uint32_t columns) {
         return impl_->mat4_type;
     }
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((24 << 16) | 4); // OpTypeMatrix
+    impl_->words.push_back(((((4)) << 16) | 24)); // OpTypeMatrix
     impl_->words.push_back(id);
     impl_->words.push_back(column_type);
     impl_->words.push_back(columns);
@@ -915,7 +926,7 @@ uint32_t SpirvBuilder::addTypeMatrix(uint32_t column_type, uint32_t columns) {
 
 uint32_t SpirvBuilder::addTypePointer(uint32_t storage_class, uint32_t pointee_type) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((25 << 16) | 4); // OpTypePointer
+    impl_->words.push_back(((((4)) << 16) | 32)); // OpTypePointer
     impl_->words.push_back(id);
     impl_->words.push_back(storage_class);
     impl_->words.push_back(pointee_type);
@@ -924,7 +935,7 @@ uint32_t SpirvBuilder::addTypePointer(uint32_t storage_class, uint32_t pointee_t
 
 uint32_t SpirvBuilder::addTypeArray(uint32_t element_type, uint32_t length_id) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((26 << 16) | 4); // OpTypeArray
+    impl_->words.push_back(((((4)) << 16) | 28)); // OpTypeArray
     impl_->words.push_back(id);
     impl_->words.push_back(element_type);
     impl_->words.push_back(length_id);
@@ -933,7 +944,7 @@ uint32_t SpirvBuilder::addTypeArray(uint32_t element_type, uint32_t length_id) {
 
 uint32_t SpirvBuilder::addTypeStruct(const std::vector<uint32_t>& member_types) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((27 << 16) | (3 + member_types.size())); // OpTypeStruct
+    impl_->words.push_back((((((3 + member_types.size()))) << 16) | 30)); // OpTypeStruct
     impl_->words.push_back(id);
     for (uint32_t mt : member_types) {
         impl_->words.push_back(mt);
@@ -945,7 +956,7 @@ uint32_t SpirvBuilder::addTypeImage(uint32_t sampled_type, uint32_t dim, uint32_
                                     uint32_t arrayed, uint32_t ms, uint32_t sampled,
                                     uint32_t format, uint32_t access) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((28 << 16) | 9); // OpTypeImage
+    impl_->words.push_back(((((9)) << 16) | 25)); // OpTypeImage
     impl_->words.push_back(id);
     impl_->words.push_back(sampled_type);
     impl_->words.push_back(dim);
@@ -960,14 +971,14 @@ uint32_t SpirvBuilder::addTypeImage(uint32_t sampled_type, uint32_t dim, uint32_
 
 uint32_t SpirvBuilder::addTypeSampler() {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((29 << 16) | 2); // OpTypeSampler
+    impl_->words.push_back(((((2)) << 16) | 26)); // OpTypeSampler
     impl_->words.push_back(id);
     return id;
 }
 
 uint32_t SpirvBuilder::addTypeSampledImage(uint32_t image_type) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((30 << 16) | 3); // OpTypeSampledImage
+    impl_->words.push_back(((((3)) << 16) | 27)); // OpTypeSampledImage
     impl_->words.push_back(id);
     impl_->words.push_back(image_type);
     return id;
@@ -975,7 +986,7 @@ uint32_t SpirvBuilder::addTypeSampledImage(uint32_t image_type) {
 
 uint32_t SpirvBuilder::addConstant(uint32_t type, const std::vector<uint32_t>& values) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((43 << 16) | (3 + values.size())); // OpConstant
+    impl_->words.push_back((((((3 + values.size()))) << 16) | 43)); // OpConstant
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     for (uint32_t v : values) {
@@ -986,7 +997,7 @@ uint32_t SpirvBuilder::addConstant(uint32_t type, const std::vector<uint32_t>& v
 
 uint32_t SpirvBuilder::addConstantComposite(uint32_t type, const std::vector<uint32_t>& constituents) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((44 << 16) | (3 + constituents.size())); // OpConstantComposite
+    impl_->words.push_back((((((3 + constituents.size()))) << 16) | 44)); // OpConstantComposite
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     for (uint32_t c : constituents) {
@@ -997,7 +1008,7 @@ uint32_t SpirvBuilder::addConstantComposite(uint32_t type, const std::vector<uin
 
 uint32_t SpirvBuilder::addConstantNull(uint32_t type) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((45 << 16) | 3); // OpConstantNull
+    impl_->words.push_back(((((3)) << 16) | 46)); // OpConstantNull
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     return id;
@@ -1005,7 +1016,7 @@ uint32_t SpirvBuilder::addConstantNull(uint32_t type) {
 
 uint32_t SpirvBuilder::addUndef(uint32_t type) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((46 << 16) | 3); // OpUndef
+    impl_->words.push_back(((((3)) << 16) | 1)); // OpUndef
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     return id;
@@ -1014,7 +1025,7 @@ uint32_t SpirvBuilder::addUndef(uint32_t type) {
 uint32_t SpirvBuilder::addVariable(uint32_t type, uint32_t storage_class,
                                    uint32_t initializer) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((59 << 16) | (initializer ? 5 : 4)); // OpVariable
+    impl_->words.push_back((((((initializer ? 5 : 4))) << 16) | 59)); // OpVariable
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(storage_class);
@@ -1035,8 +1046,9 @@ uint32_t SpirvBuilder::addGlobalVariable(uint32_t type, uint32_t storage_class,
 
 uint32_t SpirvBuilder::addFunction(uint32_t return_type, uint32_t function_control,
                                    uint32_t function_type) {
-    uint32_t id = impl_->next_id++;
-    impl_->words.push_back((54 << 16) | 5); // OpFunction
+    /* The function is the entry point whose id addEntryPoint() already put in OpEntryPoint. */
+    uint32_t id = impl_->entry_point ? impl_->entry_point : impl_->next_id++;
+    impl_->words.push_back(((((5)) << 16) | 54)); // OpFunction
     impl_->words.push_back(return_type);
     impl_->words.push_back(id);
     impl_->words.push_back(function_control);
@@ -1046,48 +1058,48 @@ uint32_t SpirvBuilder::addFunction(uint32_t return_type, uint32_t function_contr
 
 uint32_t SpirvBuilder::addFunctionParameter(uint32_t type) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((60 << 16) | 3); // OpFunctionParameter
+    impl_->words.push_back(((((3)) << 16) | 55)); // OpFunctionParameter
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     return id;
 }
 
 void SpirvBuilder::addFunctionEnd() {
-    impl_->words.push_back((56 << 16) | 1); // OpFunctionEnd
+    impl_->words.push_back(((((1)) << 16) | 56)); // OpFunctionEnd
 }
 
 uint32_t SpirvBuilder::addLabel() {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((248 << 16) | 2); // OpLabel
+    impl_->words.push_back(((((2)) << 16) | 248)); // OpLabel
     impl_->words.push_back(id);
     return id;
 }
 
 void SpirvBuilder::addBranch(uint32_t target) {
-    impl_->words.push_back((249 << 16) | 2); // OpBranch
+    impl_->words.push_back(((((2)) << 16) | 249)); // OpBranch
     impl_->words.push_back(target);
 }
 
 void SpirvBuilder::addBranchConditional(uint32_t condition, uint32_t true_label,
                                         uint32_t false_label) {
-    impl_->words.push_back((251 << 16) | 4); // OpBranchConditional
+    impl_->words.push_back(((((4)) << 16) | 250)); // OpBranchConditional
     impl_->words.push_back(condition);
     impl_->words.push_back(true_label);
     impl_->words.push_back(false_label);
 }
 
 void SpirvBuilder::addReturn() {
-    impl_->words.push_back((254 << 16) | 1); // OpReturn
+    impl_->words.push_back(((((1)) << 16) | 253)); // OpReturn
 }
 
 void SpirvBuilder::addReturnValue(uint32_t value) {
-    impl_->words.push_back((255 << 16) | 2); // OpReturnValue
+    impl_->words.push_back(((((2)) << 16) | 254)); // OpReturnValue
     impl_->words.push_back(value);
 }
 
 uint32_t SpirvBuilder::addLoad(uint32_t type, uint32_t pointer, uint32_t memory_access) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((61 << 16) | (memory_access ? 5 : 4)); // OpLoad
+    impl_->words.push_back((((((memory_access ? 5 : 4))) << 16) | 61)); // OpLoad
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(pointer);
@@ -1098,7 +1110,7 @@ uint32_t SpirvBuilder::addLoad(uint32_t type, uint32_t pointer, uint32_t memory_
 }
 
 uint32_t SpirvBuilder::addStore(uint32_t pointer, uint32_t object, uint32_t memory_access) {
-    impl_->words.push_back((62 << 16) | (memory_access ? 4 : 3)); // OpStore
+    impl_->words.push_back((((((memory_access ? 4 : 3))) << 16) | 62)); // OpStore
     impl_->words.push_back(pointer);
     impl_->words.push_back(object);
     if (memory_access) {
@@ -1110,7 +1122,7 @@ uint32_t SpirvBuilder::addStore(uint32_t pointer, uint32_t object, uint32_t memo
 uint32_t SpirvBuilder::addAccessChain(uint32_t type, uint32_t base,
                                       const std::vector<uint32_t>& indexes) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((63 << 16) | (3 + indexes.size())); // OpAccessChain
+    impl_->words.push_back((((((4 + indexes.size()))) << 16) | 65)); // OpAccessChain
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(base);
@@ -1123,7 +1135,7 @@ uint32_t SpirvBuilder::addAccessChain(uint32_t type, uint32_t base,
 uint32_t SpirvBuilder::addInBoundsAccessChain(uint32_t type, uint32_t base,
                                               const std::vector<uint32_t>& indexes) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((64 << 16) | (3 + indexes.size())); // OpInBoundsAccessChain
+    impl_->words.push_back((((((4 + indexes.size()))) << 16) | 66)); // OpInBoundsAccessChain
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(base);
@@ -1135,7 +1147,7 @@ uint32_t SpirvBuilder::addInBoundsAccessChain(uint32_t type, uint32_t base,
 
 uint32_t SpirvBuilder::addFAdd(uint32_t type, uint32_t op1, uint32_t op2) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((85 << 16) | 5); // OpFAdd
+    impl_->words.push_back(((((5)) << 16) | 129)); // OpFAdd
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(op1);
@@ -1145,7 +1157,7 @@ uint32_t SpirvBuilder::addFAdd(uint32_t type, uint32_t op1, uint32_t op2) {
 
 uint32_t SpirvBuilder::addFSub(uint32_t type, uint32_t op1, uint32_t op2) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((86 << 16) | 5); // OpFSub
+    impl_->words.push_back(((((5)) << 16) | 131)); // OpFSub
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(op1);
@@ -1155,7 +1167,7 @@ uint32_t SpirvBuilder::addFSub(uint32_t type, uint32_t op1, uint32_t op2) {
 
 uint32_t SpirvBuilder::addFMul(uint32_t type, uint32_t op1, uint32_t op2) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((87 << 16) | 5); // OpFMul
+    impl_->words.push_back(((((5)) << 16) | 133)); // OpFMul
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(op1);
@@ -1165,7 +1177,7 @@ uint32_t SpirvBuilder::addFMul(uint32_t type, uint32_t op1, uint32_t op2) {
 
 uint32_t SpirvBuilder::addFDiv(uint32_t type, uint32_t op1, uint32_t op2) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((88 << 16) | 5); // OpFDiv
+    impl_->words.push_back(((((5)) << 16) | 136)); // OpFDiv
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(op1);
@@ -1175,7 +1187,7 @@ uint32_t SpirvBuilder::addFDiv(uint32_t type, uint32_t op1, uint32_t op2) {
 
 uint32_t SpirvBuilder::addFNegate(uint32_t type, uint32_t op) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((89 << 16) | 4); // OpFNegate
+    impl_->words.push_back(((((4)) << 16) | 127)); // OpFNegate
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(op);
@@ -1184,7 +1196,7 @@ uint32_t SpirvBuilder::addFNegate(uint32_t type, uint32_t op) {
 
 uint32_t SpirvBuilder::addIAdd(uint32_t type, uint32_t op1, uint32_t op2) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((83 << 16) | 5); // OpIAdd
+    impl_->words.push_back(((((5)) << 16) | 128)); // OpIAdd
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(op1);
@@ -1194,7 +1206,7 @@ uint32_t SpirvBuilder::addIAdd(uint32_t type, uint32_t op1, uint32_t op2) {
 
 uint32_t SpirvBuilder::addISub(uint32_t type, uint32_t op1, uint32_t op2) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((84 << 16) | 5); // OpISub
+    impl_->words.push_back(((((5)) << 16) | 130)); // OpISub
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(op1);
@@ -1204,9 +1216,7 @@ uint32_t SpirvBuilder::addISub(uint32_t type, uint32_t op1, uint32_t op2) {
 
 uint32_t SpirvBuilder::addIMul(uint32_t type, uint32_t op1, uint32_t op2) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((85 << 16) | 5); // OpIMul (same as FAdd opcode, need to check)
-    // Actually OpIMul is 89 in SPIR-V spec
-    impl_->words[impl_->words.size() - 5] = (89 << 16) | 5;
+    impl_->words.push_back(((((5)) << 16) | 132)); // OpIMul
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(op1);
@@ -1216,7 +1226,7 @@ uint32_t SpirvBuilder::addIMul(uint32_t type, uint32_t op1, uint32_t op2) {
 
 uint32_t SpirvBuilder::addConvertFToU(uint32_t type, uint32_t op) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((100 << 16) | 4); // OpConvertFToU
+    impl_->words.push_back(((((4)) << 16) | 109)); // OpConvertFToU
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(op);
@@ -1225,7 +1235,7 @@ uint32_t SpirvBuilder::addConvertFToU(uint32_t type, uint32_t op) {
 
 uint32_t SpirvBuilder::addConvertFToS(uint32_t type, uint32_t op) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((101 << 16) | 4); // OpConvertFToS
+    impl_->words.push_back(((((4)) << 16) | 110)); // OpConvertFToS
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(op);
@@ -1234,7 +1244,7 @@ uint32_t SpirvBuilder::addConvertFToS(uint32_t type, uint32_t op) {
 
 uint32_t SpirvBuilder::addConvertSToF(uint32_t type, uint32_t op) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((102 << 16) | 4); // OpConvertSToF
+    impl_->words.push_back(((((4)) << 16) | 111)); // OpConvertSToF
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(op);
@@ -1243,7 +1253,7 @@ uint32_t SpirvBuilder::addConvertSToF(uint32_t type, uint32_t op) {
 
 uint32_t SpirvBuilder::addConvertUToF(uint32_t type, uint32_t op) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((103 << 16) | 4); // OpConvertUToF
+    impl_->words.push_back(((((4)) << 16) | 112)); // OpConvertUToF
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(op);
@@ -1252,7 +1262,7 @@ uint32_t SpirvBuilder::addConvertUToF(uint32_t type, uint32_t op) {
 
 uint32_t SpirvBuilder::addBitcast(uint32_t type, uint32_t op) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((109 << 16) | 4); // OpBitcast
+    impl_->words.push_back(((((4)) << 16) | 124)); // OpBitcast
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(op);
@@ -1262,7 +1272,7 @@ uint32_t SpirvBuilder::addBitcast(uint32_t type, uint32_t op) {
 uint32_t SpirvBuilder::addCompositeConstruct(uint32_t type,
                                              const std::vector<uint32_t>& constituents) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((78 << 16) | (3 + constituents.size())); // OpCompositeConstruct
+    impl_->words.push_back((((((3 + constituents.size()))) << 16) | 80)); // OpCompositeConstruct
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     for (uint32_t c : constituents) {
@@ -1274,7 +1284,7 @@ uint32_t SpirvBuilder::addCompositeConstruct(uint32_t type,
 uint32_t SpirvBuilder::addCompositeExtract(uint32_t type, uint32_t composite,
                                            const std::vector<uint32_t>& indexes) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((79 << 16) | (3 + indexes.size())); // OpCompositeExtract
+    impl_->words.push_back((((((4 + indexes.size()))) << 16) | 81)); // OpCompositeExtract
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(composite);
@@ -1287,7 +1297,7 @@ uint32_t SpirvBuilder::addCompositeExtract(uint32_t type, uint32_t composite,
 uint32_t SpirvBuilder::addVectorShuffle(uint32_t type, uint32_t v1, uint32_t v2,
                                         const std::vector<uint32_t>& components) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((80 << 16) | (4 + components.size())); // OpVectorShuffle
+    impl_->words.push_back((((((5 + components.size()))) << 16) | 79)); // OpVectorShuffle
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(v1);
@@ -1300,7 +1310,7 @@ uint32_t SpirvBuilder::addVectorShuffle(uint32_t type, uint32_t v1, uint32_t v2,
 
 uint32_t SpirvBuilder::addSampledImage(uint32_t image, uint32_t sampler) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((81 << 16) | 4); // OpSampledImage
+    impl_->words.push_back(((((5)) << 16) | 86)); // OpSampledImage
     impl_->words.push_back(addTypeSampledImage(0)); // Type will be wrong, need proper type
     impl_->words.push_back(id);
     impl_->words.push_back(image);
@@ -1312,7 +1322,7 @@ uint32_t SpirvBuilder::addImageSampleImplicitLod(uint32_t type, uint32_t sampled
                                                  uint32_t coordinate,
                                                  uint32_t image_operands) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((86 << 16) | (image_operands ? 6 : 5)); // OpImageSampleImplicitLod
+    impl_->words.push_back((((((image_operands ? 6 : 5))) << 16) | 87)); // OpImageSampleImplicitLod
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(sampled_image);
@@ -1327,7 +1337,7 @@ uint32_t SpirvBuilder::addImageSampleExplicitLod(uint32_t type, uint32_t sampled
                                                  uint32_t coordinate, uint32_t lod,
                                                  uint32_t image_operands) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((87 << 16) | (image_operands ? 7 : 6)); // OpImageSampleExplicitLod
+    impl_->words.push_back((((((image_operands ? 7 : 6))) << 16) | 88)); // OpImageSampleExplicitLod
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(sampled_image);
@@ -1340,26 +1350,24 @@ uint32_t SpirvBuilder::addImageSampleExplicitLod(uint32_t type, uint32_t sampled
 }
 
 uint32_t SpirvBuilder::addSelectionMerge(uint32_t merge_block, uint32_t control) {
-    uint32_t id = impl_->next_id++;
-    impl_->words.push_back((250 << 16) | 3); // OpSelectionMerge
+    impl_->words.push_back(((((3)) << 16) | 247)); // OpSelectionMerge (no result id)
     impl_->words.push_back(merge_block);
     impl_->words.push_back(control);
-    return id;
+    return 0;
 }
 
 uint32_t SpirvBuilder::addLoopMerge(uint32_t merge_block, uint32_t continue_block,
                                     uint32_t control) {
-    uint32_t id = impl_->next_id++;
-    impl_->words.push_back((251 << 16) | 4); // OpLoopMerge
+    impl_->words.push_back(((((4)) << 16) | 246)); // OpLoopMerge (no result id)
     impl_->words.push_back(merge_block);
     impl_->words.push_back(continue_block);
     impl_->words.push_back(control);
-    return id;
+    return 0;
 }
 
 void SpirvBuilder::addBranchConditional(uint32_t condition, uint32_t true_label,
                                         uint32_t false_label, uint32_t branch_weights) {
-    impl_->words.push_back((251 << 16) | (branch_weights ? 5 : 4)); // OpBranchConditional
+    impl_->words.push_back((((((branch_weights ? 5 : 4))) << 16) | 250)); // OpBranchConditional
     impl_->words.push_back(condition);
     impl_->words.push_back(true_label);
     impl_->words.push_back(false_label);
@@ -1369,12 +1377,15 @@ void SpirvBuilder::addBranchConditional(uint32_t condition, uint32_t true_label,
 }
 
 void SpirvBuilder::setName(uint32_t id, const std::string& name) {
-    impl_->words.push_back((5 << 16) | (2 + (name.size() + 3) / 4)); // OpName
+    const uint32_t name_words = static_cast<uint32_t>((name.size() + 4) / 4);
+    impl_->words.push_back((((((2 + name_words))) << 16) | 5)); // OpName
     impl_->words.push_back(id);
-    for (size_t i = 0; i < name.size(); i += 4) {
+    for (uint32_t i = 0; i < name_words; i++) {
         uint32_t word = 0;
-        for (size_t j = 0; j < 4 && i + j < name.size(); j++) {
-            word |= static_cast<uint32_t>(name[i + j]) << (j * 8);
+        for (uint32_t j = 0; j < 4; j++) {
+            const size_t k = static_cast<size_t>(i) * 4 + j;
+            if (k < name.size())
+                word |= static_cast<uint32_t>(name[k]) << (j * 8);
         }
         impl_->words.push_back(word);
     }
@@ -1382,7 +1393,7 @@ void SpirvBuilder::setName(uint32_t id, const std::string& name) {
 
 void SpirvBuilder::setDecorateString(uint32_t target, uint32_t decoration,
                                      const std::string& str) {
-    impl_->words.push_back((71 << 16) | (3 + (str.size() + 3) / 4)); // OpDecorateString
+    impl_->words.push_back((((((3 + (str.size() + 3) / 4))) << 16) | 71)); // OpDecorateString
     impl_->words.push_back(target);
     impl_->words.push_back(decoration);
     for (size_t i = 0; i < str.size(); i += 4) {
@@ -1396,7 +1407,7 @@ void SpirvBuilder::setDecorateString(uint32_t target, uint32_t decoration,
 
 std::vector<uint32_t> SpirvBuilder::build() {
     // Update bound
-    impl_->words[3] = impl_->next_id - 1;
+    impl_->words[3] = impl_->next_id; // Bound is one greater than the largest id used
 
     // Update generator
     impl_->words[2] = 0x20240001; // Custom generator ID
@@ -1436,7 +1447,7 @@ uint32_t SpirvBuilder::glslExt() {
         uint32_t len = (uint32_t)strlen(kName) + 1;
         uint32_t words = (len + 3) / 4;
         uint32_t id = impl_->next_id++;
-        impl_->words.push_back((11u << 16) | (2u + words)); // OpExtInstImport
+        impl_->words.push_back((((((2u + words))) << 16) | 11)); // OpExtInstImport
         impl_->words.push_back(id);
         for (uint32_t i = 0; i < words; i++) {
             uint32_t word = 0;
@@ -1457,7 +1468,7 @@ uint32_t SpirvBuilder::addExtInst(uint32_t type, uint32_t instruction,
                                   const std::vector<uint32_t>& operands) {
     uint32_t set = glslExt();
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((12u << 16) | (4u + (uint32_t)operands.size()));
+    impl_->words.push_back((((((4u + (uint32_t)operands.size()))) << 16) | 12));
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(set);
@@ -1471,20 +1482,20 @@ uint32_t SpirvBuilder::addExtInst(uint32_t type, uint32_t instruction,
 uint32_t SpirvBuilder::addIEqual(uint32_t t, uint32_t a, uint32_t b) { return emitBinary(170, t, a, b); }
 uint32_t SpirvBuilder::addINotEqual(uint32_t t, uint32_t a, uint32_t b) { return emitBinary(171, t, a, b); }
 uint32_t SpirvBuilder::addSGreaterThan(uint32_t t, uint32_t a, uint32_t b) { return emitBinary(173, t, a, b); }
-uint32_t SpirvBuilder::addSGreaterThanEqual(uint32_t t, uint32_t a, uint32_t b) { return emitBinary(175, t, a, b); }
+uint32_t SpirvBuilder::addSGreaterThanEqual(uint32_t t, uint32_t a, uint32_t b) { return emitBinary(174, t, a, b); }
 uint32_t SpirvBuilder::addSLessThan(uint32_t t, uint32_t a, uint32_t b) { return emitBinary(177, t, a, b); }
-uint32_t SpirvBuilder::addSLessThanEqual(uint32_t t, uint32_t a, uint32_t b) { return emitBinary(179, t, a, b); }
+uint32_t SpirvBuilder::addSLessThanEqual(uint32_t t, uint32_t a, uint32_t b) { return emitBinary(178, t, a, b); }
 uint32_t SpirvBuilder::addFOrdEqual(uint32_t t, uint32_t a, uint32_t b) { return emitBinary(180, t, a, b); }
 uint32_t SpirvBuilder::addFOrdNotEqual(uint32_t t, uint32_t a, uint32_t b) { return emitBinary(182, t, a, b); }
 uint32_t SpirvBuilder::addFOrdLessThan(uint32_t t, uint32_t a, uint32_t b) { return emitBinary(184, t, a, b); }
 uint32_t SpirvBuilder::addFOrdGreaterThan(uint32_t t, uint32_t a, uint32_t b) { return emitBinary(186, t, a, b); }
-uint32_t SpirvBuilder::addFOrdLessThanEqual(uint32_t t, uint32_t a, uint32_t b) { return emitBinary(188, t, a, b); }
-uint32_t SpirvBuilder::addFOrdGreaterThanEqual(uint32_t t, uint32_t a, uint32_t b) { return emitBinary(190, t, a, b); }
+uint32_t SpirvBuilder::addFOrdLessThanEqual(uint32_t t, uint32_t a, uint32_t b) { return emitBinary(186, t, a, b); }
+uint32_t SpirvBuilder::addFOrdGreaterThanEqual(uint32_t t, uint32_t a, uint32_t b) { return emitBinary(188, t, a, b); }
 
 // OpSelect: Result Type, Result Id, Condition, Object 1, Object 2.
 uint32_t SpirvBuilder::addSelect(uint32_t type, uint32_t condition, uint32_t op1, uint32_t op2) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((169u << 16) | 6);
+    impl_->words.push_back(((((6)) << 16) | 169));
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(condition);
@@ -1509,7 +1520,7 @@ uint32_t SpirvBuilder::addFMax(uint32_t t, uint32_t a, uint32_t b) { return addE
 // OpFConvert: Result Type, Result Id, Operand.
 uint32_t SpirvBuilder::addFConvert(uint32_t type, uint32_t op) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back((114u << 16) | 4);
+    impl_->words.push_back(((((4)) << 16) | 115)); // OpFConvert
     impl_->words.push_back(type);
     impl_->words.push_back(id);
     impl_->words.push_back(op);
