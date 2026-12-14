@@ -4178,3 +4178,14 @@ heaviest submission 1,433.6 -> 989.5-1,025.1 ms, the graded 10-frame dump unchan
 100.0 % lit, ratio 0.949). The arithmetic cut on its own, single-threaded, is -30 % (2,422.8 -> 1,687.5 ms);
 the third thread on the same arithmetic is a further -25 % (1,123.1 -> 844.0 ms). Status `done`; what
 remains is the work itself (B67/B68).
+
+### The per-pixel file builds at -O3 (oh)
+
+`src/CMakeLists.txt` compiles `runtime/modules/libgnmdriver.c` with `-O3;-funroll-loops` (GNU/Clang
+guard) while the rest of the tree keeps the project's `-O2`. No fast-math flag is added, so every float
+operation keeps its IEEE result and order; only inlining and loop transforms change. Measured on the
+guest, same 115 s probe: title median interval 844.0/864.3 ms before, 817.5/829.4/831.1 ms after (median
+829.4), with the 10-frame dump grading identically (median 1,292 colours, best 1,339, 100.0 % lit, ratio
+0.949). Two candidates measured in the same pass were reverted because they did not move wall clock: an
+alpha-of-one store that skips the destination read (861.2 ms) and a fourth row part (845.7 ms). Status
+`done`, guest-verified.

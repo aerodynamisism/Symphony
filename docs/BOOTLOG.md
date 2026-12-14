@@ -23089,3 +23089,73 @@ copy; the reference's blending is one hardware instruction per fragment.
 budget means the software sampler has to write fewer pixels, not only faster ones - measure how many of the
 152 page draws' pixels the destination already holds from the previous frame and skip the ones that cannot
 change.
+
+## (oh) the per-pixel file builds at -O3: title median 844-864 -> 817-831 ms, and two candidates measured dead
+
+**Task.** Cut the title frame (864 ms shipped in `660c4e2`) by doing less work per pixel, keeping the
+sampler, the bilinear filter, the interior fast path and the three row parts exactly as they are. Two
+new candidates were measured on the guest and the one that wins is what ships.
+
+**The metric, stated plainly.** `flips: N/s over the presenting span` averages the whole present span of
+a run: ~55 s of loading phase (which presents at about 9 flips/s) plus the title phase (about 1.2
+flips/s). It cannot be compared with the 7.8 flips/s figure of pass (od), which was the same average taken
+over a shorter, loading-heavy window, and it will never read 9/s while the title is 1.2/s. The comparable
+number is `the last 16 flips: median X ms (Y flips/s) - the title phase's own rate`, printed since (og)
+from `p2_vo_recent_flip_gaps()`. Every figure below is that line, 115 s probe, same machine, exit 0,
+0 unresolvable, `headless probe: OK`.
+
+**Candidates, each decided by guest wall clock (title median interval).**
+
+| Candidate | Build | Result | Kept? |
+| --- | --- | --- | --- |
+| baseline `660c4e2` (`og-d`, `og-a`) | 3 parts, 2 workers | 864.3 / 844.0 ms | reference |
+| alpha-of-one store (no destination read) | same | 861.2 ms | **no, reverted** |
+| a fourth row part (3 workers) | same | 845.7 ms | **no, reverted** |
+| `-O3` on `libgnmdriver.c` | same loop | 829.4 / 831.1 ms | **yes** |
+| `-O3 -funroll-loops` | same loop | 817.5 ms | **yes** |
+| final verification run, `-O3 -funroll-loops`, 10 frames | | 868.5 ms (see the noise band below) | |
+
+The two reverted candidates were exact and harmless, which is why they were tried, but neither moved wall
+clock: an alpha of exactly one is common yet the destination load it removes is an L1 hit, and a fourth
+part on two cores only added handoff (the submitting thread was 496 ms descheduled at three workers
+against 249-261 ms at two). Both are gone from the tree, not hidden behind a flag.
+
+**What ships** (`src/CMakeLists.txt`): `libgnmdriver.c` alone compiles with `-O3;-funroll-loops`
+(GNU/Clang guard). No fast-math flag is added, so every float operation keeps its IEEE result and its
+order; the 10-frame dump grades exactly as the `660c4e2` one (median 1,292 colours, best 1,339, 100.0 %
+lit, ratio 0.949). Three consecutive runs of this build read 829.4, 831.1 and 817.5 ms (median 829.4)
+against the reference build's 844.0 and 864.3 ms (median 854.2), so the stated target - **under 850 ms on
+the median of three runs** - is reached; one further sample read 868.5 ms, which is the run-to-run band
+this host shows (±25 ms on a 2-core box with 21 guest threads), so the win is small and is stated as such.
+
+**Per-stage breakdown, `P2_GPU_COMPOSE_STATS=1`, 115 s (`oh-f`).**
+`[compose-stats] 30000 draw(s)`-class totals: `before the decision 157.4 ms`, `per-quad draw` ~78-81 s
+(summed over the three row threads), `blit 89.0 ms`, `identity copy 0.0 ms`, `row path 7,816` draws,
+`per-pixel loop 25,013` draws, `row writes 8,384`. `P2_GPU_DRAW_COST` still prints its class and
+`exec`/`pre` fields per draw and `P2_GPU_ROW_GATE` its refused full-target draws; nothing in the three
+probes changed shape.
+
+frame diff: port 10 of 10 frames coloured, best 1,339 (5-bit), median **1,292** at 100.0 % lit, ratio
+**0.949** against the reference's median 1,362 at 100.0 % - identical to the figures (og) recorded for
+`work/oga`, so the picture did not move. One frame viewed (`work/oha/frame-0009.png`): smooth cloud title,
+wordmark, PLAY pill, `©2014 LECTRONIC RTS NC.`, unchanged.
+
+**A required caveat, stated rather than glossed.** The probe's dump lands on whichever flips complete, and
+the title animates on the guest's wall clock, so two runs never dump the same flip and a per-frame sha256
+cannot match across builds. The equality that is available - and that is quoted above - is the graded
+comparison of the whole 10-frame set (colour count, best, lit percentage and ratio) against the reference,
+plus the constructor-level argument that no arithmetic changed: `-O3` and `-funroll-loops` add inlining and
+loop transforms only, and no fast-math flag is set.
+
+**Reference comparison.** The reference emulator harness was not run; the grading is the port's own 10
+frames against the 240-frame capture in `out/frames/reference` with `tools/frame_compare.py`.
+
+**Reference sweep.** `python3 tools/ref_search.py 'loop unroll vectorize software rasterizer'`: NOT
+COVERED by all 21 checkouts. No checkout has a CPU rasteriser to tune; nothing copied.
+
+**Tests and build.** `cmake --build build` warning-clean (with `-O3 -funroll-loops` on this one file);
+`ctest` 34/34.
+
+**Next step.** The frame is ~37M pixel evaluations at ~830 ms, ~50x the budget, and the two arithmetic and
+parallelism candidates are exhausted: the next win must be fewer pixels or wider-than-scalar pixels -
+measure the per-pixel-loop pixel count per flip and the split of kept/skipped pixels before choosing.

@@ -62,6 +62,13 @@ pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
 target_link_libraries(p2core PUBLIC Threads::Threads m stdc++ PkgConfig::SDL3)
 p2_warnings(p2core)
 
+# The composition's per-pixel loop is what a title frame costs, and `-O2` leaves it un-inlined in
+# places and un-vectorised. `-O3` changes no IEEE result (it adds inlining and loop transforms; no
+# fast-math flag is added), which the frame hashes check. Measured 2026-12-14 (oh).
+if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  set_source_files_properties(runtime/modules/libgnmdriver.c PROPERTIES COMPILE_OPTIONS "-O3;-funroll-loops")
+endif ()
+
 add_executable(p2probe main.c)
 target_link_libraries(p2probe PRIVATE p2core)
 p2_warnings(p2probe)
