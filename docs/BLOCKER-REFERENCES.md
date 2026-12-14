@@ -4796,6 +4796,20 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (ns) the ring's owners are `NewButtonDevice`, and the fan-out's one invocation
+
+**Pattern.** `python3 tools/ref_search.py 'listener notify ready flag'`, `'scePadReadState timestamp
+connected'`, `'button device dispatch pad input'`. Coverage: listener/notify — **NOT COVERED** by all 21
+checkouts (RyGT included); pad read state — shadPS4 `src/core/libraries/pad/pad.h:182-198` (the
+`OrbisPadData` layout, `connected` then `timestamp`) and RyGT `core/libs/prx/libScePad/Export.cpp:377`
+(`data->timestamp = Pad::ReadState(0).timestamp`). Nothing was copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B65 | the App pump stays shut, so no press reaches a screen | **re-stated in (ns)**: the container the handler walks is a **button-device list**. Each of the three nodes carries a `NewButtonDevice` owner and a payload whose first byte is that device's pending-input flag; the flag is written only by the guest's own dispatch, and the listener fan-out (`0x402e3180`) fired once in 95 s for an object outside the ring, so it cannot be their writer | the guest's device dispatch; no port-supplied answer is consulted | open, **next blocker**, container identified | `work/logs/ns3.log` (three `owners: ... "15NewButtonDevice"`), `work/logs/ns1.log` (fan-out: 1 hit, `rdi=0x5620efc6f910`), `work/logs/ns4.log` (`0x403b0450` 0 hits) |
+| B73 | the ring probe could not name what a node was | it printed only the node's words, not its owner class | none | **fixed in (ns)**, guest-verified | `src/runtime/modules/libgnmdriver.c`; `work/logs/ns3.log` (`+0x38 ... "15NewButtonDevice"`) |
+| B63 | every text run loses its first cell | unchanged (ll) | the guest's own glyph list | open | `work/logs/lk3.log`, `ll2.log` |
+
 ## (nr) RyGT joins the sweep, and the four missing NpManager imports
 
 **Pattern.** `python3 tools/ref_search.py 'sceSaveDataDirNameSearch'`,

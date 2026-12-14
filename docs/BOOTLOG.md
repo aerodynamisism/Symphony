@@ -22182,3 +22182,67 @@ GPCS4 with RyGT giving their answers.
 **Next measurement.** With RyGT in the sweep, its `libSceNpManager` and `libSceSaveData.native` bodies are
 now diffable line by line against this port; use that on the ring owner next, and arm the fan-out
 `0x402e31bf` in the same run.
+
+## 2026-12-14 (ns) — the ring's three nodes are `NewButtonDevice` objects, and the fan-out never reaches them
+
+**The fan-out, instrumented for a whole run.** `P2_CODE_COUNT=2e3180` with the scripted press
+(`work/logs/ns1.log`):
+
+```
+[gate] code count 1 at 0x402e3180: rdi=0x5620efc6f910
+[gate] code count summary: 1 hit(s) at guest 0x2e3180 (limit 16, last rdi 0x5620efc6f910)
+[frontmgr] ring node 0 ... payload 0x5620efc62cd0 ready=0
+[frontmgr] ring node 1 ... payload 0x5620ef9d3f80 ready=0
+[frontmgr] ring node 2 ... payload 0x5620ef9cce40 ready=0
+```
+
+One invocation in 95 s, and its target object is none of the three ring payloads. So the fan-out at
+`0x402e31bf` cannot be the writer that the ring waits for: it fires once, for an object outside the ring.
+The same run confirms the three ring messages are unchanged (`code -1/0/1`, `ready=0`).
+
+**What the ring's nodes are, named from the live objects.** The `[frontmgr]` ring probe now also prints the
+node's `+0x38` word and the payload's `+0x08`/`+0x10` words with their RTTI names
+(`src/runtime/modules/libgnmdriver.c`), and all three name the same class (`work/logs/ns3.log`):
+
+```
+[frontmgr] ring node 0 ... code(+0x20)=-1 payload 0x55d841843810 ready=0 ... owners: +0x38 0x55d8415b2270 "15NewButtonDevice"
+[frontmgr] ring node 1 ... code(+0x20)=0  payload 0x55d8415b6810 ready=0 ... owners: +0x38 0x55d841befc20 "15NewButtonDevice"
+[frontmgr] ring node 2 ... code(+0x20)=1  payload 0x55d8418e35b0 ready=0 ... owners: +0x38 0x55d8415b1c30 "15NewButtonDevice"
+```
+
+That changes what B65 is about: the parent screen's container is a **button-device list**, not a screen
+message queue. Each node carries a `NewButtonDevice` owner and a small payload whose first byte is the
+device's pending-input flag. The handler at `0x402f7130` therefore walks devices, and the code at
+`node+0x20` is a per-device state value, not a screen result.
+
+**The port side of the input path, checked.** `g_pad.connected` and `timestamp` are both filled already
+(`src/runtime/modules/libpad.c:369-371`, offsets `0x50`/`0x58` from `src/runtime/modules/libpad.h:36-37`),
+so the read state the guest gets is a complete, connected, timestamped record, and the scripted press does
+reach it (`[hle] libScePad: guest read #883, buttons 0x2000` in `work/logs/nq1.log`). Nothing in the port
+withholds the input from the guest.
+
+**The other writer, measured.** `P2_CODE_COUNT=3b0450` (the only setter of `[profile+0xb4]`) over a 95 s run
+with the press returns `code count summary: 0 hit(s) at guest 0x3b0450 (limit 8, last rdi 0x0)`
+(`work/logs/ns4.log`): the profile job is the only path to that byte in this title's traffic, so the pump
+cannot start from anywhere else.
+
+**Shipped change.** `src/runtime/modules/libgnmdriver.c`: the ring line now names each node's owner class,
+which is what turned "three queued messages" into "three button devices" and moved B65 off the screen-queue
+reading. It is read-only, prints only when the ring changes, and is guest-verified by the three lines above.
+No port answer was found feeding the ready byte, and this entry does not claim the press reaches a screen.
+
+frame diff: port `out/frames/current` 40 frames at a median of 1,312 colours (best 1,556) and 100.0 % lit against `out/frames/reference` 240 frames at a median of 1,362 colours (best 1,457) on the common 1280x720 grid, colour ratio 0.963 (`work/logs/ns3.log`, 95 s, 40 PNGs). The same build measured 1,329 / 0.976 in the (nr) run (`work/logs/nr1.log`); both are recorded, and the dump window lands on different flips run to run.
+
+**Reference sweep.** `python3 tools/ref_search.py 'listener notify ready flag'`, `'scePadReadState timestamp
+connected'` and `'button device dispatch pad input'` — see the (ns) section of
+`docs/BLOCKER-REFERENCES.md`. The listener pattern is **NOT COVERED** by all 21 checkouts; pad read-state is
+covered by shadPS4 `src/core/libraries/pad/pad.h:182-198` (the struct layout this port already matches) and
+RyGT `libScePad/Export.cpp:377` (which fills `timestamp`).
+
+**Reference comparison.** No rendering path changed, so `scripts/reference_probe.sh` was not re-run;
+`python3 tools/frame_compare.py out/frames/current --against out/frames/reference` is the line above, on
+`work/logs/ns3.log`.
+
+**Next measurement.** Walk the three `NewButtonDevice` objects themselves: their `+0x110` listener vectors
+and their own notify sources, and the guest code that dispatches a read pad state to them. The device class
+name is the handle for that search now.

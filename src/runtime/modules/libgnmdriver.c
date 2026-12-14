@@ -17057,10 +17057,43 @@ static void front_switch_watch(void)
                                                    sizeof(payload)))
                         snprintf(payload, sizeof(payload), "?");
                 }
+                /* Who posted it: the node's `+0x38` word and the payload's own `+0x08`/`+0x10`
+                 * words, named by RTTI when they point at a polymorphic object. The message class
+                 * is what says which subsystem queued it, and that is the producer to chase. */
+                char n38[96], p08[96], p10[96];
+                snprintf(n38, sizeof(n38), "?");
+                snprintf(p08, sizeof(p08), "?");
+                snprintf(p10, sizeof(p10), "?");
+                {
+                    const uint64_t w38 = *(volatile uint64_t *)(uintptr_t)(node + 0x38);
+                    uint64_t cti = 0;
+                    if (w38 && front_mapped(w38, 8) &&
+                        !p2_rtti_class_name(
+                            gnm_rtti_read, NULL, *(volatile uint64_t *)(uintptr_t)w38, &cti, n38,
+                            sizeof(n38)))
+                        snprintf(n38, sizeof(n38), "?");
+                    if (pl && front_mapped(pl, 0x18)) {
+                        const uint64_t w8 = *(volatile uint64_t *)(uintptr_t)(pl + 0x08);
+                        const uint64_t w10 = *(volatile uint64_t *)(uintptr_t)(pl + 0x10);
+                        cti = 0;
+                        if (w8 && front_mapped(w8, 8) &&
+                            !p2_rtti_class_name(gnm_rtti_read, NULL,
+                                                *(volatile uint64_t *)(uintptr_t)w8, &cti, p08,
+                                                sizeof(p08)))
+                            snprintf(p08, sizeof(p08), "?");
+                        cti = 0;
+                        if (w10 && front_mapped(w10, 8) &&
+                            !p2_rtti_class_name(gnm_rtti_read, NULL,
+                                                *(volatile uint64_t *)(uintptr_t)w10, &cti, p10,
+                                                sizeof(p10)))
+                            snprintf(p10, sizeof(p10), "?");
+                    }
+                }
                 fprintf(stderr,
                         "[frontmgr] ring node %u 0x%llx next 0x%llx done(+0x19)=%u code(+0x20)=%d "
                         "payload 0x%llx ready=%d vt=0x%llx \"%s\""
-                        " payload q: %llx %llx %llx %llx %llx %llx %llx %llx\n",
+                        " payload q: %llx %llx %llx %llx %llx %llx %llx %llx"
+                        " owners: +0x38 0x%llx \"%s\" p+8 0x%llx \"%s\" p+0x10 0x%llx \"%s\"\n",
                         walked, (unsigned long long)node,
                         (unsigned long long)*(volatile uint64_t *)(uintptr_t)(node + 0x8),
                         (unsigned)*(volatile unsigned char *)(uintptr_t)(node + 0x19),
@@ -17084,7 +17117,14 @@ static void front_switch_watch(void)
                         (unsigned long long)(pl && front_mapped(pl, 0x40)
                                                  ? *(volatile uint64_t *)(uintptr_t)(pl + 0x30) : 0),
                         (unsigned long long)(pl && front_mapped(pl, 0x40)
-                                                 ? *(volatile uint64_t *)(uintptr_t)(pl + 0x38) : 0));
+                                                 ? *(volatile uint64_t *)(uintptr_t)(pl + 0x38) : 0),
+                        (unsigned long long)*(volatile uint64_t *)(uintptr_t)(node + 0x38), n38,
+                        (unsigned long long)(pl && front_mapped(pl, 0x18)
+                                                 ? *(volatile uint64_t *)(uintptr_t)(pl + 0x08) : 0),
+                        p08,
+                        (unsigned long long)(pl && front_mapped(pl, 0x18)
+                                                 ? *(volatile uint64_t *)(uintptr_t)(pl + 0x10) : 0),
+                        p10);
                 node = *(volatile uint64_t *)(uintptr_t)(node + 0x8);
                 walked++;
             }
