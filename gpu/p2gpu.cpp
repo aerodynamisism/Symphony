@@ -36,6 +36,12 @@ struct P2GpuContext {
     std::mutex mutex;
     char last_error[256] = {0};
 
+    /* Headless target: the frame is rendered into this image, and the readback below copies it
+     * back to the host. Both are what a frame compare needs before any draw can be graded. */
+    VulkanImage head_image;
+    VkFramebuffer head_fb = VK_NULL_HANDLE;
+    bool headless_target = false;
+
     P2GpuContext() = default;
     ~P2GpuContext() {
         if (initialized) {
@@ -86,6 +92,11 @@ struct P2GpuContext {
             return false;
         }
 
+        if (config.headless && !createHeadlessTarget(err, err_len)) {
+            shutdown();
+            return false;
+        }
+
         initialized = true;
         return true;
     }
@@ -93,6 +104,13 @@ struct P2GpuContext {
     void shutdown() {
         std::lock_guard<std::mutex> lock(mutex);
 
+        /* The framebuffer names the render pass Renderer owns, so it goes first. The image is
+         * Renderer's too (createImage tracks it). */
+        if (head_fb) {
+            vkDestroyFramebuffer(renderer_config.device, head_fb, nullptr);
+            head_fb = VK_NULL_HANDLE;
+        }
+        headless_target = false;
         if (resource_manager) {
             resource_manager->clearAllResources();
             resource_manager.reset();
@@ -153,6 +171,9 @@ struct P2GpuContext {
             return -1;
         }
 
+        if (config.headless)
+            return renderHeadlessFrame() ? 0 : -1;
+
         VkResult result = renderer->present();
         if (result != VK_SUCCESS) {
             snprintf(last_error, sizeof(last_error), "Present failed: %d", result);
@@ -166,8 +187,237 @@ struct P2GpuContext {
         return last_error;
     }
 
+    /* Headless only: the last presented frame, top row first, B8G8R8A8. */
+    bool readPixels(void* out, size_t bytes) {
+        std::lock_guard<std::mutex> lock(mutex);
+
+        if (!initialized || !renderer || !headless_target) {
+            snprintf(last_error, sizeof(last_error), "No headless target to read");
+            return false;
+        }
+        const VkDeviceSize need = (VkDeviceSize)head_image.extent.width *
+                                  (VkDeviceSize)head_image.extent.height * 4u;
+        if (!out || bytes < need) {
+            snprintf(last_error, sizeof(last_error), "Readback buffer is %zu bytes, need %llu",
+                     bytes, (unsigned long long)need);
+            return false;
+        }
+
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        VkBufferCreateInfo buffer_info = {};
+        buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        buffer_info.size = need;
+        buffer_info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(renderer_config.device, &buffer_info, nullptr, &buffer) != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Readback buffer create failed");
+            return false;
+        }
+        VkMemoryRequirements req;
+        vkGetBufferMemoryRequirements(renderer_config.device, buffer, &req);
+        VkPhysicalDeviceMemoryProperties props;
+        vkGetPhysicalDeviceMemoryProperties(renderer_config.physical_device, &props);
+        uint32_t type = 0;
+        bool found = false;
+        const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        for (uint32_t i = 0; i < props.memoryTypeCount; i++) {
+            if ((req.memoryTypeBits & (1u << i)) &&
+                (props.memoryTypes[i].propertyFlags & want) == want) {
+                type = i;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            vkDestroyBuffer(renderer_config.device, buffer, nullptr);
+            snprintf(last_error, sizeof(last_error), "No host-visible coherent memory type");
+            return false;
+        }
+        VkMemoryAllocateInfo alloc_info = {};
+        alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        alloc_info.allocationSize = req.size;
+        alloc_info.memoryTypeIndex = type;
+        if (vkAllocateMemory(renderer_config.device, &alloc_info, nullptr, &memory) != VK_SUCCESS) {
+            vkDestroyBuffer(renderer_config.device, buffer, nullptr);
+            snprintf(last_error, sizeof(last_error), "Readback memory allocate failed");
+            return false;
+        }
+        vkBindBufferMemory(renderer_config.device, buffer, memory, 0);
+        void* mapped = nullptr;
+        vkMapMemory(renderer_config.device, memory, 0, need, 0, &mapped);
+
+        VkCommandBuffer cmd = beginOneTime();
+        VkImageMemoryBarrier barrier = {};
+        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = head_image.image;
+        barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        barrier.subresourceRange.levelCount = 1;
+        barrier.subresourceRange.layerCount = 1;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
+
+        VkBufferImageCopy region = {};
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.layerCount = 1;
+        region.imageExtent = {head_image.extent.width, head_image.extent.height, 1};
+        vkCmdCopyImageToBuffer(cmd, head_image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               buffer, 1, &region);
+        const VkResult result = endOneTime(cmd);
+
+        if (result == VK_SUCCESS && mapped)
+            memcpy(out, mapped, (size_t)need);
+        else
+            snprintf(last_error, sizeof(last_error), "Readback submit failed: %d", result);
+
+        vkUnmapMemory(renderer_config.device, memory);
+        vkDestroyBuffer(renderer_config.device, buffer, nullptr);
+        vkFreeMemory(renderer_config.device, memory, nullptr);
+        return result == VK_SUCCESS;
+    }
+
 private:
+    /* Offscreen target for headless runs: a colour attachment the readback can copy out. */
+    bool createHeadlessTarget(char* err, size_t err_len) {
+        const VkExtent2D extent = renderer_config.swapchain_extent;
+        head_image = renderer->createImage(extent.width, extent.height,
+                                           renderer_config.swapchain_format,
+                                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                           VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (!head_image.image || !head_image.view) {
+            snprintf(last_error, sizeof(last_error), "Headless image create failed");
+            if (err && err_len) strncpy(err, last_error, err_len - 1);
+            return false;
+        }
+        VkFramebufferCreateInfo fb_info = {};
+        fb_info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fb_info.renderPass = renderer->config().render_pass;
+        fb_info.attachmentCount = 1;
+        fb_info.pAttachments = &head_image.view;
+        fb_info.width = extent.width;
+        fb_info.height = extent.height;
+        fb_info.layers = 1;
+        if (vkCreateFramebuffer(renderer_config.device, &fb_info, nullptr, &head_fb) != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Headless framebuffer create failed");
+            if (err && err_len) strncpy(err, last_error, err_len - 1);
+            return false;
+        }
+        headless_target = true;
+        return true;
+    }
+
+    VkCommandBuffer beginOneTime() {
+        VkCommandBufferAllocateInfo alloc_info = {};
+        alloc_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        alloc_info.commandPool = renderer_config.command_pool;
+        alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        alloc_info.commandBufferCount = 1;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        vkAllocateCommandBuffers(renderer_config.device, &alloc_info, &cmd);
+        VkCommandBufferBeginInfo begin_info = {};
+        begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(cmd, &begin_info);
+        return cmd;
+    }
+
+    VkResult endOneTime(VkCommandBuffer cmd) {
+        vkEndCommandBuffer(cmd);
+        VkFenceCreateInfo fence_info = {};
+        fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        VkFence fence = VK_NULL_HANDLE;
+        vkCreateFence(renderer_config.device, &fence_info, nullptr, &fence);
+        VkSubmitInfo submit_info = {};
+        submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit_info.commandBufferCount = 1;
+        submit_info.pCommandBuffers = &cmd;
+        VkResult result = vkQueueSubmit(renderer_config.graphics_queue, 1, &submit_info, fence);
+        if (result == VK_SUCCESS)
+            result = vkWaitForFences(renderer_config.device, 1, &fence, VK_TRUE, UINT64_MAX);
+        vkDestroyFence(renderer_config.device, fence, nullptr);
+        vkFreeCommandBuffers(renderer_config.device, renderer_config.command_pool, 1, &cmd);
+        return result;
+    }
+
+    /* A headless frame: clear the offscreen target. Draws are recorded by the command processor
+     * once it lifts them; until then a clear is the only frame this path can honestly claim. */
+    bool renderHeadlessFrame() {
+        const size_t frame = renderer_config.current_frame;
+        VkCommandBuffer cmd = renderer_config.command_buffers[frame];
+        VkFence fence = renderer_config.in_flight_fences[frame];
+        if (vkWaitForFences(renderer_config.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Frame fence wait failed");
+            return false;
+        }
+        vkResetFences(renderer_config.device, 1, &fence);
+        vkResetCommandBuffer(cmd, 0);
+
+        VkCommandBufferBeginInfo begin_info = {};
+        begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (vkBeginCommandBuffer(cmd, &begin_info) != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Command buffer begin failed");
+            return false;
+        }
+
+        VkClearValue clear = {};
+        clear.color.float32[0] = 0.1f;
+        clear.color.float32[1] = 0.2f;
+        clear.color.float32[2] = 0.3f;
+        clear.color.float32[3] = 1.0f;
+
+        VkRenderPassBeginInfo rp_info = {};
+        rp_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        rp_info.renderPass = renderer->config().render_pass;
+        rp_info.framebuffer = head_fb;
+        rp_info.renderArea.extent = renderer_config.swapchain_extent;
+        rp_info.clearValueCount = 1;
+        rp_info.pClearValues = &clear;
+        vkCmdBeginRenderPass(cmd, &rp_info, VK_SUBPASS_CONTENTS_INLINE);
+
+        VkViewport viewport = {};
+        viewport.width = (float)renderer_config.swapchain_extent.width;
+        viewport.height = (float)renderer_config.swapchain_extent.height;
+        viewport.maxDepth = 1.0f;
+        vkCmdSetViewport(cmd, 0, 1, &viewport);
+        VkRect2D scissor = {};
+        scissor.extent = renderer_config.swapchain_extent;
+        vkCmdSetScissor(cmd, 0, 1, &scissor);
+        vkCmdEndRenderPass(cmd);
+
+        if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Command buffer end failed");
+            return false;
+        }
+        VkSubmitInfo submit_info = {};
+        submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit_info.commandBufferCount = 1;
+        submit_info.pCommandBuffers = &cmd;
+        if (vkQueueSubmit(renderer_config.graphics_queue, 1, &submit_info, fence) != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Headless frame submit failed");
+            return false;
+        }
+        if (vkWaitForFences(renderer_config.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Headless frame fence wait failed");
+            return false;
+        }
+        renderer_config.current_frame =
+            (renderer_config.current_frame + 1) % renderer_config.max_frames_in_flight;
+        return true;
+    }
+
     bool initVulkan(char* err, size_t err_len) {
+        renderer_config.swapchain_extent.width = config.width ? config.width : 1920;
+        renderer_config.swapchain_extent.height = config.height ? config.height : 1080;
+
         // Create Vulkan instance
         VkApplicationInfo app_info = {};
         app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -390,12 +640,9 @@ private:
             config.headless = true;
         }
 
-        // Create render pass
-        renderer_config.render_pass = createRenderPass();
-        if (!renderer_config.render_pass) {
-            return false;
-        }
-
+        // Create render pass: Renderer::initialize creates it, and it reads this device's own
+        // headless/swapchain state, so the pass ends in a layout that suits the target
+        // (2026-12-14 (oi): the duplicate pass created here was destroyed twice).
         return true;
     }
 
@@ -424,11 +671,6 @@ private:
                 vkDestroyCommandPool(renderer_config.device, renderer_config.command_pool, nullptr);
             }
 
-            // Cleanup render pass
-            if (renderer_config.render_pass) {
-                vkDestroyRenderPass(renderer_config.device, renderer_config.render_pass, nullptr);
-            }
-
             // Cleanup swapchain
             if (renderer_config.swapchain) {
                 for (auto view : renderer_config.swapchain_image_views) {
@@ -450,7 +692,11 @@ private:
         }
     }
 
-    VkRenderPass createRenderPass() {
+    /* The render pass is Renderer's: its final layout depends on whether the pass renders to a
+     * swapchain or to the headless target, and Renderer::createRenderPass() decides that from
+     * the config. A second pass created here was never used and was destroyed twice with the
+     * renderer's (2026-12-14 (oi)). */
+    VkRenderPass createRenderPassUnused() {
         VkAttachmentDescription color_attachment = {};
         color_attachment.format = renderer_config.swapchain_format;
         color_attachment.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -560,6 +806,20 @@ int p2_gpu_present(p2_gpu* gpu) {
 
     auto* ctx = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
     return ctx->present();
+}
+
+int p2_gpu_read_pixels(p2_gpu* gpu, void* out, size_t bytes) {
+    if (!gpu) return -1;
+
+    auto* ctx = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
+    return ctx->readPixels(out, bytes) ? 0 : -1;
+}
+
+const char* p2_gpu_last_error(p2_gpu* gpu) {
+    if (!gpu) return "null GPU";
+
+    auto* ctx = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
+    return ctx->getLastError();
 }
 
 } // extern "C"

@@ -456,7 +456,9 @@ dozens of times in a row (measured: draws #16027..#16069 with identical target `
 (the blend expression is unchanged, the sample is the pixel's own texel), and a full-target copy whose
 source and target equal the copy in the immediately preceding draw, with no blend, is not executed again
 because it writes the same bytes (`P2_GPU_COPY_DEDUPE=0` restores the old path). Status: `partial`; the
-submission still does not produce a Vulkan draw and `gpu/` is not linked.
+submission still does not produce a Vulkan draw and `gpu/` is not linked. (oi): the composer is at 57-62 %
+of its measured per-pixel ceiling and cannot reach 60 fps, so this software stage stays the correctness
+oracle; `gpu/` now renders a headless frame and reads it back (B70, B71).
 
 
 ## libSceGnmDriver GPU addresses and PM4 decode (2026-12-06 (dn))

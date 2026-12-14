@@ -4811,6 +4811,8 @@ table is **NOT COVERED** by any checkout.
 | B66 | the title frame costs ~37M per-pixel evaluations per flip | one thread ran every full-target and batched quad through the per-pixel loop; the 152 page draws are animated magnified atlas sub-rects, so no geometry-keyed batch path can copy them | the per-pixel loop in `quad_exec_one()`, the row split (`p2_rows_start`) | **implemented** + `unit-tested` (ctest 34/34) + **guest-verified** (title frame 2,209 -> 1,468 ms, heaviest submission 2,109 -> 1,457 ms, same frames) | `[compose-stats]` per-quad 45,984 -> 35,038 ms; 75 s and 115 s A/B pairs with `P2_GPU_ROW_SPLIT=0` |
 | B67 | the title frame is 864 ms against a 16.7 ms budget (~37M pixel evaluations) | the software sampler writes every pixel of every draw on two cores; the loop now runs three row parts over two workers and its unit-tint/zero-alpha forms are exact but the work per frame is still whole-frame | the per-pixel loop, the row pool (`p2_rows_start`), and a way to write fewer pixels | **fixed for this pass** (three parts + arithmetic cut), `unit-tested` (ctest 34/34), `guest-verified` (title interval 1,444 -> 844 ms, heaviest 1,434 -> 990 ms) | `the last 16 flips: median 844-864 ms`; `[compose-stats]` per-pixel loop 25,013 draws; `[rows]` no worker failed to start |
 | B69 | the title frame is ~830 ms of ~37M per-pixel evaluations and both remaining cheap levers are measured dead | the arithmetic is already exact-forms-only (unit tint, zero alpha), parallelism saturates at three row parts on two cores, an opaque store saves an L1 hit, and a fourth part adds handoff | B67 | **open**, measured | title median 817.5-868.5 ms over four runs; opaque store 861.2 ms and four parts 845.7 ms, both reverted |
+| B70 | the software composer cannot reach 60 fps at the title's pixel count | 37M px/frame is 18 screens of overdraw; the same loop stand-alone reaches 78.2 Mpx/s (bilinear) and 1,573.8 Mpx/s (1:1 point) on this 2-core host, so 37M filtered px is 473 ms and even 37M point px is 23.5 ms against a 16.6 ms budget. The shipped loop (44.6 Mpx/s) is already at 57-62 % of its bilinear ceiling | B66, B67, B69 | **open, decided**: composer is the correctness oracle, not the 60 fps path; no further micro-optimisation, no coverage pre-pass (a perfect one still leaves ~26 ms/frame) | stand-alone ceiling table in the (oi) BOOTLOG entry; composer 829 ms / 37M px from (oh) |
+| B71 | the vendored `gpu/` Vulkan path cannot draw | command processor records no draw, `SET_RESOURCES` binds nothing, `createPipeline()` passes null shader modules, and the SPIR-V builder's capability/extension/entry-point/execution-mode opcodes are numbered 15/16/18/19 (OpEntryPoint/OpExecutionMode/OpTypeBool/OpTypeVoid), so no module validates | shader translation, descriptor binding, draw recording, then `libSceGnmDriver` wiring | **open**; first slice **fixed (oi)**: headless target, render pass, submit and readback, `integration-tested` on the host's radv device, not guest-verified | `./build/tests/test_gpu_frame` -> `ok: 320x200 frame rendered and read back, clear colour 76 51 25 255`; ctest `gpu_frame` |
 | B68 | the presenting-span flip rate cannot read 9/s while the title is 1.16 flips/s | the span averages a ~9 flips/s loading phase with the title; the title would need a ~111 ms frame, i.e. ~8x less work | B67 | **open**, measured | `the last 16 flips: median 864.3 ms (1.16 flips/s)` against `flips: 5.5/s over the presenting span` |
 | B65 | the pump gate bit is never set | unchanged | B84 | open | `work/logs/oc1.log` |
 
@@ -5171,3 +5173,17 @@ NOT COVERED by all 21 checkouts: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, 
 Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
 peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4. Nothing copied; the flags are a property of
 this file's own loop.
+
+## (oi) the per-pixel ceiling and the first Vulkan frame: no checkout has an offscreen readback harness
+
+### `offscreen framebuffer readback headless vulkan`
+
+NOT COVERED by all 20 checkouts: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT,
+Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4.
+
+**What the sweep decided.** Nothing was copied. Every reference renders to a swapchain for a window; none
+has a headless offscreen target whose bytes are read back and graded. The new target and readback are
+Vulkan API plumbing in `gpu/p2gpu.cpp`, and the ceiling measurement is this runtime's own loop compiled
+stand-alone. The next step's translator is the one place shadPS4's backend is the reference to port, not
+its offscreen harness.

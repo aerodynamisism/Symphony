@@ -170,22 +170,9 @@ void Renderer::shutdown() {
         config_.render_pass = VK_NULL_HANDLE;
     }
 
-    // Destroy command pool
-    if (config_.command_pool) {
-        vkDestroyCommandPool(config_.device, config_.command_pool, nullptr);
-        config_.command_pool = VK_NULL_HANDLE;
-    }
-
-    // Destroy sync objects
-    for (size_t i = 0; i < config_.max_frames_in_flight; i++) {
-        if (config_.image_available_semaphores[i])
-            vkDestroySemaphore(config_.device, config_.image_available_semaphores[i], nullptr);
-        if (config_.render_finished_semaphores[i])
-            vkDestroySemaphore(config_.device, config_.render_finished_semaphores[i], nullptr);
-        if (config_.in_flight_fences[i])
-            vkDestroyFence(config_.device, config_.in_flight_fences[i], nullptr);
-    }
-
+    /* The command pool, the semaphores and the fences belong to the device owner (p2gpu.cpp
+     * creates them and cleanupVulkan() destroys them). Destroying them here too freed the same
+     * objects twice and made p2_gpu_destroy() abort (2026-12-14 (oi)). */
     config_.device = VK_NULL_HANDLE;
 }
 
@@ -638,7 +625,11 @@ VkRenderPass Renderer::createRenderPass(VkFormat format) {
     color_attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     color_attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     color_attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    color_attachment.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    /* A present layout belongs to a swapchain image. Headless renders into an ordinary image,
+     * and no barrier may move that image to PRESENT_SRC_KHR, so the pass ends in the layout the
+     * readback expects (2026-12-14 (oi)). */
+    color_attachment.finalLayout = config_.swapchain ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+                                                     : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
     VkAttachmentReference color_ref = {};
     color_ref.attachment = 0;

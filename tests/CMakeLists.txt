@@ -231,6 +231,16 @@ target_link_libraries(test_clip_rect PRIVATE p2core)
 p2_warnings(test_clip_rect)
 add_test(NAME clip_rect COMMAND test_clip_rect)
 
+# The GPU module executes a frame and hands back its pixels: the offscreen target and the
+# readback are what every later Vulkan pass (draw, frame compare) is measured with.
+if(TARGET p2gpu)
+  add_executable(test_gpu_frame test_gpu_frame.c)
+  target_link_libraries(test_gpu_frame PRIVATE p2gpu)
+  set_target_properties(test_gpu_frame PROPERTIES LINKER_LANGUAGE CXX)
+  p2_warnings(test_gpu_frame)
+  add_test(NAME gpu_frame COMMAND test_gpu_frame)
+endif()
+
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME pass_commit
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/check_pass_commit.py)

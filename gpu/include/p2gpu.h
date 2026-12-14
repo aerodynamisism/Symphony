@@ -36,8 +36,17 @@ void p2_gpu_destroy(p2_gpu *gpu);
  * memory the command buffer references; it is read, never copied wholesale. */
 int p2_gpu_submit(p2_gpu *gpu, const void *dmem, size_t dmem_size, uint64_t cmd_vaddr, size_t cmd_bytes);
 
-/* Presents the frame built by the last submissions. */
+/* Presents the frame built by the last submissions. In headless mode there is no swapchain:
+ * the frame is rendered into an offscreen image of the configured size instead. */
 int p2_gpu_present(p2_gpu *gpu);
+
+/* Headless only: copies the last rendered frame back to the host, top row first, in the
+ * render target's own byte order (B8G8R8A8: blue first). `bytes` must be at least
+ * width*height*4. Returns 0 on success. */
+int p2_gpu_read_pixels(p2_gpu *gpu, void *out, size_t bytes);
+
+/* Why the last call failed, or "" if it did not. */
+const char *p2_gpu_last_error(p2_gpu *gpu);
 
 /* Version of the module, so a log line can name it. */
 const char *p2gpu_version(void);

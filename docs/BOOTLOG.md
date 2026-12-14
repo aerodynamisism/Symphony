@@ -23159,3 +23159,93 @@ COVERED by all 21 checkouts. No checkout has a CPU rasteriser to tune; nothing c
 **Next step.** The frame is ~37M pixel evaluations at ~830 ms, ~50x the budget, and the two arithmetic and
 parallelism candidates are exhausted: the next win must be fewer pixels or wider-than-scalar pixels -
 measure the per-pixel-loop pixel count per flip and the split of kept/skipped pixels before choosing.
+
+## (oi) the composer is measured against its own ceiling and cannot reach 60 fps; gpu/ executes its first frame
+
+**Task.** Stop micro-optimising and judge whether the software composer can ever reach 60 fps, or whether
+the next real move is the vendored `gpu/` Vulkan path. If the composer is still worth pushing, start the
+multi-draw coverage pre-pass and measure it against the 829.4 ms baseline.
+
+**The ceiling, measured on this machine, not argued.** The per-pixel loop's arithmetic was compiled
+stand-alone (`gcc -O3 -funroll-loops -march=native`, same expression, same integer order, 1920x1080 target,
+same blend `c*a*255 + o*(1-a)` per channel) and run with and without a 256 KB cache-resident magnified
+window, one and two threads (this host has 2 cores):
+
+| Loop | 1 thread | 2 threads | 37M px, 2 threads |
+| --- | --- | --- | --- |
+| 1:1 point sample + blend, sequential rows | 1,647.8 Mpx/s | **1,573.8 Mpx/s** | 23.5 ms |
+| 1:1 point sample + blend, magnified window | 325.2 Mpx/s | 196.6 Mpx/s | 188 ms |
+| bilinear + blend, 16 MB atlas | 51.7 Mpx/s | **78.2 Mpx/s** | 473 ms |
+| bilinear + blend, 256 KB window | 51.3 Mpx/s | 71.7 Mpx/s | 516 ms |
+
+The composer ships 829 ms for the same ~37M pixels = **44.6 Mpx/s**, so the shipped loop already runs at
+57-62 % of the measured bilinear ceiling; the cache-resident run shows the figure is arithmetic, not a
+memory wall. Two conclusions follow, and neither needs a guest run to see:
+
+- **Even the cheapest path this loop has cannot meet the frame budget at this pixel count.** 37M pixels
+  that all took the 1:1 point form (the full-target fades' path) are 23.5 ms of the 16.6 ms budget; the
+  title's 152 page draws are magnified atlas sub-rects and must be filtered, so 37M filtered pixels are
+  473 ms at best. The composer is 1.6-1.75x away from its own loop ceiling, and its ceiling is 2 fps.
+- **Only removing most of the work changes that.** 37M pixels is 18 screens of 1080p overdraw. The
+  coverage pre-pass can only drop a pixel when a *later* draw writes it opaquely, which needs the whole
+  flip's draw list before execution - a deferred compositor, with the mid-frame reads-after-writes that
+  deferral breaks today. At best it would leave one screen of filtered pixels plus shading order, i.e.
+  ~26 ms at the measured peak (38 fps) even if every skip were exact. That is a rewrite of the composer,
+  larger and riskier than the GPU path, and it still misses 60 fps.
+
+**Verdict.** The software composer cannot reach 60 fps for this title on this host, and no flag, SIMD or
+skip in the existing loop closes the gap: it is a correctness oracle, not the shipping renderer. The
+multi-draw coverage pre-pass was therefore **not** started - the condition to start it was that the
+composer is still worth pushing - and the next real move is the Vulkan path in `gpu/`. That path is not a
+fallback: measured today, it is an empty scaffold. `handleDrawIndexAuto` sets no draw, `SET_RESOURCES`
+prints and binds nothing, `createPipeline()` passes two null shader modules to
+`vkCreateGraphicsPipelines()`, and the SPIR-V builder numbers `OpCapability`, `OpExtension`,
+`OpEntryPoint` and `OpExecutionMode` as 15, 16, 18 and 19 (they are `OpEntryPoint`, `OpExecutionMode`,
+`OpTypeBool` and `OpTypeVoid`), so no module it emits can validate. There is no shortcut left: the
+referenced emulator lifts the guest's shaders and needs the real thing.
+
+**What shipped** (`gpu/`, host-verified). The smallest honest step on that road: `gpu/` can execute a
+frame and hand its pixels back, which is the harness every later draw and frame compare needs.
+- `gpu/p2gpu.cpp`: a headless target (offscreen image + framebuffer at the configured size), a headless
+  `present()` that records and submits a render pass, and `readPixels()` which copies the image back
+  through a host-visible buffer with the layout barrier. New C API: `p2_gpu_read_pixels()` and
+  `p2_gpu_last_error()`.
+- Three ownership bugs that made the path unusable, all fixed at the cause: `Renderer::shutdown()`
+  destroyed the command pool, semaphores and fences that `cleanupVulkan()` destroyed again (a double free
+  that aborted `p2_gpu_destroy()`); `p2gpu.cpp` created a second render pass and destroyed it twice; and
+  the pass ended in `VK_IMAGE_LAYOUT_PRESENT_SRC_KHR`, a swapchain-only layout no offscreen image can take
+  (`gpu/renderer.cpp` now picks the layout from `config_.swapchain`).
+- `tests/test_gpu_frame.c` + `tests/CMakeLists.txt`: creates a headless 320x200 device, presents, reads
+  back, and checks a distinct clear colour in every pixel, so a skipped pass or a broken copy cannot pass.
+  A machine with no Vulkan device skips with a printed reason.
+
+**Verification.** `./build/tests/test_gpu_frame` on this host's radv device (AMD BC-250):
+`ok: 320x200 frame rendered and read back, clear colour 76 51 25 255` (the clear is `(0.1, 0.2, 0.3, 1.0)`
+in B8G8R8A8). Honest tag: this is **integration-tested on the host's Vulkan device**, not
+**guest-verified** - no guest draw reaches Vulkan yet, `gpu/` is still not linked into `p2boot`, and this
+pass changes no presented pixel.
+
+frame diff: no new dump, because nothing in the composer changed this pass; the last graded set stands at
+10 of 10 frames coloured, median 1,292 colours at 100.0 % lit, ratio 0.949, best 1,339 against the
+reference capture's median 1,362 at 100.0 % lit.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run this pass: no pixel path changed, so
+the only comparison that could move - `tools/frame_compare.py` over a fresh dump - would re-measure the
+(oh) build. The figures quoted above are that last graded pair.
+
+**Reference sweep.** `python3 tools/ref_search.py 'offscreen framebuffer readback headless vulkan'`:
+NOT COVERED by all 20 checkouts it lists (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework,
+RyGT, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). Nothing was copied; the offscreen target and
+readback are Vulkan API plumbing, and the next step's translator work is where shadPS4's backend is the
+reference to port.
+
+**Tests and build.** `cmake --build build` warning-clean; `ctest` 35/35 (the new `gpu_frame` plus the
+34 that existed).
+
+**Next step, in order.** (1) Replace the stub SPIR-V builder with shadPS4's backend and validate every
+translated module with `spirv-val` before use - today none validates. (2) Make `handleDrawIndexAuto`
+record a real `vkCmdDraw` with the draw's own vertex window. (3) Bind textures and samplers from
+`SET_RESOURCES` into the descriptor set instead of printing them. (4) Wire `libSceGnmDriver`'s submit to
+`p2_gpu_submit()` behind a flag and grade one draw class against the composer's own frame for the same
+flip. (5) Only then measure the title's GPU frame rate.
