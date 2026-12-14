@@ -4742,3 +4742,16 @@ the capture is this project's own tooling. Nothing was copied.
 | B55 | the switch never reaches state 4 | **not a defect**: the retail front end does not enter the store installer either. The reference capture shows the title and no screen install, with no input, for the whole 120 s run | none | closed (not a defect) | `out/ref-peggle2/frames/frame-0120.png`, `frame-0180.png` (title, PLAY, EA line, identical apart from nothing); `out/ref-peggle2/shadps4.log` rc=124 crash_lines=0 |
 | B57 | the front-end jobs never report done | **not a defect**: the same idle state is what the console shows here; the guest's async tree is waiting with the machine on the title | none | closed (not a defect) | same capture; `out/logs/kb4.log` for the port side |
 | B60 | the port's frame dump holds cleared surfaces, not the composed picture | `scripts/headless_probe.sh --frames` dumps frames that read one colour (`A out/frames: coloured=0 best_colours=1 median_lit=0.0%`) while the reference side reads 1,362 median colours at 100.0 % lit; the composed 1080p title was only ever captured through `out/jb1` | the presenter's composed buffer in the dump path | open, **top blocker** | `tools/frame_compare.py out/frames --against out/ref-peggle2/frames` (colour ratio 0.001, "the first side did not render") |
+
+## (lf) B60 root cause: no draw resolves to a registered flip buffer
+
+**Pattern.** `python3 tools/ref_search.py 'colour buffer target matches registered framebuffer'` and
+`'address aperture offset translate gpu address'` — **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). Nothing was copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B60 | the port writes no presented frame: every dump is empty | **corrected and measured**: it is not the dump path alone. `[compose]` reports 28 composition attempts in a 20 s run and every one ends `-> buffer -1`, because the draw's colour-buffer word (`0x01f9bf80`, `0x01f7cd80`, `0x01f7c400`) matches neither registered flip buffer (`0x6001fb160000`, `0x6001fc768000`) in `xform_scanout_of()` (`src/runtime/modules/libgnmdriver.c:2031`). With `presented` always -1, `g_present_composed` never rises (`:12581`, `:13739`) and no copy reaches a flip buffer | the aperture-offset form that `xf_resolve(addr & 0xffffffffu, ...)` already handles (`:369`) | open, **top blocker**, root cause named | `out/logs/lf2.log` (28 x `-> buffer -1`), `out/logs/lf3.log` (60 s, same, 10.2 flips/s), `out/logs/headless.log` (buffer addresses) |
+| B61 | the `P2_FRAME_DUMP` path could write a cleared surface | fixed: `dump_frame()` now reads the registered buffer, then `p2_gnm_present_source()`, then the composed buffer alias, and only writes an empty surface when `P2_FRAME_DUMP_ALL` asks; `scripts/headless_probe.sh` no longer forces that flag and its default `--min-flips` is 44, the bottom of the measured band | none | closed, implemented | `out/logs/lf2.log`, `out/logs/lf3.log` (no cleared PNG written); `scripts/headless_probe.sh --seconds 20` = 49.0 flips/s, verdict OK |

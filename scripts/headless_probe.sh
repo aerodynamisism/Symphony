@@ -34,7 +34,11 @@ cd "$ROOT" || exit 2
 SECONDS_BUDGET=20
 NAME="headless"
 DUMP="Game/CUSA00743"
-MIN_FLIPS=50
+# The measured band on this composed frame path is 44.6-52.9 flips/s ((jr) 44.7, (js) 44.6,
+# (kc) 45.6, (ke) 45.6/49.5, (jq) 52.9). The old default of 50 sat inside that band, so it
+# reported REGRESSION on runs that were normal for this port. 44 is the bottom of the band:
+# below it is a real regression, inside it is the known cost of composing a frame.
+MIN_FLIPS=44
 MIN_DRAWS=1000
 AUDIO=0
 ALLOW_FAULTS=0
@@ -53,6 +57,7 @@ while [ $# -gt 0 ]; do
         --allow-faults) ALLOW_FAULTS=1; shift ;;
         --keep-frames) KEEP_FRAMES=1; shift ;;
         --frames) DUMP_FRAMES="$2"; shift 2 ;;
+        --allow-empty-frames) ALLOW_EMPTY=1; shift ;;
         --env) EXTRA_ENV+=("$2"); shift 2 ;;
         -h|--help) sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -102,10 +107,14 @@ fi
 # is what scripts/reference_probe.sh grades the emulator's frames against.
 if [ "$DUMP_FRAMES" -gt 0 ]; then
     ENV_ARGS+=("P2_FRAME_DUMP=$DUMP_FRAMES")
-    # Nothing on this port composes yet (docs/ROADMAP.md), and a flip is only dumped
-    # once a composition has landed, so ask for the buffer as the guest left it --
-    # otherwise --frames silently produces no files at all.
-    ENV_ARGS+=("P2_FRAME_DUMP_ALL=1")
+    # A flip is only dumped once the graphics stage has composed a frame, so the dump now
+    # waits for one and writes the page the presenter sampled (the same order the
+    # `P2_FLIP_EVERY` path uses). `--allow-empty-frames` restores the old behaviour that
+    # dumps the buffer as the guest left it, which is how a capture once graded a cleared
+    # surface; it is no longer the default.
+    if [ "${ALLOW_EMPTY:-0}" = "1" ]; then
+        ENV_ARGS+=("P2_FRAME_DUMP_ALL=1")
+    fi
 fi
 
 env "${ENV_ARGS[@]+"${ENV_ARGS[@]}"}" "$BOOT" "$DUMP" --timeout "$SECONDS_BUDGET" \

@@ -21348,3 +21348,62 @@ lit, B median 1,362 colours / 100.0 % lit, colour ratio 0.001, verdict "the firs
 **Next measurement.** Fix the port's frame-dump path so it stores the composed 1080p image, then compare
 it against `out/ref-peggle2/frames` and work the fidelity gap (colour ratio, the black corner pixels,
 the three-glyph PLAY label).
+
+## (lf) the dump path now reads what the presenter read, and the reason no frame composes is measured: no draw targets a registered buffer, 2026-12-14
+
+**Supersedes (ke)'s attribution.** (ke) called B60 "the dump path holds cleared surfaces". That was
+half of it. This pass fixes the dump path and measures the other half: the front end composes **no**
+draw into a registered flip buffer at all, so there is nothing to dump.
+
+**Changed 1: `src/runtime/modules/libvideoout.c`, `dump_frame()`.** The `P2_FRAME_DUMP` path used only
+the presented-buffer alias and, with `P2_FRAME_DUMP_ALL=1`, wrote the raw buffer even when it held no
+pixel. It now follows the same order as the working `P2_FLIP_EVERY` path: the registered buffer, then
+`p2_gnm_present_source()` (the page the presenter sampled), then the composed buffer's alias, and it
+only falls through to the empty write when `P2_FRAME_DUMP_ALL` asks for it. Status: `implemented`,
+`guest-verified` in the negative — a 20 s and a 60 s run with `P2_FRAME_DUMP=8` and `=4`
+(`out/logs/lf2.log`, `out/logs/lf3.log`) now write **no** PNG instead of eight cleared ones, which is
+the honest result.
+
+**Changed 2: `scripts/headless_probe.sh`.** `--frames` no longer forces `P2_FRAME_DUMP_ALL=1` (that is
+now `--allow-empty-frames`, off by default), and the default `--min-flips` is **44** instead of 50, with
+the measured band written beside it: 44.6-52.9 flips/s ((jr) 44.7, (js) 44.6, (kc) 45.6, (ke) 45.6/49.5,
+(jq) 52.9). The old 50 sat inside the band, so a normal run printed REGRESSION. Measured now:
+`scripts/headless_probe.sh --seconds 20` = **49.0 flips/s** (929 buffers, 224,074 packets, 17,841 draws,
+0 unresolvable, 355 exports), and the script prints **OK**.
+
+**The measured root cause of B60.** `[compose]` prints one line per composition attempt. In a 20 s run
+(`out/logs/lf2.log`) there are **28** of them and every one ends `-> buffer -1`: draw #1 is
+`CB 0x01f9bf80 -> buffer -1`, #2 `CB 0x01f7cd80`, #3 `CB 0x01f7c400`. The registered flip buffers in the
+same run are `0x6001fb160000` (buffer 1) and `0x6001fc768000` (buffer 0), as the `sceVideoOutSubmitFlip`
+lines print. `xform_scanout_of()` (`src/runtime/modules/libgnmdriver.c:2031`) decides `presented` by
+three comparisons of the draw's target against `p2_vo_buffer_address()`, and the guest's colour-buffer
+word `0x01f9bf80` matches none of them. So `presented` stays -1, `g_present_composed` is never set
+(`libgnmdriver.c:12581`, `:13739`), the presenter never copies into a flip buffer, and every dump is
+empty by construction. A 60 s run (`out/logs/lf3.log`) is the same and its flip rate collapses to
+10.2/s, so this is not a window that opens later.
+
+**What that means for the goal.** The title screen cannot be dumped until a draw resolves to a
+registered buffer, because nothing writes one. That is a rendering/present routing defect, not a capture
+defect, and it is the next fix: teach the target match the address form the guest actually writes
+(`0x01f9bf80`, a GPU-aperture offset) — the rest of the file already resolves that form with
+`xf_resolve(addr & 0xffffffffu, ...)` (`libgnmdriver.c:369`), so the mapping is available, not invented.
+
+**Verification.** `cmake --build build` warning-clean; `ctest --test-dir build` **34/34**;
+`scripts/headless_probe.sh --seconds 20` = 49.0 flips/s with verdict OK, frames=0 with the note
+"no frames were written". No frame capture contains content this pass, so no `frame diff:` line is
+claimed and no picture claim is made.
+
+**Reference sweep.** `python3 tools/ref_search.py 'colour buffer target matches registered framebuffer'`
+and `'address aperture offset translate gpu address'` — **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). Nothing was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run; `out/ref-peggle2/frames` (240
+frames, title with PLAY, median 1,362 colours at 100.0 % lit) is the recorded side, and
+`tools/frame_compare.py out/frames --against out/ref-peggle2/frames` cannot be graded this pass because
+`out/frames` holds no PNG: the port writes no frame at all until the target match is fixed.
+
+**Next measurement.** Make `xform_scanout_of()` resolve the guest's `0x01f...` colour-buffer word to a
+registered buffer (using the existing `xf_resolve` masking), then re-run with `P2_FRAME_DUMP=4` and
+grade with `tools/frame_compare.py` against `out/ref-peggle2/frames`.

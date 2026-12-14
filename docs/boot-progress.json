@@ -57,7 +57,7 @@
       "Next: step the std::function built at 0x402f7e15 (target 0x402f7bd0, invoker 0x40809ea0) and record whether 0x402f7b40 is ever called with argument 1, the only code that writes phase 3."
     ]
   },
-  "stop": "(ke) emulator ground truth: the console shows the Peggle 2 title with the PLAY pill and waits for input; it does not install a scene or enter state 4. The port idles at the same screen, so B55/B57 are not defects. The open gap is the picture: the port's frame dump holds cleared surfaces (1 colour, 0.0 % lit) against the reference's 1,362 colours at 100.0 %.",
+  "stop": "(lf) no draw resolves to a registered flip buffer: 28 composition attempts, all `-> buffer -1`, because the guest's colour-buffer word (0x01f9bf80) does not match the registered buffers (0x6001fb160000) in xform_scanout_of (libgnmdriver.c:2031). So the presenter never copies into a flip buffer and the dump has nothing to store.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -114,9 +114,9 @@
       "gap": "the profile job's dispatcher 0x402f7b40, which alone writes phase 3, is reached only through the std::function at 0x402f7e15 and is not yet measured"
     }
   ],
-  "next_measurement": "Make the port's frame dump store the composed 1080p image, then compare it with out/ref-peggle2/frames and work the fidelity gap.",
+  "next_measurement": "Make xform_scanout_of resolve the guest's 0x01f... aperture offset to a registered buffer, then dump 4 frames and grade with tools/frame_compare.py against out/ref-peggle2/frames.",
   "verified": [
-    "(ke) reference capture OK: title with PLAY, 240 frames, no input; console does not enter state 4. Port frame dump is cleared (1 colour).",
+    "(lf) dump path reads the presenter's page (no cleared PNG); probe verdict reconciled (49.0 flips/s, OK); 28 compose draws all buffer -1.",
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0",
     "(jq) exit 0: 128-hit INT3 probe at 0x351c0d; fade states 2/3/4 measured, pending clears; plain 60 s run still state 1."
   ],

@@ -500,6 +500,45 @@ static long dump_frame(const p2_vo_port *p, uint32_t index)
             if (row[(size_t)x * 4 + 0] | row[(size_t)x * 4 + 1] | row[(size_t)x * 4 + 2])
                 non_blank++;
     }
+    /* The registered buffer a flip names is not always the surface the picture is in: the
+     * composition writes the guest's composited page, and a flip can land on a buffer that never
+     * received the copy (the flip path above records that at `0x402f7...`-time, measured (au)).
+     * The dump has to read the same page or it writes a cleared surface while the presenter shows
+     * the composed one. Same order the `P2_FLIP_EVERY` path uses: the page the presenter sampled,
+     * then the buffer the last composition presented. Read-only. */
+    if (non_blank == 0) {
+        uint32_t cw = 0, ch = 0;
+        const void *composed = p2_gnm_present_source(index, &cw, &ch);
+        if (composed && cw == p->width && ch == p->height) {
+            unsigned long nb = 0;
+            char tag[64];
+            snprintf(tag, sizeof(tag), "sceVideoOutSubmitFlip composed page");
+            measure_surface(tag, index, (const uint8_t *)composed, cw, ch, cw * 4u, &nb);
+            if (nb) {
+                src = (const uint8_t *)composed;
+                pitch = cw * 4u;
+                non_blank = (unsigned)nb;
+            }
+        }
+    }
+    if (non_blank == 0) {
+        const int pb = p2_gpu_present_buffer();
+        if (pb >= 0 && pb < (int)P2_VO_MAX_PORTS) {
+            uint32_t aw = 0, ah = 0;
+            const void *alias = p2_gnm_present_alias((unsigned)pb, &aw, &ah);
+            if (alias && aw == p->width && ah == p->height) {
+                unsigned long nb = 0;
+                char tag[64];
+                snprintf(tag, sizeof(tag), "sceVideoOutSubmitFlip composed buffer %d", pb);
+                measure_surface(tag, (unsigned)pb, (const uint8_t *)alias, aw, ah, aw * 4u, &nb);
+                if (nb) {
+                    src = (const uint8_t *)alias;
+                    pitch = aw * 4u;
+                    non_blank = (unsigned)nb;
+                }
+            }
+        }
+    }
     /* A buffer that holds no pixel is not a presented frame: skip it (and do not consume the
      * dump budget) unless P2_FRAME_DUMP_ALL asks for the empty case as well. */
     {
