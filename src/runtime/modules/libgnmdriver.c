@@ -17134,6 +17134,38 @@ static void front_switch_watch(void)
         }
     ring_done:;
     }
+    /* One-shot: the app's frame loop gate. `0x40003102` loads `[app+0x58]` and `0x40003109` calls
+     * that object's vtable slot `0xc0`, which the live table says is `0x40849c40`
+     * (`mov 0xb0(%rdi),%al; and $0x1,%al; ret`), and `test %al,%al; je 0x40003253` skips the
+     * whole update body, the message pump at `0x40014030` included. With
+     * `P2_CODE_COUNT=3109` armed, `p2_code_count_last()` is the object, so this names its class
+     * and prints the byte whose bit 0 gates the pump. */
+    {
+        static int shown_gate;
+        extern uintptr_t p2_code_count_last(void);
+        const uint64_t obj = (uint64_t)p2_code_count_last();
+        if (!shown_gate && obj > 0x10000 && p2_hle_guest_pointer(obj, 0xb8)) {
+            shown_gate = 1;
+            char gname[128], oname[128];
+            uint64_t cti = 0;
+            memcpy(gname, "?", 2);
+            memcpy(oname, "?", 2);
+            uint64_t vt = 0, slot = 0;
+            memcpy(&vt, (const void *)(uintptr_t)obj, sizeof(vt));
+            const uint64_t rtti_slot = vt - 8u;
+            if (!p2_rtti_class_name(gnm_rtti_read, NULL, rtti_slot, &cti, oname, sizeof(oname)))
+                memcpy(oname, "?", 2);
+            if (p2_hle_guest_pointer(vt + 0xc0u, 8)) {
+                memcpy(&slot, (const void *)(uintptr_t)(vt + 0xc0u), sizeof(slot));
+            }
+            const unsigned char flags = *(const unsigned char *)(uintptr_t)(obj + 0xb0u);
+            fprintf(stderr,
+                    "[gate] app+0x58 object 0x%llx class \"%s\" vt 0x%llx slot+0xc0 0x%llx "
+                    "+0xb0=0x%02x (+0xb4=0x%02x)\n",
+                    (unsigned long long)obj, oname, (unsigned long long)vt, (unsigned long long)slot,
+                    flags, *(const unsigned char *)(uintptr_t)(obj + 0xb4u));
+        }
+    }
     /* The phase state 2 acts on: watch it once when it reads 1, so the store that asks for a
      * transition is named with its guest PC instead of assumed. */
     if (o90 && st >= 2 && st < 0x100u && front_mapped(o90 + 0x48, 4)) {

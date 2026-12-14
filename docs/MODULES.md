@@ -42,7 +42,7 @@ Fios2's mounts.
 | `libSceShaderBinary` | P0 | validates/loads GCN shader binaries (error strings prove the path is used) | planned (M3) |
 | `libSceVideoOut` | P0 | opens a 1920×1080 output, flips, waits for vblank | planned (M3) |
 | `libScePosix` | P0 | pthread/mmap/time wrappers over the FreeBSD layer in `libc` | partial: `pthread_mutex_*` and the attr pair |
-| `libSceSystemService` | P0 | application state, `sceSystemServiceGetStatus` | partial: safe area, `ParamGetInt`, `GetStatus` |
+| `libSceSystemService` | P0 | application state, system events, `sceSystemServiceGetStatus` | partial: safe area, `ParamGetInt`, `GetStatus` with a real `event_num`, `ReceiveEvent` delivers the safe-area notice and `OnResume` |
 | `libSceUserService` | P0 | logs in one user (player 1) | unknown |
 | `libSceSysmodule` | P1 | loads the modules above on demand | unknown |
 | `libSceRtc` | P1 | clock, used by timers and by save metadata | unknown |
@@ -782,6 +782,26 @@ Status: `partial` - the stream is decoded faithfully; what it lacks is the guest
 
 
 
+
+## libSceSystemService: the event queue is real now (2026-12-14 (nu))
+
+`sceSystemServiceGetStatus` used to write `event_num` (offset +0) as a constant zero. The app driver uses
+that field as the length of its drain loop — guest `0x4039df61` is `cmpl $0,-0xb8(%rbp); jle 0x4039e099` — so
+`sceSystemServiceReceiveEvent` was never called and no listener ever received an event. shadPS4 fills the
+same field from its queue (`src/core/libraries/system/systemservice.cpp:1923`).
+
+The port now has the queue the field describes: a mutex-guarded ring in `src/runtime/modules/libsystemservice.c`
+(`implemented`), `event_num` reports its size (`:150-152`), `ReceiveEvent` pops a type, zeroes the record as
+far as it is writable, writes the type and returns 0 (`:352-374`). An empty queue still answers `NO_EVENT`,
+which is what the reference does. Two events are queued, both at moments the system really notifies a title
+about: the display safe-area notice (`0x10000005`) at the first status read, and `OnResume` (`0x10000000`)
+when the port's background window ends.
+
+`guest-verified` in `work/logs/nu8.log`: `event_num=1`, then `type 0x10000005 delivered` and
+`type 0x10000000 delivered`, both drained by the guest's own loop at `0x4039df90` and fanned out to its
+listeners. This does not open the message pump: the gate is `bit 0` of `[app+0x58]+0xb0`, which the
+network-privileges thread `0x403b0ea0` sets, and only message handlers request that thread (see
+`docs/BLOCKER-REFERENCES.md`, (nu)).
 
 ## libSceSystemService: the stall was GetStatus, not the receive (2026-12-07 (dx))
 

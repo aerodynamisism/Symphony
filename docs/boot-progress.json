@@ -57,7 +57,7 @@
    "Next: break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; (lh) proved the leading cell never reaches the guest's vertex records (21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, every draw op 0x2d) and that the missing cells are the large word-initial capitals."
   ]
  },
- "stop": "(nt) the App message pump 0x40014030 never executes (0 hits in 95 s) while the title presents ~900 flips and reads the scripted press: the guest posts no message for it. All four port-side candidates on the device path are closed with evidence, so the missing link is the guest's own message source.",
+ "stop": "(nu) the pump's gate is bit 0 of [app+0x58]+0xb0, set by the network-privileges thread 0x403b0ea0, which only message handlers request through 0x403b0450. The port now delivers real system events (event_num + ReceiveEvent, guest-verified) but they reach the driver, not those controllers, so 0x40014030 still has 0 hits. This is a hard blocker.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -110,15 +110,15 @@
   {
    "name": "Audio, input, save, profile",
    "value": 90,
-   "detail": "(nt) the App pump 0x40014030 is never entered (0 hits in 95 s) while the pad is read 900+ times, so neither a screen nor a device consumes the press.",
-   "gap": "the guest posts no message for the pump to process; every port answer on the pad path is complete (8/8 exports, full read state, 20 threads)."
+   "detail": "(nu) the update body and the pump are gated on bit 0 of [app+0x58]+0xb0 (slot 0xc0 = 0x40849c40); the bit needs the network-privileges thread 0x403b0ea0, requested only by message handlers.",
+   "gap": "the guest posts no message before the pump: the gate, its setter and the request's seven call sites are all traced, and all of them are downstream of a message."
   }
  ],
- "next_measurement": "Find what posts the title's first message on a console: the startup driver (0x4039def0 CheckCallbackThread and the 0x403a.. path) and every port answer it consumes before its first call to 0x40014030.",
+ "next_measurement": "Find the controller behind 0x403b0450: dump each listener's class at 0x402e3180's fan-out and check which one would call it, then read that controller's entry condition.",
  "verified": [
-  "(nr) build clean, ctest 34/34, 95 s run: 926 flips, 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; libSceNpManager missing: none.",
-  "(ns) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,312 colours, 100.0 % lit, ratio 0.963 (1,329 / 0.976 in (nr)); ring owners named by RTTI.",
-  "(nt) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; pump 0x40014030: 0 hits; libScePad missing: none."
+  "(nt) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; pump 0x40014030: 0 hits; libScePad missing: none.",
+  "(nu) clean build, ctest 34/34, 95 s run: 40 PNGs, 1,312 colours, 100.0 % lit, ratio 0.963; two events delivered (nu8); pump 0 hits.",
+  "(nu) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,312 colours, 100.0 % lit, ratio 0.963; two events delivered (nu8); pump 0 hits."
  ],
  "phases": [
   {

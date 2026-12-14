@@ -4796,6 +4796,22 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (nu) the pump's gate is a profile flag; the event queue is real now
+
+**Pattern.** `python3 tools/ref_search.py 'system service event queue'`, `'event_num GetStatus'`,
+`'post first message app launch'`. Coverage: the event queue and `event_num` — shadPS4
+`src/core/libraries/system/systemservice.cpp:19-20` (the queue), `:1922-1925` (`event_num` = size),
+`:2171-2187` (the drain), `:2679-2682` (`PushSystemServiceEvent`), and the type list in
+`src/core/libraries/system/systemservice.h:98-121`; RyGT `core/libs/prx/libSceSystemService/Export.cpp:158-163`
+(always `NO_EVENT`). The "which guest code posts the first message" pattern is **NOT COVERED** by all 21
+checkouts. The queue shape was re-implemented from shadPS4's semantics with attribution; no code copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B65 | no press reaches a screen | the update body is gated on `bit 0` of `[app+0x58]+0xb0` (`0x40849c40`); the bit is set by the thread `0x403b0ea0` (`"Running GetNetworkPrivlegesThread()"`), created at `0x403afa6e` only when `0x403b0450` has set `[profile+0xb4]`, and all seven call sites of `0x403b0450` are message handlers | the first message, which no guest path produces before the pump | open, **hard blocker for the user** | `work/logs/nu5.log` (`+0xb0=0x00`), `nu8.log` (`0 hit(s) at guest 0x14030`) |
+| B77 | the guest's event drain never ran, so no listener ever heard anything | `sceSystemServiceGetStatus` hard-coded `event_num` = 0 and the port had no queue | — | **closed in (nu)** | `nu8.log`: `event_num=1`, `type 0x10000005 delivered`, `type 0x10000000 delivered` |
+| B63 | every text run loses its first cell | unchanged (ll) | the guest's own glyph list | open | `work/logs/lk3.log`, `ll2.log` |
+
 ## (nt) the pump never executes, and the four device-path candidates
 
 **Pattern.** `python3 tools/ref_search.py 'sceSystemServiceReceiveEvent event queue'`,

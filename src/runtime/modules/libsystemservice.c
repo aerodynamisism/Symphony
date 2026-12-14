@@ -18,8 +18,10 @@
 #include "runtime/modules.h"
 #include "boot/boot.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 static uint64_t h_get_display_safe_area_info(uint64_t info, uint64_t b, uint64_t c, uint64_t d,
@@ -58,16 +60,78 @@ static uint64_t h_get_display_safe_area_info(uint64_t info, uint64_t b, uint64_t
  * the record the guest's own code reads; byte +8 (`is_out_of_vr_play_area`) is left
  * alone because the caller's local is eight bytes wide as far as its own reads show, and
  * over-long HLE writes are what put the (dk) run into its canary check (dl). */
+/* The system's event queue.
+ *
+ * `sceSystemServiceGetStatus` reports `event_num` at +0, and the app driver uses it as the
+ * length of its drain loop: guest `0x4039df61` is `cmpl $0,-0xb8(%rbp); jle 0x4039e099`, so a
+ * zero there means `sceSystemServiceReceiveEvent` is never called and no listener is ever told
+ * about anything. shadPS4 fills the same field from its queue (`systemservice.cpp:1923`,
+ * `status->event_num = g_event_queue.size()`), and the port answered 0 unconditionally because
+ * it had no queue at all.
+ *
+ * A console delivers an event to a freshly launched title before the title has drawn a frame:
+ * the display safe-area notice (`type 0x10000005`, shadPS4 `systemservice.h:98-121`), which is
+ * how the app learns the ratio it keeps at `[app+0x898]` (guest handler `0x4039dfdf`). This
+ * runtime has a real safe area answer already, so the same notice is queued once at the first
+ * status read and delivered through the same API the console uses. No other event is invented:
+ * an empty queue keeps answering `NO_EVENT`, exactly as before. */
+#define P2_SYSTEM_EVENT_ON_RESUME 0x10000000
+#define P2_SYSTEM_EVENT_DISPLAY_SAFE_AREA 0x10000005
+#define P2_SYSTEM_EVENT_QUEUE 8
+#define P2_SYSTEM_EVENT_RECORD 0x90
+static pthread_mutex_t g_event_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int g_event_types[P2_SYSTEM_EVENT_QUEUE];
+static unsigned g_event_head, g_event_tail;
+static pthread_once_t g_event_seed_once = PTHREAD_ONCE_INIT;
+
+static void system_event_seed(void)
+{
+    pthread_mutex_lock(&g_event_mutex);
+    if (g_event_head - g_event_tail < P2_SYSTEM_EVENT_QUEUE)
+        g_event_types[g_event_head++ % P2_SYSTEM_EVENT_QUEUE] = P2_SYSTEM_EVENT_DISPLAY_SAFE_AREA;
+    pthread_mutex_unlock(&g_event_mutex);
+}
+
+static void system_event_push(int type)
+{
+    pthread_mutex_lock(&g_event_mutex);
+    if (g_event_head - g_event_tail < P2_SYSTEM_EVENT_QUEUE)
+        g_event_types[g_event_head++ % P2_SYSTEM_EVENT_QUEUE] = type;
+    pthread_mutex_unlock(&g_event_mutex);
+}
+
+static unsigned system_event_count(void)
+{
+    pthread_mutex_lock(&g_event_mutex);
+    const unsigned n = g_event_head - g_event_tail;
+    pthread_mutex_unlock(&g_event_mutex);
+    return n;
+}
+
+static int system_event_pop(void)
+{
+    int type = -1;
+    pthread_mutex_lock(&g_event_mutex);
+    if (g_event_head != g_event_tail)
+        type = g_event_types[g_event_tail++ % P2_SYSTEM_EVENT_QUEUE];
+    pthread_mutex_unlock(&g_event_mutex);
+    return type;
+}
+
 static uint64_t h_get_status(uint64_t status, uint64_t b, uint64_t c, uint64_t d, uint64_t e,
                              uint64_t f)
 {
     (void)b; (void)c; (void)d; (void)e; (void)f;
     if (!status || !p2_hle_guest_writable(status, 8))
         return (uint64_t)0x80250001ull; /* ORBIS_SYSTEM_SERVICE_ERROR_PARAMETER */
+    pthread_once(&g_event_seed_once, system_event_seed);
     unsigned char *s = (unsigned char *)(uintptr_t)status;
     for (int i = 0; i < 8; i++)
         s[i] = 0;
     s[6] = 1; /* is_cpu_mode7_cpu_normal */
+    /* `event_num` at +0: the number of events the driver may drain this frame. */
+    const unsigned queued = system_event_count();
+    memcpy(s, &queued, sizeof(queued));
     /* Byte +5 is `is_in_background_execution`, and it is the input of the app driver's state
      * machine, not a decoration. Disassembled at 0x4039df20 (out/disasm/load0.bin, adjust-vma
      * 0x40000000):
@@ -126,6 +190,20 @@ static uint64_t h_get_status(uint64_t status, uint64_t b, uint64_t c, uint64_t d
                 : (since >= 1200.0 && since < 1600.0);
         if (background)
             s[5] = 1;
+        /* The system tells a title when it comes back to the foreground: leave the background
+         * window and queue `OnResume` (0x10000000, shadPS4 `systemservice.h:100`). This is the
+         * same transition the console produces when its UI closes over a running title, and it is
+         * the only event in this title's traffic that is both real and tied to a moment the port
+         * owns. */
+        {
+            static int was_background;
+            if (background)
+                was_background = 1;
+            else if (was_background) {
+                was_background = 0;
+                system_event_push(P2_SYSTEM_EVENT_ON_RESUME);
+            }
+        }
         reads++;
         /* The poster object's +0x19 is set at the entry of its message handler (0x402fb30d) and
          * cleared at the exit of the path that owns it (0x402fa70a), so a once-per-five-seconds
@@ -156,8 +234,8 @@ static uint64_t h_get_status(uint64_t status, uint64_t b, uint64_t c, uint64_t d
                         poster_seen, poster_nonzero, poster_max);
         }
         if (reads <= 6ul)
-            fprintf(stderr, "[hle] sceSystemServiceGetStatus #%lu -> +5=%d (%.0f ms)\n", reads,
-                    s[5], now - first_ms);
+            fprintf(stderr, "[hle] sceSystemServiceGetStatus #%lu -> +5=%d (%.0f ms) event_num=%u\n",
+                    reads, s[5], now - first_ms, queued);
         /* Whether the driver keeps polling at all, and whether it ever saw the transition pair:
          * a helper that asks once and then stops is the difference between an app that is busy and
          * an app that suspended itself. */
@@ -277,7 +355,19 @@ static uint64_t h_receive_event(uint64_t event, uint64_t b, uint64_t c, uint64_t
     (void)b; (void)c; (void)d; (void)e; (void)f;
     if (!event || !p2_hle_guest_writable(event, sizeof(int)))
         return P2_SYSTEM_ERROR_PARAMETER;
-    return P2_SYSTEM_ERROR_NO_EVENT;
+    const int type = system_event_pop();
+    if (type < 0)
+        return P2_SYSTEM_ERROR_NO_EVENT;
+    /* The record is the type at +0 and the type's own payload after it. The guest reads the
+     * payload of the two types it handles from the API instead (safe area at `0x4039dfe6`), and
+     * every other type only reaches the listener fan-out, so the bytes after the type are zeroed
+     * as far as the caller's record is writable. */
+    const size_t whole = p2_hle_guest_writable(event, P2_SYSTEM_EVENT_RECORD) ? P2_SYSTEM_EVENT_RECORD
+                                                                             : sizeof(int);
+    memset((void *)(uintptr_t)event, 0, whole);
+    memcpy((void *)(uintptr_t)event, &type, sizeof(type));
+    fprintf(stderr, "[hle] sceSystemServiceReceiveEvent -> type 0x%x delivered\n", type);
+    return 0;
 }
 
 /* sceSystemServiceShowDisplaySafeAreaSettings(void), NID 0xB4F7D0536A43E3F3 (symbol id

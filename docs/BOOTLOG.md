@@ -22298,3 +22298,80 @@ state by shadPS4 and RyGT; the pump/notify pattern is **NOT COVERED** by all 21 
 **Next measurement.** Find what posts the title's first message on a console: the app's own startup path
 (`0x4039def0` `CheckCallbackThread` and the `0x403a...` driver) and every call it makes before its first
 `0x40014030`; the port answers on that list are the only remaining candidates.
+
+## 2026-12-14 (nu) — the pump's gate is a profile flag, and the port now delivers real system events
+
+**The gate, found and named.** `0x40003102` loads the object at `[app+0x58]`, `0x40003109` calls its
+vtable slot `0xc0`, and `0x40003111` is `test %al,%al; je 0x40003253` — the skip that also skips
+`call 0x40014030`. Read on the live object (`P2_CODE_COUNT=3109`, `work/logs/nu5.log`):
+
+```
+[gate] app+0x58 object 0x55d25c43e210 class "?" vt 0x40c3b540 slot+0xc0 0x40849c40 +0xb0=0x00 (+0xb4=0x00)
+```
+
+and the slot itself is a bit test (`out/disasm/load0.bin`):
+
+```
+0x40849c40: mov 0xb0(%rdi),%al ; and $0x1,%al ; ret
+```
+
+So the whole update body — the message pump included — runs only after `bit 0 of [profile+0xb0]` is set.
+
+**Who sets it, and what it waits for.** `0x403b1470` ends with `0x403b154a: orb $0x1,0xb0(%r14)`, and its only
+caller is the thread at `0x403b0ea0`, whose first statement prints the string at `0x4096c34a`:
+`"Running GetNetworkPrivlegesThread()\n"`. That thread is created at `0x403afa6e` only when
+`[profile+0xb4] == 1` and the handle at `[profile+0x30]` is still zero. `0x403b0450` is the writer:
+
+```
+0x403b0450: mov %sil,0xb5(%rdi) ; movb $0x1,0xb4(%rdi) ; ret
+```
+
+and all seven of its call sites are inside screen and controller message handlers — `0x402f02e2`,
+`0x402f4fc2`, `0x402f7e37` (the profile job), `0x40324b5c`, `0x40327c14`, `0x4033a79e`, `0x4033a961`.
+The pump is therefore gated on a request that only a message handler makes, so the first message cannot
+come from the guest's own loop: it has to be posted by the framework's entry path.
+
+**Shipped runtime fix: a real event queue in `libSceSystemService`** (`implemented`, `guest-verified`).
+`sceSystemServiceGetStatus` wrote `event_num` (offset +0) as a constant zero, and the app driver uses that
+field as the length of its drain loop (`0x4039df61`: `cmpl $0,-0xb8(%rbp); jle 0x4039e099`). shadPS4 fills
+the same field from its queue (`src/core/libraries/system/systemservice.cpp:1923`,
+`status->event_num = g_event_queue.size()`). The port had no queue at all, so
+`sceSystemServiceReceiveEvent` could never deliver anything and the guest's drain at `0x4039df90` never ran
+once in any prior run. Now:
+
+* `src/runtime/modules/libsystemservice.c:64-119` — a small mutex-guarded queue with push/count/pop.
+* `src/runtime/modules/libsystemservice.c:150-152` — `event_num` reports the queue size.
+* `src/runtime/modules/libsystemservice.c:352-374` — `ReceiveEvent` pops a type, zeroes the caller's record
+  as far as it is writable, writes the type and returns 0; an empty queue still answers `NO_EVENT`.
+* the display safe-area notice (`0x10000005`) is queued once at the first status read, and
+  `OnResume` (`0x10000000`) when the port's background window ends — the two moments the system really
+  notifies a title about, shadPS4 `src/core/libraries/system/systemservice.h:98-121`.
+
+Measured in `work/logs/nu8.log` (45 s, scripted press):
+
+```
+[hle] sceSystemServiceGetStatus #1 -> +5=0 (0 ms) event_num=1
+[hle] sceSystemServiceReceiveEvent -> type 0x10000005 delivered
+[hle] sceSystemServiceReceiveEvent -> type 0x10000000 delivered
+```
+
+The guest drained both through its own loop and fanned them out to its listeners. **This did not open the
+pump**: `[gate] code count summary: 0 hit(s) at guest 0x14030` still. The events reach the driver, not the
+controllers that call `0x403b0450`, so the pass does not claim the pump runs.
+
+frame diff: port `out/frames/current` 40 frames at a median of 1,312 colours (best 1,556) and 100.0 % lit against `out/frames/reference` 240 frames at a median of 1,362 colours (best 1,457) on the common 1280x720 grid, colour ratio 0.963 (`work/logs/nu6.log`, 95 s, 40 PNGs) — inside the window (nt) recorded, no regression.
+
+**Reference sweep.** `python3 tools/ref_search.py 'system service event queue'`,
+`'event_num GetStatus'` and `'post first message app launch'` — see the (nu) section of
+`docs/BLOCKER-REFERENCES.md`. Event queue and `event_num`: shadPS4 (`systemservice.cpp:19-20, 1922-1925,
+2171-2187, 2679-2682`); RyGT has only the empty answer (`libSceSystemService/Export.cpp:158-163`). The
+"first message" producer: **NOT COVERED** by all 21 checkouts.
+
+**Reference comparison.** The rendering path did not change, so `scripts/reference_probe.sh` was not
+re-run; `python3 tools/frame_compare.py out/frames/current --against out/frames/reference` produced the
+line above from `work/logs/nu6.log`.
+
+**Next measurement.** The six remaining call sites of `0x403b0450` sit in controllers reached from
+`0x402e3180`'s listener fan-out; arm `P2_CODE_COUNT` on `0x403b0450` together with a probe that dumps each
+listener's class (`node+0x38`) to find which controller would call it, then check what that controller's
+entry condition reads.
