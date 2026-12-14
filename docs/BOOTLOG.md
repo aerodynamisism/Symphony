@@ -21533,6 +21533,21 @@ ones (lg) recorded: 40 frames, median 1,328 colours, 100.0 % lit, colour ratio 0
 `./build/src/p2boot Game/CUSA00743 --timeout 75` runs exit 0 with no fault line; the records above are
 from those runs.
 
+**Reference sweep.** `python3 tools/ref_search.py 'glyph cache atlas entry per font size missing quad'`
+and `'small caps text run drops first character'` - **NOT COVERED** by all 20 checkouts (ChonkyStation4,
+EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). The glyph table and the small-caps transform are the game's own code and data, so there is no
+implementation upstream to port; nothing was copied.
+
+**Reference comparison.** `out/frames/reference` is the shadPS4 capture of the same build recorded at
+(ke) (240 frames, 233 lit, median 1,362 colours at 100.0 % lit). It was re-read here on the common
+1,280x720 grid, as the ink-column runs of the copyright line quoted above, and the port frame
+`out/frames/current/frame-0019.png` was measured against it with the same run detector; the two crops were
+also viewed together. The rendering path did not change this pass, so
+`python3 tools/frame_compare.py out/frames/current --against out/frames/reference` still reads the (lg)
+figures: median 1,328 colours, 100.0 % lit, colour ratio 0.975.
+
 **Next measurement.** Break on the guest's glyph-table entry (the structure whose cell rectangle the draw
 census reads as `T#`/uv) at the title, and compare the entry for `P`/`E`/`A`/`I` with the entry for a
 small-cap letter: the difference is the field the port is not supplying.
