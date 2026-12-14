@@ -21918,3 +21918,36 @@ the (lp) section of `docs/BLOCKER-REFERENCES.md`. Nothing was copied.
 **Next measurement.** Find what fills the parent screen's node list at `[parent+0x58]` (producer, enqueue
 call and the result code it writes at `node+0x20`): the dispatcher is measured, and a node with code 3 is
 the only way to the profile job.
+
+## 2026-12-14 (lq) — the parent queue is not empty: its one node carries result code 0xFFFFFFFF, and sceKernelGetProcessTime now answers process time
+
+**The (lp) reading was wrong, from the port's own probe.** (lp) concluded the parent queue was a null head with a size of 6. Reading the walk's own node dump settles it the other way (`work/logs/lp4.log:15613`):
+
+```
+[frontmgr] queue node 0x562f7e4c9aa0 head 0x562f7e7c38b0 q: 562f7e7c38b0 562f7e4c96b0 562f7e7c38b0 0
+                                                     ffffffff ffffffff 562f7e4c9c50 562f7e4c9750
+```
+
+The container is a node ring whose sentinel is the object at `[parent+0x58]`: `node+0x00` is the sentinel (left), `node+0x08` is the next node (`0x562f7e4c96b0`), `node+0x10` is the parent, and `node+0x18` holds the done byte at `+0x19` (0 here). `[parent+0x50] = 0` is a different member, and `+0x60`/`+0x68` are two counters, not a size of a list that has a null head. The walk at `0x402f7360` therefore *does* reach a node — and that node's **result code at `node+0x20` is `0xffffffff`**, not 3.
+
+**What the handler does with it.** `0x402f73f1: cmp $0x4,%ebx; ja 0x402f7453` — as an unsigned compare, `0xffffffff` jumps straight to the no-dispatch path at `0x402f7453`, which then tests `[parent+0x30]` twice (`0x40305ba0`, `0x40305c30`) and writes `[parent+0x6c] = 0` with `[parent+0x48] = 7` (`0x402f7470`, `0x402f7478`) or `[parent+0x6c] = 0xfffffffe` (`0x402f749d`). So the profile job `0x402f7d80` is skipped because the queued message's code is `-1`, and `[profile+0xb4]` stays 0: `profile+0xb0=0 +0xb4=0 +0xbc=2 +0x30=0x0` (`work/logs/lq2.log`). No node in the ring carries code 3 at the press, so the producer of that code — not the consumer — is the wall, and the (lp) claim of a broken list is withdrawn here.
+
+**What was shipped.** `src/runtime/modules/libkernel.c`: `sceKernelGetProcessTime` (NID `0xE09DAC5099AE1D94`) answered raw `CLOCK_MONOTONIC`, the time since the machine booted. The API answers the time since **the process started**, in microseconds, and Ryty's reference kernel does exactly that (`third_party/refs/Ryty/core/libs/prx/libkernel/Time/Time.cpp:143`: `(GetMonotonicNanos() - GetStartNanos()) / 1000`). The port now captures its own `CLOCK_MONOTONIC` base once under `pthread_once` and subtracts it, clamped at 0 so the value can never go backwards. Every guest timer that compares an absolute process time — the engine's frame clock, job and network timeouts — was starting about 34 hours in.
+
+**Guest verification of the fix.** Two log lines per run, from the calls the guest actually makes (`work/logs/lq2.log`):
+
+```
+[hle] sceKernelGetProcessTime: call #1 answers 0.000 s
+[hle] sceKernelGetProcessTime: call #10000 answers 13.956 s
+```
+
+Before the change the same answer was the machine's uptime (the port's own pad clock printed `reads from 123539.395 s` in `work/logs/lq1.log` on the same host). 16,189 calls per run on the earlier count. The pump line is unchanged: the fix corrects a whole-run time base, it does not reach the message producer.
+
+frame diff: port `out/frames/current` 40 frames at a median of 1,329 colours (best 1,459) and 100.0 % lit against `out/frames/reference` 240 frames at a median of 1,362 colours (best 1,457) on the common 1280x720 grid, colour ratio 0.976 (`work/logs/lq2.log`, 95 s). The run before the fix measured the same 1,328 / 0.975 (`work/logs/lq1.log`), so the timing correction changed no pixel.
+
+**Reference sweep.** `python3 tools/ref_search.py 'sceKernelGetProcessTime process time microseconds'`,
+`'node result code message dispatch -1 0xffffffff'` and `'sceKernelGetProcessTimeCounter start nanos'` - see the (lq) section of `docs/BLOCKER-REFERENCES.md`. Ryty `Time.cpp:143-153` was used as the shape of the answer and is credited there.
+
+**Reference comparison.** `third_party/refs/Ryty/core/libs/prx/libkernel/Time/Time.cpp:143` is the reference for this answer: process time is monotonic minus process start, and `sceKernelGetProcessTimeCounter` is the same subtraction in nanoseconds with a 1 GHz frequency. The port keeps microseconds, which is what the API returns and what the guest's `0x40178de3` call site consumes (`docs/BLOCKER-REFERENCES.md`, (en)). The frame line above is `python3 tools/frame_compare.py out/frames/current --against out/frames/reference` on the run `work/logs/lq2.log`; `scripts/reference_probe.sh` was not needed because no rendering path changed.
+
+**Next measurement.** Name the writer of `node+0x20 = 0xFFFFFFFF` and of the value 3 the handler waits for: break on the store that fills the ring node (the enqueue path from the screen controller), then follow its producer and its HLE inputs. The consumer side is now fully measured and is not the wall.

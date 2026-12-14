@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <signal.h>
 #include <semaphore.h>
 #include <sched.h>
@@ -384,13 +385,43 @@ static uint64_t h_exit(uint64_t status, uint64_t b, uint64_t c, uint64_t d, uint
     return 0;
 }
 
+/* sceKernelGetProcessTime(void), NID 0xE09DAC5099AE1D94.
+ *
+ * The API answers the time that has passed **since the process started**, in microseconds, and the
+ * port answered raw CLOCK_MONOTONIC instead - the time since the machine booted, which on this host
+ * was about 34 hours when a run began. Every guest timer that compares an absolute process time
+ * against this answer - the engine's own frame clock, job and network timeouts - therefore started
+ * from a value a console never hands out, and a guest that stores `now` and later asks `now - stored`
+ * was the only shape that still worked.
+ *
+ * Ryty's reference kernel does it the way the API defines it (`Time.cpp:143`,
+ * `sceKernelGetProcessTime = (GetMonotonicNanos() - GetStartNanos()) / 1000`), so the port now
+ * subtracts the clock it read when the first guest call arrived (`sceKernelGetProcessTimeCounter`,
+ * shadPS4's `steady_clock` static, uses the same shape). `pthread_once` makes the base one value for
+ * every guest thread, and the subtraction cannot go backwards because both reads are CLOCK_MONOTONIC. */
+static struct timespec p2_process_time_base;
+static pthread_once_t p2_process_time_once = PTHREAD_ONCE_INIT;
+static void p2_process_time_capture(void) { clock_gettime(CLOCK_MONOTONIC, &p2_process_time_base); }
 static uint64_t h_get_process_time(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
                                    uint64_t a6)
 {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     struct timespec ts;
+    pthread_once(&p2_process_time_once, p2_process_time_capture);
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)(ts.tv_nsec / 1000);
+    const uint64_t now = (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)(ts.tv_nsec / 1000);
+    const uint64_t base = (uint64_t)p2_process_time_base.tv_sec * 1000000ull +
+                          (uint64_t)(p2_process_time_base.tv_nsec / 1000);
+    const uint64_t v = now >= base ? now - base : 0;
+    /* Proof for the log that the guest reads a process-relative value: the first call and the
+     * 10000th, which a console answers near 0 s and near the run's own span (before (lq) the first
+     * was the machine's uptime). Two lines per run. */
+    static _Atomic unsigned long calls;
+    const unsigned long n = atomic_fetch_add(&calls, 1ul) + 1ul;
+    if (n == 1ul || n == 10000ul)
+        fprintf(stderr, "[hle] sceKernelGetProcessTime: call #%lu answers %.3f s\n", n,
+                (double)v / 1e6);
+    return v;
 }
 
 static uint64_t h_usleep(uint64_t usec, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)

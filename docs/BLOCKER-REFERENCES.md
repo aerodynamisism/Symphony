@@ -4796,6 +4796,21 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (lq) the parent queue node's result code, and process time
+
+**Pattern.** `python3 tools/ref_search.py 'sceKernelGetProcessTime process time microseconds'`,
+`'node result code message dispatch -1 0xffffffff'` and `'sceKernelGetProcessTimeCounter start nanos'`.
+The first reports **NOT COVERED** by all 20 checkouts; the other two report no hit that names this chain.
+The port used `third_party/refs/Ryty/core/libs/prx/libkernel/Time/Time.cpp:143-153` as the reference for
+the answer (monotonic minus process start), copied as a shape, not as code. `shadPS4` and `KytyPlus` carry
+no `sceKernelGetProcessTime` implementation in the checkouts.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B65 | the App pump stays shut, so no press reaches a screen | **corrected in (lq)**: the parent queue is not empty and its head is not null. The ring's one node carries result code `0xFFFFFFFF` at `node+0x20`, so `0x402f73f1: cmp $0x4,%ebx; ja 0x402f7453` skips the table and the profile job `0x402f7d80` never runs; `[profile+0xb4]` stays 0 | the producer that should write code 3 into a queued node; no port-supplied value feeds it today | open, **next blocker**, consumer fully measured | `work/logs/lp4.log:15613` (node dump: `q: 562f7e7c38b0 562f7e4c96b0 562f7e7c38b0 0 ffffffff ffffffff ...`), `work/logs/lq2.log` (`profile+0xb0=0 +0xb4=0 +0xbc=2 +0x30=0x0`) |
+| B68 | `sceKernelGetProcessTime` answered time since the machine booted | raw `CLOCK_MONOTONIC`; the API means microseconds since the process started | none | **fixed in (lq)**, guest-verified | `src/runtime/modules/libkernel.c`; `work/logs/lq2.log`: `call #1 answers 0.000 s`, `call #10000 answers 13.956 s`; reference `Ryty Time.cpp:143` |
+| B63 | every text run loses its first cell | unchanged (ll) | the guest's own glyph list | open | `work/logs/lk3.log`, `ll2.log` |
+
 ## (lp) the dispatcher of the profile job body, and the last missing SystemService export
 
 **Pattern.** `python3 tools/ref_search.py 'job queue dispatch message node result code screen'`,
