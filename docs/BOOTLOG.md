@@ -22455,3 +22455,55 @@ NpId filled, availability `+0xe0 = 0`, both system events drained.
 
 **Next measurement.** Find the writer of `[[0x40d1d5a8]+0x10]+0x1e0` — it is compared with 3 by two places and
 stored only as 0 in the image, so it is written from a register whose source is the next question.
+
+## 2026-12-14 (nx) — the trap fires, and it falsifies the premise: the lifecycle word is already 3
+
+**What was asked.** Settle by execution whether anything writes `[[0x40d1d5a8]+0x10]+0x1e0`, the word
+`0x403af2d0` branches on. The chain was resolved on the live process at the first presented frame and the
+object repeat write watch was armed over the 32-bit word (`src/runtime/modules/libgnmdriver.c`, the
+`[lifecycle]` block):
+
+```
+[lifecycle] [0x40d1d5a8]=0x5564686a47d0 class "?" -> +0x10=0x5564686a5c10 class "?" -> +0x1e0=3
+```
+
+**The answer: the word is 3 before the first frame, so no writer is missing and the branch is not the gate.**
+There is nothing for the trap to catch after that point, and nothing in the image writes 3 as an immediate
+(`movl $imm,0x1e0` scans as stores of 0 only), so the value is produced during start-up from a register AND
+is already what the updater wants. `(nw)`'s root-cause proposal — "the updater waits for a word that is never
+set" — is wrong and is superseded by this entry.
+
+**What the same run adds.** `0x403af2d0` is a virtual: zero direct callers in the whole image, while
+`0x403af8b0` has one (`0x403af892`) and `0x403b1470` one (`0x403b0ebe`). The runner that reaches the profile's
+own update each frame is `0x40447c90`, which walks `[[0x40d1d5a8]+0x40]`'s list:
+
+```
+0x40447c99: lea 0x8d5908(%rip),%rax        # 0x40d1d5a8
+0x40447ca0: mov (%rax),%rax
+0x40447ca3: mov 0x40(%rax),%rdi
+0x40447ca7: mov (%rdi),%rax
+0x40447caa: call *0x18(%rax)               ; -> 0x403af850 (measured: ret=0x40447cad, nx2.log)
+```
+
+so the profile's per-frame path is alive and the *state mirror* `0x403af2d0` is a separate virtual that never
+gets dispatched. Nothing about `+0x1e0` blocks it.
+
+**No runtime change ships with this pass, and this entry does not claim one.** The trap was the pass's one
+assignment; it fired and returned a value that removes the proposed root cause instead of confirming it. A fix
+would have to be invented to exist, and that is exactly what the rules forbid.
+
+frame diff: no capture was taken and no rendering path changed; the standing measurement remains `(nu)`'s — `out/frames/current` 40 frames at median 1,312 colours and 100.0 % lit against `out/frames/reference` 240 frames at median 1,362, ratio 0.963 (`work/logs/nu6.log`).
+
+**Pump status in the same run:** `[gate] code count summary: 0 hit(s) at guest 0x14030` (`work/logs/nx1.log`,
+80 s, scripted press active, 40 PNGs not requested this run).
+
+**Reference sweep.** `python3 tools/ref_search.py 'app lifecycle state foreground'` and
+`'sceSystemServiceGetStatus event_num'` — see the (nx) section of `docs/BLOCKER-REFERENCES.md`. The lifecycle
+word's producer is **NOT COVERED** by any of the 21 checkouts; shadPS4 has no app-lifecycle object at all.
+
+**Reference comparison.** No rendering change; `python3 tools/frame_compare.py out/frames/current --against
+out/frames/reference` returns the `(nu)` figures above and nothing new was compared.
+
+**Next measurement.** Find the vtable that owns `0x403af2d0` (zero direct callers) and the dispatcher that
+should call it: dump `[[0x40d1d5a8]+0x40]`'s live slots beside the profile container's, then arm
+`P2_CODE_COUNT` on each candidate slot target to see which are dispatched and which are dead.

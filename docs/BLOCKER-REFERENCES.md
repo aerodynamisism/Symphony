@@ -4796,6 +4796,19 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (nx) the lifecycle word is 3 already, and the state mirror is a dead virtual
+
+**Pattern.** `python3 tools/ref_search.py 'app lifecycle state foreground'`,
+`'sceSystemServiceGetStatus event_num'`. No checkout models a PS4 app-lifecycle object or the word at
+`[[0x40d1d5a8]+0x10]+0x1e0`; shadPS4 has none. Status field itself: shadPS4
+`src/core/libraries/system/systemservice.cpp:1922-1925`. **NOT COVERED** for the lifecycle producer.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B65 | no press reaches a screen | the profile state mirror `0x403af2d0` is a virtual with zero callers and is never dispatched; the word it branches on is already 3, so the branch is not the gate | its owning vtable and the dispatcher that should call it | open, **corrected in (nx)** | `work/logs/nx1.log` (`-> +0x1e0=3`), `nx2.log` (`ret=0x40447cad`) |
+| B81 | (nw) "the updater waits for a word nothing writes" | falsified: the word is 3 at the first frame | — | closed in (nx) | `[lifecycle] ... -> +0x1e0=3` |
+| B63 | every text run loses its first cell | unchanged (ll) | the guest's own glyph list | open | `work/logs/lk3.log`, `ll2.log` |
+
 ## (nw) the three audits, and the writers of the profile request flag
 
 **Pattern.** `python3 tools/ref_search.py 'PlusEventCallback'`. Hits: shadPS4

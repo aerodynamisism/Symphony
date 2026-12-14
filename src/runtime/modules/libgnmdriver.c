@@ -17166,6 +17166,52 @@ static void front_switch_watch(void)
                     flags, *(const unsigned char *)(uintptr_t)(obj + 0xb4u));
         }
     }
+    /* The app lifecycle word behind the gated update body, trapped by execution, not by reading.
+     *
+     * `0x403af2d0` (the profile state updater) branches on `[[0x40d1d5a8]+0x10]+0x1e0 == 3` and is
+     * never entered; the same word is compared with 3 by the gated body at `0x4000313b`. So the
+     * question is who, if anyone, writes it. Resolve the two hops on the live process (the global is
+     * a relocated pointer, so its value exists only at run time), print the chain once, and arm the
+     * object repeat write watch over the 32-bit word so every store into it names its writer. */
+    {
+        static int lifecycle_armed;
+        extern unsigned p2_watch_write_repeat(uintptr_t addr, uint64_t len, const char *tag);
+        const uint64_t global = 0x40d1d5a8ull;
+        if (!lifecycle_armed && p2_hle_guest_pointer((uintptr_t)global, 8)) {
+            lifecycle_armed = 1;
+            uint64_t holder = 0;
+            memcpy(&holder, (const void *)(uintptr_t)global, sizeof(holder));
+            uint64_t target = 0;
+            if (holder && p2_hle_guest_pointer((uintptr_t)(holder + 0x10u), 8))
+                memcpy(&target, (const void *)(uintptr_t)(holder + 0x10u), sizeof(target));
+            uint32_t word = 0;
+            if (target && p2_hle_guest_pointer((uintptr_t)(target + 0x1e0u), 4))
+                memcpy(&word, (const void *)(uintptr_t)(target + 0x1e0u), sizeof(word));
+            char hname[128], tname[128];
+            uint64_t cti = 0;
+            memcpy(hname, "?", 2);
+            memcpy(tname, "?", 2);
+            if (holder && p2_hle_guest_pointer((uintptr_t)holder, 8)) {
+                uint64_t hv = 0;
+                memcpy(&hv, (const void *)(uintptr_t)holder, sizeof(hv));
+                if (!p2_rtti_class_name(gnm_rtti_read, NULL, hv - 8u, &cti, hname, sizeof(hname)))
+                    memcpy(hname, "?", 2);
+            }
+            if (target && p2_hle_guest_pointer((uintptr_t)target, 8)) {
+                uint64_t tv = 0;
+                memcpy(&tv, (const void *)(uintptr_t)target, sizeof(tv));
+                if (!p2_rtti_class_name(gnm_rtti_read, NULL, tv - 8u, &cti, tname, sizeof(tname)))
+                    memcpy(tname, "?", 2);
+            }
+            fprintf(stderr,
+                    "[lifecycle] [0x%llx]=0x%llx class \"%s\" -> +0x10=0x%llx class \"%s\" "
+                    "-> +0x1e0=%u\n",
+                    (unsigned long long)global, (unsigned long long)holder, hname,
+                    (unsigned long long)target, tname, word);
+            if (target)
+                p2_watch_write_repeat((uintptr_t)(target + 0x1e0u), 4, "app lifecycle +0x1e0");
+        }
+    }
     /* The phase state 2 acts on: watch it once when it reads 1, so the store that asks for a
      * transition is named with its guest PC instead of assumed. */
     if (o90 && st >= 2 && st < 0x100u && front_mapped(o90 + 0x48, 4)) {

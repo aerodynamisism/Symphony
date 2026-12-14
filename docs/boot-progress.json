@@ -57,7 +57,7 @@
    "Next: break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; (lh) proved the leading cell never reaches the guest's vertex records (21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, every draw op 0x2d) and that the missing cells are the large word-initial capitals."
   ]
  },
- "stop": "(nw) all three audits came back empty: no +0xb4 producer outside the profile updater, no listener at the event fan-out reaches 0x403b0450, and the only message post has one caller inside the gated body. The deadlock is guest-side until the writer of [[0x40d1d5a8]+0x10]+0x1e0 is found.",
+ "stop": "(nx) the trap showed the lifecycle word is already 3, so the (nw) root cause is falsified; the profile's state mirror 0x403af2d0 is a dead virtual. The pump is still not entered and the missing piece is that dispatcher, not a lifecycle value.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -110,15 +110,15 @@
   {
    "name": "Audio, input, save, profile",
    "value": 90,
-   "detail": "(nw) the profile request flag +0xb4 has four writers, all behind the state updater 0x403af2d0, which needs [[0x40d1d5a8]+0x10]+0x1e0 == 3; no code in the image writes 3 there.",
-   "gap": "the app lifecycle word is set from a register by code not yet found; the pump gate and the message post both sit behind it."
+   "detail": "(nx) the app lifecycle word [[0x40d1d5a8]+0x10]+0x1e0 is 3 at the first frame, so the profile updater's branch is satisfied; the updater 0x403af2d0 is a virtual with zero callers and is never dispatched.",
+   "gap": "the vtable that owns 0x403af2d0 and the dispatcher that should call it are not yet named; the pump gate bit 0 still has no producer."
   }
  ],
- "next_measurement": "Find the writer of [[0x40d1d5a8]+0x10]+0x1e0 (compared with 3 in two places, stored only as 0 in the image), then decide whether a console facility feeds it.",
+ "next_measurement": "Find the vtable that owns 0x403af2d0 and the dispatcher that should call it: dump the live slots of [[0x40d1d5a8]+0x40] and the profile container, then arm P2_CODE_COUNT on each candidate.",
  "verified": [
-  "(nu) clean build, ctest 34/34, 95 s run: 40 PNGs, 1,312 colours, 100.0 % lit, ratio 0.963; two events delivered (nu8); pump 0 hits.",
   "(nu) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,312 colours, 100.0 % lit, ratio 0.963; two events delivered (nu8); pump 0 hits.",
-  "(nw) clean build, ctest 34/34; audits: 0 hits at 0x3af2d0 and 0x3b0450, 2 listeners at the fan-out, one caller of 0x4000a550."
+  "(nw) clean build, ctest 34/34; audits: 0 hits at 0x3af2d0 and 0x3b0450, 2 listeners at the fan-out, one caller of 0x4000a550.",
+  "(nx) clean build, ctest 34/34, 80 s run: lifecycle word = 3 at first frame, 0x403af2d0 has zero direct callers, pump 0x40014030 still 0 hits."
  ],
  "phases": [
   {
