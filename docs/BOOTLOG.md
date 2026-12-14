@@ -21663,3 +21663,45 @@ frame diff: port `out/frames/current` 40 frames at a median of 1,328 colours (be
 widget seen at `0x403bbb7c`, `rbx=0x207ef8b0`) and dump its item count and each item's rect: the four
 missing cells must be absent from that list, which moves the question to the string the list was built
 from.
+
+## 2026-12-14 (ll) — a malformed DCB no longer takes the other buffers' draws with it; the leading capitals are still guest layout
+
+**What the painter measurement showed.** `P2_BREAK_GUEST=0x83e580` (the quad painter behind the `*+0x88`
+virtual) hits about **80 times per frame** in the title (`work/logs/ll2.log`, hits counted between the
+"frame N at flip" lines: 80, 80, 79, 79), so that painter is the generic quad path for the whole screen,
+not the text path alone; a painter-call census cannot separate a text cell from art. Breaking on the
+inner accept/refuse sites (`0x83e5f2`, `0x83e60a`) slows the run so much that the title never composes
+(`work/logs/ll3.log`, `ll4.log`: no flip, no pad read), so that pair was abandoned rather than trusted.
+
+**The leading capitals: unchanged, and not port data.** The (lk) census stands and is complete: 21 glyph
+positions × 44 frames, the capital slots (869.5, 1009.5, 1066.5) and the pill's `P` at zero draws on any
+surface, no zero-size quad in the text band, every submission well formed, every Fios read complete. This
+pass added no evidence that any port-supplied value feeds that decision, so the report is that the loss
+is the guest's own layout: the line is centred exactly as the reference line minus the four cells.
+
+**What was fixed, at the source.** `src/runtime/modules/libgnmdriver.c:16036-16052` — `gnm_retire()`
+returned `-1` as soon as one DCB of a submission had a size of 0 or more than `0x3ffffc`, and that return
+came *before* the loop reached the later buffers: every draw in every buffer after the bad index was
+silently lost, with no counter naming it. It now decodes the buffers the guest did describe, keeps the
+console's answer for the submission (`total = -1`, so the import still returns `0x80D11000`,
+`src/runtime/modules/libgnmdriver.c:16063-16066`), and prints one line naming the bad index and the
+number of buffers still decoded. This is the kind of loss that would look exactly like missing geometry.
+
+**Verification.** `cmake --build build` warning-clean; `ctest --test-dir build` **34/34**; one fresh 75 s
+graded run (`work/logs/ll5.log`) exit 0, **40 PNGs** written, and the new warning line does **not** fire
+(0 occurrences), which is expected: every submission of this title is well formed, so the picture cannot
+change and the fix is a guard for the malformed case rather than a change to the title.
+
+frame diff: port `out/frames/current` 40 frames at a median of 1,328 colours (best 1,455) and 100.0 % lit against `out/frames/reference` 240 frames at a median of 1,362 colours (best 1,457) on the common 1280x720 grid, colour ratio 0.975.
+
+**Reference sweep.** `python3 tools/ref_search.py 'gnm submit command buffers malformed size skip'` and
+`'text run first cell small caps layout'` — see the (ll) section of `docs/BLOCKER-REFERENCES.md`;
+the submission contract is this port's own and the layout is the game's own code.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run (no rendering change), so
+`python3 tools/frame_compare.py out/frames/current --against out/frames/reference` is the comparison
+line above.
+
+**Next measurement.** The title's input poll: the guest imports `scePadReadState` and this runtime
+implements it, yet a 75 s run serves 0 pad reads (`work/logs/lk3.log`), so the screen can never be
+advanced past the title — name the guest code that should poll and why it does not run.

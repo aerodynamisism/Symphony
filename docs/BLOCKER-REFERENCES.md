@@ -4796,6 +4796,17 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (ll) the painter census and the malformed-DCB draw loss
+
+**Pattern.** `python3 tools/ref_search.py 'gnm submit command buffers malformed size skip'` and
+`'text run first cell small caps layout'` - the submission contract is this port's own
+(`docs/MODULES.md`) and no checkout supplies a fix for either item. Nothing was copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B63 | every text run loses its first cell | **measured (ll), unchanged and conclusive on the port side: the cell is never submitted, and no value this port supplies feeds the decision.** The (lk) census stands: the 21 glyph positions draw 44 times each, the capital slots (869.5, 1009.5, 1066.5) and the pill's `P` draw **zero times** on any surface, no zero-size quad exists in the text band, every submission is well formed and every Fios read is complete. The painter behind `*+0x88` (`FUN_0083e580`) is the **generic quad path**: it is entered ~80 times per frame in the title (`work/logs/ll2.log`), so a painter-call count cannot separate a text cell from art. The line is centred as the reference line minus the four cells | the guest's own glyph list for a text widget; nothing in the submission, atlas, Fios or draw path drops a cell | open, **next blocker**, no port fix available without a hack | `work/logs/lk3.log` (full census), `work/logs/ll2.log` (painter census), `work/logs/ll3.log`/`ll4.log` (inner-site breaks stall the title) |
+| B64 | a malformed DCB silently dropped every later buffer's draws | `gnm_retire()` returned `-1` before the loop reached the buffers after the bad index, so the whole submission's tail was lost with no counter | none | **implemented**, guest-verified as no-regression (the title's submissions are all well formed, so the new line does not fire) | `src/runtime/modules/libgnmdriver.c:16036-16052`, `:16063-16066`; `work/logs/ll5.log` |
+
 ## (lk) the leading capitals' census: no draw on any surface
 
 **Pattern.** `python3 tools/ref_search.py 'glyph cache atlas entry per font size missing quad'` and

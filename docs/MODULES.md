@@ -244,7 +244,10 @@ at `0x671ec2` (bufferIndex/flipMode with 32-bit stores, flipArg with a 64-bit st
 
 Status: `partial` — the submission is validated against the reference contract (a null or zero-sized
 DCB is `0x80D11000`), retired, read out of guest memory at the GPU address it names and decoded packet by
-packet (`docs/BOOTLOG.md` (dn)). `sceGnmSubmitDone` delivers the queue completion; the flip variant
+packet (`docs/BOOTLOG.md` (dn)). A malformed buffer no longer stops the decode of its siblings: the
+buffers the guest did describe are still retired and the call still answers `0x80D11000`, so one bad
+index cannot silently drop the rest of a submission's draws (`src/runtime/modules/libgnmdriver.c:16036`,
+`docs/BOOTLOG.md` (ll)). `sceGnmSubmitDone` delivers the queue completion; the flip variant
 presents the buffer the guest named through the same `p2_vo_present_flip` path as
 `sceVideoOutSubmitFlip`. `sceGnmAreSubmitsAllowed` answers 1 because nothing is ever backed up.
 **Decoded, not executed**: no DCB command is executed yet. In a 40 s window the guest submits 10-11

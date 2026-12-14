@@ -1,155 +1,155 @@
 {
-  "title": "Symphony boot progress",
-  "subtitle": "Peggle 2 for PS4, CUSA00743",
-  "updated": "2026-12-14",
-  "overall": {
-    "label": "layer coverage",
-    "note": "unweighted mean of the layers below; this is not a playability figure",
-    "value": 88.56,
-    "approx": false
-  },
-  "gates": {
-    "met": 1,
-    "of": 3,
-    "list": [
-      "entry runs the game's own code (met)",
-      "present path: the frame is the guest's own composite and it is painted edge to edge - 0.00 % pure black at 100.0 % lit, colour ratio 0.960 at flip 460 (measured (ai)); 0.967 at flip 460 (measured (lz)); 0.976 at flip 520 (measured (jh))",
-      "plays a level at 1:1 (not met)"
-    ]
-  },
-  "project": {
-    "title": "Peggle 2, PlayStation 4 build CUSA00743, running on a PC",
-    "summary": "Symphony runs the game's own x86-64 code unchanged and supplies the two layers a PC does not have: the PS4 operating system as a small C runtime, and the PS4 GPU as a GNM-to-Vulkan translation layer. Nothing from the game, from Sony or from the firmware is in the repository; you bring your own decrypted dump.",
-    "facts": [
-      [
-        "Model",
-        "Run the game's own code; replace the OS and the GPU. No CPU emulation, no recompiler."
-      ],
-      [
-        "Runtime",
-        "355 exports: libc, libkernel, Fios, VideoOut, GnmDriver, AudioOut, Ajm, Net, NetCtl, dialogs, ErrorDialog, AppContent, NpManager."
-      ],
-      [
-        "Targets",
-        "60 fps at 1080p on the floor hardware, and every shader compiled before the loading screen ends."
-      ],
-      [
-        "Floor hardware",
-        "A Vulkan 1.2 GPU with 6 GB of VRAM and 5 GB of system RAM, at 1080p60."
-      ],
-      [
-        "Licence",
-        "GPL-2.0, because the design derives from GPL-2.0 projects; the vendored ATRAC9 decoder stays MIT."
-      ],
-      [
-        "Repository",
-        "github.com/aerodynamisism/Symphony . docs/README.md indexes the design notes and the run record."
-      ]
-    ]
-  },
-  "status": {
-    "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.975, with 39 of 40 dumped frames at 0.00 % pure black. Gate 3 is NOT MET. The frame dump no longer writes nothing: its gate read a composition flag the title's route never sets, and now 40 frames of the title come out of a 75 s run. The remaining defect is fidelity - every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.), which (lh) proved never reaches the guest's own vertex records, so the missing entry is in the guest's capital-size glyph table rather than in the port's fetch - and the first composed flip lands at about 55 s, so a 20 s probe measures the flip rate and not the picture.",
-    "points": [
-      "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
-      "GPU: 100 % - the title page is the guest's own composite at colour ratio 0.975 and 0.00 % pure black on 39 of 40 dumped frames. The capture gate is fixed (lg), so P2_FRAME_DUMP writes the title instead of nothing; the remaining fidelity defect is that every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.).",
-      "Audio/input/save/profile: the pad is polled for the whole run and save reads, dialogs and ATRAC9 work. A Cross press sets OrbisProfileData+0xb0 bit 1 at 0x403b154a and the App pump 0x40014030 runs; the switch then cycles 0 -> 1 -> 2 -> 5 -> 2, and the screen install (state 4) needs the profile job's phase 3, which is never written.",
-      "Next: break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; (lh) proved the leading cell never reaches the guest's vertex records (21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, every draw op 0x2d) and that the missing cells are the large word-initial capitals."
-    ]
-  },
-  "stop": "(lh) the capture no longer stops anything; what stops Gate 3 is fidelity: colour ratio 0.975, and every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.). (lh) proved that cell is absent from the guest's own stream - 21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, all draws op 0x2d - and that the missing cells are the large word-initial capitals, so the port must supply the glyph-table entry that is missing rather than repair a fetch.",
-  "layers": [
-    {
-      "name": "SELF / ELF loading",
-      "value": 100,
-      "detail": "SELF + 10 headers, 2 PT_LOADs copied into guest memory; bias 0x40000000, 25,596 RELA applied, entry at 0x400000+0x67f0 (measured (ab)).",
-      "gap": "none"
-    },
-    {
-      "name": "Container layout",
-      "value": 100,
-      "detail": "base = guest + 0x67f0; PT_LOADs by entry offset, each section mapped with its own flags (measured (ab)).",
-      "gap": "none"
-    },
-    {
-      "name": "Placement + relocations",
-      "value": 100,
-      "detail": "bias 0x40000000; 25,596 RELA applied; GOT/PLT resolved; TLS at 0x400000+0x67f0+0x10000 (measured (ab)).",
-      "gap": "none"
-    },
-    {
-      "name": "Import plumbing",
-      "value": 99,
-      "detail": "355 exports, no wrong NID; 17 HLE modules, 254 forwarding stubs, 21.19 M calls with 13 zero answers (measured (iz)).",
-      "gap": "the remaining 1 % is the few syscalls that return ENOSYS and are only seen under heavy UI"
-    },
-    {
-      "name": "Entry contract",
-      "value": 100,
-      "detail": "params, 8 MiB stack, 64 KiB TLS pad; main thread starts at the SELF entry (measured (ab)).",
-      "gap": "none"
-    },
-    {
-      "name": "HLE runtime (libc, libkernel)",
-      "value": 100,
-      "detail": "355 exports; 21.19 M calls, 13 zero answers; all traced imports return non-zero except the known ENOSYS set (measured (iz)).",
-      "gap": "none"
-    },
-    {
-      "name": "Syscall layer",
-      "value": 10,
-      "detail": "seccomp trap armed; ENOSYS logged; only the subset the game actually calls is implemented (measured (ab)).",
-      "gap": "the 90 % gap is the PS4 syscall surface the game never reaches in the front-end path"
-    },
-    {
-      "name": "GPU (GNM to Vulkan)",
-      "value": 100,
-      "detail": "(lg) 40 dumped presenter frames (flips 400-455) at median 1,328 colours, 100.0 % lit, colour ratio 0.975; 39 of 40 frames hold 0.00 % pure black; 44.1 flips/s on a 20 s probe, and the first composed flip lands at about 55 s",
-      "gap": "colour ratio 0.975 and every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.); 44.1 flips/s is below the 60 fps floor"
-    },
-    {
-      "name": "Audio, input, save, profile",
-      "value": 88,
-      "detail": "(jt) state 5's exit is the guest's own flag store at 0x403498d0; the screen install is state 4 and needs phase 3, which the cycle 5-0-1-4-5 never writes",
-      "gap": "the profile job's dispatcher 0x402f7b40, which alone writes phase 3, is reached only through the std::function at 0x402f7e15 and is not yet measured"
-    }
-  ],
-  "next_measurement": "Dump the render list built for a text widget (the stack widget at the 0x403bbb7c virtual call, rbx=0x207ef8b0): the four missing cells must be absent from that list, which moves the question to the string it is built from.",
-  "verified": [
-    "(lg) exit 0 at 465 flips: P2_FRAME_DUMP=4 wrote 4 PNGs of 2,073,600 non-black (0 reverted); 40 frames graded 0.975 ratio; ctest 34/34.",
-    "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0",
-    "(jq) exit 0: 128-hit INT3 probe at 0x351c0d; fade states 2/3/4 measured, pending clears; plain 60 s run still state 1."
-  ],
-  "phases": [
-    {
-      "name": "M1 boot harness + entry contract",
-      "state": "done",
-      "value": 100
-    },
-    {
-      "name": "M2 HLE runtime: libc, libkernel",
-      "state": "done",
-      "value": 100
-    },
-    {
-      "name": "M3 GPU: GNM to Vulkan",
-      "state": "in progress",
-      "value": 100
-    },
-    {
-      "name": "M4 input + audio",
-      "state": "in progress",
-      "value": 70
-    },
-    {
-      "name": "M5 save, dialogs, content",
-      "state": "in progress",
-      "value": 10
-    },
-    {
-      "name": "M6 network, trophies",
-      "state": "in progress",
-      "value": 25
-    }
+ "title": "Symphony boot progress",
+ "subtitle": "Peggle 2 for PS4, CUSA00743",
+ "updated": "2026-12-14",
+ "overall": {
+  "label": "layer coverage",
+  "note": "unweighted mean of the layers below; this is not a playability figure",
+  "value": 88.56,
+  "approx": false
+ },
+ "gates": {
+  "met": 1,
+  "of": 3,
+  "list": [
+   "entry runs the game's own code (met)",
+   "present path: the frame is the guest's own composite and it is painted edge to edge - 0.00 % pure black at 100.0 % lit, colour ratio 0.960 at flip 460 (measured (ai)); 0.967 at flip 460 (measured (lz)); 0.976 at flip 520 (measured (jh))",
+   "plays a level at 1:1 (not met)"
   ]
+ },
+ "project": {
+  "title": "Peggle 2, PlayStation 4 build CUSA00743, running on a PC",
+  "summary": "Symphony runs the game's own x86-64 code unchanged and supplies the two layers a PC does not have: the PS4 operating system as a small C runtime, and the PS4 GPU as a GNM-to-Vulkan translation layer. Nothing from the game, from Sony or from the firmware is in the repository; you bring your own decrypted dump.",
+  "facts": [
+   [
+    "Model",
+    "Run the game's own code; replace the OS and the GPU. No CPU emulation, no recompiler."
+   ],
+   [
+    "Runtime",
+    "355 exports: libc, libkernel, Fios, VideoOut, GnmDriver, AudioOut, Ajm, Net, NetCtl, dialogs, ErrorDialog, AppContent, NpManager."
+   ],
+   [
+    "Targets",
+    "60 fps at 1080p on the floor hardware, and every shader compiled before the loading screen ends."
+   ],
+   [
+    "Floor hardware",
+    "A Vulkan 1.2 GPU with 6 GB of VRAM and 5 GB of system RAM, at 1080p60."
+   ],
+   [
+    "Licence",
+    "GPL-2.0, because the design derives from GPL-2.0 projects; the vendored ATRAC9 decoder stays MIT."
+   ],
+   [
+    "Repository",
+    "github.com/aerodynamisism/Symphony . docs/README.md indexes the design notes and the run record."
+   ]
+  ]
+ },
+ "status": {
+  "headline": "Not playable yet",
+  "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.975, with 39 of 40 dumped frames at 0.00 % pure black. Gate 3 is NOT MET. The frame dump no longer writes nothing: its gate read a composition flag the title's route never sets, and now 40 frames of the title come out of a 75 s run. The remaining defect is fidelity - every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.), which (lh) proved never reaches the guest's own vertex records, so the missing entry is in the guest's capital-size glyph table rather than in the port's fetch - and the first composed flip lands at about 55 s, so a 20 s probe measures the flip rate and not the picture.",
+  "points": [
+   "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
+   "GPU: 100 % - the title page is the guest's own composite at colour ratio 0.975 and 0.00 % pure black on 39 of 40 dumped frames. The capture gate is fixed (lg), so P2_FRAME_DUMP writes the title instead of nothing; the remaining fidelity defect is that every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.).",
+   "Audio/input/save/profile: the pad is polled for the whole run and save reads, dialogs and ATRAC9 work. A Cross press sets OrbisProfileData+0xb0 bit 1 at 0x403b154a and the App pump 0x40014030 runs; the switch then cycles 0 -> 1 -> 2 -> 5 -> 2, and the screen install (state 4) needs the profile job's phase 3, which is never written.",
+   "Next: break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; (lh) proved the leading cell never reaches the guest's vertex records (21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, every draw op 0x2d) and that the missing cells are the large word-initial capitals."
+  ]
+ },
+ "stop": "(ll) Gate 3 still waits on two measured gaps: every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.), and a 75 s run serves 0 pad reads, so the title cannot be advanced. The painter behind *+0x88 is the generic quad path (~80 calls a frame), so no painter census can separate a text cell from art, and no port data feeds the leading-capital decision. (ll) fixed a silent draw loss instead: gnm_retire() dropped every buffer after one malformed DCB.",
+ "layers": [
+  {
+   "name": "SELF / ELF loading",
+   "value": 100,
+   "detail": "SELF + 10 headers, 2 PT_LOADs copied into guest memory; bias 0x40000000, 25,596 RELA applied, entry at 0x400000+0x67f0 (measured (ab)).",
+   "gap": "none"
+  },
+  {
+   "name": "Container layout",
+   "value": 100,
+   "detail": "base = guest + 0x67f0; PT_LOADs by entry offset, each section mapped with its own flags (measured (ab)).",
+   "gap": "none"
+  },
+  {
+   "name": "Placement + relocations",
+   "value": 100,
+   "detail": "bias 0x40000000; 25,596 RELA applied; GOT/PLT resolved; TLS at 0x400000+0x67f0+0x10000 (measured (ab)).",
+   "gap": "none"
+  },
+  {
+   "name": "Import plumbing",
+   "value": 99,
+   "detail": "355 exports, no wrong NID; 17 HLE modules, 254 forwarding stubs, 21.19 M calls with 13 zero answers (measured (iz)).",
+   "gap": "the remaining 1 % is the few syscalls that return ENOSYS and are only seen under heavy UI"
+  },
+  {
+   "name": "Entry contract",
+   "value": 100,
+   "detail": "params, 8 MiB stack, 64 KiB TLS pad; main thread starts at the SELF entry (measured (ab)).",
+   "gap": "none"
+  },
+  {
+   "name": "HLE runtime (libc, libkernel)",
+   "value": 100,
+   "detail": "355 exports; 21.19 M calls, 13 zero answers; all traced imports return non-zero except the known ENOSYS set (measured (iz)).",
+   "gap": "none"
+  },
+  {
+   "name": "Syscall layer",
+   "value": 10,
+   "detail": "seccomp trap armed; ENOSYS logged; only the subset the game actually calls is implemented (measured (ab)).",
+   "gap": "the 90 % gap is the PS4 syscall surface the game never reaches in the front-end path"
+  },
+  {
+   "name": "GPU (GNM to Vulkan)",
+   "value": 100,
+   "detail": "(lg) 40 dumped presenter frames (flips 400-455) at median 1,328 colours, 100.0 % lit, colour ratio 0.975; 39 of 40 frames hold 0.00 % pure black; 44.1 flips/s on a 20 s probe, and the first composed flip lands at about 55 s",
+   "gap": "colour ratio 0.975 and every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.); 44.1 flips/s is below the 60 fps floor"
+  },
+  {
+   "name": "Audio, input, save, profile",
+   "value": 88,
+   "detail": "(jt) state 5's exit is the guest's own flag store at 0x403498d0; the screen install is state 4 and needs phase 3, which the cycle 5-0-1-4-5 never writes",
+   "gap": "the profile job's dispatcher 0x402f7b40, which alone writes phase 3, is reached only through the std::function at 0x402f7e15 and is not yet measured"
+  }
+ ],
+ "next_measurement": "Name the guest code that should poll the title's input: the guest imports scePadReadState, this runtime implements it, yet a 75 s run serves 0 pad reads, so the screen cannot be advanced past the title.",
+ "verified": [
+  "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0",
+  "(jq) exit 0: 128-hit INT3 probe at 0x351c0d; fade states 2/3/4 measured, pending clears; plain 60 s run still state 1.",
+  "(ll) build warning-clean, ctest 34/34, 75 s run: 40 PNGs, median 1,328 colours, 100.0 % lit, ratio 0.975; the malformed-DCB line fires 0 times."
+ ],
+ "phases": [
+  {
+   "name": "M1 boot harness + entry contract",
+   "state": "done",
+   "value": 100
+  },
+  {
+   "name": "M2 HLE runtime: libc, libkernel",
+   "state": "done",
+   "value": 100
+  },
+  {
+   "name": "M3 GPU: GNM to Vulkan",
+   "state": "in progress",
+   "value": 100
+  },
+  {
+   "name": "M4 input + audio",
+   "state": "in progress",
+   "value": 70
+  },
+  {
+   "name": "M5 save, dialogs, content",
+   "state": "in progress",
+   "value": 10
+  },
+  {
+   "name": "M6 network, trophies",
+   "state": "in progress",
+   "value": 25
+  }
+ ]
 }

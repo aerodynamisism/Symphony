@@ -16033,10 +16033,26 @@ static long gnm_retire(uint64_t count, uint64_t dcbs, uint64_t dcb_sizes, uint64
     int first_buffer = logged_submits < 4;
     if (first_buffer)
         logged_submits++;
+    /* A malformed sibling must not take the well-formed buffers' draws with it. The console answers
+     * 0x80D11000 for such a submission and that answer is kept, but the buffers the guest did describe
+     * are still decoded: returning here dropped every draw after the bad index without a trace, so a
+     * frame could lose geometry the guest had submitted and no counter showed it (measured
+     * 2026-12-14 (ll); the contract itself is in docs/MODULES.md). */
+    int rejected = -1;
     for (uint64_t i = 0; i < count; i++) {
         int first_buffer_was_set = first_buffer;
-        if (size[i] == 0 || size[i] > P2_GNM_MAX_DCB_BYTES)
-            return -1;
+        if (size[i] == 0 || size[i] > P2_GNM_MAX_DCB_BYTES) {
+            if (rejected < 0) {
+                rejected = (int)i;
+                fprintf(stderr,
+                        "[gnm] submission %llu: dcb[%llu] size %u is not a command buffer; the other "
+                        "%llu buffer(s) of this submission are still decoded, and the call still "
+                        "answers 0x80D11000\n",
+                        (unsigned long long)g_retire_seq, (unsigned long long)i, (unsigned)size[i],
+                        (unsigned long long)count);
+            }
+            continue;
+        }
         char label[24];
         snprintf(label, sizeof(label), "dcb[%llu]", (unsigned long long)i);
         gnm_submit_buffer(addr[i], size[i], label, first_buffer);
@@ -16052,6 +16068,8 @@ static long gnm_retire(uint64_t count, uint64_t dcbs, uint64_t dcb_sizes, uint64
         }
         total += (long)size[i];
     }
+    if (rejected >= 0)
+        total = -1; /* the malformed buffer still decides the answer, as the console's contract says */
     const double decode_ms = xform_now_ms() - decode_t0;
     const double retire_cpu_ms = thread_cpu_ms() - retire_cpu0;
     {
