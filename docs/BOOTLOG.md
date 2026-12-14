@@ -21608,3 +21608,58 @@ frame diff: port `out/frames/current` 40 frames at a median of 1,328 colours (be
 **Next measurement.** Break at the text widget's `*+0x88` draw (called from `0x403bbb7c`) and decompile
 the target: it is the run splitter that consumes the first letter of each uppercase run and calls the
 large-capital emit.
+
+## 2026-12-14 (lk) — the leading capitals are in no draw on any surface in 75 s; the census, not the fetch, is now conclusive
+
+**What was measured.** Two new probes, both silent unless asked for:
+1. `src/runtime/modules/libgnmdriver.c:10762-10790` — `P2_GPU_DRAW_DEGEN=1` prints every draw whose own
+   window places a quad of zero width or height, with its atlas cell and target. A glyph the guest
+   cannot place would be submitted as a degenerate quad, and a plain census cannot tell that from a
+   glyph that was never submitted.
+2. `src/runtime/modules/libgnmdriver.c:11685-11705` — the glyph write watch now arms on a real glyph
+   quad (`P2_GLYPH_WATCH`), not on any 2048-page draw, and `src/boot/boot.c:4509-4540` adds
+   `P2_WATCH_BT=1`, the guest frame chain at a watched store. `src/runtime/modules/libc.c:1063-1095,
+   1226` adds `P2_CTYPE_SITES=1`, one line per guest code site that asks for a case or class table.
+
+**The census, and it is complete.** `P2_GPU_DRAW_SEQ=1-40000` over a full 75 s run
+(`work/logs/lk3.log`, 21,460 draws printed, every draw of the run, any target): the copyright line's
+band holds **21 glyph positions, each drawn exactly 44 times** (flips 400-443), at x = 799.5, 813.5,
+828.5, 844.5, 856.5, 882.5, 895.5, 909.5, 924.5, 940.5, 955.5, 971.5, 989.5, 991.5, 999.5, 1024.5,
+1038.5, 1053.5, 1077.5, 1096.5, 1111.5. The capital slots (869.5, 1009.5, 1066.5) and the pill's `P`
+appear **zero times, on any surface, in any frame**. `P2_GPU_DRAW_DEGEN` (`work/logs/lk2.log`, 10,569
+degenerate quads, all the UI scaffold at the origin) holds **none** in the text band, so the capitals are
+not submitted as zero-size quads either.
+
+**What else was excluded by measurement this pass.** All 1,857 `sceGnmSubmitAndFlipCommandBuffers`
+submissions carry `count 1` and return 0 (`gnm_retire` walks every buffer and aborts nothing), and all
+Fios reads report `want == got`, so no buffer and no file is dropped between the guest and the decode.
+`P2_BREAK_GUEST=0x403bbb7c` (the widget draw's virtual call) reads `rax = 0x4083cf70`, the thunk into
+`FUN_0083e580`, with the widget built on the guest stack: the per-quad path is a render-list walk, so the
+layout that builds the list is above it and was not reached.
+
+**Honest status: no fix, and why.** The leading cell is not dropped by any port fetch, gate, decoder or
+composition step: the guest submits 21 quads and never a 22nd. The layout string it lays out is the
+reference's line minus the four capitals, and the line is centred accordingly (port span 533..741 in
+1,280x720, reference 519..757, both centred at 638). A port-side change that re-draws those cells would be
+the compensating hack the mission forbids, so none was made. The two probes above are real code that
+built and ran, but they are diagnostics, not the fix.
+
+**Reference sweep.** `python3 tools/ref_search.py 'glyph cache atlas entry per font size missing quad'`
+and `'small caps text run drops first character'` - **NOT COVERED** by all 20 checkouts (ChonkyStation4,
+EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). Nothing was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run (no rendering change), so
+`python3 tools/frame_compare.py out/frames/current --against out/frames/reference` is the comparison, and
+the graded run (`work/logs/lj6.log`) still writes 40 PNGs.
+
+frame diff: port `out/frames/current` 40 frames at a median of 1,328 colours (best 1,455) and 100.0 % lit against `out/frames/reference` 240 frames at a median of 1,362 colours (best 1,457) on the common 1280x720 grid, colour ratio 0.975.
+
+**Verification.** `cmake --build build` warning-clean; `ctest --test-dir build` **34/34**; three fresh
+75 s runs (`work/logs/lk1..lk3.log`), exit 0, no fault line, PNGs still written.
+
+**Next measurement.** Find where the render list for a text widget is built (the constructor of the stack
+widget seen at `0x403bbb7c`, `rbx=0x207ef8b0`) and dump its item count and each item's rect: the four
+missing cells must be absent from that list, which moves the question to the string the list was built
+from.

@@ -10759,6 +10759,34 @@ static void compose_blit_forget_if_source(uint32_t cb)
 
 static int compose_try_inner(unsigned long draw_no, unsigned nverts)
 {
+    /* `P2_GPU_DRAW_DEGEN=1`: a draw whose own window places a quad of zero width or zero height,
+     * with its atlas cell and its target. A glyph the guest cannot place is submitted as such a
+     * quad instead of not being submitted at all, and a plain census of draws cannot tell those
+     * two apart (measured 2026-12-14 (lk)). Non-acting. */
+    {
+        static int dg = -1;
+        if (dg < 0)
+            dg = getenv("P2_GPU_DRAW_DEGEN") != NULL;
+        if (dg) {
+            unsigned dcw = 0, dch = 0, dcp = 0;
+            struct p2_quad dq;
+            float dm[16];
+            float du0 = 0.0f, dv0 = 0.0f, du1 = 0.0f, dv1 = 0.0f;
+            memset(&dq, 0, sizeof(dq));
+            if (p2_vo_surface(&dcw, &dch, &dcp) == 0 && dcw && dch &&
+                quad_prepare_from(quad_draw_first(nverts), nverts, &dq, dm, dcw, dch) &&
+                ((dq.x1 - dq.x0) < 0.5f || (dq.y1 - dq.y0) < 0.5f)) {
+                const int duv = compose_uv_rect_from(quad_draw_first(nverts), nverts, &du0, &dv0,
+                                                     &du1, &dv1);
+                fprintf(stderr,
+                        "[degen] draw #%lu cb 0x%08x T# 0x%08x verts %u first %u quad (%.2f,%.2f)-"
+                        "(%.2f,%.2f) uv %d (%.4f,%.4f)-(%.4f,%.4f)\n",
+                        draw_no, (unsigned)g_xf.ctx[0x318], (unsigned)g_xf.sh[0x10], nverts,
+                        quad_draw_first(nverts), (double)dq.x0, (double)dq.y0, (double)dq.x1,
+                        (double)dq.y1, duv, (double)du0, (double)dv0, (double)du1, (double)dv1);
+            }
+        }
+    }
     if (getenv("P2_FETCH_TRACE") && xform_scanout_of((uint64_t)g_xf.ctx[0x318]) < 0) {
         static unsigned told;
         if (told++ < 6u)

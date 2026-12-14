@@ -4795,4 +4795,15 @@ implementation to copy; the measurement below is this port's own.
 
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
-| B63 | every text run loses its first cell | **measured (lj), rule named, entry still not located.** The leading cell is absent from the guest's own stream, and the rule is **the first letter of each run of uppercase letters**, not a capital-size font: the pill is one size and still loses `P`. `P2_WATCH_BT` gives the append chain from the guest's own stack - HLE `libc.memcpy` <- guest `memcpy` `0x4154a03d` <- `0x4083ed9d` (virtual `*0x278(%rbx)`, `esi=4`) <- `0x4083eac1` <- thunk `0x4083cfa1` <- the widget draw `0x403bbb7e` in `FUN_003bbac0` <- `0x446749`, `0x445dd0`, `0x446abe`, `0x4016f171`; `FUN_0083e580` is the quad-with-material emit (`*0x2a8` state, `*0xf0` accept/refuse, corners from `state+0x20` and a 3x3). `P2_CTYPE_SITES` shows the case/space tables are read correctly (`0x40373584` upper-cases in place through the 2-byte table; `FUN_0036caa0` trims with `$0x144`, the guest's own `space` mask), so they are excluded | the text widget's `*+0x88` draw, which splits runs and emits the large capital | open, **next blocker** | `work/logs/lj3.log` (frames at the glyph store), `work/logs/lj4.log` (glyph-window arming), `work/logs/lj5.log` (ctype sites), `FUN_003bbac0`/`FUN_0083e580`/`FUN_0036caa0` decompiled |
+
+## (lk) the leading capitals' census: no draw on any surface
+
+**Pattern.** `python3 tools/ref_search.py 'glyph cache atlas entry per font size missing quad'` and
+`'small caps text run drops first character'` - **NOT COVERED** by all 20 checkouts (ChonkyStation4,
+EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration,
+oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift,
+vulkan-ps4). Nothing was copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B63 | every text run loses its first cell | **measured (lk), conclusive on the port side: the cell is never submitted.** A full-run census (`P2_GPU_DRAW_SEQ=1-40000`, 21,460 draws, any target) finds the copyright line's 21 glyph positions drawn 44 times each and the capital slots (869.5, 1009.5, 1066.5) and the pill's `P` **zero times** on any surface in any frame; `P2_GPU_DRAW_DEGEN` finds no zero-size quad in the text band; all 1,857 submissions carry `count 1` and return 0; all Fios reads report `want == got`. The laid-out string is the reference's line minus the four capitals and the line is centred accordingly (port 533..741 in 1,280x720, reference 519..757, both centred at 638) | the render list built for a text widget (the stack widget at `0x403bbb7c`, `rbx=0x207ef8b0`) and the string it is built from | open, **next blocker**, no port fix available without a hack | `work/logs/lk3.log` (full census), `work/logs/lk2.log` (degenerate quads), `work/logs/lk1.log` (break at `0x403bbb7c`), `FUN_004453d0`/`FUN_0083e580`/`FUN_003bbac0` decompiled |
