@@ -23,11 +23,13 @@ function(p2_warnings target)
   endif()
 endfunction()
 
-add_subdirectory(src)
-
+# GPU first: the HLE runtime links the backend, so libSceGnmDriver's submit exports can hand a
+# guest command buffer to it (gpu/CMakeLists.txt defines p2gpu when P2_BUILD_GPU is ON).
 if(P2_BUILD_GPU)
   add_subdirectory(gpu)
 endif()
+
+add_subdirectory(src)
 
 if(P2_BUILD_TESTS)
   enable_testing()

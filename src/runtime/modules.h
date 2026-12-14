@@ -332,6 +332,13 @@ int p2_heap_candidates_gpu(uint64_t gpu_addr, uint64_t len, uint64_t *hosts, uin
 /* The guest's own draw count: a measurement point named in the guest's command stream. */
 unsigned long p2_gpu_draws(void);
 
+/* libSceGnmDriver's Vulkan backend (P2_GPU_BACKEND=1, see libgnmdriver.c): the context a guest
+ * submission's command buffers are decoded into, and its teardown. A host test uses these to
+ * read back the frame a submission through the real HLE exports produced. NULL when the backend
+ * is off, built without Vulkan, or failed to create. */
+void *p2_gnm_gpu_context(void);
+void p2_gnm_gpu_shutdown(void);
+
 /* Packets decoded from the guest's command buffers so far, so a write can be named in stream space
  * (the same coordinate as the draw count) instead of in wall clock. */
 unsigned long long p2_gpu_packets(void);

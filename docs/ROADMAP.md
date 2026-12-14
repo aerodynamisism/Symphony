@@ -558,8 +558,11 @@ State legend: **done**, **in progress**, **queued**.
   indexed draw on the host's Vulkan device (oj, B71): both SPIR-V modules validate, a pipeline with vertex
   input exists, and `vkCmdDrawIndexed` reads back an interpolated-colour quad. Since (ok) a synthetic GNM
   stream (`SET_RESOURCES` + `DRAW_INDEX_AUTO`) through `p2_gpu_submit` draws a texture-bound quad, with
-  the bound resource changing the readback colour. The GCN translator is still a stub, the stream
-  layouts are port placeholders, and it is not linked into `p2boot`.
+  the bound resource changing the readback colour. Since (ol) the submission socket is real: every
+  resolved DCB/CCB the guest names in `sceGnmSubmitCommandBuffers` / `sceGnmSubmitAndFlipCommandBuffers`
+  is decoded by the backend (opt-in `P2_GPU_BACKEND=1`), the PM4 header is the guest's own encoding,
+  and the V# at SH 0x54 and T# at SH 0x10/SET_RESOURCES use the GCN descriptor layouts. The GCN
+  translator and fetch tables are still missing, so the bootstrap vertex payload remains a stand-in.
 
 ## M0 — Scaffold — done
 

@@ -104,13 +104,12 @@ enum class RegAddr : uint32_t {
     SPI_SHADER_PGM_HI_VS   = 0x049,
     SPI_SHADER_USER_DATA_PS_0 = 0x00C,
     SPI_SHADER_USER_DATA_VS_0 = 0x04C,
-    /* Port stream state until the real GNM user-data layout is decoded (2026-12-14 (ok)):
-     * VS_0 = vertex-window base offset in guest memory, VS_1 = vertex stride in bytes,
-     * VS_2 = index-buffer base offset, VS_3 = vertex count in the window. */
-    SH_USER_DATA_VERTEX_BASE  = 0x04C,
-    SH_USER_DATA_VERTEX_STRIDE = 0x04D,
-    SH_USER_DATA_INDEX_BASE   = 0x04E,
-    SH_USER_DATA_VERTEX_COUNT = 0x04F,
+    /* Guest descriptor windows, measured in the guest's own SET_SH_REG stream
+     * (docs/GRAPHICS.md, "The composition draw's user data, T# and sample"):
+     *   SH 0x10..0x13  pixel-stage T# (image resource descriptor, 4 dwords written)
+     *   SH 0x54..0x57  vertex-stage V# (buffer resource descriptor, 4 dwords) */
+    SH_PS_TEX_RESOURCE   = 0x010,
+    SH_VS_VERTEX_BUFFER  = 0x054,
 };
 
 // PM4 packet header
@@ -252,11 +251,13 @@ public:
     CommandProcessor();
     ~CommandProcessor();
 
-    // Decode a command buffer and build Vulkan commands
-    // Returns true if the buffer contained draws
+    /* Resolves a stream GPU address to host bytes (the guest's memory layer). */
+    typedef const uint8_t* (*ResolveFn)(void* ctx, uint64_t gpu_addr, size_t len);
+
+    // Decode a command buffer and build Vulkan commands. Addresses inside the stream go
+    // through `resolve`; returns true if the buffer contained draws.
     bool decodeAndExecute(const uint8_t* cmd_buffer, size_t cmd_bytes,
-                          uint64_t cmd_gpu_addr,
-                          const uint8_t* guest_memory, size_t guest_memory_size,
+                          uint64_t cmd_gpu_addr, ResolveFn resolve, void* resolve_ctx,
                           VkCommandBuffer vk_cmd_buffer);
 
     // Get current pipeline state
@@ -276,17 +277,15 @@ public:
 private:
     CommandProcessorState state_;
     Renderer* renderer_ = nullptr;
-    const uint8_t* guest_memory_ = nullptr;
-    size_t guest_size_ = 0;
+    ResolveFn resolve_ = nullptr;
+    void* resolve_ctx_ = nullptr;
 
     // Packet decoding
     bool decodePacket(const uint32_t*& ptr, const uint32_t* end, Pm4Packet& packet);
-    void executePacket(const Pm4Packet& packet, const uint8_t* guest_memory,
-                       VkCommandBuffer vk_cmd_buffer);
+    void executePacket(const Pm4Packet& packet, VkCommandBuffer vk_cmd_buffer);
 
     // Type-3 packet handlers
-    void handleDrawIndexAuto(const Pm4Packet& packet, const uint8_t* guest_memory,
-                             VkCommandBuffer vk_cmd_buffer);
+    void handleDrawIndexAuto(const Pm4Packet& packet, VkCommandBuffer vk_cmd_buffer);
     void handleSetShReg(const Pm4Packet& packet);
     void handleSetContextReg(const Pm4Packet& packet);
     void handleSetConfigReg(const Pm4Packet& packet);
@@ -302,6 +301,10 @@ private:
     void handleSetShRegOffset(const Pm4Packet& packet);
     void handleWriteConstRam(const Pm4Packet& packet);
     void handleSetResources(const Pm4Packet& packet);
+    /* Decodes one 4-dword GCN image resource descriptor (T#) and binds its texels to the
+     * fragment sampler; used by SET_RESOURCES and by the PS user-data window SH 0x10. */
+    void bindImageDescriptor(const uint32_t d[4], const char* what);
+    void tryBindPsTexture();
 
     // Register access
     void writeShReg(uint32_t reg, uint32_t value);
@@ -317,8 +320,7 @@ private:
     void applyPipeline(VkCommandBuffer vk_cmd_buffer);
 
     // Resource resolution
-    const uint8_t* resolveGpuAddress(uint64_t gpu_addr, size_t size,
-                                     const uint8_t* guest_memory) const;
+    const uint8_t* resolveGpuAddress(uint64_t gpu_addr, size_t size) const;
 
     // Shader binding
     void bindShader(ShaderStage stage, uint64_t gpu_addr);

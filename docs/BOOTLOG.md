@@ -23408,3 +23408,117 @@ such in the BOOTLOG entry above.
 
 **Next step.** Port shadPS4's GCN-to-SPIR-V backend for guest shaders, decode the real GNM resource
 and vertex descriptors, and wire libSceGnmDriver to p2_gpu_submit().
+
+## (ol) the guest's own libSceGnmDriver submission drives the Vulkan backend: real PM4 headers, V#/T# descriptors, and a test that submits only through the HLE export
+
+**Task.** A draw must start in the PS4 HLE graphics submission path, not in a host backend call:
+`sceGnmSubmitCommandBuffers` / `sceGnmSubmitAndFlipCommandBuffers` must hand the guest's own bytes
+to `p2_gpu_submit()` with the renderer attached, and the placeholder descriptor layouts must be
+replaced with the guest's real structures where they can be established.
+
+**What was implemented.**
+- `src/runtime/modules/libgnmdriver.c` (`gnm_gpu_backend()`, `gnm_gpu_resolve()`, `gnm_gpu_submit()`,
+  `p2_gnm_gpu_context()`, `p2_gnm_gpu_shutdown()`, and the call from `gnm_submit_buffer()`): every
+  DCB and CCB the guest names in a submission is resolved at its guest GPU address and handed to
+  `p2_gpu_submit_resolved()` with this file's resolver (direct pools, then guest heap, both in the
+  guest's own 32-bit word form). The backend is opt-in with `P2_GPU_BACKEND=1` (headless target
+  `P2_GPU_BACKEND_WIDTH`x`HEIGHT`, default 320x200) so the normal guest run keeps its measured
+  timing; without it the submission retires exactly as before. The device is created on the first
+  resolved buffer, never by a test-only path.
+- `gpu/command_processor.cpp` PM4 header parse: replaced the placeholder header layout with the
+  guest's own encoding (type in bits[31:30], opcode in bits[15:8], count = payload dwords - 1 in
+  bits[29:16]; NOP is one dword), which is the encoding the guest's dumped bytes and
+  `tools/gpu_dump.py` use (docs/GRAPHICS.md, "Type-3 packet length, settled"). A type-0 packet is
+  skipped by its own count. The earlier parse read every guest packet with the wrong length.
+- `gpu/command_processor.cpp` `handleDrawIndexAuto()`: payload[0] is the index count and payload[1]
+  the VGT_DRAW_INITIATOR (shadPS4 `video_core/amdgpu/pm4_cmds.h:320`, `PM4CmdDrawIndexAuto`). An
+  auto-index draw has no index buffer, so the indices are 0..index_count-1. The vertices come from
+  the draw's V# at SH 0x54..0x57, decoded with the GCN buffer resource descriptor layout (shadPS4
+  `video_core/amdgpu/resource.h:16`, `struct Buffer`; the same fields as the port's
+  `p2_vsharp_decode()`, `libgnmdriver.c:2898`): base [39:0], stride [63:50], record count in word 2,
+  data format in word 3 [18:15], type [31:30]. The placeholder
+  `SH_USER_DATA_VERTEX_BASE/STRIDE/INDEX_BASE/COUNT` registers are deleted.
+- `gpu/command_processor.cpp` `handleSetResources()` and the new `bindImageDescriptor()` /
+  `tryBindPsTexture()`: a resource record is the guest's 32-bit GCN image descriptor (T#), decoded
+  field for field as `xf_image_decode()` already does (`libgnmdriver.c:3628`; shadPS4
+  `video_core/amdgpu/resource.h:154`, `struct Image`): base in 256-byte units, DATA_FORMAT 10
+  (`8_8_8_8`), NUM_FORMAT 0 (UNORM), width/height - 1, TILING_INDEX and TYPE. A write into the
+  pixel resource window SH 0x10..0x13 binds the same descriptor, which is how the guest's own
+  composition draw names its source. Linear tiling (8 DisplayLinearAligned / 31 DisplayLinearGeneral)
+  is uploaded and sampled; a tiled descriptor is refused with its tile index named.
+- `gpu/include/p2gpu.h`, `gpu/p2gpu.cpp`: `p2_gpu_addr_resolver` and `p2_gpu_submit_resolved()` - a
+  submission whose stream addresses are absolute GPU addresses. `p2_gpu_submit()` keeps its flat
+  window semantics through the same resolver interface, so no caller changed meaning.
+- `CMakeLists.txt`, `src/CMakeLists.txt`: `gpu/` is added before `src/`, and `p2core` links `p2gpu`
+  (PUBLIC) with `P2_HAVE_GPU` when the backend is built; without Vulkan the fallback stubs compile.
+- `tests/test_gpu_stream.c`: emits the guest's real PM4 header encoding and the V#/T# descriptors;
+  its pixel probes and 16,000 +/- 400 drawn-pixel bound are unchanged. It now draws six records
+  with `DRAW_INDEX_AUTO` (indices 0..5) because an auto-index draw has no index buffer.
+- `tests/test_gnm_hle.c` + `tests/CMakeLists.txt`: new `gnm_hle` ctest. It builds the command buffer
+  in an emulated guest block (`p2_heap_alloc`, addressed by the guest's 32-bit word), submits it
+  only with the real export `sceGnmSubmitCommandBuffers` (NID `0xCF0634615F754D32`), rewrites and
+  resubmits the same buffer memory twice (the guest's reset/reuse cycle), and reads the frame back
+  from the context the export produced.
+
+**Verification on this host (AMD BC-250, radv).**
+
+```
+=== gnm_hle ===
+ok [HLE unbound]: TL B14 G5 R246, centre B129 G0 R127, 16000 drawn pixels
+ok [HLE texture A]: TL B14 G4 R62, centre B129 G0 R32, 15989 drawn pixels
+ok [HLE texture B]: TL B0 G5 R0, centre B0 G0 R0, 16000 drawn pixels
+ok: the HLE export changed the colour: texture A TL R=62, texture B TL R=0
+PASS: gnm_hle
+```
+
+`./build/tests/test_gpu_stream` prints the same numbers through `p2_gpu_submit` (unbound TL R246,
+texture A TL R62 / centre R32, texture B TL R0, 16,000 drawn pixels), and `./build/tests/test_gpu_frame`
+still prints its (ok) clear and quad readback unchanged (TL 14 5 246, centre 129 0 127,
+16,000 drawn / 48,000 background). SPIR-V: the bootstrap modules were not changed this pass;
+`spirv-val` is present at `/usr/sbin/spirv-val` and `gpu_frame` still reports
+`ok: spirv-val accepted the vs module (131 words)` and `fs (135 words)`.
+
+**A real guest run, with the backend on.** `P2_GPU_BACKEND=1 P2_GNM_LOG=1 ./build/src/p2boot
+Game/CUSA00743 --timeout 45` retires 409 flips / 16 written frames as before and prints 821 backend
+lines, e.g.
+
+```
+[gnm] Vulkan backend ready: 320x200 headless
+[gnm] Vulkan backend: buffer gpu 0x07dffe98 (7484 byte(s)) recorded no draw (No draw in the submitted buffer)
+[gnm] Vulkan backend: buffer gpu 0x079ffe90 (6216 byte(s)) recorded a draw
+```
+
+186 buffers recorded at least one draw; 634 carried no draw (state-only buffers). The refusals are
+the honest boundary: 1,358 `DRAW_INDEX_AUTO` packets name more indices than the V# at SH 0x54
+records, and 0 T# descriptors were bound in this window (the guest's composition draws in this
+run carry a zero PS user data block). This is **not** guest-verified pixels: the backend's draws use
+the bootstrap vertex layout and are not presented by the composer, and the guest's own shaders are
+still not translated (`gpu/shader_translator.cpp` is a stub).
+
+frame diff: no new dump, the composer is untouched this pass; the last graded set stands at 10 of
+10 frames coloured, median 1,292 colours at 100.0 % lit, ratio 0.949, best 1,339 against the
+reference capture's median 1,362 at 100.0 % lit.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run: no pixel path of the composer
+changed, so `tools/frame_compare.py` would re-measure the (oj)/(ok) build. The figures above are
+that last graded pair.
+
+**Reference sweep.** `python3 tools/ref_search.py 'GCN T# V# buffer image resource descriptor PM4
+SET_SH_REG DRAW_INDEX_AUTO submit'`: NOT COVERED by all 20 checkouts it lists. The descriptor
+layouts were taken from the vendored shadPS4 source (cited above, GPL-2.0-or-later, attribution
+kept in `gpu/VENDOR.txt`) and from this port's own `xf_image_decode()`/`p2_vsharp_decode()`, not
+from a checkout that already implements the submission socket.
+
+**Tests and build.** `cmake --build build` warning-clean; `ctest` 37/37 (new `gnm_hle` plus the 36
+that existed).
+
+**Remaining, recorded in B71.** The GCN translator is still a stub, so the vertex payload the
+bootstrap pipeline reads (position/colour/uv, 40 bytes) is this port's stand-in for the guest's
+fetch-shader output; a V# whose stride does not describe it is refused with a reason. The packet
+wrapper of SET_RESOURCES (record count + 4-dword descriptors) is a port convention because the
+guest's observed stream carries no IT_SET_RESOURCES packet; the descriptor inside it is real. Tiled
+T# surfaces are refused. `SET_*` breadth is still thin (SET_SH_REG/SET_CONTEXT_REG/SET_UCONFIG_REG/
+SET_RESOURCES/DRAW_INDEX_AUTO) and the backend's target is not the composer's presenter yet.
+
+**Next step.** Port shadPS4's GCN-to-SPIR-V backend for guest shaders, decode the vertex fetch
+tables and the real SET_RESOURCES packet wrapper, and present the backend's target.

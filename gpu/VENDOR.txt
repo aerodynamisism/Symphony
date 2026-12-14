@@ -53,3 +53,11 @@ Local fixes recorded
   vkCmdDrawIndexed); renderer.cpp adds a sampler to the bootstrap shaders, a default white
   texture, bindTexture() and descriptor binding. gcn_decode.cpp addTypeImage emits the optional
   access qualifier only when present. Resource/user-data layouts are port placeholders.
+- 2026-12-14 (ol): command_processor.cpp now parses the guest's own PM4 type-3 header (type
+  bits[31:30], opcode bits[15:8], payload dwords - 1 in bits[29:16]; NOP is one dword), takes
+  DRAW_INDEX_AUTO's index count + VGT_DRAW_INITIATOR and the V# at SH 0x54 (shadPS4
+  amdgpu/resource.h:16, struct Buffer), and binds the T# at SH 0x10 / in SET_RESOURCES (shadPS4
+  amdgpu/resource.h:154, struct Image; same fields as xf_image_decode()). p2gpu.h/.cpp add
+  p2_gpu_addr_resolver and p2_gpu_submit_resolved() for absolute guest GPU addresses. The
+  bootstrap vertex payload (position/colour/uv, 40 B) and the SET_RESOURCES packet wrapper remain
+  this port's stand-ins until the GCN fetch shader and the guest's own SET_RESOURCES are decoded.

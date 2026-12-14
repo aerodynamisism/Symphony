@@ -36,6 +36,16 @@ void p2_gpu_destroy(p2_gpu *gpu);
  * memory the command buffer references; it is read, never copied wholesale. */
 int p2_gpu_submit(p2_gpu *gpu, const void *dmem, size_t dmem_size, uint64_t cmd_vaddr, size_t cmd_bytes);
 
+/* Resolves a GPU address from a submitted stream to host bytes, or NULL when nothing readable
+ * covers it. This is the guest-ABI path: stream addresses are absolute GNM GPU addresses (V#/T#
+ * bases, pointers), resolved by the caller's memory layer. */
+typedef const uint8_t *(*p2_gpu_addr_resolver)(void *ctx, uint64_t gpu_addr, size_t len);
+
+/* Submits a guest command buffer whose addresses are absolute GPU addresses. Returns 0 when the
+ * stream decoded and recorded at least one draw, -1 otherwise (p2_gpu_last_error says why). */
+int p2_gpu_submit_resolved(p2_gpu *gpu, const uint8_t *cmd_buffer, size_t cmd_bytes,
+                           p2_gpu_addr_resolver resolve, void *ctx);
+
 /* Presents the frame built by the last submissions. In headless mode there is no swapchain:
  * the frame is rendered into an offscreen image of the configured size instead. */
 int p2_gpu_present(p2_gpu *gpu);

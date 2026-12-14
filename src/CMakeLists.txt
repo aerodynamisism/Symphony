@@ -60,6 +60,14 @@ find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
 target_link_libraries(p2core PUBLIC Threads::Threads m stdc++ PkgConfig::SDL3)
+
+# libSceGnmDriver's submission exports hand the guest's command buffer to the Vulkan backend
+# (P2_GPU_BACKEND=1). The backend is optional so the runtime still builds without Vulkan.
+if(TARGET p2gpu)
+  target_link_libraries(p2core PUBLIC p2gpu)
+  target_include_directories(p2core PRIVATE ${CMAKE_SOURCE_DIR}/gpu/include)
+  target_compile_definitions(p2core PRIVATE P2_HAVE_GPU=1)
+endif()
 p2_warnings(p2core)
 
 # The composition's per-pixel loop is what a title frame costs, and `-O2` leaves it un-inlined in

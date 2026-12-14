@@ -16,11 +16,17 @@
  * completion the guest itself produced by closing a submission; no counter, timer
  * or retry invents one.
  *
- * Command buffers are not decoded yet (gpu/ is an interface stub), so the ident is
- * delivered for the submission as a whole and no pixel is produced by it. That is
- * the remaining gap recorded in docs/MODULES.md, not something this file hides.
+ * The submitted bytes are also handed to the Vulkan backend (`gpu/`) when
+ * P2_GPU_BACKEND=1: `gnm_gpu_submit()` resolves each buffer the guest named and
+ * calls p2_gpu_submit_resolved() with this file's GPU-address resolver, so the
+ * guest's own PM4 bytes (SET_SH_REG V#/T#, SET_RESOURCES T#, DRAW_INDEX_AUTO) are the
+ * bytes decoded. Without the variable the submission is retired exactly as before.
  */
 #include "runtime/modules.h"
+
+#ifdef P2_HAVE_GPU
+#include "p2gpu.h"
+#endif
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -5683,12 +5689,20 @@ static int compose_atlas_prepare(const struct xf_image *im)
  * not on the draws that sample the texture: the guest stops submitting those draws after sixteen
  * frames (measured (bk)), so a decode driven by them alone stopped at row 199 of 1024 and the
  * atlas never became whole. */
+/* The done flag, read through a helper: -O3 with -funroll-loops makes GCC report a
+ * stringop-overflow on the in-loop atomic load into a variable-length loop bound (a false
+ * positive; the slot array is fixed and k < g_atlas_used). */
+static int __attribute__((noinline)) compose_atlas_is_done(unsigned k)
+{
+    return __atomic_load_n(&g_atlas[k].done, __ATOMIC_ACQUIRE);
+}
+
 static void compose_atlas_advance(void)
 {
     const double t0 = xform_now_ms();
     int did = 0;
     for (unsigned k = 0; k < g_atlas_used; k++) {
-        if (__atomic_load_n(&g_atlas[k].done, __ATOMIC_ACQUIRE))
+        if (compose_atlas_is_done(k))
             continue;
         if (g_atlas[k].threaded)
             continue; /* a worker owns it: the presenting thread must not touch its rows */
@@ -15304,6 +15318,8 @@ void p2_gnm_stats(unsigned long *dcbs, unsigned long *packets, unsigned long *dr
  * buffer the guest passes in a submission goes through here — each DCB and each CCB,
  * with the size the guest supplied for that entry — so no submitted GPU work is
  * accepted and dropped. */
+static void gnm_gpu_submit(uint32_t gpu_addr, const uint8_t *cb, uint32_t len);
+
 static void gnm_submit_buffer(uint32_t gpu_addr, uint32_t len, const char *label, int log_all)
 {
     const uint8_t *cb = p2_direct_resolve(gpu_addr, len);
@@ -15328,6 +15344,9 @@ static void gnm_submit_buffer(uint32_t gpu_addr, uint32_t len, const char *label
                 where);
     gpu_dump_cb(cb, len, label);
     gnm_decode_stream(cb, len, label, gnm_log() && log_all);
+    /* The same bytes the guest wrote: the backend decodes them and records the draws (opt-in,
+     * P2_GPU_BACKEND=1). */
+    gnm_gpu_submit(gpu_addr, cb, len);
 }
 
 /* Decodes one submitted buffer's PM4 stream.
@@ -16284,6 +16303,123 @@ static double thread_cpu_ms(void)
         return 0.0;
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
 }
+
+/* ---- the Vulkan backend behind the submit exports ------------------------- *
+ *
+ * The guest's submission names command-buffer GPU addresses and sizes. gnm_submit_buffer()
+ * resolves those bytes and the backend decodes exactly them: no host-built stream and no host
+ * array of vertices. Addresses inside the stream (V# base at SH 0x54, T# base in SET_RESOURCES)
+ * go through gnm_gpu_resolve(), which is the same pool/heap resolution the rest of this file
+ * uses. Enabled with P2_GPU_BACKEND=1 so a normal guest run (which retires about 50
+ * submissions/s) keeps its measured timing; the headless target defaults to 320x200 and can be
+ * set with P2_GPU_BACKEND_WIDTH/HEIGHT. */
+#ifdef P2_HAVE_GPU
+static p2_gpu *g_gnm_gpu;
+static pthread_mutex_t g_gnm_gpu_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static unsigned gnm_gpu_dim(const char *name, unsigned fallback)
+{
+    const char *v = getenv(name);
+    if (!v || !v[0])
+        return fallback;
+    long n = strtol(v, NULL, 0);
+    return (n > 0 && n <= 8192) ? (unsigned)n : fallback;
+}
+
+static int gnm_gpu_enabled(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("P2_GPU_BACKEND");
+        on = e && e[0] && e[0] != '0';
+    }
+    return on;
+}
+
+static p2_gpu *gnm_gpu_backend(void)
+{
+    if (!gnm_gpu_enabled())
+        return NULL;
+    pthread_mutex_lock(&g_gnm_gpu_lock);
+    if (!g_gnm_gpu) {
+        p2_gpu_config cfg;
+        memset(&cfg, 0, sizeof cfg);
+        cfg.app_name = "Symphony libSceGnmDriver";
+        cfg.width = gnm_gpu_dim("P2_GPU_BACKEND_WIDTH", 320u);
+        cfg.height = gnm_gpu_dim("P2_GPU_BACKEND_HEIGHT", 200u);
+        cfg.headless = 1;
+        char err[256] = {0};
+        g_gnm_gpu = p2_gpu_create(&cfg, err, sizeof err);
+        if (!g_gnm_gpu)
+            fprintf(stderr, "[gnm] Vulkan backend unavailable: %s\n",
+                    err[0] ? err : "no message");
+        else
+            fprintf(stderr, "[gnm] Vulkan backend ready: %ux%u headless\n", cfg.width,
+                    cfg.height);
+    }
+    pthread_mutex_unlock(&g_gnm_gpu_lock);
+    return g_gnm_gpu;
+}
+
+/* The host byte range a GPU address names: the direct pools first (the guest's own 32-bit word
+ * and an address widened to the pool's mapping both resolve), then the guest heap, whose blocks
+ * answer by the low 32 bits the guest truncates its pointer to. */
+static const uint8_t *gnm_gpu_resolve(void *ctx, uint64_t gpu_addr, size_t len)
+{
+    (void)ctx;
+    if (!len)
+        return NULL;
+    const uint8_t *p = p2_direct_resolve(gpu_addr, len);
+    if (!p)
+        p = p2_heap_resolve_gpu(gpu_addr, len);
+    if (!p)
+        p = p2_direct_resolve((uint32_t)gpu_addr, len);
+    if (!p)
+        p = p2_heap_resolve_gpu((uint32_t)gpu_addr, len);
+    return p;
+}
+
+static void gnm_gpu_submit(uint32_t gpu_addr, const uint8_t *cb, uint32_t len)
+{
+    p2_gpu *gpu = gnm_gpu_backend();
+    if (!gpu)
+        return;
+    const int rc = p2_gpu_submit_resolved(gpu, cb, len, gnm_gpu_resolve, NULL);
+    if (gnm_log())
+        fprintf(stderr, "[gnm] Vulkan backend: buffer gpu 0x%08x (%u byte(s)) %s%s%s%s\n", gpu_addr,
+                len, rc == 0 ? "recorded a draw" : "recorded no draw", rc == 0 ? "" : " (",
+                rc == 0 ? "" : p2_gpu_last_error(gpu), rc == 0 ? "" : ")");
+}
+
+/* The backend context, for a host test that submits through these exports and reads the frame
+ * back; NULL when P2_GPU_BACKEND is unset or no device exists. */
+void *p2_gnm_gpu_context(void)
+{
+    return g_gnm_gpu;
+}
+
+void p2_gnm_gpu_shutdown(void)
+{
+    pthread_mutex_lock(&g_gnm_gpu_lock);
+    if (g_gnm_gpu) {
+        p2_gpu_destroy(g_gnm_gpu);
+        g_gnm_gpu = NULL;
+    }
+    pthread_mutex_unlock(&g_gnm_gpu_lock);
+}
+#else  /* !P2_HAVE_GPU */
+static void gnm_gpu_submit(uint32_t gpu_addr, const uint8_t *cb, uint32_t len)
+{
+    (void)gpu_addr;
+    (void)cb;
+    (void)len;
+}
+void *p2_gnm_gpu_context(void)
+{
+    return NULL;
+}
+void p2_gnm_gpu_shutdown(void) {}
+#endif /* P2_HAVE_GPU */
 
 static long gnm_retire(uint64_t count, uint64_t dcbs, uint64_t dcb_sizes, uint64_t ccbs,
                        uint64_t ccb_sizes)

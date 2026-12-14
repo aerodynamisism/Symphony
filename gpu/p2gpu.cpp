@@ -43,6 +43,18 @@ struct P2GpuContext {
     VkFramebuffer head_fb = VK_NULL_HANDLE;
     bool headless_target = false;
 
+    /* Legacy flat-window addressing (p2_gpu_submit): addresses are offsets in dmem. */
+    struct WindowCtx {
+        const uint8_t* base;
+        size_t size;
+    };
+    static const uint8_t* resolveWindow(void* p, uint64_t addr, size_t len) {
+        const WindowCtx* w = static_cast<const WindowCtx*>(p);
+        if (!w || !w->base || addr > w->size || len > w->size - addr)
+            return nullptr;
+        return w->base + addr;
+    }
+
     P2GpuContext() = default;
     ~P2GpuContext() {
         if (initialized) {
@@ -157,12 +169,32 @@ struct P2GpuContext {
             return false;
         }
 
-        // Decode and execute
+        WindowCtx window{guest_memory, dmem_size};
         bool has_draws = cmd_processor->decodeAndExecute(
-            cmd_buffer, cmd_bytes, cmd_vaddr, guest_memory, dmem_size,
+            cmd_buffer, cmd_bytes, cmd_vaddr, resolveWindow, &window,
             getCurrentCommandBuffer()
         );
 
+        return has_draws;
+    }
+
+    /* Guest-ABI path: the command buffer's own addresses are absolute GPU addresses resolved
+     * by the caller's memory layer (libSceGnmDriver's pools and heap). */
+    bool submitResolved(const uint8_t* cmd_buffer, size_t cmd_bytes,
+                        p2_gpu_addr_resolver resolve, void* resolve_ctx) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!initialized || !renderer || !cmd_processor) {
+            snprintf(last_error, sizeof(last_error), "Not initialized");
+            return false;
+        }
+        if (!cmd_buffer || !cmd_bytes || !resolve) {
+            snprintf(last_error, sizeof(last_error), "Empty resolved submission");
+            return false;
+        }
+        bool has_draws = cmd_processor->decodeAndExecute(
+            cmd_buffer, cmd_bytes, 0, resolve, resolve_ctx, getCurrentCommandBuffer());
+        if (!has_draws)
+            snprintf(last_error, sizeof(last_error), "No draw in the submitted buffer");
         return has_draws;
     }
 
@@ -828,6 +860,15 @@ int p2_gpu_submit(p2_gpu* gpu, const void* dmem, size_t dmem_size,
 
     auto* ctx = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
     bool result = ctx->submit(dmem, dmem_size, cmd_vaddr, cmd_bytes);
+    return result ? 0 : -1;
+}
+
+int p2_gpu_submit_resolved(p2_gpu* gpu, const uint8_t* cmd_buffer, size_t cmd_bytes,
+                           p2_gpu_addr_resolver resolve, void* ctx) {
+    if (!gpu) return -1;
+
+    auto* ctxgpu = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
+    bool result = ctxgpu->submitResolved(cmd_buffer, cmd_bytes, resolve, ctx);
     return result ? 0 : -1;
 }
 

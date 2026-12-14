@@ -65,7 +65,7 @@ one observed call at a time.
 | `src/loader/` | SELF container and ELF64 program headers | done |
 | `src/runtime/` | HLE: files (`/app0`), guest arena, threads, modules | partial (files, arena reserve) |
 | `src/main.c` (`p2probe`) | validates a dump end to end, no game code executed | done |
-| `gpu/` | command processor, GCN decode, shader translation, renderer | scaffold: a synthetic GNM stream (SET_RESOURCES + DRAW_INDEX_AUTO) draws a textured quad headlessly and reads it back (ok); GCN translator still a stub, not linked into `p2boot` |
+| `gpu/` | command processor, GCN decode, shader translation, renderer | linked into the runtime: `libSceGnmDriver`'s submit exports hand the guest's DCB/CCB bytes to `p2_gpu_submit_resolved()` (`P2_GPU_BACKEND=1`) and the guest's own V#/T# descriptors name the vertex window and texture (ol); GCN translator still a stub, composer still presents |
 | `launcher/` | pick game folder, settings, *Start* | planned |
 | `patches/` | shadPS4-format XML sets | template present, compiler planned |
 

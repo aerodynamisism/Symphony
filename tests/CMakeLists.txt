@@ -248,6 +248,15 @@ if(TARGET p2gpu)
   set_target_properties(test_gpu_stream PROPERTIES LINKER_LANGUAGE CXX)
   p2_warnings(test_gpu_stream)
   add_test(NAME gpu_stream COMMAND test_gpu_stream)
+
+  # The same stream through the guest-facing ABI: the command buffer is built in emulated guest
+  # memory and submitted only with sceGnmSubmitCommandBuffers, which hands its bytes to the
+  # Vulkan backend (P2_GPU_BACKEND=1). A draw that stops at the HLE boundary produces no pixels.
+  add_executable(test_gnm_hle test_gnm_hle.c)
+  target_link_libraries(test_gnm_hle PRIVATE p2core)
+  set_target_properties(test_gnm_hle PROPERTIES LINKER_LANGUAGE CXX)
+  p2_warnings(test_gnm_hle)
+  add_test(NAME gnm_hle COMMAND test_gnm_hle)
 endif()
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)

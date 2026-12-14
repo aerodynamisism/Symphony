@@ -459,8 +459,12 @@ because it writes the same bytes (`P2_GPU_COPY_DEDUPE=0` restores the old path).
 submission still does not produce a Vulkan draw and `gpu/` is not linked. (oi): the composer is at 57-62 %
 of its measured per-pixel ceiling and cannot reach 60 fps, so this software stage stays the correctness
 oracle; `gpu/` renders a textured indexed quad from a synthetic GNM stream (SET_RESOURCES +
-DRAW_INDEX_AUTO) on the host's Vulkan device, but the GCN translator, real GNM descriptor layouts and
-libSceGnmDriver wiring are still missing (B70, B71).
+DRAW_INDEX_AUTO) on the host's Vulkan device, and since (ol) the guest's own submission reaches it:
+`sceGnmSubmitCommandBuffers` / `sceGnmSubmitAndFlipCommandBuffers` resolve each DCB/CCB and hand its
+bytes to `p2_gpu_submit_resolved()` with a guest-address resolver when `P2_GPU_BACKEND=1`. The V#
+at SH 0x54 and the T# at SH 0x10 / in SET_RESOURCES are the GCN descriptor layouts; the GCN
+shader translator, the fetch tables and the tiled-T# upload are still missing (B70, B71), and the
+composer still presents.
 
 
 ## libSceGnmDriver GPU addresses and PM4 decode (2026-12-06 (dn))

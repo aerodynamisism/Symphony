@@ -61,13 +61,13 @@ void CommandProcessor::resetFrame() {
 
 bool CommandProcessor::decodeAndExecute(const uint8_t* cmd_buffer, size_t cmd_bytes,
                                         uint64_t,
-                                        const uint8_t* guest_memory, size_t guest_memory_size,
+                                        ResolveFn resolve, void* resolve_ctx,
                                         VkCommandBuffer vk_cmd_buffer) {
     if (!cmd_buffer || cmd_bytes < 4) {
         return false;
     }
-    guest_memory_ = guest_memory;
-    guest_size_ = guest_memory_size;
+    resolve_ = resolve;
+    resolve_ctx_ = resolve_ctx;
     const uint64_t draws_before = state_.draws_decoded;
 
     const uint32_t* dwords = reinterpret_cast<const uint32_t*>(cmd_buffer);
@@ -77,36 +77,53 @@ bool CommandProcessor::decodeAndExecute(const uint8_t* cmd_buffer, size_t cmd_by
     bool has_draws = false;
 
     while (ptr < end) {
-        uint32_t header = *ptr++;
+        const uint32_t offset = static_cast<uint32_t>(ptr - dwords);
+        const uint32_t header = *ptr;
+
+        /* GCN/Orbis PM4 header, the encoding the guest's own bytes use (docs/GRAPHICS.md,
+         * "Type-3 packet length, settled"): type in bits[31:30], opcode in bits[15:8], and the
+         * count field in bits[29:16] is the payload dword count minus one. A NOP is a single
+         * dword with count 0. The earlier parse (type in bits[1:0]) was a placeholder and read
+         * every guest packet with the wrong length. */
+        const uint32_t type = (header >> 30) & 0x3u;
+        const uint32_t opcode = (header >> 8) & 0xFFu;
+        uint32_t payload_words = 0;
+        if (type == 3u) {
+            const uint32_t count = (header >> 16) & 0x3FFFu;
+            payload_words = (opcode == static_cast<uint32_t>(Pm4Opcode::NOP) && count == 0u)
+                                ? 0u
+                                : count + 1u;
+        } else if (type == 0u) {
+            /* Type 0: base register in bits[15:0], one payload dword per count. */
+            payload_words = ((header >> 16) & 0x3FFFu) + 1u;
+        } else {
+            /* Type 2 (fill) carries one data dword after the header. */
+            payload_words = 1u;
+        }
+
         Pm4Packet packet;
-
-        // Parse header
-        uint32_t type = header & 0x3;
-        uint32_t opcode = (header >> 2) & 0xFF;
-        uint32_t count = (header >> 10) & 0x3FFF;
-
         packet.type = static_cast<Pm4Type>(type);
         packet.opcode = static_cast<Pm4Opcode>(opcode);
-        packet.count = count;
+        packet.count = payload_words;
         packet.header_dword = header;
-        packet.payload = ptr;
-        packet.offset = static_cast<uint32_t>(ptr - dwords) - 1;
+        packet.payload = ptr + 1;
+        packet.offset = offset;
 
         state_.packets_decoded++;
 
-        // Validate packet
-        if (ptr + count > end) {
-            // Packet runs past buffer - skip this dword and continue
+        if (ptr + 1 + payload_words > end) {
+            // Packet runs past the buffer: skip this dword so a stray word cannot swallow the stream.
             state_.packets_skipped++;
-            ptr = dwords + packet.offset + 1;
+            ptr = dwords + offset + 1;
             continue;
         }
 
-        // Execute packet
-        executePacket(packet, guest_memory, vk_cmd_buffer);
+        ptr +=
+            1 + payload_words;
+        if (type != 3u)
+            continue;
 
-        // Advance to next packet
-        ptr += count;
+        executePacket(packet, vk_cmd_buffer);
     }
 
     if (state_.draws_decoded > draws_before)
@@ -114,9 +131,7 @@ bool CommandProcessor::decodeAndExecute(const uint8_t* cmd_buffer, size_t cmd_by
     return has_draws;
 }
 
-void CommandProcessor::executePacket(const Pm4Packet& packet,
-                                     const uint8_t* guest_memory,
-                                     VkCommandBuffer vk_cmd_buffer) {
+void CommandProcessor::executePacket(const Pm4Packet& packet, VkCommandBuffer vk_cmd_buffer) {
     switch (packet.opcode) {
         case Pm4Opcode::NOP:
             // Nothing to do
@@ -143,11 +158,11 @@ void CommandProcessor::executePacket(const Pm4Packet& packet,
             break;
 
         case Pm4Opcode::DRAW_INDEX_AUTO:
-            handleDrawIndexAuto(packet, guest_memory, vk_cmd_buffer);
+            handleDrawIndexAuto(packet, vk_cmd_buffer);
             break;
 
         case Pm4Opcode::EVENT_WRITE_EOP:
-            handleEventWriteEop(packet, guest_memory);
+            handleEventWriteEop(packet, nullptr);
             break;
 
         case Pm4Opcode::EVENT_WRITE_EOS:
@@ -155,7 +170,7 @@ void CommandProcessor::executePacket(const Pm4Packet& packet,
             break;
 
         case Pm4Opcode::WRITE_DATA:
-            handleWriteData(packet, guest_memory);
+            handleWriteData(packet, nullptr);
             break;
 
         case Pm4Opcode::WAIT_REG_MEM:
@@ -163,11 +178,11 @@ void CommandProcessor::executePacket(const Pm4Packet& packet,
             break;
 
         case Pm4Opcode::COPY_DATA:
-            handleCopyData(packet, guest_memory);
+            handleCopyData(packet, nullptr);
             break;
 
         case Pm4Opcode::CP_DMA:
-            handleCpDma(packet, guest_memory);
+            handleCpDma(packet, nullptr);
             break;
 
         case Pm4Opcode::ACQUIRE_MEM:
@@ -228,42 +243,72 @@ void CommandProcessor::executePacket(const Pm4Packet& packet,
     }
 }
 
-/* DRAW_INDEX_AUTO (opcode 0x2D): payload[0] is the index count. The vertex window and the
- * index buffer come from the decoded state (SH_USER_DATA_* above), the same way the guest
- * names its vertex buffer in user data; the bytes are read from the guest memory window the
- * stream was submitted with and recorded as one vkCmdDrawIndexed. */
-void CommandProcessor::handleDrawIndexAuto(const Pm4Packet& packet,
-                                           const uint8_t* guest_memory,
-                                           VkCommandBuffer) {
+/* DRAW_INDEX_AUTO (0x2D), from the packet as the guest writes it (shadPS4
+ * video_core/amdgpu/pm4_cmds.h:320-323, struct PM4CmdDrawIndexAuto): payload[0] is the index
+ * count, payload[1] the VGT_DRAW_INITIATOR word. An auto-index draw has no index buffer, so the
+ * indices are the sequence 0 .. index_count-1 (GCN).
+ *
+ * The vertices come from the draw's own V# at SH 0x54..0x57, decoded with the GCN buffer
+ * resource descriptor layout (shadPS4 video_core/amdgpu/resource.h:16-35, struct Buffer, the
+ * same field layout as the port's p2_vsharp_decode(), src/runtime/modules/libgnmdriver.c:2898):
+ *   [39:0] BASE byte address, [63:50] STRIDE, word 2 NUM_RECORDS, word 3 [18:15] DATA_FORMAT,
+ *   word 3 [31:30] TYPE (0 = a buffer). That is the window the guest's stream names; nothing is
+ *   read from a host array.
+ *
+ * The vertex payload layout (position, colour, uv; 40 bytes) is the bootstrap pipeline's, i.e.
+ * this port's stand-in for the GCN fetch shader the translator does not produce yet. A V# whose
+ * stride does not describe that layout is refused with a printed reason rather than misread. */
+void CommandProcessor::handleDrawIndexAuto(const Pm4Packet& packet, VkCommandBuffer) {
     if (packet.count < 1) return;
 
     updatePipelineState();
     state_.draws_decoded++;
 
     const uint32_t index_count = packet.payload[0];
-    const uint64_t vertex_base = readShReg(static_cast<uint32_t>(RegAddr::SH_USER_DATA_VERTEX_BASE));
-    const uint32_t vertex_stride =
-        readShReg(static_cast<uint32_t>(RegAddr::SH_USER_DATA_VERTEX_STRIDE));
-    const uint64_t index_base = readShReg(static_cast<uint32_t>(RegAddr::SH_USER_DATA_INDEX_BASE));
-    const uint32_t vertex_count = readShReg(static_cast<uint32_t>(RegAddr::SH_USER_DATA_VERTEX_COUNT));
+    const uint32_t draw_initiator = packet.count >= 2 ? packet.payload[1] : 0u;
+    (void)draw_initiator;
 
-    if (!renderer_ || !guest_memory || index_count < 3 || vertex_count == 0 ||
-        vertex_stride != sizeof(Renderer::Vertex))
+    const uint32_t v0 = readShReg(static_cast<uint32_t>(RegAddr::SH_VS_VERTEX_BUFFER));
+    const uint32_t v1 = readShReg(static_cast<uint32_t>(RegAddr::SH_VS_VERTEX_BUFFER) + 1u);
+    const uint32_t v2 = readShReg(static_cast<uint32_t>(RegAddr::SH_VS_VERTEX_BUFFER) + 2u);
+    const uint32_t v3 = readShReg(static_cast<uint32_t>(RegAddr::SH_VS_VERTEX_BUFFER) + 3u);
+    const uint64_t vertex_base = (uint64_t)v0 | ((uint64_t)(v1 & 0xFFu) << 32);
+    const uint32_t vertex_stride = (v1 >> 16) & 0x3FFFu;
+    const uint32_t vertex_count = v2;
+    const uint32_t vsharp_type = (v3 >> 30) & 0x3u;
+
+    if (!renderer_ || !resolve_)
         return;
+    if (vsharp_type != 0u) {
+        fprintf(stderr, "[draw] DRAW_INDEX_AUTO: the descriptor at SH 0x54 is not a buffer "
+                        "resource (type %u)\n", vsharp_type);
+        return;
+    }
+    if (index_count < 3u || vertex_count == 0u || index_count > vertex_count) {
+        fprintf(stderr, "[draw] DRAW_INDEX_AUTO: %u index(es) into %u vertex(es)\n", index_count,
+                vertex_count);
+        return;
+    }
+    if (vertex_stride != sizeof(Renderer::Vertex)) {
+        fprintf(stderr, "[draw] DRAW_INDEX_AUTO: V# stride %u does not describe the bootstrap "
+                        "vertex layout (%zu bytes); the GCN fetch shader is not translated yet\n",
+                vertex_stride, sizeof(Renderer::Vertex));
+        return;
+    }
 
-    const uint64_t vb_bytes = static_cast<uint64_t>(vertex_count) * vertex_stride;
-    const uint64_t ib_bytes = static_cast<uint64_t>(index_count) * 2u;
-    if (vertex_base + vb_bytes > guest_size_ || index_base + ib_bytes > guest_size_) {
-        fprintf(stderr, "[draw] DRAW_INDEX_AUTO: window out of range (verts 0x%llx+%llu, idx 0x%llx+%llu, "
-                        "guest %zu)\n", (unsigned long long)vertex_base, (unsigned long long)vb_bytes,
-                (unsigned long long)index_base, (unsigned long long)ib_bytes, guest_size_);
+    const size_t vb_bytes = (size_t)vertex_count * vertex_stride;
+    const uint8_t* src = resolveGpuAddress(vertex_base, vb_bytes);
+    if (!src) {
+        fprintf(stderr, "[draw] DRAW_INDEX_AUTO: vertex window 0x%llx+%zu does not resolve\n",
+                (unsigned long long)vertex_base, vb_bytes);
         return;
     }
 
     std::vector<Renderer::Vertex> verts(vertex_count);
-    memcpy(verts.data(), guest_memory + vertex_base, static_cast<size_t>(vb_bytes));
+    memcpy(verts.data(), src, vb_bytes);
     std::vector<uint16_t> indices(index_count);
-    memcpy(indices.data(), guest_memory + index_base, static_cast<size_t>(ib_bytes));
+    for (uint32_t i = 0; i < index_count; i++)
+        indices[i] = (uint16_t)i;
 
     char err[128] = {0};
     if (!renderer_->drawIndexed(verts.data(), vertex_count, indices.data(), index_count, err,
@@ -272,15 +317,24 @@ void CommandProcessor::handleDrawIndexAuto(const Pm4Packet& packet,
     state_.pipeline.dirty = false;
 }
 
+/* SET_SH_REG: payload[0] is the SH register, payload[1..] its values (the guest's own packet
+ * shape, docs/GRAPHICS.md: one-value writes carry two payload dwords). A write into the pixel
+ * resource window SH 0x10..0x13 re-binds the T# it names - that is how the guest's composition
+ * draw binds its sampler source (docs/GRAPHICS.md, (dy)). */
 void CommandProcessor::handleSetShReg(const Pm4Packet& packet) {
-    if (packet.count < 1) return;
+    if (packet.count < 2) return;
 
-    uint32_t reg = packet.payload[0];
-    for (uint32_t i = 1; i <= packet.count; i++) {
-        if (i < packet.count) {
-            writeShReg(reg + i - 1, packet.payload[i]);
-        }
+    const uint32_t reg = packet.payload[0];
+    int touched_tex = 0;
+    for (uint32_t i = 1; i < packet.count; i++) {
+        const uint32_t addr = reg + i - 1u;
+        writeShReg(addr, packet.payload[i]);
+        if (addr >= static_cast<uint32_t>(RegAddr::SH_PS_TEX_RESOURCE) &&
+            addr < static_cast<uint32_t>(RegAddr::SH_PS_TEX_RESOURCE) + 4u)
+            touched_tex = 1;
     }
+    if (touched_tex)
+        tryBindPsTexture();
 }
 
 void CommandProcessor::handleSetContextReg(const Pm4Packet& packet) {
@@ -409,50 +463,82 @@ void CommandProcessor::handleWriteConstRam(const Pm4Packet&) {
     // Write constant RAM (shader constants)
 }
 
-/* SET_RESOURCES packet format (Orbis/GCN PM4):
- * Dword 0: num_records - number of resource descriptors following
- * Dwords 1..N: resource descriptors, each consisting of:
- *   DW0: GPU base address (64-bit: low 32 bits in this dword, high in next dword)
- *   DW1: Format, tiling mode, array size, mip levels packed
- *   DW2: Width/height/depth or layer pitch
- *   DW3: Additional info (last level, array size, etc.)
+/* SET_RESOURCES: the record count, then one GCN image resource descriptor (T#, 4 dwords) per
+ * record. The descriptor fields are the guest's own, decoded with the reference layout the port
+ * already uses for the T# at SH 0x10 (shadPS4 video_core/amdgpu/resource.h:154-178, struct Image;
+ * src/runtime/modules/libgnmdriver.c:3628, xf_image_decode, "Resource descriptor decode"):
+ *   [37:0] BASE_256B, [57:52] DATA_FORMAT, [61:58] NUM_FORMAT, word 2 WIDTH-1/HEIGHT-1,
+ *   word 3 [24:20] TILING_INDEX, word 3 [31:28] TYPE.
  *
- * The resource base addresses point to GPU pool memory where IT_COPY_DATA
- * has placed decompressed texels. We create Vulkan image resources so the
- * pixel sampler can IMAGE_SAMPLE from these surfaces.
- */ void CommandProcessor::handleSetResources(const Pm4Packet& packet) {
-    if (packet.count < 1) return;
+ * The packet-level wrapper (record count + 4-dword descriptors) is the port's stream convention:
+ * the guest's observed stream carries no IT_SET_RESOURCES packet (docs/GRAPHICS.md, opcode
+ * histogram), so the wrapper cannot yet be taken from the guest; the descriptor inside it is.
+ * What is bound is the guest's RGBA8 texel memory, sampled at descriptor set 0, binding 1. */
+void CommandProcessor::handleSetResources(const Pm4Packet& packet) {
+    if (packet.count < 5) return;
 
     const uint32_t num_records = packet.payload[0];
-    if (num_records == 0 || packet.count < 5) return;
+    for (uint32_t r = 0; r < num_records; r++) {
+        const uint32_t at = 1u + r * 4u;
+        if (at + 4u > packet.count)
+            break;
+        bindImageDescriptor(&packet.payload[at], "SET_RESOURCES");
+    }
+}
 
-    /* Port stream layout until the real GNM resource descriptor is decoded (2026-12-14 (ok)):
-     *   payload[0] = record count (1)
-     *   payload[1] = texture base offset low 32 bits (in the submitted guest memory window)
-     *   payload[2] = texture base offset high 32 bits
-     *   payload[3] = width | (height << 16)
-     *   payload[4] = GcnFormat (R8G8B8A8_UNORM = 0x70)
-     * The pixels are the guest's RGBA8 bytes at that offset; the record is bound to the fragment
-     * shader's sampler (descriptor set 0, binding 1) so the next draw samples it. */
-    const uint64_t base = (static_cast<uint64_t>(packet.payload[2]) << 32) | packet.payload[1];
-    const uint32_t width = packet.payload[3] & 0xFFFFu;
-    const uint32_t height = (packet.payload[3] >> 16) & 0xFFFFu;
-    const uint32_t format = packet.payload[4];
-    if (!guest_memory_ || !renderer_ || width == 0 || height == 0) return;
-    if (format != static_cast<uint32_t>(GcnFormat::R8G8B8A8_UNORM)) {
-        fprintf(stderr, "[resources] SET_RESOURCES: unsupported format 0x%x\n", format);
+void CommandProcessor::tryBindPsTexture() {
+    uint32_t d[4];
+    for (uint32_t i = 0; i < 4u; i++)
+        d[i] = readShReg(static_cast<uint32_t>(RegAddr::SH_PS_TEX_RESOURCE) + i);
+    bindImageDescriptor(d, "PS T# SH 0x10");
+}
+
+void CommandProcessor::bindImageDescriptor(const uint32_t d[4], const char* what) {
+    if (!renderer_ || !resolve_)
+        return;
+
+    const uint64_t lo = (uint64_t)d[0] | ((uint64_t)d[1] << 32);
+    const uint64_t base_field = lo & 0x3FFFFFFFFFull;
+    const uint64_t base = base_field << 8;
+    const uint32_t dfmt = (uint32_t)((lo >> 52) & 0x3Fu);
+    const uint32_t nfmt = (uint32_t)((lo >> 58) & 0x0Fu);
+    const uint32_t width = (d[2] & 0x3FFFu) + 1u;
+    const uint32_t height = ((d[2] >> 14) & 0x3FFFu) + 1u;
+    const uint32_t tile = (d[3] >> 20) & 0x1Fu;
+    const uint32_t type = (d[3] >> 28) & 0xFu;
+
+    if (!base_field || !(type & 0x8u)) {
+        fprintf(stderr, "[resources] %s: not an image resource (base 0x%llx, type %u)\n", what,
+                (unsigned long long)base_field, type);
         return;
     }
-    const uint64_t bytes = static_cast<uint64_t>(width) * height * 4u;
-    if (base + bytes > guest_size_) {
-        fprintf(stderr, "[resources] SET_RESOURCES: texture 0x%llx+%llu outside guest memory %zu\n",
-                (unsigned long long)base, (unsigned long long)bytes, guest_size_);
+    /* DATA_FORMAT 10 = 8_8_8_8, NUM_FORMAT 0 = UNORM: the only texel layout the bootstrap
+     * sampler reads (GCN data formats, docs/MODULES.md "Resource descriptor decode"). */
+    if (dfmt != 10u || nfmt != 0u) {
+        fprintf(stderr, "[resources] %s: data_format %u / num_format %u is not RGBA8 UNORM\n",
+                what, dfmt, nfmt);
+        return;
+    }
+    /* Tiling 8 (DisplayLinearAligned) and 31 (DisplayLinearGeneral) are row-major, which is the
+     * layout the upload writes. The guest's composition surfaces are tiled (tile 10, measured),
+     * so a tiled T# is refused with this reason instead of being uploaded as garbage. */
+    if (tile != 8u && tile != 31u) {
+        fprintf(stderr, "[resources] %s: tiling_index %u is tiled; only linear (8/31) is "
+                        "uploaded yet\n", what, tile);
+        return;
+    }
+
+    const uint64_t bytes = (uint64_t)width * height * 4u;
+    const uint8_t* src = resolveGpuAddress(base, (size_t)bytes);
+    if (!src) {
+        fprintf(stderr, "[resources] %s: texture 0x%llx+%llu does not resolve\n", what,
+                (unsigned long long)base, (unsigned long long)bytes);
         return;
     }
 
     char err[128] = {0};
-    if (!renderer_->bindTexture(guest_memory_ + base, width, height, err, sizeof err)) {
-        fprintf(stderr, "[resources] SET_RESOURCES: %s\n", err[0] ? err : "bind failed");
+    if (!renderer_->bindTexture(src, width, height, err, sizeof err)) {
+        fprintf(stderr, "[resources] %s: %s\n", what, err[0] ? err : "bind failed");
         return;
     }
     state_.pipeline.dirty = true;
@@ -566,19 +652,8 @@ void CommandProcessor::applyPipeline(VkCommandBuffer) {
     // 6. Bind index buffer
 }
 
-const uint8_t* CommandProcessor::resolveGpuAddress(uint64_t gpu_addr, size_t size,
-                                                   const uint8_t* guest_memory) const {
-    // In a real implementation, this would use the direct memory and heap resolvers
-    // For now, assume guest_memory is the direct memory pool
-    uint64_t guest_base = reinterpret_cast<uint64_t>(guest_memory);
-    if (!guest_memory || gpu_addr < guest_base) {
-        return nullptr;
-    }
-    size_t offset = static_cast<size_t>(gpu_addr - guest_base);
-    if (offset + size > 0) { // Simplified check
-        return guest_memory + offset;
-    }
-    return nullptr;
+const uint8_t* CommandProcessor::resolveGpuAddress(uint64_t gpu_addr, size_t size) const {
+    return resolve_ ? resolve_(resolve_ctx_, gpu_addr, size) : nullptr;
 }
 
 void CommandProcessor::bindShader(ShaderStage, uint64_t) {

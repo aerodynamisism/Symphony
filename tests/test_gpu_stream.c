@@ -1,14 +1,14 @@
 /* A GNM-shaped command stream reaches the Vulkan backend.
  *
- * The test builds a small PM4 stream in guest memory:
- *   SET_SH_REG x4      vertex window base, stride, index base, vertex count
- *   SET_RESOURCES      an RGBA8 texture in guest memory (optional in run A)
- *   DRAW_INDEX_AUTO    index count
- * and submits it with p2_gpu_submit(). The decoder resolves the vertex window and index buffer
- * from the decoded state (the state, not a host array, decides what is drawn) and records one
- * vkCmdDrawIndexed. The readback must show the quad, the background clear colour outside it,
- * and a colour that changes when a different texture is bound - proving SET_RESOURCES is not a
- * no-op and the bound resource is sampled by the fragment shader.
+ * The test builds a PM4 stream in guest memory with the guest's own packet encoding and its own
+ * descriptor structures:
+ *   SET_SH_REG 0x54    V# - the GCN vertex-buffer descriptor (base, stride, count, format)
+ *   SET_RESOURCES      a T# - the GCN image resource descriptor for the bound texture
+ *   DRAW_INDEX_AUTO    index count + VGT_DRAW_INITIATOR
+ * and submits it with p2_gpu_submit(). The decoder resolves the vertex window and the texture from
+ * those descriptors (guest state, not a host array) and records vkCmdDrawIndexed. The readback
+ * must show the quad, the background clear colour outside it, and a colour that changes when a
+ * different texture is bound - proving the bound resource is sampled rather than ignored.
  *
  * A machine without a Vulkan device skips (exit 0 with a printed reason).
  */
@@ -22,46 +22,85 @@
 #define H 200u
 #define DMEM_SIZE 0x10000u
 #define OFF_VERTICES 0x1000u
-#define OFF_INDICES  0x2000u
-#define OFF_TEX_A    0x3000u
-#define OFF_TEX_B    0x3100u
+#define OFF_TEX_A 0x3000u
+#define OFF_TEX_B 0x3400u
 
-#define OP_SET_SH_REG        0x76u
-#define OP_SET_RESOURCES     0xA0u
-#define OP_DRAW_INDEX_AUTO   0x2Du
-#define FORMAT_RGBA8_UNORM   0x70u
+#define OP_SET_SH_REG 0x76u
+#define OP_SET_RESOURCES 0xA0u
+#define OP_DRAW_INDEX_AUTO 0x2Du
 
 #define TEX_W 4u
 #define TEX_H 4u
 
-/* One vertex as the pipeline reads it: NDC position, RGBA colour, UV. */
-typedef struct { float position[4]; float colour[4]; float uv[2]; } StreamVertex;
+/* One vertex as the bootstrap pipeline reads it: NDC position, RGBA colour, UV. */
+typedef struct {
+    float position[4];
+    float colour[4];
+    float uv[2];
+} StreamVertex;
 
+/* One type-3 PM4 packet, in the encoding the guest's own bytes use (docs/GRAPHICS.md): type 3 in
+ * bits[31:30], opcode in bits[15:8], payload dword count minus one in bits[29:16]. */
 static uint32_t *emit(uint32_t *p, uint32_t opcode, const uint32_t *payload, uint32_t n)
 {
-    *p++ = 3u | (opcode << 2) | (n << 10);
+    *p++ = (3u << 30) | ((n - 1u) << 16) | (opcode << 8);
     for (uint32_t i = 0; i < n; i++)
         *p++ = payload[i];
     return p;
 }
 
-static uint32_t *emit_set_sh_reg(uint32_t *p, uint32_t reg, uint32_t value)
+/* SET_SH_REG reg, then one or more values. */
+static uint32_t *emit_set_sh_reg(uint32_t *p, uint32_t reg, const uint32_t *values, uint32_t n)
 {
-    const uint32_t payload[2] = {reg, value};
-    return emit(p, OP_SET_SH_REG, payload, 2);
+    uint32_t payload[5];
+    if (n > 4u)
+        n = 4u;
+    payload[0] = reg;
+    for (uint32_t i = 0; i < n; i++)
+        payload[i + 1u] = values[i];
+    return emit(p, OP_SET_SH_REG, payload, n + 1u);
 }
 
-static uint32_t *emit_set_resources(uint32_t *p, uint32_t tex_off)
+/* The V# the draw's vertex window comes from (GCN buffer resource descriptor, 4 dwords):
+ * [39:0] base byte address, [63:50] stride, word 2 record count, word 3 [18:15] data format,
+ * [31:30] type (0 = buffer). */
+static uint32_t *emit_vertex_buffer(uint32_t *p, uint32_t base, uint32_t stride, uint32_t count)
 {
-    const uint32_t payload[5] = {1u, tex_off & 0xffffffffu, 0u,
-                                 TEX_W | (TEX_H << 16), FORMAT_RGBA8_UNORM};
-    return emit(p, OP_SET_RESOURCES, payload, 5);
+    const uint32_t v[4] = {
+        base,
+        ((stride & 0x3FFFu) << 16),
+        count,
+        /* num_format 7, data_format 14 (32_32_32_32), type 0: the guest's own V# word holds these
+         * fields at the same positions (measured V# 0x20077fac, docs/GRAPHICS.md). */
+        (7u << 12) | (14u << 15),
+    };
+    return emit_set_sh_reg(p, 0x54u, v, 4u);
 }
 
+/* The T# the fragment sampler reads (GCN image resource descriptor, 4 dwords):
+ * [37:0] base in 256-byte units, [57:52] data_format (10 = 8_8_8_8), [61:58] num_format (0 = UNORM),
+ * word 2 width-1/height-1, word 3 [24:20] tiling_index (8 = DisplayLinearAligned), [31:28] type
+ * (9 = Color2D). */
+static uint32_t *emit_texture(uint32_t *p, uint32_t byte_base, uint32_t w, uint32_t h)
+{
+    const uint64_t base_field = (uint64_t)byte_base >> 8;
+    const uint32_t t[4] = {
+        (uint32_t)base_field,
+        (uint32_t)(((base_field >> 32) & 0x3Fu) | (10u << 20)),
+        (w - 1u) | ((h - 1u) << 14),
+        (8u << 20) | (9u << 28),
+    };
+    uint32_t payload[5];
+    payload[0] = 1u; /* one T# record in this packet */
+    memcpy(&payload[1], t, sizeof t);
+    return emit(p, OP_SET_RESOURCES, payload, 5u);
+}
+
+/* DRAW_INDEX_AUTO: index count, then the VGT_DRAW_INITIATOR word. */
 static uint32_t *emit_draw_index_auto(uint32_t *p, uint32_t index_count)
 {
-    const uint32_t payload[1] = {index_count};
-    return emit(p, OP_DRAW_INDEX_AUTO, payload, 1);
+    const uint32_t payload[2] = {index_count, 0u};
+    return emit(p, OP_DRAW_INDEX_AUTO, payload, 2u);
 }
 
 static unsigned char *fill_texture(unsigned char *tex, unsigned char r, unsigned char g,
@@ -81,7 +120,11 @@ static int near(unsigned char p0, unsigned char p1, unsigned char p2, int b, int
     return abs((int)p0 - b) <= tol && abs((int)p1 - g) <= tol && abs((int)p2 - r) <= tol;
 }
 
-struct probe { unsigned x, y; int b, g, r, tol; const char *what; };
+struct probe {
+    unsigned x, y;
+    int b, g, r, tol;
+    const char *what;
+};
 
 static int check_readback(const unsigned char *px, const struct probe *probe, size_t nprobe,
                           const char *label)
@@ -141,16 +184,17 @@ int main(void)
         return 1;
     }
 
-    /* Vertex window at 0x1000: the quad from (-0.5,-0.5) to (0.5,0.5) in NDC. */
-    const StreamVertex verts[4] = {
+    /* The quad as a triangle list: (TL,TR,BR) then (TL,BR,BL). DRAW_INDEX_AUTO has no index
+     * buffer, so the buffer carries six records and the draw's indices are 0..5. */
+    const StreamVertex verts[6] = {
         {{-0.5f, -0.5f, 0.0f, 1.0f}, {1.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}},
         {{ 0.5f, -0.5f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f, 1.0f}, {1.0f, 0.0f}},
+        {{ 0.5f,  0.5f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f, 1.0f}, {1.0f, 1.0f}},
+        {{-0.5f, -0.5f, 0.0f, 1.0f}, {1.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}},
         {{ 0.5f,  0.5f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f, 1.0f}, {1.0f, 1.0f}},
         {{-0.5f,  0.5f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {0.0f, 1.0f}},
     };
     memcpy(dmem + OFF_VERTICES, verts, sizeof verts);
-    const uint16_t indices[6] = {0, 1, 2, 0, 2, 3};
-    memcpy(dmem + OFF_INDICES, indices, sizeof indices);
 
     /* Texture A: quarter red, three-quarter green, full blue (bytes R G B A).
      * Texture B: pure green. Both are 4x4 and uniform, so sampling returns the texel exactly. */
@@ -159,14 +203,10 @@ int main(void)
 
     int ok = 1;
 
-    /* Run A: no SET_RESOURCES. The default 1x1 white texture leaves the vertex colour alone. */
+    /* Run A: no texture bound. The default 1x1 white texture leaves the vertex colour alone. */
     {
-        uint32_t *cmd = (uint32_t *)(dmem + 0);
-        uint32_t *p = cmd;
-        p = emit_set_sh_reg(p, 0x04Cu, OFF_VERTICES);
-        p = emit_set_sh_reg(p, 0x04Du, (uint32_t)sizeof(StreamVertex));
-        p = emit_set_sh_reg(p, 0x04Eu, OFF_INDICES);
-        p = emit_set_sh_reg(p, 0x04Fu, 4u);
+        uint32_t *p = (uint32_t *)(dmem + 0);
+        p = emit_vertex_buffer(p, OFF_VERTICES, (uint32_t)sizeof(StreamVertex), 6u);
         p = emit_draw_index_auto(p, 6u);
         const size_t bytes = (size_t)((unsigned char *)p - dmem);
         if (p2_gpu_submit(gpu, dmem, DMEM_SIZE, 0, bytes) != 0) {
@@ -186,15 +226,13 @@ int main(void)
         memset(dmem, 0, 0x400u); /* clear the command area for the next stream */
     }
 
-    /* Run B: SET_RESOURCES binds texture A (64,192,255); the vertex colour is multiplied by it. */
+    /* Run B/C: SET_RESOURCES binds a T# (texture A, then texture B); the fragment shader samples
+     * it and the vertex colour is multiplied by the texel. */
     unsigned char tl_texa_r = 0, tl_texb_r = 0;
     for (int run = 0; run < 2; run++) {
         uint32_t *p = (uint32_t *)(dmem + 0);
-        p = emit_set_sh_reg(p, 0x04Cu, OFF_VERTICES);
-        p = emit_set_sh_reg(p, 0x04Du, (uint32_t)sizeof(StreamVertex));
-        p = emit_set_sh_reg(p, 0x04Eu, OFF_INDICES);
-        p = emit_set_sh_reg(p, 0x04Fu, 4u);
-        p = emit_set_resources(p, run == 0 ? OFF_TEX_A : OFF_TEX_B);
+        p = emit_vertex_buffer(p, OFF_VERTICES, (uint32_t)sizeof(StreamVertex), 6u);
+        p = emit_texture(p, run == 0 ? OFF_TEX_A : OFF_TEX_B, TEX_W, TEX_H);
         p = emit_draw_index_auto(p, 6u);
         const size_t bytes = (size_t)((unsigned char *)p - dmem);
         const char *label = run == 0 ? "texture A" : "texture B";
