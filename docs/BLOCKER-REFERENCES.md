@@ -4796,6 +4796,20 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (ln) the pump gate's predicate: `+0xb4` is never requested
+
+**Pattern.** `python3 tools/ref_search.py 'sceNpCheckCallback state callback delivery signed in gate'`,
+`'network privileges thread profile job post'` and `'screen switch state table result code 0x48'` -
+**NOT COVERED** by all 20 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). Nothing was copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B65 | a press reaches the controller and the switch, but no screen sees it | `OrbisProfileData+0xb4` (the network-privileges *request* flag) is never set, so the thread `0x403b0ea0` never starts, so `0x403b1470` never runs and `+0xb0` bit 0 is never set, so the App pump `0x40014030` stays shut. The only writer is the setter `0x403b0450`; the profile-path call site `0x402f7e37` is inside the job body `0x402f7d80`, which never runs (0 hits, trap verified in force) | whatever posts the job `0x402f7d80` - guest engine code; no port-supplied value sets `+0xb4` | open, **next blocker** | `work/logs/ln3.log:15716` (`profile+0xb0=0 +0xb4=0 +0xbc=2 +0x30=0x0`), `:102172` (0 hits at `0x2f7d80`), `work/logs/ln2.log` (0 hits at `0x3afa6e`) |
+| B66 | the NP state was a constant, so the guest's per-user apply never saw a sign-in transition | the port delivered SignedIn once, from the first poll; the app's apply `0x403aef20` reacts to a *change* of state | none | **implemented + guest-verified**: state 1 then state 2 delivered, `profile+0xbc=2` | `src/runtime/modules/libnpmanager.c`, `work/logs/ln3.log:1611`, `:4457`, `:15716` |
+| B63 | every text run loses its first cell | unchanged (ll) | the guest's own glyph list | open | `work/logs/lk3.log`, `ll2.log` |
+
 ## (lm) the pad poll that was never dead, and the pump gate behind it
 
 **Pattern.** `python3 tools/ref_search.py 'sceNpCheckCallback state callback delivery signed in gate'`,

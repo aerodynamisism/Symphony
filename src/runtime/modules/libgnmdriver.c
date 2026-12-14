@@ -16826,10 +16826,26 @@ static void front_switch_watch(void)
                                    ? *(volatile int *)(uintptr_t)(scr_probe + 0x48)
                                    : -1;
             const int reason = p2_switch_wait_reason(st, f1c, (int)gate, vres48, m118);
+            /* The three fields the guest's own thread start `0x403afa6e` reads before it will run the
+             * network-privileges body `0x403b0ea0` (whose `0x403b1470` is the only writer of `+0xb0`
+             * bit 0): `+0xb4` must be non-zero and the running-thread handle `+0x30` must be null.
+             * Read-only, printed beside the gate so the refusal names its own predicate. */
+            int pbd[4] = {-1, -1, -1, -1};
+            uint64_t p30 = 0;
+            if (prof && front_mapped(prof + 0xb0, 0x10)) {
+                pbd[0] = *(volatile unsigned char *)(uintptr_t)(prof + 0xb0);
+                pbd[1] = *(volatile unsigned char *)(uintptr_t)(prof + 0xb4);
+                pbd[2] = *(volatile unsigned char *)(uintptr_t)(prof + 0xbc);
+            } else if (prof) {
+                pbd[0] = *(volatile unsigned char *)(uintptr_t)(prof + 0xb0);
+            }
+            if (prof && front_mapped(prof + 0x30, 8))
+                p30 = *(volatile uint64_t *)(uintptr_t)(prof + 0x30);
             fprintf(stderr,
                     "[pump] singleton=0x%llx [singleton+0x40]=0x%llx vt=0x%llx scene-slot(0x70)=0x%llx "
                     "scene(mgr+0x38)=0x%llx profile(scene+0x58)=0x%llx +0xb0=0x%02x pump_gate=%u "
-                    "pump_would=%d wait=%s (state %u, ctl+0x1c=%d, screen+0x48=%d, mode+0x118=0x%x)\n",
+                    "pump_would=%d wait=%s (state %u, ctl+0x1c=%d, screen+0x48=%d, mode+0x118=0x%x) "
+                    "profile+0xb0=%d +0xb4=%d +0xbc=%d +0x30=0x%llx\n",
                     (unsigned long long)single, (unsigned long long)mgr,
                     (unsigned long long)mvt, (unsigned long long)slot70,
                     (unsigned long long)scene, (unsigned long long)prof, b0, gate,
@@ -16839,7 +16855,8 @@ static void front_switch_watch(void)
                     : reason == P2_SWITCH_WAIT_SCREEN_RESULT ? "screen+0x48 in {2,7}"
                     : reason == P2_SWITCH_WAIT_MODE_PHASE    ? "mode+0x118==0x12"
                                                              : "none",
-                    st, f1c, vres48, (unsigned)m118);
+                    st, f1c, vres48, (unsigned)m118, pbd[0], pbd[1], pbd[2],
+                    (unsigned long long)p30);
         }
         pump_skip:;
     }

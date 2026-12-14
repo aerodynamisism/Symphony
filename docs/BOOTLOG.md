@@ -21769,3 +21769,55 @@ section of `docs/BLOCKER-REFERENCES.md`. Nothing was copied.
 **Next measurement.** Find what makes the guest run its profile refresh `0x403b1460`: it is the only code
 that sets `[profile+0xb0]` bit 0, and until it runs the App's message pump stays shut and no press can
 reach a screen.
+
+## 2026-12-14 (ln) — the pump gate's own predicate is measured: `profile+0xb4` is never requested because the profile job body `0x402f7d80` never runs
+
+**What changed in the port.** `src/runtime/modules/libnpmanager.c`: the NP state is now delivered as
+the *transition* a console produces instead of a constant. `np_state()` answers SignedOut (1) until
+`P2_NP_SIGNIN_MS` (default 3000) has passed since the first poll and SignedIn (2) after it, and
+`np_deliver_state()` delivers on every *change* of that value instead of once per registration. Measured
+before this: a constant SignedIn from the first poll left the guest's profile apply untouched and
+repeating the same value changed nothing (lm).
+
+**Guest-verified effect.** `work/logs/ln3.log:1611` `[hle] sceNpCheckCallback delivers state 1 for user 1
+to 0x4039de50`, `:4457` `... delivers state 2 for user 1 ...`, and the guest's own apply ran: the profile
+object reports `+0xbc=2` at the press (`work/logs/ln2.log:15609`, `ln3.log:15716`), which is the value
+`0x403aef20` stores for state 2.
+
+**The wall, measured predicate by predicate.** The same line names it:
+`profile+0xb0=0 +0xb4=0 +0xbc=2 +0x30=0x0`. The thread start at `0x403afa6e` is guarded by
+`0x403afa49: cmpb $0x0,0xb4(%r15); je 0x403afbb8` and `0x403afa57: cmpq $0x0,0x30(%r15); jne ...`, so with
+`+0xb4 = 0` the network-privileges thread `0x403b0ea0` is never started (a `P2_BREAK_GUEST=0x403afa6e` run
+hits it **0 times**, `work/logs/ln2.log`), and with no thread there is no `0x403b1470`, no
+`sceNpCheckNpAvailability`, no `orb $0x1,0xb0(%r14)` at `0x403b154a`, so the App pump stays shut.
+
+`+0xb4` is a *request flag*: its only writer is the three-instruction setter `0x403b0450`
+(`mov %sil,0xb5(%rdi); movb $0x1,0xb4(%rdi); ret`), scanned out of the image, with seven direct call
+sites (`0x402f02e2`, `0x402f4fc2`, `0x402f7e37`, `0x40324b5c`, `0x40327c14`, `0x4033a79e`, `0x4033a961`).
+The one on the profile path is `0x402f7e37`, inside the profile job body `0x402f7d80` — and that body
+**never runs**: `P2_CODE_COUNT=2f7d80` reports
+`[gate] code count summary: 0 hit(s) at guest 0x2f7d80 (limit 8, last rdi 0x0)` with
+`453279 fault(s) elsewhere, so the trap was in force and the count above is measured`
+(`work/logs/ln3.log:102172-102173`). The body's own head (`0x402f7d80`-`0x402f7dcb`) takes the good path
+when the manager's scene is null or its slot `0x88` answers non-zero, so its absence is not a branch
+inside it: nothing posts or calls it.
+
+**What was shipped, and what it unblocks.** The NP transition model above (faithful to a console's
+boot-time sign-in, `P2_NP_STATE` still overrides the final value), plus the profile fields
+`+0xb0/+0xb4/+0xbc/+0x30` in the `[pump]` line so the gate's predicate is measured in every run
+(`src/runtime/modules/libgnmdriver.c`, the `[pump]` block). It does not open the pump; the pump is shut at
+`profile+0xb4`, and no port-supplied value sets that byte.
+
+frame diff: port `out/frames/current` 40 frames at a median of 1,329 colours (best 1,459) and 100.0 % lit against `out/frames/reference` 240 frames at a median of 1,362 colours (best 1,457) on the common 1280x720 grid, colour ratio 0.976.
+
+**Reference sweep.** `python3 tools/ref_search.py 'sceNpCheckCallback state callback delivery signed in
+gate'`, `'network privileges thread profile job post'` and `'screen switch state table result code 0x48'`
+— **NOT COVERED** by all 20 checkouts; the job posting is this image's own engine code. See the (ln)
+section of `docs/BLOCKER-REFERENCES.md`. Nothing was copied.
+
+**Reference comparison.** No rendering change, so `scripts/reference_probe.sh` was not re-run;
+`python3 tools/frame_compare.py out/frames/current --against out/frames/reference` is the line above.
+
+**Next measurement.** Find what posts the profile job body `0x402f7d80` (the job queue and its poster) —
+it is the only route to the `+0xb4` request, and until it runs the network-privileges thread never starts
+and the App pump stays shut.

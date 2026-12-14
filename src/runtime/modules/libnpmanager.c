@@ -46,6 +46,7 @@
 
 #include <pwd.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -75,8 +76,35 @@ typedef struct {
 
 static p2_np_callback g_state_callback;
 static p2_np_callback g_plus_callback;
-static int g_state_delivered;
+static int g_state_delivered;   /* the state has been delivered at least once */
+static int g_state_last;        /* the value of the last delivery */
 static int g_delivering;
+
+/* Sign-in is a *transition*, not a constant. On a console the user is not signed in when the app
+ * starts polling and signs in a few seconds later, so the app sees SignedOut and then SignedIn; the
+ * app's own per-user apply `0x403aef20` stores `OrbisProfileData+0xbc = 2` for state 2 and that
+ * transition is what drives the profile refresh `0x403b1460` (which sets `+0xb0` bit 0, the App's
+ * message-pump gate). Measured 2026-12-14 (lm): delivering a constant SignedIn from the first poll
+ * left `+0xb0` at 0 and the guest never ran the refresh, and repeating the same value did not help
+ * because a delivery that does not change the state is not a transition. This model keeps the
+ * transition and `P2_NP_STATE` still overrides the final value. */
+static uint64_t g_signin_at_us;
+static int g_signin_at_set;
+
+static uint64_t np_mono_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+}
+
+/* How long after the first poll the user finishes signing in: `P2_NP_SIGNIN_MS`, default 3000. */
+static uint64_t np_signin_delay_us(void)
+{
+    const char *e = getenv("P2_NP_SIGNIN_MS");
+    const int ms = (e && *e) ? atoi(e) : 3000;
+    return (uint64_t)(ms < 0 ? 0 : ms) * 1000ull;
+}
 
 /* The state this port delivers: `OrbisNpState` 2 (SignedIn) by default, because this
  * port presents one local user who is signed in to the network service. `P2_NP_STATE`
@@ -84,6 +112,18 @@ static int g_delivering;
  * works, and it is the value the guest's own gate reads. */
 static unsigned np_state(void)
 {
+    /* Until the sign-in completes the user is SignedOut (1), which is the state a console reports
+     * while its login is still running. The transition to SignedIn is delivered once, when it
+     * happens, and never padded with silent repeats. */
+    {
+        const uint64_t now = np_mono_us();
+        if (!g_signin_at_set) {
+            g_signin_at_set = 1;
+            g_signin_at_us = now + np_signin_delay_us();
+        }
+        if (now < g_signin_at_us)
+            return P2_NP_STATE_SIGNED_OUT;
+    }
     /* Read every call, not once: the tests switch the lever inside one process, and a
      * cached value would make `P2_NP_STATE` a build-time choice instead of a lever.
      * getenv is a short list scan and this runs at the guest's poll rate (about 800
@@ -157,13 +197,20 @@ static int np_request_valid(int id)
  * code and may call `sceNpCheckCallback` again from inside its own delivery. */
 static void np_deliver_state(void)
 {
-    if (!g_state_callback.fn || g_state_delivered || g_delivering)
+    const unsigned state = np_state();
+    if (!g_state_callback.fn || g_delivering)
+        return;
+    /* The reference's delivery point is the app's poll and its trigger is a change of state: a
+     * repeat of the same value is not an event and the app's apply ignores it (measured (lm): 60
+     * repeats of SignedIn produced no profile refresh). */
+    if (g_state_delivered && (int)state == g_state_last)
         return;
     g_delivering = 1;
     g_state_delivered = 1;
+    g_state_last = (int)state;
     fprintf(stderr, "[hle] sceNpCheckCallback delivers state %u for user %d to 0x%llx\n",
-            np_state(), P2_NP_USER_ID, (unsigned long long)g_state_callback.fn);
-    p2_hle_call_guest4(g_state_callback.fn, (uint64_t)P2_NP_USER_ID, (uint64_t)np_state(),
+            state, P2_NP_USER_ID, (unsigned long long)g_state_callback.fn);
+    p2_hle_call_guest4(g_state_callback.fn, (uint64_t)P2_NP_USER_ID, (uint64_t)state,
                        0 /* this port hands the identity out through sceNpGetNpId */,
                        g_state_callback.userdata);
     g_delivering = 0;
@@ -183,6 +230,7 @@ static uint64_t h_register_state_callback(uint64_t callback, uint64_t userdata, 
     g_state_callback.fn = callback;
     g_state_callback.userdata = userdata;
     g_state_delivered = 0;
+    g_state_last = -1;
     fprintf(stderr, "[hle] sceNpRegisterStateCallback(0x%llx, 0x%llx)\n",
             (unsigned long long)callback, (unsigned long long)userdata);
     return P2_NP_OK;

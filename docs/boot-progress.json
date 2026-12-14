@@ -57,7 +57,7 @@
    "Next: break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; (lh) proved the leading cell never reaches the guest's vertex records (21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, every draw op 0x2d) and that the missing cells are the large word-initial capitals."
   ]
  },
- "stop": "(lm) input works up to the guest's screen switch: the pad is opened and read 881 times, the pressed state is delivered, and the switch advances to state 2. It stops there because the App skips its message pump while [profile+0xb0]&1 is 0, and the guest never runs the profile refresh that sets that bit. B63 (leading capitals) is unchanged and its census stands.",
+ "stop": "(ln) the pad path is live and a press reaches the guest's screen switch (state 2), but the App's message pump stays shut: its gate is [profile+0xb0] bit 0, which needs the network-privileges thread, whose request flag [profile+0xb4] is never set because the profile job body 0x402f7d80 never runs (0 hits, trap verified). No port-supplied value feeds that byte today.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -110,15 +110,15 @@
   {
    "name": "Audio, input, save, profile",
    "value": 90,
-   "detail": "(lm) pad opened, 881 reads in 95 s (20.3/s), Cross 0x4000 in the guest's own read, switch reached state 2.",
-   "gap": "[profile+0xb0]&1 stays 0 because the guest never runs refresh 0x403b1460, so the App pump is shut; state 2 waits for screen+0x48."
+   "detail": "(ln) pad opened, 881+ reads, Cross 0x4000 consumed, switch reaches state 2, NP state now arrives as a transition (SignedOut->SignedIn).",
+   "gap": "[profile+0xb4] is never requested: the setter 0x403b0450's profile-path caller is inside the job body 0x402f7d80, which never runs (0 hits), so the pump stays shut."
   }
  ],
- "next_measurement": "Find what makes the guest run its profile refresh 0x403b1460: it is the only code that sets [profile+0xb0] bit 0, and until it runs the App's message pump stays shut and no press can reach a screen.",
+ "next_measurement": "Find what posts the profile job body 0x402f7d80 (the job queue and its poster): it is the only route to the +0xb4 request, and until it runs the network-privileges thread never starts and the App pump stays shut.",
  "verified": [
-  "(jq) exit 0: 128-hit INT3 probe at 0x351c0d; fade states 2/3/4 measured, pending clears; plain 60 s run still state 1.",
   "(ll) build warning-clean, ctest 34/34, 75 s run: 40 PNGs, median 1,328 colours, 100.0 % lit, ratio 0.975; the malformed-DCB line fires 0 times.",
-  "(lm) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,328 colours, 100.0 % lit, ratio 0.975; guest read Cross 0x4000, switch reached state 2."
+  "(lm) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,328 colours, 100.0 % lit, ratio 0.975; guest read Cross 0x4000, switch reached state 2.",
+  "(ln) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; NP state 1 then 2 delivered, profile+0xbc=2."
  ],
  "phases": [
   {
