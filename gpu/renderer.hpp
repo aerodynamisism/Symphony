@@ -196,6 +196,28 @@ public:
     bool bindTexture(const void* rgba, uint32_t width, uint32_t height,
                      char* err, size_t err_len);
 
+    /* A draw driven by translated guest shader programs.  The vertex layout is decoded from
+     * the V# descriptors in the submitted stream; the vertex streams are the guest's own
+     * bytes.  The pipeline is built from the two SPIR-V modules (already validated by the
+     * caller) and cached by shader hash and layout. */
+    struct TranslatedVertexStream {
+        const void* data = nullptr;
+        size_t bytes = 0;
+    };
+    struct TranslatedDraw {
+        const std::vector<uint32_t>* vs = nullptr;
+        const std::vector<uint32_t>* ps = nullptr;
+        std::array<VkVertexInputBindingDescription, 4> bindings{};
+        uint32_t binding_count = 0;
+        std::array<VkVertexInputAttributeDescription, 8> attributes{};
+        uint32_t attribute_count = 0;
+        std::array<TranslatedVertexStream, 4> streams{};
+        uint32_t stream_count = 0;
+        const uint16_t* indices = nullptr;
+        uint32_t index_count = 0;
+    };
+    bool drawTranslated(const TranslatedDraw& draw, char* err, size_t err_len);
+
     // Resource management
     VulkanBuffer createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
                               VkMemoryPropertyFlags properties);
@@ -270,6 +292,12 @@ private:
     VulkanImage white_image_;
     VulkanImage bound_image_;
 
+    /* Translated-shader draws: one cached pipeline per shader/layout key and one host vertex
+     * buffer per active binding. */
+    std::unordered_map<uint64_t, VulkanPipeline> translated_pipelines_;
+    std::array<VulkanBuffer, 4> translated_vbufs_{};
+    VulkanBuffer translated_ibuf_;
+
     void writeTextureBinding(VkImageView view, VkSampler sampler);
 
     // Vulkan helpers
@@ -295,6 +323,9 @@ private:
 
     // Pipeline creation
     VulkanPipeline createPipeline(const PipelineKey& key);
+    VulkanPipeline createGraphicsPipeline(const PipelineKey& key,
+                                          const std::vector<uint32_t>& vs_spirv,
+                                          const std::vector<uint32_t>& ps_spirv);
 
     // Draw execution
     void recordDrawCommands(VkCommandBuffer cmd,

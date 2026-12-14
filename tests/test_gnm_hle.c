@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define W 320u
 #define H 200u
@@ -30,7 +31,13 @@
 #define OFF_VERTICES 0x1000u
 #define OFF_TEX_A 0x2000u
 #define OFF_TEX_B 0x2100u
+#define OFF_TEX_C 0x2200u
 #define OFF_ARRAYS 0x3000u
+#define OFF_VS 0x4000u
+#define OFF_PS 0x4200u
+#define OFF_POS 0x4400u
+#define OFF_COL 0x4500u
+#define OFF_UV 0x4600u
 
 #define OP_SET_SH_REG 0x76u
 #define OP_SET_RESOURCES 0xA0u
@@ -104,6 +111,155 @@ static uint32_t *emit_draw_index_auto(uint32_t *p, uint32_t index_count)
     return emit(p, OP_DRAW_INDEX_AUTO, payload, 2u);
 }
 
+/* V# at SH 0x54 + 4*slot with an explicit data/num format (shadPS4
+ * amdgpu/resource.h:16-35, struct Buffer). */
+static uint32_t *emit_vertex_buffer_at(uint32_t *p, uint32_t slot, uint32_t vertex_gpu,
+                                       uint32_t stride, uint32_t count, uint32_t dfmt,
+                                       uint32_t nfmt)
+{
+    const uint32_t values[4] = {
+        vertex_gpu,
+        ((stride & 0x3FFFu) << 16),
+        count,
+        (dfmt << 15) | (nfmt << 19),
+    };
+    const uint32_t payload[5] = {0x54u + slot * 4u, values[0], values[1], values[2], values[3]};
+    return emit(p, OP_SET_SH_REG, payload, 5u);
+}
+
+/* Binds a GCN program at SH reg lo (0x48 VS, 0x08 PS): SH_LO = addr >> 8, SH_HI = addr >> 40. */
+static uint32_t *emit_program_bind(uint32_t *p, uint32_t sh_lo_reg, uint32_t prog_gpu)
+{
+    const uint32_t payload[3] = {sh_lo_reg, (prog_gpu >> 8) & 0xFFFFFFFFu,
+                                 (uint32_t)(((uint64_t)prog_gpu >> 40) & 0xFFu)};
+    return emit(p, OP_SET_SH_REG, payload, 3u);
+}
+
+/* GCN instruction encoders using the field layouts of shadPS4 frontend/decode.cpp:521-694
+ * and the opcode numbers of frontend/opcodes.h.  These are the guest-shaped bytes the
+ * translator must accept. */
+static uint32_t *sop1_mov_literal(uint32_t *p, uint32_t sdst, uint32_t literal)
+{
+    *p++ = (0x17Du << 23) | (3u << 8) | (sdst << 16) | 0xFFu; /* s_mov_b32 sN, literal */
+    *p++ = literal;
+    return p;
+}
+static uint32_t vop1_mov(uint32_t vdst, uint32_t src_code)
+{
+    return (0x3Fu << 25) | (1u << 9) | (vdst << 17) | src_code;
+}
+static uint32_t vop2_mul(uint32_t vdst, uint32_t src0_code, uint32_t vsrc1)
+{
+    return (8u << 25) | (vdst << 17) | (vsrc1 << 9) | src0_code; /* v_mul_f32 */
+}
+static uint32_t *exp_export(uint32_t *p, uint32_t target, uint32_t en, uint32_t s0, uint32_t s1,
+                            uint32_t s2, uint32_t s3)
+{
+    *p++ = (0x3Eu << 26) | (en & 0xFu) | (target << 4);
+    *p++ = (s0 & 0xFFu) | ((s1 & 0xFFu) << 8) | ((s2 & 0xFFu) << 16) | ((s3 & 0xFFu) << 24);
+    return p;
+}
+static uint32_t vintrp(uint32_t op, uint32_t vdst, uint32_t vsrc, uint32_t attr, uint32_t chan)
+{
+    return (0x32u << 26) | (op << 16) | (vdst << 18) | (chan << 8) | (attr << 10) | vsrc;
+}
+static uint32_t *mimg_sample(uint32_t *p, uint32_t dmask, uint32_t unrm, uint32_t vaddr,
+                             uint32_t vdata)
+{
+    *p++ = (0x3Cu << 26) | (32u << 18) | ((dmask & 0xFu) << 8) | ((unrm & 1u) << 12);
+    *p++ = (vaddr & 0xFFu) | ((vdata & 0xFFu) << 8) | (0u << 16) | (0u << 21);
+    return p;
+}
+static uint32_t *sopp_endpgm(uint32_t *p)
+{
+    *p++ = 0xBF810000u; /* SOPP, s_endpgm */
+    return p;
+}
+
+/* Packs a GCN binary: 0xBEEB03FF header, version word, then the program body starting
+ * at dword 2 (docs/MODULES.md, "GCN shader binary"). */
+static void build_translated_programs(uint32_t *vs_dwords, uint32_t *ps_dwords)
+{
+    uint32_t *p = (uint32_t *)(g_block + OFF_VS);
+    uint32_t *body = p + 2;
+    uint32_t *q = body;
+    q = sop1_mov_literal(q, 0u, 0x3FC00000u); /* s0 = 1.5f */
+    *q++ = vop2_mul(8, 0, 0);                 /* v8 = s0 * v0 (pos.x) */
+    *q++ = vop2_mul(9, 0, 1);                 /* v9 = s0 * v1 (pos.y) */
+    *q++ = vop1_mov(10, 128);                 /* v10 = 0.0 */
+    *q++ = vop1_mov(11, 242);                 /* v11 = 1.0 */
+    q = exp_export(q, 12, 0xF, 8, 9, 10, 11); /* exp pos0 */
+    *q++ = vop1_mov(12, 256 + 2);             /* colour -> param0 v12..v15 */
+    *q++ = vop1_mov(13, 256 + 3);
+    *q++ = vop1_mov(14, 256 + 4);
+    *q++ = vop1_mov(15, 256 + 5);
+    q = exp_export(q, 32, 0xF, 12, 13, 14, 15);
+    *q++ = vop1_mov(16, 256 + 6);             /* uv -> param1 v16..v19 */
+    *q++ = vop1_mov(17, 256 + 7);
+    *q++ = vop1_mov(18, 128);
+    *q++ = vop1_mov(19, 128);
+    q = exp_export(q, 33, 0x3, 16, 17, 18, 19);
+    q = sopp_endpgm(q);
+    p[0] = 0xBEEB03FFu;
+    p[1] = 0x00000020u;
+    *vs_dwords = (uint32_t)(q - p);
+
+    p = (uint32_t *)(g_block + OFF_PS);
+    q = p + 2;
+    for (uint32_t c = 0; c < 4u; c++) {
+        *q++ = vintrp(0, 1 + c, 0, 0, c); /* v_interp_p1_f32 colour chan c */
+        *q++ = vintrp(1, 1 + c, 0, 0, c); /* v_interp_p2_f32 */
+    }
+    for (uint32_t c = 0; c < 2u; c++) {
+        *q++ = vintrp(0, 8 + c, 0, 1, c); /* uv = param1.x/.y */
+        *q++ = vintrp(1, 8 + c, 0, 1, c);
+    }
+    q = mimg_sample(q, 0xF, 1, 8, 10);        /* image_sample v10..v13, v8/v9 */
+    *q++ = vop2_mul(10, 256 + 10, 1);         /* v10 *= v1 */
+    *q++ = vop2_mul(11, 256 + 11, 2);
+    *q++ = vop2_mul(12, 256 + 12, 3);
+    *q++ = vop2_mul(13, 256 + 13, 4);
+    q = exp_export(q, 0, 0xF, 10, 11, 12, 13); /* exp mrt0 */
+    q = sopp_endpgm(q);
+    p[0] = 0xBEEB03FFu;
+    p[1] = 0x00000020u;
+    *ps_dwords = (uint32_t)(q - p);
+}
+
+static int validate_with_spirv_val(int stage, const char *label)
+{
+    const char *tool = access("/usr/sbin/spirv-val", X_OK) == 0 ? "/usr/sbin/spirv-val" : NULL;
+    if (!tool) {
+        printf("note: spirv-val is not installed; %s module not validated with the tool\n", label);
+        return 1;
+    }
+    uint32_t words[4096];
+    const size_t n = p2_gpu_last_translated_spirv(stage, words, sizeof words / sizeof words[0]);
+    if (n == 0) {
+        printf("FAIL: no translated %s module is available to validate\n", label);
+        return 0;
+    }
+    char path[128];
+    snprintf(path, sizeof path, "/tmp/symphony_%s_%d.spv", label, (int)getpid());
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        printf("FAIL: cannot write %s\n", path);
+        return 0;
+    }
+    fwrite(words, 4, n, f);
+    fclose(f);
+    char cmd[256];
+    snprintf(cmd, sizeof cmd, "%s %s >/dev/null 2>&1", tool, path);
+    const int rc = system(cmd);
+    remove(path);
+    if (rc != 0) {
+        printf("FAIL: spirv-val rejected the translated %s module (%zu words)\n", label, n);
+        return 0;
+    }
+    printf("ok: spirv-val accepted the translated %s module (%zu words)\n", label, n);
+    return 1;
+}
+
 static void fill_texture(unsigned char *tex, unsigned char r, unsigned char g, unsigned char b,
                          unsigned char a)
 {
@@ -127,7 +283,7 @@ struct probe {
 };
 
 static int check_readback(const unsigned char *px, const struct probe *probe, size_t nprobe,
-                          const char *label)
+                          size_t expect, const char *label)
 {
     int ok = 1;
     for (size_t i = 0; i < nprobe; i++) {
@@ -145,16 +301,15 @@ static int check_readback(const unsigned char *px, const struct probe *probe, si
         if (!near(p[0], p[1], p[2], 76, 51, 25, 3))
             drawn++;
     }
-    const size_t expect = 160u * 100u;
     if (drawn < expect - 400 || drawn > expect + 400) {
         printf("FAIL [%s]: %zu drawn pixels, expected about %zu (a dropped submission would "
                "show none)\n", label, drawn, expect);
         ok = 0;
     } else {
+        const size_t at0 = ((size_t)probe[0].y * W + probe[0].x) * 4u;
+        const size_t at1 = ((size_t)probe[1].y * W + probe[1].x) * 4u;
         printf("ok [%s]: TL B%d G%d R%d, centre B%d G%d R%d, %zu drawn pixels\n", label,
-               px[(55u * W + 85u) * 4u], px[(55u * W + 85u) * 4u + 1], px[(55u * W + 85u) * 4u + 2],
-               px[(100u * W + 160u) * 4u], px[(100u * W + 160u) * 4u + 1],
-               px[(100u * W + 160u) * 4u + 2], drawn);
+               px[at0], px[at0 + 1], px[at0 + 2], px[at1], px[at1 + 1], px[at1 + 2], drawn);
     }
     return ok;
 }
@@ -263,7 +418,7 @@ int main(void)
                 {160, 100, 129, 0, 127, 12, "centre on red-blue diagonal"},
                 {5, 5, 76, 51, 25, 3, "corner clear"},
             };
-            ok = check_readback(px, probes, sizeof probes / sizeof probes[0], label) && ok;
+            ok = check_readback(px, probes, sizeof probes / sizeof probes[0], 16000u, label) && ok;
         } else if (run == 1) {
             /* TL red 246,5,14 * texel 64/192/255 / 255 -> R 62, G 4, B 14. */
             const struct probe probes[] = {
@@ -271,7 +426,7 @@ int main(void)
                 {160, 100, 129, 0, 32, 12, "centre x texture A"},
                 {5, 5, 76, 51, 25, 3, "corner clear"},
             };
-            ok = check_readback(px, probes, sizeof probes / sizeof probes[0], label) && ok;
+            ok = check_readback(px, probes, sizeof probes / sizeof probes[0], 16000u, label) && ok;
             tl_texa_r = px[(55u * W + 85u) * 4u + 2];
         } else {
             /* TL red 246,5,14 * pure green -> R 0, G 5, B 0. */
@@ -280,7 +435,7 @@ int main(void)
                 {160, 100, 0, 0, 0, 12, "centre x texture B"},
                 {5, 5, 76, 51, 25, 3, "corner clear"},
             };
-            ok = check_readback(px, probes, sizeof probes / sizeof probes[0], label) && ok;
+            ok = check_readback(px, probes, sizeof probes / sizeof probes[0], 16000u, label) && ok;
             tl_texb_r = px[(55u * W + 85u) * 4u + 2];
         }
         (void)have_pixels;
@@ -303,6 +458,103 @@ int main(void)
     if (ok)
         printf("ok: the HLE export changed the colour: texture A TL R=%u, texture B TL R=%u\n",
                tl_texa_r, tl_texb_r);
+
+    /* ---- Guest-program draw through the same HLE export -----------------------------
+     * The command buffer binds guest-shaped GCN VS/PS binaries in guest heap memory via SH
+     * 0x48/0x49 and 0x08/0x09, plus three V# descriptors at SH 0x54/0x58/0x5C (pos vec2,
+     * colour vec4, uv vec2).  The backend must fetch the bytes from guest memory, translate
+     * them to SPIR-V, and draw with that pipeline. */
+    {
+        const float positions[6][2] = {{-0.5f, -0.5f}, {0.5f, -0.5f}, {0.5f, 0.5f},
+                                       {-0.5f, -0.5f}, {0.5f, 0.5f}, {-0.5f, 0.5f}};
+        const float colours[6][4] = {{1.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f, 1.0f},
+                                     {0.0f, 0.0f, 1.0f, 1.0f}, {1.0f, 0.0f, 0.0f, 1.0f},
+                                     {0.0f, 0.0f, 1.0f, 1.0f}, {1.0f, 1.0f, 1.0f, 1.0f}};
+        const float uvs[6][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 0}, {1, 1}, {0, 1}};
+        memcpy(g_block + OFF_POS, positions, sizeof positions);
+        memcpy(g_block + OFF_COL, colours, sizeof colours);
+        memcpy(g_block + OFF_UV, uvs, sizeof uvs);
+        fill_texture(g_block + OFF_TEX_C, 255, 255, 255, 255);
+        uint32_t vs_dwords = 0, ps_dwords = 0;
+        build_translated_programs(&vs_dwords, &ps_dwords);
+        printf("ok: guest-shaped GCN binaries: VS %u dwords, PS %u dwords (header 0xBEEB03FF)\n",
+               vs_dwords, ps_dwords);
+
+        const uint32_t tex_offs[3] = {OFF_TEX_C, OFF_TEX_A, OFF_TEX_B};
+        const char *labels[3] = {"translated+white", "translated+texture A", "translated+texture B"};
+        unsigned char tl_r[3] = {0, 0, 0};
+        for (int run = 0; run < 3; run++) {
+            uint32_t *p = (uint32_t *)(g_block + OFF_CMDS);
+            p = emit_program_bind(p, 0x48u, gpu_at(OFF_VS));
+            p = emit_program_bind(p, 0x08u, gpu_at(OFF_PS));
+            p = emit_vertex_buffer_at(p, 0, gpu_at(OFF_POS), 8u, 6u, 11u, 7u);  /* 32_32 float */
+            p = emit_vertex_buffer_at(p, 1, gpu_at(OFF_COL), 16u, 6u, 14u, 7u); /* 32_32_32_32 float */
+            p = emit_vertex_buffer_at(p, 2, gpu_at(OFF_UV), 8u, 6u, 11u, 7u);
+            p = emit_texture(p, gpu_at(tex_offs[run]), TEX_W, TEX_H);
+            p = emit_draw_index_auto(p, 6u);
+            const uint32_t bytes = (uint32_t)((unsigned char *)p - (g_block + OFF_CMDS));
+            int have_pixels = 0;
+            if (!submit_and_read(submit, bytes, px, &have_pixels)) {
+                ok = 0;
+                continue;
+            }
+            if (run == 0) {
+                if (p2_gpu_translated_shader_count() < 2) {
+                    printf("FAIL: the submit export did not translate the guest shaders (count %llu)\n",
+                           (unsigned long long)p2_gpu_translated_shader_count());
+                    ok = 0;
+                } else {
+                    printf("ok: %llu shader program(s) translated, %llu unsupported opcode(s)\n",
+                           (unsigned long long)p2_gpu_translated_shader_count(),
+                           (unsigned long long)p2_gpu_unsupported_opcode_count());
+                }
+                if (p2_gpu_unsupported_opcode_count() != 0) {
+                    printf("FAIL: %llu unsupported opcode(s) on the guest-shaped shaders\n",
+                           (unsigned long long)p2_gpu_unsupported_opcode_count());
+                    ok = 0;
+                }
+                ok = validate_with_spirv_val(0, "vs") && ok;
+                ok = validate_with_spirv_val(1, "ps") && ok;
+                /* White texture: the vertex colour alone.  TL is ~red, centre is on the
+                 * red/blue diagonal (B ~128, R ~127), the corner is the clear colour. */
+                const struct probe probes[] = {
+                    {42, 27, 3, 0, 252, 12, "TL of translated quad (white texture)"},
+                    {160, 100, 128, 0, 127, 12, "centre interpolated (white texture)"},
+                    {5, 5, 76, 51, 25, 3, "corner clear"},
+                };
+                ok = check_readback(px, probes, sizeof probes / sizeof probes[0], 36000u,
+                                    labels[run]) && ok;
+            } else if (run == 1) {
+                /* Texture A (64,192,255): TL red * 64/255 -> R ~63, centre R ~32. */
+                const struct probe probes[] = {
+                    {42, 27, 3, 0, 63, 12, "TL red x texture A (sampled by translated PS)"},
+                    {160, 100, 128, 0, 32, 12, "centre red/blue x texture A"},
+                    {5, 5, 76, 51, 25, 3, "corner clear"},
+                };
+                ok = check_readback(px, probes, sizeof probes / sizeof probes[0], 36000u,
+                                    labels[run]) && ok;
+            } else {
+                /* Texture B (0,255,0): the red and blue channels become zero. */
+                const struct probe probes[] = {
+                    {42, 27, 0, 0, 0, 8, "TL red x texture B"},
+                    {160, 100, 0, 0, 0, 8, "centre red/blue x texture B"},
+                    {5, 5, 76, 51, 25, 3, "corner clear"},
+                };
+                ok = check_readback(px, probes, sizeof probes / sizeof probes[0], 36000u,
+                                    labels[run]) && ok;
+            }
+            tl_r[run] = px[(27u * W + 42u) * 4u + 2];
+            (void)have_pixels;
+        }
+        if (tl_r[0] < 235 || tl_r[1] < 45 || tl_r[1] > 80 || tl_r[2] > 12) {
+            printf("FAIL: translated draw resource colour TL R: white=%u A=%u B=%u\n",
+                   tl_r[0], tl_r[1], tl_r[2]);
+            ok = 0;
+        } else {
+            printf("ok: translated draw colour TL R: white=%u, texture A=%u, texture B=%u\n",
+                   tl_r[0], tl_r[1], tl_r[2]);
+        }
+    }
 
     free(px);
     p2_gnm_gpu_shutdown();

@@ -286,6 +286,10 @@ private:
 
     // Type-3 packet handlers
     void handleDrawIndexAuto(const Pm4Packet& packet, VkCommandBuffer vk_cmd_buffer);
+    /* Guest-program draw: loads the VS/PS bytes the SH program registers name, translates
+     * them, decodes the V# fetch descriptors into a Vulkan vertex layout and draws. Refuses
+     * the draw (no pixels) when a shader opcode or descriptor field is not supported. */
+    bool tryTranslatedDraw(uint32_t index_count);
     void handleSetShReg(const Pm4Packet& packet);
     void handleSetContextReg(const Pm4Packet& packet);
     void handleSetConfigReg(const Pm4Packet& packet);

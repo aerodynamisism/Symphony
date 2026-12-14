@@ -29,7 +29,6 @@ namespace p2gpu {
 struct P2GpuContext {
     p2_gpu_config config;
     std::unique_ptr<CommandProcessor> cmd_processor;
-    std::unique_ptr<ShaderTranslator> shader_translator;
     std::unique_ptr<Renderer> renderer;
     std::unique_ptr<ResourceManager> resource_manager;
     RendererConfig renderer_config;
@@ -86,7 +85,6 @@ struct P2GpuContext {
 
         // Create components
         cmd_processor = std::make_unique<CommandProcessor>();
-        shader_translator = std::make_unique<ShaderTranslator>();
         renderer = std::make_unique<Renderer>();
         resource_manager = std::make_unique<ResourceManager>(renderer.get());
 
@@ -135,7 +133,6 @@ struct P2GpuContext {
             renderer->shutdown();
             renderer.reset();
         }
-        shader_translator.reset();
         cmd_processor.reset();
 
         cleanupVulkan();
@@ -910,6 +907,25 @@ const char* p2_gpu_last_error(p2_gpu* gpu) {
 
     auto* ctx = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
     return ctx->getLastError();
+}
+
+uint64_t p2_gpu_translated_shader_count(void) {
+    return p2gpu::translatedShaderCount();
+}
+
+uint64_t p2_gpu_unsupported_opcode_count(void) {
+    return p2gpu::unsupportedOpcodeCount();
+}
+
+size_t p2_gpu_last_translated_spirv(int stage, uint32_t* out, size_t capacity) {
+    const std::vector<uint32_t> words =
+        p2gpu::lastTranslatedSpirv(stage == 0 ? p2gpu::GcnStage::Vertex : p2gpu::GcnStage::Fragment);
+    if (out && capacity > 0) {
+        const size_t n = words.size() < capacity ? words.size() : capacity;
+        for (size_t i = 0; i < n; i++)
+            out[i] = words[i];
+    }
+    return words.size();
 }
 
 } // extern "C"

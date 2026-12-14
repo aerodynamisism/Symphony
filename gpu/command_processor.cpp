@@ -14,6 +14,7 @@
 #include "renderer.hpp"
 #include "resources.hpp"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <algorithm>
 #include <bit>
@@ -40,9 +41,24 @@ bool PipelineKey::operator==(const PipelineKey& other) const {
 
 size_t PipelineKeyHash::operator()(const PipelineKey& key) const {
     size_t h = std::hash<uint64_t>()(key.vs_hash);
-    h ^= std::hash<uint64_t>()(key.ps_hash) + 0x9e3779b9 + (h << 6) + (h >> 2);
-    h ^= std::hash<int>()(static_cast<int>(key.rt_format)) + 0x9e3779b9 + (h << 6) + (h >> 2);
-    h ^= std::hash<uint32_t>()(key.rt_count) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    auto mix = [&h](uint64_t v) {
+        h ^= static_cast<size_t>(v) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    };
+    mix(key.ps_hash);
+    mix(static_cast<uint64_t>(key.rt_format));
+    mix(key.rt_count);
+    mix(static_cast<uint64_t>(key.topology));
+    for (uint32_t i = 0; i < key.vertex_binding_count; i++) {
+        mix(key.vertex_bindings[i].binding);
+        mix(key.vertex_bindings[i].stride);
+        mix(static_cast<uint64_t>(key.vertex_bindings[i].input_rate));
+    }
+    for (uint32_t i = 0; i < key.vertex_attribute_count; i++) {
+        mix(key.vertex_attributes[i].location);
+        mix(key.vertex_attributes[i].binding);
+        mix(static_cast<uint64_t>(key.vertex_attributes[i].format));
+        mix(key.vertex_attributes[i].offset);
+    }
     return h;
 }
 
@@ -258,11 +274,74 @@ void CommandProcessor::executePacket(const Pm4Packet& packet, VkCommandBuffer vk
  * The vertex payload layout (position, colour, uv; 40 bytes) is the bootstrap pipeline's, i.e.
  * this port's stand-in for the GCN fetch shader the translator does not produce yet. A V# whose
  * stride does not describe that layout is refused with a printed reason rather than misread. */
+/* One GCN buffer resource descriptor (V#, 4 dwords), field layout from shadPS4
+ * video_core/amdgpu/resource.h:16-35 (struct Buffer): [39:0] base byte address,
+ * [63:50] stride, word 2 record count, word 3 [18:15] data_format, [22:19]
+ * num_format, [31:30] type (0 = buffer). */
+struct BufferDescriptor {
+    uint64_t base = 0;
+    uint32_t stride = 0;
+    uint32_t records = 0;
+    uint32_t data_format = 0;
+    uint32_t num_format = 0;
+    uint32_t type = 0;
+};
+
+static BufferDescriptor decode_vsharp(const uint32_t d[4]) {
+    BufferDescriptor b;
+    b.base = static_cast<uint64_t>(d[0]) | (static_cast<uint64_t>(d[1] & 0xFFu) << 32);
+    b.stride = (d[1] >> 16) & 0x3FFFu;
+    b.records = d[2];
+    b.data_format = (d[3] >> 15) & 0xFu;
+    b.num_format = (d[3] >> 19) & 0x7u;
+    b.type = (d[3] >> 30) & 0x3u;
+    return b;
+}
+
+/* V# data/num format -> Vulkan attribute format and component count.  The pairs
+ * are the GCN formats shadPS4 maps for vertex fetch (video_core/amdgpu/
+ * pixel_format.h:14-85, DataFormat/NumberFormat). */
+static bool vertex_format(uint32_t dfmt, uint32_t nfmt, VkFormat& format,
+                          uint32_t& components) {
+    if (nfmt == 7u) { // Float
+        switch (dfmt) {
+            case 4: format = VK_FORMAT_R32_SFLOAT; components = 1; return true;
+            case 11: format = VK_FORMAT_R32G32_SFLOAT; components = 2; return true;
+            case 13: format = VK_FORMAT_R32G32B32_SFLOAT; components = 3; return true;
+            case 14: format = VK_FORMAT_R32G32B32A32_SFLOAT; components = 4; return true;
+            case 2: format = VK_FORMAT_R16_SFLOAT; components = 1; return true;
+            case 5: format = VK_FORMAT_R16G16_SFLOAT; components = 2; return true;
+            case 12: format = VK_FORMAT_R16G16B16A16_SFLOAT; components = 4; return true;
+            default: return false;
+        }
+    }
+    if (nfmt == 0u) { // Unorm
+        switch (dfmt) {
+            case 1: format = VK_FORMAT_R8_UNORM; components = 1; return true;
+            case 3: format = VK_FORMAT_R8G8_UNORM; components = 2; return true;
+            case 10: format = VK_FORMAT_R8G8B8A8_UNORM; components = 4; return true;
+            default: return false;
+        }
+    }
+    return false;
+}
+
 void CommandProcessor::handleDrawIndexAuto(const Pm4Packet& packet, VkCommandBuffer) {
     if (packet.count < 1) return;
 
     updatePipelineState();
     state_.draws_decoded++;
+
+    /* A guest draw names its own vertex and pixel programs through SH 0x48/0x49 and
+     * 0x08/0x09; those programs drive the draw.  With no program bound the bootstrap
+     * stream (the pre-translator tests) keeps its old path. */
+    if (readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_LO_VS)) ||
+        readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_HI_VS)) ||
+        readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_LO_PS)) ||
+        readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_HI_PS))) {
+        tryTranslatedDraw(packet.payload[0]);
+        return;
+    }
 
     const uint32_t index_count = packet.payload[0];
     const uint32_t draw_initiator = packet.count >= 2 ? packet.payload[1] : 0u;
@@ -315,6 +394,155 @@ void CommandProcessor::handleDrawIndexAuto(const Pm4Packet& packet, VkCommandBuf
                                 sizeof err))
         fprintf(stderr, "[draw] DRAW_INDEX_AUTO: %s\n", err[0] ? err : "failed");
     state_.pipeline.dirty = false;
+}
+
+bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
+    if (!renderer_ || !resolve_)
+        return false;
+    if (index_count < 3u) {
+        fprintf(stderr, "[draw] guest-program draw: %u index(es)\n", index_count);
+        return false;
+    }
+
+    /* A GCN program address is SH_LO << 8 | SH_HI[7:0] << 40 (the encoding the runtime's
+     * program scanner already uses, src/runtime/modules/libgnmdriver.c:2094). */
+    const uint64_t vs_addr =
+        (static_cast<uint64_t>(readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_LO_VS))) << 8) |
+        (static_cast<uint64_t>(readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_HI_VS)) & 0xFFu) << 40);
+    const uint64_t ps_addr =
+        (static_cast<uint64_t>(readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_LO_PS))) << 8) |
+        (static_cast<uint64_t>(readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_HI_PS)) & 0xFFu) << 40);
+
+    auto load_program = [&](uint64_t addr, const char* stage,
+                            std::vector<uint32_t>& body) -> bool {
+        const uint8_t* header = resolveGpuAddress(addr, 8);
+        if (!header) {
+            fprintf(stderr, "[draw] guest-program draw: %s program 0x%llx does not resolve\n", stage,
+                    (unsigned long long)addr);
+            return false;
+        }
+        uint32_t magic = 0;
+        memcpy(&magic, header, 4);
+        if (magic != 0xBEEB03FFu) {
+            fprintf(stderr, "[draw] guest-program draw: %s at 0x%llx starts 0x%08x, not 0xBEEB03FF\n",
+                    stage, (unsigned long long)addr, magic);
+            return false;
+        }
+        static const size_t tries[] = {4096, 2048, 1024, 512, 256, 128, 64};
+        const uint8_t* code = nullptr;
+        size_t bytes = 0;
+        for (size_t n : tries) {
+            code = resolveGpuAddress(addr + 8, n);
+            if (code) {
+                bytes = n;
+                break;
+            }
+        }
+        if (!code) {
+            fprintf(stderr, "[draw] guest-program draw: %s program body at 0x%llx does not resolve\n",
+                    stage, (unsigned long long)(addr + 8));
+            return false;
+        }
+        body.resize(bytes / 4);
+        memcpy(body.data(), code, body.size() * 4);
+        return true;
+    };
+
+    std::vector<uint32_t> vs_code, ps_code;
+    if (!load_program(vs_addr, "VS", vs_code) || !load_program(ps_addr, "PS", ps_code))
+        return false;
+
+    /* The draw's fetch descriptors: V# n at SH 0x54 + 4n.  Each descriptor that carries
+     * records becomes Vulkan binding n with attribute n at offset 0, its stride and format
+     * taken from the descriptor.  The mapping of slots to shader semantics through
+     * VGT_VERTEX_BUFFER_TABLE is not decoded yet (B71); the slot order is the guest's. */
+    VkVertexInputBindingDescription bindings[4]{};
+    VkVertexInputAttributeDescription attributes[4]{};
+    Renderer::TranslatedVertexStream streams[4]{};
+    GcnVertexLayout layout;
+    uint32_t binding_count = 0;
+    for (uint32_t i = 0; i < 4u; i++) {
+        const uint32_t reg = static_cast<uint32_t>(RegAddr::SH_VS_VERTEX_BUFFER) + i * 4u;
+        uint32_t d[4];
+        for (uint32_t k = 0; k < 4u; k++)
+            d[k] = readShReg(reg + k);
+        const BufferDescriptor v = decode_vsharp(d);
+        if (v.base == 0 || v.records == 0)
+            break;
+        if (v.type != 0u) {
+            fprintf(stderr, "[draw] guest-program draw: V#%u is not a buffer (type %u)\n", i, v.type);
+            return false;
+        }
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        uint32_t components = 0;
+        if (!vertex_format(v.data_format, v.num_format, format, components)) {
+            fprintf(stderr, "[draw] guest-program draw: V#%u data_format %u / num_format %u is "
+                            "not a vertex format this port maps\n", i, v.data_format, v.num_format);
+            return false;
+        }
+        if (v.stride == 0 || v.records < index_count) {
+            fprintf(stderr, "[draw] guest-program draw: V#%u stride %u, %u records, %u indexes\n",
+                    i, v.stride, v.records, index_count);
+            return false;
+        }
+        const size_t bytes = static_cast<size_t>(v.stride) * v.records;
+        const uint8_t* src = resolveGpuAddress(v.base, bytes);
+        if (!src) {
+            fprintf(stderr, "[draw] guest-program draw: V#%u window 0x%llx+%zu does not resolve\n", i,
+                    (unsigned long long)v.base, bytes);
+            return false;
+        }
+        bindings[binding_count] = {i, v.stride, VK_VERTEX_INPUT_RATE_VERTEX};
+        attributes[binding_count] = {i, i, format, 0};
+        streams[binding_count] = {src, bytes};
+        layout.components.push_back(components);
+        binding_count++;
+    }
+    if (binding_count == 0) {
+        fprintf(stderr, "[draw] guest-program draw: no V# descriptors at SH 0x54\n");
+        return false;
+    }
+
+    GcnTranslation vs = translateGcnProgram(vs_code.data(), vs_code.size(), GcnStage::Vertex, layout);
+    if (!vs.ok) {
+        fprintf(stderr, "[draw] guest-program draw refused: vertex shader: %s\n", vs.error.c_str());
+        return false;
+    }
+    fprintf(stderr, "[shader] VS 0x%llx: %u instructions -> %zu SPIR-V words\n",
+            (unsigned long long)vs_addr, vs.instructions, vs.spirv.size());
+    GcnTranslation ps = translateGcnProgram(ps_code.data(), ps_code.size(), GcnStage::Fragment, layout);
+    if (!ps.ok) {
+        fprintf(stderr, "[draw] guest-program draw refused: pixel shader: %s\n", ps.error.c_str());
+        return false;
+    }
+    fprintf(stderr, "[shader] PS 0x%llx: %u instructions -> %zu SPIR-V words\n",
+            (unsigned long long)ps_addr, ps.instructions, ps.spirv.size());
+
+    std::vector<uint16_t> indices(index_count);
+    for (uint32_t i = 0; i < index_count; i++)
+        indices[i] = static_cast<uint16_t>(i);
+
+    Renderer::TranslatedDraw draw;
+    draw.vs = &vs.spirv;
+    draw.ps = &ps.spirv;
+    draw.binding_count = binding_count;
+    draw.attribute_count = binding_count;
+    draw.stream_count = binding_count;
+    for (uint32_t i = 0; i < binding_count; i++) {
+        draw.bindings[i] = bindings[i];
+        draw.attributes[i] = attributes[i];
+        draw.streams[i] = streams[i];
+    }
+    draw.indices = indices.data();
+    draw.index_count = index_count;
+
+    char err[160] = {0};
+    if (!renderer_->drawTranslated(draw, err, sizeof err)) {
+        fprintf(stderr, "[draw] guest-program draw: %s\n", err[0] ? err : "failed");
+        return false;
+    }
+    state_.pipeline.dirty = false;
+    return true;
 }
 
 /* SET_SH_REG: payload[0] is the SH register, payload[1..] its values (the guest's own packet
@@ -619,14 +847,14 @@ uint32_t CommandProcessor::readContextReg(uint32_t reg) const {
 
 void CommandProcessor::updatePipelineState() {
     // Build pipeline state from current register values
-    // Shader programs
+    // Shader programs: address = SH_LO << 8 | SH_HI[7:0] << 40.
     uint64_t vs_lo = readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_LO_VS));
     uint64_t vs_hi = readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_HI_VS));
-    state_.pipeline.vs.gpu_addr = (vs_hi << 32) | vs_lo;
+    state_.pipeline.vs.gpu_addr = (vs_lo << 8) | ((vs_hi & 0xFFu) << 40);
 
     uint64_t ps_lo = readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_LO_PS));
     uint64_t ps_hi = readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_HI_PS));
-    state_.pipeline.ps.gpu_addr = (ps_hi << 32) | ps_lo;
+    state_.pipeline.ps.gpu_addr = (ps_lo << 8) | ((ps_hi & 0xFFu) << 40);
 
     // User data (shader constants)
     for (int i = 0; i < 16; i++) {

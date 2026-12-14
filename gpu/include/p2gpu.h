@@ -74,6 +74,13 @@ int p2_gpu_read_pixels(p2_gpu *gpu, void *out, size_t bytes);
 /* Why the last call failed, or "" if it did not. */
 const char *p2_gpu_last_error(p2_gpu *gpu);
 
+/* Translation counters for a run: guest programs that became SPIR-V modules, and
+ * instructions refused because their opcode/encoding is outside the supported set. */
+uint64_t p2_gpu_translated_shader_count(void);
+uint64_t p2_gpu_unsupported_opcode_count(void);
+/* Copies the last translated module for a stage (0 = vertex, 1 = fragment), for spirv-val. */
+size_t p2_gpu_last_translated_spirv(int stage, uint32_t *out, size_t capacity);
+
 /* Version of the module, so a log line can name it. */
 const char *p2gpu_version(void);
 

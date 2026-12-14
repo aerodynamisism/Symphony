@@ -61,3 +61,13 @@ Local fixes recorded
   p2_gpu_addr_resolver and p2_gpu_submit_resolved() for absolute guest GPU addresses. The
   bootstrap vertex payload (position/colour/uv, 40 B) and the SET_RESOURCES packet wrapper remain
   this port's stand-ins until the GCN fetch shader and the guest's own SET_RESOURCES are decoded.
+- 2026-12-14 (om): shader_translator.hpp/cpp rewritten as a scoped port of shadPS4
+  src/shader_recompiler (GPL-2.0-or-later): encoding detection and field extraction from
+  frontend/decode.cpp:19-47,61-104,521-694 and frontend/opcodes.h:2384-2428; opcode numbers
+  from frontend/opcodes.h; operand fields/constants from frontend/decode.cpp:333-352,
+  frontend/opcodes.h:2562-2591, frontend/translate/translate.cpp:356-441; lowering semantics
+  from frontend/translate/{vector_interpolation.cpp,export.cpp,vector_memory.cpp}; module
+  section ordering from backend/spirv/emit_spirv.cpp. The SPIR-V text writer is local. The
+  previous local stub translator was removed. command_processor.cpp resolves SH program
+  addresses, decodes V#s at 0x54/0x58/0x5C into a Vulkan vertex layout, and refuses unsupported
+  opcodes/descriptor formats. renderer.cpp adds drawTranslated() with translated pipelines.

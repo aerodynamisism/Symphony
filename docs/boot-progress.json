@@ -54,10 +54,10 @@
    "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
    "GPU: 100 % - the title page is the guest's own composite, 10 of 10 dumped frames at 100.0 % lit and median 1,293 colours against the reference's 1,362. The sampler now filters as the guest asks (bilinear, measured on 68,578 sampled draws), so the cloud layer is smooth; the remaining fidelity defect is that every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.), which the guest never submits (B63).",
    "Audio/input/save/profile: the pad is polled for the whole run and save reads, dialogs and ATRAC9 work. A Cross press sets OrbisProfileData+0xb0 bit 1 at 0x403b154a and the App pump 0x40014030 runs; the switch then cycles 0 -> 1 -> 2 -> 5 -> 2, and the screen install (state 4) needs the profile job's phase 3, which is never written.",
-   "Next: attribute the title submission's ~2.1 s with P2_GPU_COMPOSE_STATS=1, stage by stage and draw class by draw class, then take the largest one - the blended full-target fades that run through the per-pixel loop - to the row path."
+   "Next: decode the guest stream's PS program binding, SMRD user-data loads and the vertex fetch table so the game's own shaders translate, then compare readback against the composer."
   ]
  },
- "stop": "(ol) libSceGnmDriver's own submit exports now decode the guest's DCB bytes and record Vulkan draws: a real 45 s guest run hands 821 command buffers to the backend and 186 of them draw, and the HLE-only test reads back a textured quad. Guest shaders are still untranslated, so no guest pixel is presented yet.",
+ "stop": "(om) the vendored gpu/ path loads GCN VS/PS from SH program registers, translates a ported shadPS4 opcode subset to spirv-val-accepted SPIR-V and draws guest-shaped shaders through sceGnmSubmitCommandBuffers (TL R252/R63/R0, 36000 px); 0 real guest shaders translated.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,8 +104,8 @@
   {
    "name": "GPU (software composition)",
    "value": 100,
-   "detail": "(ol) sceGnmSubmitCommandBuffers decodes the guest's own DCB (real PM4 headers, V# at SH 0x54, T# records) into Vulkan; 186 guest buffers drew in a 45 s run, gnm_hle reads back 16,000 px",
-   "gap": "host-only: GCN shader translation, fetch tables, tiled T# upload and the composer presenter are open; colour ratio 0.949, text drops its leading cell (B63, B70, B71)"
+   "detail": "(om) GCN VS/PS bytes from SH 0x48/0x08 translate (ported shadPS4 tables/ops) and draw through the HLE export: spirv-val ok, TL R252/63/0, 36000 px; 0 real guest shaders translated.",
+   "gap": "real guest shaders untranslated (1319 draws refused pre-decode), SMRD/fetch-table/user-data, tiled T# and composer presenter open (B71)"
   },
   {
    "name": "Audio, input, save, profile",
@@ -114,11 +114,11 @@
    "gap": "no guest thread is parked in a completable HLE call; the profile's arm 0x403af0e0 and the pump 0x40014030 stay at 0 hits because the title's app layer never starts."
   }
  ],
- "next_measurement": "Port shadPS4's GCN-to-SPIR-V backend for the guest's shaders, decode the vertex fetch tables and real SET_RESOURCES wrapper, and present the backend's target.",
+ "next_measurement": "Decode the guest stream's PS program binding, SMRD user-data loads and VGT_VERTEX_BUFFER_TABLE so the game's own VS/PS binaries reach translation.",
  "verified": [
-  "(oj) build clean, ctest 35/35; gpu_frame draws an indexed quad through spirv-val'd shaders on radv - host-only, not guest-verified.",
   "(ok) build clean, ctest 36/36; gpu_stream draws a textured quad from a PM4 stream via p2_gpu_submit - host-only.",
-  "(ol) build clean, ctest 37/37; gnm_hle submits only via sceGnmSubmitCommandBuffers and reads a textured quad - host-only."
+  "(ol) build clean, ctest 37/37; gnm_hle submits only via sceGnmSubmitCommandBuffers and reads a textured quad - host-only.",
+  "(om) ctest 37/37; gnm_hle translates guest-shaped GCN shaders via the HLE export, spirv-val ok, TL R252/63/0, 36000 px - host-only."
  ],
  "phases": [
   {

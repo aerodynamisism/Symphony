@@ -145,6 +145,15 @@ void Renderer::shutdown() {
     }
     shader_cache_.clear();
 
+    for (auto& [hash, pipeline] : translated_pipelines_) {
+        if (pipeline.pipeline) vkDestroyPipeline(config_.device, pipeline.pipeline, nullptr);
+        if (pipeline.layout) vkDestroyPipelineLayout(config_.device, pipeline.layout, nullptr);
+    }
+    translated_pipelines_.clear();
+    for (auto& buffer : translated_vbufs_)
+        destroyBuffer(buffer);
+    destroyBuffer(translated_ibuf_);
+
     // Destroy framebuffers
     for (auto fb : config_.swapchain_framebuffers) {
         if (fb) vkDestroyFramebuffer(config_.device, fb, nullptr);
@@ -802,13 +811,18 @@ VkFormat Renderer::findSupportedFormat(const std::vector<VkFormat>& candidates,
 }
 
 VulkanPipeline Renderer::createPipeline(const PipelineKey& key) {
+    /* The bootstrap pass-through shaders, both validated by spirv-val in the gpu_frame test. */
+    return createGraphicsPipeline(key, buildBootstrapVertexShader(),
+                                  buildBootstrapFragmentShader());
+}
+
+VulkanPipeline Renderer::createGraphicsPipeline(const PipelineKey& key,
+                                                const std::vector<uint32_t>& vs_spirv,
+                                                const std::vector<uint32_t>& ps_spirv) {
     VulkanPipeline pipeline;
 
-    /* Real shader modules: the bootstrap pass-through shaders, both validated by spirv-val in
-     * the gpu_frame test. The previous version passed two null modules to
-     * vkCreateGraphicsPipelines, which creates no pipeline at all (2026-12-14 (oj)). */
-    VkShaderModule vs_module = createShaderModule(buildBootstrapVertexShader());
-    VkShaderModule ps_module = createShaderModule(buildBootstrapFragmentShader());
+    VkShaderModule vs_module = createShaderModule(vs_spirv);
+    VkShaderModule ps_module = createShaderModule(ps_spirv);
     if (!vs_module || !ps_module) {
         if (vs_module) vkDestroyShaderModule(config_.device, vs_module, nullptr);
         if (ps_module) vkDestroyShaderModule(config_.device, ps_module, nullptr);
@@ -833,20 +847,40 @@ VulkanPipeline Renderer::createPipeline(const PipelineKey& key) {
     shader_stages[1].module = ps_module;
     shader_stages[1].pName = "main";
 
-    const VkVertexInputBindingDescription binding = {0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
-    const VkVertexInputAttributeDescription attributes[3] = {
+    const VkVertexInputBindingDescription bootstrap_binding = {
+        0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    const VkVertexInputAttributeDescription bootstrap_attributes[3] = {
         {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
         {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
         {2, 0, VK_FORMAT_R32G32_SFLOAT, 32},
     };
 
-    // Vertex input: one interleaved stream, position, colour and uv
+    // Vertex input: the decoded V# layout, or the bootstrap interleaved stream.
+    const bool decoded_layout = key.vertex_binding_count != 0;
     VkPipelineVertexInputStateCreateInfo vertex_input = {};
     vertex_input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    vertex_input.vertexBindingDescriptionCount = 1;
-    vertex_input.pVertexBindingDescriptions = &binding;
-    vertex_input.vertexAttributeDescriptionCount = 3;
-    vertex_input.pVertexAttributeDescriptions = attributes;
+    std::vector<VkVertexInputBindingDescription> used_bindings;
+    std::vector<VkVertexInputAttributeDescription> used_attributes;
+    if (decoded_layout) {
+        for (uint32_t i = 0; i < key.vertex_binding_count; i++) {
+            used_bindings.push_back({key.vertex_bindings[i].binding,
+                                     key.vertex_bindings[i].stride,
+                                     key.vertex_bindings[i].input_rate});
+        }
+        for (uint32_t i = 0; i < key.vertex_attribute_count; i++) {
+            used_attributes.push_back({key.vertex_attributes[i].location,
+                                       key.vertex_attributes[i].binding,
+                                       key.vertex_attributes[i].format,
+                                       key.vertex_attributes[i].offset});
+        }
+    } else {
+        used_bindings.push_back(bootstrap_binding);
+        used_attributes.assign(bootstrap_attributes, bootstrap_attributes + 3);
+    }
+    vertex_input.vertexBindingDescriptionCount = static_cast<uint32_t>(used_bindings.size());
+    vertex_input.pVertexBindingDescriptions = used_bindings.data();
+    vertex_input.vertexAttributeDescriptionCount = static_cast<uint32_t>(used_attributes.size());
+    vertex_input.pVertexAttributeDescriptions = used_attributes.data();
 
     // Input assembly
     VkPipelineInputAssemblyStateCreateInfo input_assembly = {};
@@ -928,6 +962,158 @@ VulkanPipeline Renderer::createPipeline(const PipelineKey& key) {
     pipeline.desc_set = desc_sets_[config_.current_frame];
 
     return pipeline;
+}
+
+static uint64_t hashSpirv(const std::vector<uint32_t>& words) {
+    uint64_t h = 1469598103934665603ull;
+    for (uint32_t w : words) {
+        h ^= w;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_len) {
+    const VkFramebuffer framebuffer = target_fb_ ? target_fb_ :
+        (config_.swapchain_framebuffers.empty() ? VK_NULL_HANDLE :
+         config_.swapchain_framebuffers[config_.current_frame % config_.swapchain_framebuffers.size()]);
+    if (!config_.device || !framebuffer) {
+        snprintf(err, err ? err_len : 0, "No render target");
+        return false;
+    }
+    if (!draw.vs || !draw.ps || draw.vs->empty() || draw.ps->empty() || !draw.indices ||
+        draw.index_count < 3 || draw.binding_count == 0 || draw.binding_count > 4 ||
+        draw.stream_count != draw.binding_count || draw.attribute_count == 0) {
+        snprintf(err, err ? err_len : 0, "Empty translated draw");
+        return false;
+    }
+
+    PipelineKey key;
+    key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    key.vs_hash = hashSpirv(*draw.vs);
+    key.ps_hash = hashSpirv(*draw.ps);
+    key.rt_format = config_.swapchain_format;
+    key.rt_count = 1;
+    key.vertex_binding_count = draw.binding_count;
+    key.vertex_attribute_count = draw.attribute_count;
+    for (uint32_t i = 0; i < draw.binding_count; i++) {
+        key.vertex_bindings[i].binding = draw.bindings[i].binding;
+        key.vertex_bindings[i].stride = draw.bindings[i].stride;
+        key.vertex_bindings[i].input_rate = draw.bindings[i].inputRate;
+    }
+    for (uint32_t i = 0; i < draw.attribute_count; i++) {
+        key.vertex_attributes[i].location = draw.attributes[i].location;
+        key.vertex_attributes[i].binding = draw.attributes[i].binding;
+        key.vertex_attributes[i].format = draw.attributes[i].format;
+        key.vertex_attributes[i].offset = draw.attributes[i].offset;
+    }
+
+    const uint64_t hash = PipelineKeyHash{}(key);
+    auto cached = translated_pipelines_.find(hash);
+    if (cached == translated_pipelines_.end()) {
+        VulkanPipeline created = createGraphicsPipeline(key, *draw.vs, *draw.ps);
+        if (!created.pipeline) {
+            if (created.layout) vkDestroyPipelineLayout(config_.device, created.layout, nullptr);
+            snprintf(err, err ? err_len : 0, "Translated pipeline creation failed");
+            return false;
+        }
+        cached = translated_pipelines_.emplace(hash, created).first;
+    }
+
+    const size_t frame = config_.current_frame;
+    VkCommandBuffer cmd = config_.command_buffers[frame];
+    VkFence fence = config_.in_flight_fences[frame];
+    vkWaitForFences(config_.device, 1, &fence, VK_TRUE, UINT64_MAX);
+    vkResetFences(config_.device, 1, &fence);
+    vkResetCommandBuffer(cmd, 0);
+
+    VkCommandBufferBeginInfo begin_info = {};
+    begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(cmd, &begin_info) != VK_SUCCESS) {
+        snprintf(err, err ? err_len : 0, "Command buffer begin failed");
+        return false;
+    }
+
+    VkClearValue clear = {};
+    clear.color.float32[0] = 0.1f;
+    clear.color.float32[1] = 0.2f;
+    clear.color.float32[2] = 0.3f;
+    clear.color.float32[3] = 1.0f;
+    VkRenderPassBeginInfo rp_info = {};
+    rp_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rp_info.renderPass = config_.render_pass;
+    rp_info.framebuffer = framebuffer;
+    rp_info.renderArea.extent = config_.swapchain_extent;
+    rp_info.clearValueCount = 1;
+    rp_info.pClearValues = &clear;
+    vkCmdBeginRenderPass(cmd, &rp_info, VK_SUBPASS_CONTENTS_INLINE);
+
+    VkViewport viewport = {};
+    viewport.width = (float)config_.swapchain_extent.width;
+    viewport.height = (float)config_.swapchain_extent.height;
+    viewport.maxDepth = 1.0f;
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    VkRect2D scissor = {};
+    scissor.extent = config_.swapchain_extent;
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cached->second.pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cached->second.layout, 0, 1,
+                            &desc_sets_[frame], 0, nullptr);
+
+    VkDeviceSize offsets[4] = {0, 0, 0, 0};
+    VkBuffer buffers[4] = {};
+    for (uint32_t i = 0; i < draw.binding_count; i++) {
+        const size_t bytes = draw.streams[i].bytes ? draw.streams[i].bytes : 1;
+        if (!translated_vbufs_[i].buffer || translated_vbufs_[i].size < bytes) {
+            translated_vbufs_[i] = createBuffer(
+                bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        }
+        if (!translated_vbufs_[i].buffer || !translated_vbufs_[i].mapped) {
+            snprintf(err, err ? err_len : 0, "Vertex stream %u creation failed", i);
+            return false;
+        }
+        updateBuffer(translated_vbufs_[i], draw.streams[i].data, draw.streams[i].bytes);
+        buffers[i] = translated_vbufs_[i].buffer;
+    }
+    vkCmdBindVertexBuffers(cmd, 0, draw.binding_count, buffers, offsets);
+
+    const VkDeviceSize ib_bytes = (VkDeviceSize)draw.index_count * sizeof(uint16_t);
+    if (!translated_ibuf_.buffer || translated_ibuf_.size < ib_bytes) {
+        translated_ibuf_ = createBuffer(
+            ib_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    }
+    if (!translated_ibuf_.buffer || !translated_ibuf_.mapped) {
+        snprintf(err, err ? err_len : 0, "Index buffer creation failed");
+        return false;
+    }
+    updateBuffer(translated_ibuf_, draw.indices, ib_bytes);
+    vkCmdBindIndexBuffer(cmd, translated_ibuf_.buffer, 0, VK_INDEX_TYPE_UINT16);
+    vkCmdDrawIndexed(cmd, draw.index_count, 1, 0, 0, 0);
+    vkCmdEndRenderPass(cmd);
+
+    if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
+        snprintf(err, err ? err_len : 0, "Command buffer end failed");
+        return false;
+    }
+    VkSubmitInfo submit_info = {};
+    submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit_info.commandBufferCount = 1;
+    submit_info.pCommandBuffers = &cmd;
+    if (vkQueueSubmit(config_.graphics_queue, 1, &submit_info, fence) != VK_SUCCESS) {
+        snprintf(err, err ? err_len : 0, "Translated draw submit failed");
+        return false;
+    }
+    if (vkWaitForFences(config_.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+        snprintf(err, err ? err_len : 0, "Translated draw fence wait failed");
+        return false;
+    }
+    config_.current_frame = (config_.current_frame + 1) % config_.max_frames_in_flight;
+    stats_.draws_submitted++;
+    return true;
 }
 
 bool Renderer::drawIndexed(const Vertex* vertices, uint32_t vertex_count,

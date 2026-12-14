@@ -23522,3 +23522,101 @@ SET_RESOURCES/DRAW_INDEX_AUTO) and the backend's target is not the composer's pr
 
 **Next step.** Port shadPS4's GCN-to-SPIR-V backend for guest shaders, decode the vertex fetch
 tables and the real SET_RESOURCES packet wrapper, and present the backend's target.
+
+## (om) guest-shaped GCN shaders are translated to SPIR-V and drawn through the HLE submit export
+
+**State.** Gate 3 is still NOT MET. The vendored `gpu/` backend now takes the shader programs the
+guest names in SH 0x48/0x49 (VS) and 0x08/0x09 (PS) from guest-addressable memory, decodes the
+GCN bytes with field layouts ported from shadPS4, translates them to SPIR-V and draws with that
+pipeline. The game's own shipped shaders still do not reach translation in a guest run.
+
+**What was wrong, at the root.** `gpu/shader_translator.cpp` was a host-written stub (no real
+operand decode, no SMRD/SOP1 semantics, invalid module ordering) and `gpu/command_processor.cpp`
+never resolved SPI_SHADER_PGM_LO/HI or decoded more than one V#. The draw path called the
+bootstrap shaders for every draw and refused any vertex layout other than the 40-byte stand-in.
+
+**What changed.**
+- `gpu/shader_translator.hpp/.cpp`: replaced the stub with a scoped port of shadPS4's GCN decoder
+  and lowering (`frontend/opcodes.h:2384-2428`, `frontend/decode.cpp:19-47,61-104,521-694`,
+  `frontend/opcodes.h:12-260,749-820,1067-1075,1294-1354,1391-1396`,
+  `frontend/translate/translate.cpp:356-441`, `vector_interpolation.cpp:66-122`,
+  `export.cpp:174-232,240-251`, `vector_memory.cpp:700-715`). Supported instructions:
+  SOP1 `s_mov_b32` (with literal), SOPP `s_nop`/`s_waitcnt`/`s_endpgm`, VOP1 `v_nop`/`v_mov_b32`,
+  VOP2 `v_add_f32`/`v_sub_f32`/`v_subrev_f32`/`v_mul_f32`/`v_mad_f32`, VOP3 add/sub/subrev/mul,
+  VINTRP P1/P2/MOV, EXP pos0/param0..15/mrt0..7, MIMG `image_sample`/`image_sample_lz`, plus
+  inline constants and literal operands. Every other encoding is refused with its name, encoding
+  and dword offset; the draw fails instead of emitting pixels. The SPIR-V 1.0 module writer emits
+  sections in grammar order and declares interface variables in the entry point.
+- `gpu/command_processor.cpp`: `DRAW_INDEX_AUTO` now resolves VS/PS addresses
+  (`SH_LO << 8 | SH_HI[7:0] << 40`), checks the 0xBEEB03FF header, decodes program bodies until
+  `s_endpgm`, translates both stages, and decodes V# descriptors at SH 0x54/0x58/0x5C
+  (`video_core/amdgpu/resource.h:16-35`) into Vulkan bindings/attributes: binding n = V# n,
+  attribute n at offset 0, stride and format from the descriptor (32/16-bit float and 8-bit unorm
+  only; other pairs refuse the draw). The vertex payload is no longer copied into a host struct:
+  the guest's own stream bytes become the vertex buffers. Legacy bootstrap streams with no
+  program registers keep working unchanged.
+- `gpu/renderer.hpp/.cpp`: `drawTranslated()` builds and caches a graphics pipeline from the
+  translated modules and the decoded vertex layout, binds the guest vertex streams and index
+  buffer, and draws into the current target.
+- `gpu/include/p2gpu.h`, `gpu/p2gpu.cpp`: counters `p2_gpu_translated_shader_count()`,
+  `p2_gpu_unsupported_opcode_count()` and `p2_gpu_last_translated_spirv()` for tests.
+- `tests/test_gnm_hle.c`: new case that builds guest-shaped GCN binaries (VS 23 dwords, PS 23
+  dwords, header 0xBEEB03FF) and three V# descriptors in guest heap memory, binds them through SH
+  registers, submits only through `sceGnmSubmitCommandBuffers`, and asserts readback.
+
+**Verification on this host (AMD BC-250, radv).** `gnm_hle` prints:
+
+```
+ok [HLE unbound]: TL B14 G5 R246, centre B129 G0 R127, 16000 drawn pixels
+ok [HLE texture A]: TL B14 G4 R62, centre B129 G0 R32, 15989 drawn pixels
+ok [HLE texture B]: TL B0 G5 R0, centre B0 G0 R0, 16000 drawn pixels
+ok: the HLE export changed the colour: texture A TL R=62, texture B TL R=0
+ok: guest-shaped GCN binaries: VS 23 dwords, PS 23 dwords (header 0xBEEB03FF)
+ok: 2 shader program(s) translated, 0 unsupported opcode(s)
+ok: spirv-val accepted the translated vs module (210 words)
+ok: spirv-val accepted the translated ps module (228 words)
+ok [translated+white]: TL B4 G2 R252, centre B128 G0 R127, 36000 drawn pixels
+ok [translated+texture A]: TL B4 G1 R63, centre B128 G0 R32, 35972 drawn pixels
+ok [translated+texture B]: TL B0 G2 R0, centre B0 G0 R0, 36000 drawn pixels
+ok: translated draw colour TL R: white=252, texture A=63, texture B=0
+PASS: gnm_hle
+```
+
+The translated quad is drawn by the guest-shaped VS (position scaled by an `s_mov` literal 1.5,
+colour and uv exported) and PS (VINTRP interpolation of colour and uv, `image_sample`, multiply,
+EXP MRT0). Untouched pixels stay the clear colour B76 G51 R25. `spirv-val` is at
+`/usr/sbin/spirv-val`; it accepts the bootstrap modules (VS 131 words, FS 135 words) as well as
+the translated modules. `cmake --build build` is warning-clean; `ctest` 37/37.
+
+**A real guest run, with the backend on.** `P2_GPU_BACKEND=1 P2_GNM_LOG=1 ./build/src/p2boot
+Game/CUSA00743 --timeout 45` retires flips as before and prints 1,319 guest-program draw refusals:
+1,243 with `PS at 0x0 starts 0x00000000, not 0xBEEB03FF` (the stream carries no PS program
+address in the draws that reach the backend) and 76 with `no V# descriptors at SH 0x54`.
+**0 shaders reached translation and 0 opcodes were refused at decode time in the guest run.**
+This is not guest-verified rendering: the translated path is proven on the host through the
+real HLE export ABI with guest-shaped bytes, not with the game's own shader binaries.
+
+**Remaining, recorded in B71.** GCN coverage is only the opcode set above (SMRD, SOP2, SOPC,
+VOPC, VOP3 modifiers, VOP3P, DS, MUBUF, MTBUF and the other MIMG forms are refused); the real
+game's programs are expected to need SMRD/user-data handling first. Vertex fetch uses the V# slot
+order; the VGT_VERTEX_BUFFER_TABLE mapping is not decoded. The PS sampler ignores the T#/S#
+SGPR addressing and samples descriptor set 0 binding 1 (the port's SET_RESOURCES binding). SET_*
+breadth, tiled T# upload and the composer presenter are unchanged.
+
+**Reference sweep.** `python3 tools/ref_search.py 'GCN shader recompiler decode SPIR-V shadPS4'`:
+NOT COVERED by all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework,
+RyGT, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The decoder layouts,
+opcode numbers and lowering were read directly from
+`third_party/refs/shadPS4/src/shader_recompiler` (GPL-2.0-or-later) and `video_core/amdgpu`,
+with `file:line` in `gpu/shader_translator.cpp` and the sweep section for (om) in
+`docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run: no composer pixel path changed
+this pass, so `tools/frame_compare.py` would only re-measure the last graded pair. The comparison
+used is the direct readback of the translated draw on the host's radv device quoted above, checked
+against the composer's known clear colour and interpolation pattern.
+
+**Next step.** Decode the real guest stream's PS program binding, SMRD user-data loads and
+VGT_VERTEX_BUFFER_TABLE so the game's own VS/PS binaries reach translation, then check their
+readback against the composer oracle.
