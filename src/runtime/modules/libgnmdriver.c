@@ -9880,7 +9880,7 @@ static int surf_rec_is_surface(const struct surf_rec *r)
 }
 
 /* P2_TARGET_PPM=<hex base>[,<hex base>...] writes each named colour target, as it stands at the
- * present, to out/target-<base>.ppm. Read-only: it resolves the target in guest memory and copies
+ * present, to work/target-<base>.ppm. Read-only: it resolves the target in guest memory and copies
  * bytes out, and changes nothing in the run. It exists because "which buffer holds the picture"
  * cannot be answered from draw counts alone, and a PPM needs no encoder to be exact. */
 static void target_ppm_dump(const char *list, unsigned w, unsigned h)
@@ -9976,7 +9976,7 @@ static void surf_trace_present(unsigned long present_no, uint32_t src_word, unsi
                         lit++;
                 }
                 fclose(f);
-                fprintf(stderr, "[target] flip buffer %d own bytes: out/flip-own.ppm, %lu non-black"
+                fprintf(stderr, "[target] flip buffer %d own bytes: work/flip-own.ppm, %lu non-black"
                                 " of %zu (present alias %s)\n",
                         buf, lit, (size_t)src_w * src_h,
                         g_present_alias[buf] ? "set" : "clear");

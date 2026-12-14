@@ -93,7 +93,7 @@ the reference emulator build — goes to `work/`, so `out/` holds pictures only:
 
 | Folder | Holds |
 | --- | --- |
-| `reference/` | the emulator capture the port is graded against (240 frames of the title screen, `capture/` holds its logs and XDG data) |
+| `reference/` | the emulator capture the port is graded against (240 frames of the title screen); its logs and XDG data live in `work/reference-capture/` |
 | `current/` | the port's own frames, written by `P2_FRAME_DUMP`; cleared at the start of each probe |
 | `oldframes/` | every earlier capture and test dump, one folder per run name, kept for comparison and never graded. A new probe moves the frames of the pass before it here as `<run name>-<time>/`, so a capture is kept and a fresh run is still graded on its own frames only |
 
