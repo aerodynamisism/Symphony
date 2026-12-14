@@ -104,8 +104,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 100,
-   "detail": "(of) the per-pixel loop runs its rows on two threads: title frame 1,468 ms against 2,209 ms, 10 frames at 100.0 % lit",
-   "gap": "colour ratio 0.949; text loses its leading cell (B63, the guest submits none); the title frame is 1.44 s, not 16.7 ms"
+   "detail": "(og) per-pixel arithmetic cut and three row parts: title frame 864 ms (was 1,444), 1.16 flips/s in the title, 10 frames at 100.0 % lit",
+   "gap": "colour ratio 0.949; text loses its leading cell (B63); the title frame is 864 ms of ~37M pixel evaluations, not 16.7 ms"
   },
   {
    "name": "Audio, input, save, profile",
@@ -114,7 +114,7 @@
    "gap": "no guest thread is parked in a completable HLE call; the profile's arm 0x403af0e0 and the pump 0x40014030 stay at 0 hits because the title's app layer never starts."
   }
  ],
- "next_measurement": "Add a second row worker and a four-way split to the per-pixel loop, and measure whether the two cores are saturated or the guest's own submission is the limit.",
+ "next_measurement": "Cut the per-title-frame work: count the pixels of the 152 page draws whose destination already holds the same bytes from the previous frame, and skip the ones that cannot change.",
  "verified": [
   "(ob) build clean, ctest 34/34, 80 s runs: deliveries happen from the notification thread; 0x3af0e0 and 0x14030 still 0 hits.",
   "(oc) build clean, ctest 34/34, 80 s run: 19-thread inventory, usleep fixed, 0x3af0e0 and 0x14030 still 0 hits.",

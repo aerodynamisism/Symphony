@@ -4156,3 +4156,25 @@ the same order, so the bytes do not change. The split is refused while a deferre
 guest-verified: the title frame 2,209.1 -> 1,468.1 ms and the heaviest submission 2,109.3 -> 1,457.2 ms
 on the same build, with the 10-frame dump graded at median 1,292 colours and 100.0 % lit against the
 split-off control's 1,290.
+
+### The pixel loop's exact forms and its three row parts (og)
+
+**Observed.** `P2_GPU_COMPOSE_STATS=1` shows ~30,000 draws of a 115 s run in the per-quad draw, and the
+`the last 16 flips: median ... ms` line (new, `p2_vo_recent_flip_gaps()` in `libvideoout.c`) separates the
+title phase's rate from the presenting-span average. Under (of) the title frame was 1,444.0 ms; the
+submitting thread was descheduled 168 ms of it.
+
+**Now implemented** (`libgnmdriver.c`).
+- `P2_ROWS_WORKERS` is 2: a draw of 131,072 pixels or more splits its rows into three contiguous parts, the
+  first on the submitting thread and one per persistent worker (created once, detached).
+- `unit_tri`: when all three corners of the triangle carry `1.0f` in every channel, the per-pixel tint
+  interpolation is `w0 + w1 + w2` - the same value in the same order as the three products by one, so
+  twelve multiplies per pixel become two adds.
+- A blended pixel whose alpha is exactly `0.0f` is counted but not stored: the blend would write
+  `0 + o*1.0f` into the same byte.
+
+**Measured, guest-verified.** Title median interval 1,444.0 -> 844.0-864.3 ms (0.69 -> 1.16-1.18 flips/s),
+heaviest submission 1,433.6 -> 989.5-1,025.1 ms, the graded 10-frame dump unchanged (median 1,292 colours,
+100.0 % lit, ratio 0.949). The arithmetic cut on its own, single-threaded, is -30 % (2,422.8 -> 1,687.5 ms);
+the third thread on the same arithmetic is a further -25 % (1,123.1 -> 844.0 ms). Status `done`; what
+remains is the work itself (B67/B68).

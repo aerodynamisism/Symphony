@@ -8324,6 +8324,7 @@ static void paint_head_margin(uint8_t *dst, unsigned dw, unsigned dh, unsigned d
  * flush it and paint into rows the other thread owns.
  */
 #define P2_ROW_SPLIT_MIN_PIXELS 131072ull
+#define P2_ROWS_WORKERS 2
 static _Thread_local int t_rows_clip;
 static _Thread_local int t_rows_lo;
 static _Thread_local int t_rows_hi;
@@ -8332,35 +8333,38 @@ struct p2_rows_job {
     uint8_t *dst;
     unsigned dw, dh, dpitch, first, nverts;
     const struct xf_image *im;
+    int lo, hi;
 };
-static pthread_t g_rows_thread;
-static pthread_mutex_t g_rows_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_rows_cv = PTHREAD_COND_INITIALIZER;
-static int g_rows_ready = -1, g_rows_want, g_rows_done, g_rows_rc;
+static struct {
+    pthread_t th;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int started, want, done, rc;
+    struct p2_rows_job job;
+} g_rw[P2_ROWS_WORKERS];
 static unsigned long g_rows_splits, g_rows_jobs;
-static struct p2_rows_job g_rows_job;
 
 static void *p2_rows_worker(void *arg)
 {
-    (void)arg;
+    const unsigned id = (unsigned)(uintptr_t)arg;
     for (;;) {
-        pthread_mutex_lock(&g_rows_mu);
-        while (!g_rows_want)
-            pthread_cond_wait(&g_rows_cv, &g_rows_mu);
-        g_rows_want = 0;
-        const struct p2_rows_job job = g_rows_job;
-        pthread_mutex_unlock(&g_rows_mu);
+        pthread_mutex_lock(&g_rw[id].mu);
+        while (!g_rw[id].want)
+            pthread_cond_wait(&g_rw[id].cv, &g_rw[id].mu);
+        g_rw[id].want = 0;
+        const struct p2_rows_job job = g_rw[id].job;
+        pthread_mutex_unlock(&g_rw[id].mu);
         t_rows_clip = 1;
-        t_rows_lo = (int)(job.dh / 2u);
-        t_rows_hi = (int)job.dh;
-        g_rows_rc = quad_exec_one(job.draw_no, job.dst, job.dw, job.dh, job.dpitch, job.im,
-                                  job.first, job.nverts);
+        t_rows_lo = job.lo;
+        t_rows_hi = job.hi;
+        g_rw[id].rc = quad_exec_one(job.draw_no, job.dst, job.dw, job.dh, job.dpitch, job.im,
+                                    job.first, job.nverts);
         t_rows_clip = 0;
         t_rows_lo = t_rows_hi = 0;
-        pthread_mutex_lock(&g_rows_mu);
-        g_rows_done = 1;
-        pthread_cond_signal(&g_rows_cv);
-        pthread_mutex_unlock(&g_rows_mu);
+        pthread_mutex_lock(&g_rw[id].mu);
+        g_rw[id].done = 1;
+        pthread_cond_signal(&g_rw[id].cv);
+        pthread_mutex_unlock(&g_rw[id].mu);
         g_rows_jobs++;
     }
     return NULL;
@@ -8381,49 +8385,58 @@ static int p2_rows_start(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                          unsigned dpitch, const struct xf_image *im, unsigned first,
                          unsigned nverts)
 {
-    if (!p2_rows_split_on() || dh < 64u)
+    if (!p2_rows_split_on() || dh < P2_ROWS_WORKERS + 1u)
         return 0;
-    if (g_rows_ready < 0) {
-        const int rc = pthread_create(&g_rows_thread, NULL, p2_rows_worker, NULL);
-        g_rows_ready = rc == 0;
-        if (g_rows_ready)
-            pthread_detach(g_rows_thread);
-        else
-            fprintf(stderr,
-                    "[rows] the worker thread did not start (%d), so the per-pixel loop stays on one"
-                    " thread\n",
+    for (unsigned i = 0; i < P2_ROWS_WORKERS; i++) {
+        if (g_rw[i].started)
+            continue;
+        pthread_mutex_init(&g_rw[i].mu, NULL);
+        pthread_cond_init(&g_rw[i].cv, NULL);
+        const int rc = pthread_create(&g_rw[i].th, NULL, p2_rows_worker, (void *)(uintptr_t)i);
+        if (rc != 0) {
+            fprintf(stderr, "[rows] worker %u did not start (%d), so the loop stays as it is\n", i,
                     rc);
+            return 0; /* nothing was handed out yet */
+        }
+        pthread_detach(g_rw[i].th);
+        g_rw[i].started = 1;
     }
-    if (!g_rows_ready)
-        return 0;
-    pthread_mutex_lock(&g_rows_mu);
-    g_rows_job.draw_no = draw_no;
-    g_rows_job.dst = dst;
-    g_rows_job.dw = dw;
-    g_rows_job.dh = dh;
-    g_rows_job.dpitch = dpitch;
-    g_rows_job.im = im;
-    g_rows_job.first = first;
-    g_rows_job.nverts = nverts;
-    g_rows_done = 0;
-    g_rows_want = 1;
-    pthread_cond_signal(&g_rows_cv);
-    pthread_mutex_unlock(&g_rows_mu);
+    const unsigned parts = P2_ROWS_WORKERS + 1u;
+    for (unsigned i = 0; i < P2_ROWS_WORKERS; i++) {
+        pthread_mutex_lock(&g_rw[i].mu);
+        g_rw[i].job.draw_no = draw_no;
+        g_rw[i].job.dst = dst;
+        g_rw[i].job.dw = dw;
+        g_rw[i].job.dh = dh;
+        g_rw[i].job.dpitch = dpitch;
+        g_rw[i].job.im = im;
+        g_rw[i].job.first = first;
+        g_rw[i].job.nverts = nverts;
+        g_rw[i].job.lo = (int)((unsigned long long)dh * (i + 1u) / parts);
+        g_rw[i].job.hi = (int)((unsigned long long)dh * (i + 2u) / parts);
+        g_rw[i].done = 0;
+        g_rw[i].want = 1;
+        pthread_cond_signal(&g_rw[i].cv);
+        pthread_mutex_unlock(&g_rw[i].mu);
+    }
     t_rows_clip = 1;
     t_rows_lo = 0;
-    t_rows_hi = (int)(dh / 2u);
+    t_rows_hi = (int)((unsigned long long)dh / parts);
     g_rows_splits++;
     return 1;
 }
 
-/* Waits for the upper half and clears this thread's clip: no row is written once this returns. */
+/* Waits for every worker's range and clears this thread's clip: no row is written once this
+ * returns. */
 static void p2_rows_join(void)
 {
-    pthread_mutex_lock(&g_rows_mu);
-    while (!g_rows_done)
-        pthread_cond_wait(&g_rows_cv, &g_rows_mu);
-    g_rows_done = 0;
-    pthread_mutex_unlock(&g_rows_mu);
+    for (unsigned i = 0; i < P2_ROWS_WORKERS; i++) {
+        pthread_mutex_lock(&g_rw[i].mu);
+        while (!g_rw[i].done)
+            pthread_cond_wait(&g_rw[i].cv, &g_rw[i].mu);
+        g_rw[i].done = 0;
+        pthread_mutex_unlock(&g_rw[i].mu);
+    }
     t_rows_clip = 0;
     t_rows_lo = t_rows_hi = 0;
 }
@@ -9385,6 +9398,13 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             }
         }
 
+        /* A tint all three corners of this triangle share being exactly 1.0f makes the per-pixel
+         * interpolation the two adds that multiplying by one already is (`x * 1.0f == x` for every
+         * finite x), which is the same value in the same order: no byte moves (2026-12-14 (og)). */
+        int unit_tri = 1;
+        for (unsigned k = 0; k < 4u && unit_tri; k++)
+            if (q.c[ia][k] != 1.0f || q.c[ib][k] != 1.0f || q.c[ic][k] != 1.0f)
+                unit_tri = 0;
         int xa = (int)floorf(tminx) - 2, xb = (int)ceilf(tmaxx) + 2;
         int ya = (int)floorf(tminy) - 2, yb = (int)ceilf(tmaxy) + 2;
         if (xa < bx0)
@@ -9461,8 +9481,12 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                     quad_texel(atlas, aw, ah, u, v, tex);
                 }
                 float cint[4];
-                for (unsigned k = 0; k < 4u; k++)
-                    cint[k] = w0 * q.c[ia][k] + w1 * q.c[ib][k] + w2 * q.c[ic][k];
+                if (unit_tri) {
+                    cint[0] = cint[1] = cint[2] = cint[3] = w0 + w1 + w2;
+                } else {
+                    for (unsigned k = 0; k < 4u; k++)
+                        cint[k] = w0 * q.c[ia][k] + w1 * q.c[ib][k] + w2 * q.c[ic][k];
+                }
                 /* An unblended textured draw does not paint a texel the guest's own texture says
                  * is transparent: the UI draws sample a BC3 page whose alpha is their coverage
                  * (33.5 % of the page is alpha 0), and writing those texels as opaque is what
@@ -9493,6 +9517,14 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                     a = 1.0f;
                 uint8_t *o = row + (size_t)x * 4u;
                 if (blend) {
+                    /* An alpha of exactly zero leaves every channel as it stands: the blend below
+                     * would store `0 + o * 1.0f` back into the same byte. The pixel is still this
+                     * draw's (it is counted, so the budget and the route reports do not move), but
+                     * the destination is not touched (2026-12-14 (og)). */
+                    if (a == 0.0f) {
+                        written++;
+                        continue;
+                    }
                     o[0] = (uint8_t)(r * a * 255.0f + (float)o[0] * (1.0f - a));
                     o[1] = (uint8_t)(g * a * 255.0f + (float)o[1] * (1.0f - a));
                     o[2] = (uint8_t)(b * a * 255.0f + (float)o[2] * (1.0f - a));

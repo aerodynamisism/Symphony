@@ -4741,6 +4741,29 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                                   k ? ", " : "", tops[k], top_at[k]);
                 snprintf(gap_line + n, sizeof(gap_line) - (size_t)n, "\n");
                 write_str(gap_line);
+                /* The title phase's own rate: the median of the newest intervals, so the
+                 * presenting-span average (dominated by the loading phase) is not the only figure
+                 * a frame-cost change is judged on (2026-12-14 (og)). */
+                double rec[16];
+                const unsigned nrec = p2_vo_recent_flip_gaps(rec, 16u);
+                if (nrec >= 3u) {
+                    double srt[16];
+                    memcpy(srt, rec, nrec * sizeof *srt);
+                    for (unsigned x = 1; x < nrec; x++)
+                        for (unsigned y = x; y > 0u && srt[y - 1u] > srt[y]; y--) {
+                            const double t = srt[y];
+                            srt[y] = srt[y - 1u];
+                            srt[y - 1u] = t;
+                        }
+                    const double med = (nrec & 1u) ? srt[nrec / 2u]
+                                                   : 0.5 * (srt[nrec / 2u - 1u] + srt[nrec / 2u]);
+                    char rate_line[192];
+                    snprintf(rate_line, sizeof(rate_line),
+                             "       the last %u flips: median %.1f ms (%.2f flips/s) - the title "
+                             "phase's own rate\n",
+                             nrec, med, med > 0.0 ? 1000.0 / med : 0.0);
+                    write_str(rate_line);
+                }
             }
             {
                 /* The same question from the guest's side: how long its worst submission waited in

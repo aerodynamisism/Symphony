@@ -4809,7 +4809,8 @@ table is **NOT COVERED** by any checkout.
 | B93 | (fixed in oc) `sceKernelUsleep` returned early on a signal | `nanosleep(&ts, NULL)` does not report the remaining time | — | **implemented**: the full duration is now slept | `src/runtime/modules/libkernel.c:445-462` |
 | B84 | the profile's listener is not in the fan-out's four records | unchanged | the title's app layer | open | `work/logs/oc1.log` (`0 hit(s) at 0x3af0e0`) |
 | B66 | the title frame costs ~37M per-pixel evaluations per flip | one thread ran every full-target and batched quad through the per-pixel loop; the 152 page draws are animated magnified atlas sub-rects, so no geometry-keyed batch path can copy them | the per-pixel loop in `quad_exec_one()`, the row split (`p2_rows_start`) | **implemented** + `unit-tested` (ctest 34/34) + **guest-verified** (title frame 2,209 -> 1,468 ms, heaviest submission 2,109 -> 1,457 ms, same frames) | `[compose-stats]` per-quad 45,984 -> 35,038 ms; 75 s and 115 s A/B pairs with `P2_GPU_ROW_SPLIT=0` |
-| B67 | the title frame is 1.47 s against a 16.7 ms budget after the two-way split | the loop now uses two threads of two cores and 168-179 ms of the submitting thread is descheduled; the remaining cost is the per-pixel arithmetic itself | B66's split, a wider split, or a cheaper exact pixel | **implemented** (B66), `guest-verified` for the 1.34-1.44x gain only | `[compose-stats]` per-quad 35,038 ms; flip interval 1,444 ms |
+| B67 | the title frame is 864 ms against a 16.7 ms budget (~37M pixel evaluations) | the software sampler writes every pixel of every draw on two cores; the loop now runs three row parts over two workers and its unit-tint/zero-alpha forms are exact but the work per frame is still whole-frame | the per-pixel loop, the row pool (`p2_rows_start`), and a way to write fewer pixels | **fixed for this pass** (three parts + arithmetic cut), `unit-tested` (ctest 34/34), `guest-verified` (title interval 1,444 -> 844 ms, heaviest 1,434 -> 990 ms) | `the last 16 flips: median 844-864 ms`; `[compose-stats]` per-pixel loop 25,013 draws; `[rows]` no worker failed to start |
+| B68 | the presenting-span flip rate cannot read 9/s while the title is 1.16 flips/s | the span averages a ~9 flips/s loading phase with the title; the title would need a ~111 ms frame, i.e. ~8x less work | B67 | **open**, measured | `the last 16 flips: median 864.3 ms (1.16 flips/s)` against `flips: 5.5/s over the presenting span` |
 | B65 | the pump gate bit is never set | unchanged | B84 | open | `work/logs/oc1.log` |
 
 ## (ob) the 0x6b93d0 wait and the second NP delivery point
@@ -5146,3 +5147,17 @@ CPU rasteriser to split, so the split is arranged from this runtime's own loop.
 **What the sweep decided.** Nothing was copied. The split is a property of `quad_exec_one()`'s own row
 loop: disjoint row ranges, no lock in the body, no reduction across rows. The only check on the design
 is the measured A/B (title frame 2,209.1 -> 1,468.1 ms, `P2_GPU_ROW_SPLIT=0` against the default).
+
+## (og) the per-pixel arithmetic and the row pool: no checkout has a CPU blend loop
+
+### `skip transparent pixel blend`
+
+NOT COVERED by all 21 checkouts: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT,
+Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4.
+
+### `premultiplied alpha zero skip`
+
+NOT COVERED by all 21 checkouts, the same list. Every reference hands blending to the GPU; none has a CPU
+pixel loop whose zero-alpha store could be skipped, so both changes are this runtime's own and nothing was
+copied.

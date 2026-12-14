@@ -23014,3 +23014,78 @@ port-local arrangement of this runtime's own software sampler; nothing was copie
 **Next step.** The loop is now ~1,434 ms of a title frame with two halves of one worker: give it a second
 worker and a four-way split, and measure whether the two cores are saturated or the frame is bound by the
 guest's own submission (the 168-179 ms descheduled on the submitting thread is the first sign).
+
+## (og) the pixel loop's arithmetic gets cheaper and its rows go to two workers: title frame 1,444 -> 844 ms
+
+**Task.** Beat 7.8 flips/s and 1,444 ms with the same bytes; the stretch target was a title interval well
+under 1,100 ms (9 flips/s over the presenting span). Measure the title phase's own rate instead of the
+presenting-span average, which the ~55 s loading phase dominates.
+
+**The metric, made honest.** `src/runtime/modules/libvideoout.c` now keeps a ring of the newest 32 flip
+intervals (`p2_vo_recent_flip_gaps()`), and the end-of-run report prints
+`the last 16 flips: median X ms (Y flips/s) - the title phase's own rate` (`src/boot/boot.c`). Every
+number below is that line, on the same probe, same 115 s, exit 0, 0 unresolvable.
+
+**Ablation on the guest (all 115 s, `scripts/headless_probe.sh`, frames graded the same way).**
+
+| Configuration | title median interval | title flips/s | heaviest submission | span flips/s |
+| --- | --- | --- | --- | --- |
+| (of) two-way split, old arithmetic (`oe2-c`) | 1,444.0 ms | 0.69 | 1,433.6 ms | 5.3 |
+| new arithmetic, no split (`og-b`) | 1,687.5 ms | 0.59 | 1,924.3 ms | 5.0 |
+| new arithmetic, two-way split (`og-c`) | 1,123.1 ms | 0.89 | 1,344.4 ms | 5.3 |
+| new arithmetic, three-way split (`og-a`) | 844.0 ms | 1.18 | 989.5 ms | 5.6 |
+| final verification run (`og-d`) | **864.3 ms** | **1.16** | **1,025.1 ms** | **5.5** |
+
+Two independent wins, each decided by wall clock:
+- **The arithmetic cut alone, single-threaded:** the (of) single-thread baseline (`oe2-d`) was 2,422.8 ms;
+  with the cut it is 1,687.5 ms, so the cut is -30 % of one thread's work.
+- **The third thread on the same arithmetic:** 1,123.1 -> 844.0 ms (-25 %). The cores were *not* saturated:
+  the submitting thread spent 168 ms descheduled with one worker and 242-252 ms with two, so extra
+  parallelism still bought wall time. The pool therefore stays at two persistent workers (three row parts);
+  a fourth part was not tried because the arithmetic cut and the third thread already carry the frame
+  under the 1,100 ms target.
+
+**What changed** (`src/runtime/modules/libgnmdriver.c`).
+- `p2_rows_start()` / `p2_rows_worker()` / `p2_rows_join()` now run `P2_ROWS_WORKERS` (2) persistent
+  workers, each with its own mutex, condition variable and job slot, created once and detached. A draw of
+  131,072 pixels or more splits its rows into three contiguous parts; the part that starts at row 0 stays
+  on the submitting thread and each worker takes one of the others.
+- The per-pixel tint interpolation has an exact unit-tint form: when all three corners of the triangle
+  carry `1.0f` in all four channels, `w0*c0 + w1*c1 + w2*c2` *is* `(w0 + w1) + w2` (`x * 1.0f == x` for
+  every finite x, same order), so twelve multiplies per pixel become two adds. Marked `unit_tri` per
+  triangle.
+- A blended pixel whose alpha is exactly `0.0f` is not stored: the blend would write `0 + o*1.0f` back
+  into the same byte. The pixel is still counted, so the budget, `[copy] slow` and the route reports read
+  the same as before.
+- The sampler is untouched: the (oe) interior fast path and the (od) bilinear filter are exactly as they
+  were, and the row split's clip/re-entry rules from (of) are unchanged apart from the worker count.
+
+**Why the bytes cannot move.** `x * 1.0f` is exact; the unit form is the same expression in the same
+order. The zero-alpha store is an identity on every channel. Row parts are disjoint and each part runs the
+same loop over the same read-only state. Nothing else was touched.
+
+**The 9 flips/s target, stated plainly.** It is not reachable on this path. The presenting-span rate mixes
+a loading phase that presents at ~9 flips/s with a title that is now 1.16 flips/s; for the span to read 9
+the title itself would have to present at ~9/s, i.e. a ~111 ms title frame. The title frame is 864 ms of
+~37M pixel evaluations on two cores (three threads, ~1.9 cores of utilisation); that is the wall this pass
+reaches, and it is ranked as the top blocker below.
+
+frame diff: port 10 of 10 frames coloured, best 1,339 (5-bit), median **1,292** at 100.0 % lit, ratio
+**0.949** against the reference's median 1,362 at 100.0 % - the same figures (of) recorded for
+`work/oe2a` (median 1,292, ratio 0.949, best 1,339), so the picture did not move. One frame viewed
+(`work/oga/frame-0009.png`): smooth cloud title, wordmark, PLAY pill, `©2014 LECTRONIC RTS NC.`, unchanged.
+
+**Reference comparison.** The reference emulator harness was not run; the grading above is the port's own
+10 frames against the 240-frame capture in `out/frames/reference` with `tools/frame_compare.py`, the same
+comparison the harness feeds.
+
+**Reference sweep.** `python3 tools/ref_search.py 'skip transparent pixel blend'` and
+`'premultiplied alpha zero skip'`: NOT COVERED by all 21 checkouts. No checkout has a CPU blend loop to
+copy; the reference's blending is one hardware instruction per fragment.
+
+**Tests and build.** `cmake --build build` warning-clean; `ctest` 34/34.
+
+**Next step.** Cut the per-title-frame work itself: ~37M pixel evaluations per flip at ~40x the 16.7 ms
+budget means the software sampler has to write fewer pixels, not only faster ones - measure how many of the
+152 page draws' pixels the destination already holds from the previous frame and skip the ones that cannot
+change.

@@ -305,6 +305,9 @@ void p2_gnm_texprov_report(void);
 void p2_gnm_compose_end_report(void);
 /* The three longest gaps between two presented flips, largest first, with the flip each one ended. */
 unsigned p2_vo_top_flip_gaps(double *ms, unsigned long *flip, unsigned max);
+/* The newest flip intervals, newest first: the title phase's own rate, since the presenting-span
+ * average is dominated by the loading phase (2026-12-14 (og)). */
+unsigned p2_vo_recent_flip_gaps(double *out, unsigned max);
 
 /* Where a guest 32-bit address resolves: registered region, host base, size, offset. */
 int p2_direct_describe(uint32_t gpu32, uint64_t len, char *buf, size_t cap);

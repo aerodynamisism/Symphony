@@ -98,6 +98,9 @@ static struct {
     double ms;
     unsigned long flip;
 } g_top_gaps[3];
+/* A ring of the newest flip intervals, newest last. */
+static double g_recent_gap[32];
+static unsigned g_recent_n, g_recent_next;
 
 unsigned long p2_vo_flips(void)
 {
@@ -109,6 +112,16 @@ double p2_vo_longest_flip_gap_ms(unsigned long *at_flip)
     if (at_flip)
         *at_flip = g_longest_flip_gap_flip;
     return g_longest_flip_gap_ms;
+}
+
+unsigned p2_vo_recent_flip_gaps(double *out, unsigned max)
+{
+    unsigned n = g_recent_n < 32u ? g_recent_n : 32u;
+    if (n > max)
+        n = max;
+    for (unsigned i = 0; i < n; i++) /* newest first */
+        out[i] = g_recent_gap[(g_recent_next + 32u - 1u - i) % 32u];
+    return n;
 }
 
 unsigned p2_vo_top_flip_gaps(double *ms, unsigned long *flip, unsigned max)
@@ -4189,6 +4202,12 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
                 g_longest_flip_gap_ms = gap;
                 g_longest_flip_gap_flip = g_flips_total;
             }
+            /* The last 32 intervals, so the title phase has its own measured rate: the
+             * presenting-span average is dominated by the loading phase, which presents far more
+             * flips per second than the title does (2026-12-14 (og)). */
+            g_recent_gap[g_recent_next++ % 32u] = gap;
+            if (g_recent_n < 32u)
+                g_recent_n++;
             /* Keep the three largest, largest first. */
             unsigned slot = 3u;
             for (unsigned k = 0; k < 3u; k++)
