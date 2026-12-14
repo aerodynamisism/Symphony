@@ -22246,3 +22246,55 @@ RyGT `libScePad/Export.cpp:377` (which fills `timestamp`).
 **Next measurement.** Walk the three `NewButtonDevice` objects themselves: their `+0x110` listener vectors
 and their own notify sources, and the guest code that dispatches a read pad state to them. The device class
 name is the handle for that search now.
+
+## 2026-12-14 (nt) — the App pump `0x40014030` never executes, and the device path has no port gap left to fix
+
+**The pump, measured for a whole run.** `P2_CODE_COUNT=14030` with the scripted press
+(`work/logs/nt1.log`):
+
+```
+[gate] code count summary: 0 hit(s) at guest 0x14030 (limit 4, last rdi 0x0)
+```
+
+Zero. The App message pump this whole chain was named after is **never entered** in 95 s, while the guest
+presents 898–926 flips and reads the pad (`[hle] libScePad: guest read #883, buttons 0x2000`). So no screen
+and no device can ever process the press: nothing runs that would consume it.
+
+**The four port-side candidates, each closed with evidence.** The assignment names the device path, so each
+port answer on it was checked rather than assumed:
+
+| Candidate | Measurement | Result |
+| --- | --- | --- |
+| missing pad exports | `P2_IMPORT_TRACE=libScePad` -> `8 import(s); missing: none` | closed: every pad export this image names is implemented |
+| incomplete read state | `src/runtime/modules/libpad.c:369-371` writes `connected` (+0x50), `timestamp` (+0x58), `connectedCount` (+0x70); layout matches shadPS4 `system/pad.h:182-198` | closed: the record the guest gets is complete and timestamped |
+| a refused thread | 20 `scePthreadCreate` calls in the run, all successful: `CheckCallbackThread`, `SexyThread`, `FinishLoadThreadProc`, `DecompressionThreadProc`, `AchievementCtx-ThreadProc`, `HttpTransactionThread` x2, two unnamed | closed: the guest's threads exist |
+| a system event that should wake the pump | `sceSystemServiceReceiveEvent` answers `NO_EVENT`; shadPS4 `systemservice.cpp:2171-2187` does the same from an empty queue and RyGT `libSceSystemService/Export.cpp:158-163` always returns it | closed: the port is faithful, and no reference queues a startup event |
+
+**Why this is not a port answer.** The pump is the guest's own message loop: it is entered only when a
+message is pending. Nothing in this title's traffic posts one — the container's three `NewButtonDevice` entries
+keep their pending byte at 0 (from `(ns)`), the fan-out `0x402e3180` fired once in 95 s for an object outside
+the container (`work/logs/ns1.log`), and the only setter of `[profile+0xb4]` never executes
+(`0 hit(s) at guest 0x3b0450`, `work/logs/ns4.log`). On a console the first message comes from the system
+software the title talks to (its own focus/launch event and network presence); on this port those sources
+have nothing to deliver, and the two references do not deliver them either. That is the external dependency,
+stated as measured.
+
+**Shipped change.** None in the runtime this pass, and this entry does not pretend otherwise: the pass's work
+was the four negative results above, each of which removes a candidate the next pass would otherwise chase.
+The ring probe's owner-class print from `(ns)` is what keeps this honest: it is the only remaining handle on
+the three devices.
+
+frame diff: port `out/frames/current` 40 frames at a median of 1,329 colours (best 1,455) and 100.0 % lit against `out/frames/reference` 240 frames at a median of 1,362 colours (best 1,457) on the common 1280x720 grid, colour ratio 0.976 (`work/logs/nt1.log`, 95 s, 40 PNGs).
+
+**Reference sweep.** `python3 tools/ref_search.py 'sceSystemServiceReceiveEvent event queue'`,
+`'scePadReadState connected timestamp'` and `'message pump post notify app'` — see the (nt) section of
+`docs/BLOCKER-REFERENCES.md`. Event delivery is covered by shadPS4 and RyGT (both empty by default); pad read
+state by shadPS4 and RyGT; the pump/notify pattern is **NOT COVERED** by all 21 checkouts.
+
+**Reference comparison.** No rendering path changed, so `scripts/reference_probe.sh` was not re-run;
+`python3 tools/frame_compare.py out/frames/current --against out/frames/reference` is the line above, on
+`work/logs/nt1.log`.
+
+**Next measurement.** Find what posts the title's first message on a console: the app's own startup path
+(`0x4039def0` `CheckCallbackThread` and the `0x403a...` driver) and every call it makes before its first
+`0x40014030`; the port answers on that list are the only remaining candidates.

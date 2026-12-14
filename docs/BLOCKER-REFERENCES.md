@@ -4796,6 +4796,22 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (nt) the pump never executes, and the four device-path candidates
+
+**Pattern.** `python3 tools/ref_search.py 'sceSystemServiceReceiveEvent event queue'`,
+`'scePadReadState connected timestamp'`, `'message pump post notify app'`. Coverage: event delivery — shadPS4
+`src/core/libraries/system/systemservice.cpp:2171-2187`, RyGT `core/libs/prx/libSceSystemService/Export.cpp:158-163`
+(both empty by default); pad read state — shadPS4 `pad.h:182-198`, RyGT `libScePad/Export.cpp:377`;
+pump/notify — **NOT COVERED** by all 21 checkouts. Nothing was copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B65 | no press reaches a screen | the App pump `0x40014030` is **never entered** (`0 hit(s)`), and it is entered only with a pending message; the container's three `NewButtonDevice` pending bytes stay 0, the fan-out fired once for an object outside the container, and `[profile+0xb4]` has no other writer | the guest's own message posting; port answers on the device path are all complete | open, **next blocker**, four candidates closed | `work/logs/nt1.log` (`0 hit(s) at guest 0x14030`), `work/logs/ns1.log`, `work/logs/ns4.log` |
+| B74 | (candidate) pad exports missing | none missing | — | closed in (nt) | `P2_IMPORT_TRACE=libScePad` -> `missing: none` |
+| B75 | (candidate) incomplete pad read state | none: `connected`/`timestamp`/`connectedCount` are written | — | closed in (nt) | `src/runtime/modules/libpad.c:369-371`, shadPS4 `pad.h:182-198` |
+| B76 | (candidate) refused guest thread | 20 creates, all successful | — | closed in (nt) | `work/logs/nt1.log` thread table |
+| B63 | every text run loses its first cell | unchanged (ll) | the guest's own glyph list | open | `work/logs/lk3.log`, `ll2.log` |
+
 ## (ns) the ring's owners are `NewButtonDevice`, and the fan-out's one invocation
 
 **Pattern.** `python3 tools/ref_search.py 'listener notify ready flag'`, `'scePadReadState timestamp

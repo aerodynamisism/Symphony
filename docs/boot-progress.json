@@ -57,7 +57,7 @@
    "Next: break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; (lh) proved the leading cell never reaches the guest's vertex records (21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, every draw op 0x2d) and that the missing cells are the large word-initial capitals."
   ]
  },
- "stop": "(ns) the parent container is a button-device list of three NewButtonDevice entries. Their pending-input bytes stay 0, the listener fan-out fired once in 95 s for an object outside the list, and [profile+0xb4] has no writer except the profile job (0x403b0450: 0 hits), so the App pump stays shut.",
+ "stop": "(nt) the App message pump 0x40014030 never executes (0 hits in 95 s) while the title presents ~900 flips and reads the scripted press: the guest posts no message for it. All four port-side candidates on the device path are closed with evidence, so the missing link is the guest's own message source.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -110,15 +110,15 @@
   {
    "name": "Audio, input, save, profile",
    "value": 90,
-   "detail": "(ns) the front-end container holds three NewButtonDevice entries; each device's pending-input byte stays 0 and the listener fan-out ran once in 95 s, for an object outside that list.",
-   "gap": "the guest's own device dispatch never runs for these three devices, so the profile job never runs, [profile+0xb4] stays 0 and the App pump stays shut."
+   "detail": "(nt) the App pump 0x40014030 is never entered (0 hits in 95 s) while the pad is read 900+ times, so neither a screen nor a device consumes the press.",
+   "gap": "the guest posts no message for the pump to process; every port answer on the pad path is complete (8/8 exports, full read state, 20 threads)."
   }
  ],
- "next_measurement": "Walk the three NewButtonDevice objects: their +0x110 listener vectors, the notify sources they register on, and the guest code that dispatches a read pad state to a device.",
+ "next_measurement": "Find what posts the title's first message on a console: the startup driver (0x4039def0 CheckCallbackThread and the 0x403a.. path) and every port answer it consumes before its first call to 0x40014030.",
  "verified": [
-  "(nq) build clean, ctest 34/34, 95 s run: 898 flips, 40 PNGs, 1,328 colours, 100.0 % lit, ratio 0.975; _Stderr data import bound (8 thunks to 7).",
   "(nr) build clean, ctest 34/34, 95 s run: 926 flips, 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; libSceNpManager missing: none.",
-  "(ns) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,312 colours, 100.0 % lit, ratio 0.963 (1,329 / 0.976 in (nr)); ring owners named by RTTI."
+  "(ns) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,312 colours, 100.0 % lit, ratio 0.963 (1,329 / 0.976 in (nr)); ring owners named by RTTI.",
+  "(nt) build clean, ctest 34/34, 95 s run: 40 PNGs, 1,329 colours, 100.0 % lit, ratio 0.976; pump 0x40014030: 0 hits; libScePad missing: none."
  ],
  "phases": [
   {
