@@ -4796,6 +4796,20 @@ implementation to copy; the measurement below is this port's own.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 
+## (nz) the NP callback's delivery thread and the title's listener registry
+
+**Pattern.** `python3 tools/ref_search.py 'sceNpCheckCallback delivery thread'`,
+`'np state callback listener vector'`. Delivery thread: shadPS4 `src/core/libraries/np/np_manager.cpp:1176-1189`
+(callback invoked by the manager, not by the poll), RyGT `core/libs/prx/libSceNpManager/Export.cpp:225`.
+The title's listener registry (0x30-byte records between `+0x50` and `+0x58`) is **NOT COVERED**. Nothing copied.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B84 | NP state never reaches the profile | the title's fan-out `0x4039de50` walks four records (`[userdata+0x50]..[+0x58]`, 0x30 bytes each) and calls their `+0x28` slot, but the profile's per-user arm `0x403af0e0` is not among them | the title's own profile-listener registration in `0x4033c000..0x4035b000` | open, **profile listener absent** | `work/logs/nz7.log` (`rbx=0x4` at `0x4039de86`), `nz5.log` (`0 hit(s) at 0x3af0e0`) |
+| B85 | (fixed in nz) delivery nested in the title's own NP poll | the port delivered the state callback inside `sceNpCheckCallback`; the reference delivers it from the manager's thread | — | **implemented + guest-verified**: wrapper still entered, now from the frame thread | `work/logs/nz3.log` (`code count 2 at 0x4039de50`), `nz4.log` (80 s, exit 0) |
+| B86 | 134 slot-0x68 call sites | narrowing to the 3 functions that also touch `+0xb4`/profile code leaves only `0x402ad6a0`, a scene node's `Update(dt)`; the live body passes a float in `xmm0` | — | closed in (nz): not the profile's start | `work/logs/nz1.log`, disassembly `0x402ad6a0..0x402ad774` |
+| B65 | no press reaches a screen | unchanged: the pump gate bit 0 is never set | B84 | open | `work/logs/nz4.log` (`0 hit(s) at 0x14030`) |
+
 ## (ny) the profile's slots are populated; the dead dispatch is guest code
 
 **Pattern.** `python3 tools/ref_search.py 'profile start virtual dispatch'`,

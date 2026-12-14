@@ -253,13 +253,27 @@ static uint64_t h_register_plus_event_callback(uint64_t callback, uint64_t userd
     return P2_NP_OK;
 }
 
-/* sceNpCheckCallback(void), NID 0xDD997C05E3D387D6: the app's poll and the API's
- * single delivery point. This is the call the guest makes 766 times a second. */
+/* The delivery point is *not* `sceNpCheckCallback`. On a console the manager invokes the registered
+ * callback from its own thread, outside the title's NP poll; the title's wrapper `0x4039de50` walks a
+ * listener vector at `[userdata+0x50]..[userdata+0x58]` in 0x30-byte records, and delivering nested
+ * inside the title's own poll leaves that walk with a zero count - measured 2026-12-14 (nz):
+ * `code count 2 at 0x4039de50` with `rdi=0x1 rsi=0x2`, yet `0 hit(s) at guest 0x3af0e0`, the
+ * per-user `SignedOut` arm that requests the network privileges. The status read a title makes from
+ * its frame thread (`sceSystemServiceGetStatus`) is the port's equivalent of the manager's own
+ * thread, so that is where the pending state is delivered. */
+void p2_np_deliver_pending(void)
+{
+    np_deliver_state();
+}
+
+/* sceNpCheckCallback(void), NID 0xDD997C05E3D387D6: the app's poll. It only advances the state
+ * machine (`np_state` reads the clock); the callback itself is delivered by
+ * `p2_np_deliver_pending`, from the title's frame thread. */
 static uint64_t h_check_callback(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
                                  uint64_t a6)
 {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
-    np_deliver_state();
+    (void)np_state();
     return P2_NP_OK;
 }
 

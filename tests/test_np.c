@@ -203,6 +203,8 @@ int main(void)
           "a second plus callback is refused");
 
     check(call6("libSceNpManager", NP_CHECK, 0, 0, 0, 0) == 0, "sceNpCheckCallback succeeds");
+    /* (nz) the delivery point is the title's frame thread, not the poll: see p2_np_deliver_pending. */
+    p2_np_deliver_pending();
     check(g_state_calls == 1, "the check pump delivers the state callback once");
     check(g_state_user == 1, "the delivered user id is the logged-in user");
     check(g_state_state == 2, "the delivered state is SignedIn for this port's local user");
@@ -210,6 +212,7 @@ int main(void)
     check(g_state_userdata == 0x1122, "the delivery carries the registration's userdata");
     check(call6("libSceNpManager", NP_CHECK, 0, 0, 0, 0) == 0, "a second poll succeeds");
     check(call6("libSceNpManager", NP_CHECK, 0, 0, 0, 0) == 0, "a third poll succeeds");
+    p2_np_deliver_pending();
     check(g_state_calls == 1, "the state is delivered once, not on every poll");
     check(g_plus_calls == 0, "no plus event is invented");
 

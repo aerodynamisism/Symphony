@@ -22559,3 +22559,63 @@ out/frames/reference` returns the `(nu)` figures above and nothing new was compa
 **Next measurement.** Find the guest code that calls slot `+0x68` on `[app+0x58]`: the 134 `call *0x68(%rX)`
 sites are almost all other classes, so narrow by arming `P2_CODE_COUNT` on the few sites whose containing
 function also references `0x40c3b540` or `+0xb4`, and check which of those functions the run enters.
+
+## 2026-12-14 (nz) — the NP state callback now runs on the title's frame thread, and the title registers no listener
+
+**The fix that shipped.** `sceNpCheckCallback` used to deliver the registered state callback *nested inside
+the title's own poll*. The reference never does that: the NP manager invokes the callback from its own thread,
+outside the title's NP frame. The port delivered it re-entrantly, inside the very function whose caller sets
+the title's NP-dispatch guard. Changed:
+
+- `src/runtime/modules/libnpmanager.c` — `h_check_callback` no longer delivers; it only advances the clock
+  (`np_state`), and a new `p2_np_deliver_pending()` delivers a pending change. Matches shadPS4
+  `src/core/libraries/np/np_manager.cpp:1176-1189` (callback invoked by the manager, not by the poll) and RyGT
+  `core/libs/prx/libSceNpManager/Export.cpp:225`.
+- `src/runtime/modules/libsystemservice.c` — `h_get_status` (the `sceSystemServiceGetStatus` handler, NID
+  `0xACFA3AB55F03F5B3`) calls `p2_np_deliver_pending()` at entry: that export is the title's own frame-thread
+  call, the port's stand-in for the manager's thread. No guest byte is written and no handler is forced: the
+  guest decides, on its own thread, from its own call.
+- `src/runtime/modules.h` — the declaration (`:365-368`).
+
+**What the change proved.** The deliveries still happen, now from the frame thread, and the guest's registered
+wrapper is still entered (`work/logs/nz3.log`):
+
+```
+code count 1 at 0x4039de50: rdi=0x1 rsi=0x1 rdx=0x0 rcx=0x5619f1563c10 ...
+code count 2 at 0x4039de50: rdi=0x1 rsi=0x2 rdx=0x0 rcx=0x5619f1563c10 ...
+```
+
+**Why the profile still never hears it.** `0x4039de50` is the title's listener fan-out: it walks the records
+between `[userdata+0x50]` and `[userdata+0x58]`, 0x30 bytes each (`0x4039de69..0x4039de86`), and calls slot
+`+0x28` of every record. Measured (`work/logs/nz7.log`): the walk runs once per delivery, with **four**
+records (`code count 2 at 0x4039de86: rdi=0x560fe5198df0 rsi=0x1 rdx=0x2 rcx=0x560fe4d50c10 rax=0xc
+rbx=0x4`), so four listener handlers are called - and the per-user `SignedOut` arm `0x403af0e0` is not one of
+them: `0 hit(s) at guest 0x3af0e0` (`work/logs/nz5.log`, 25 s). The registry the title fills holds four
+consumers, none of which is the profile; the profile's own listener is registered by the title's screen chain,
+which never runs.
+
+**The 134 slot-`0x68` sites are the wrong class.** Narrowing them to the four whose function also touches
+`+0xb4` or calls into the profile region gives `0x401e8cd0`, `0x4022edb0`, `0x402ad6a0` (three functions).
+The one that runs (`3 hit(s) at guest 0x2ad6a0`, `work/logs/nz1.log`) passes a float in `xmm0` to both
+`call *0x60` and `call *0x68` — a scene node's `Update(dt)`, not the profile's start virtual. So no live call
+site dispatches the profile's `+0x68`, and there is no wrong object or dropped return to repair there.
+
+**Pump status, honestly:** still closed. `[gate] code count summary: 0 hit(s) at guest 0x14030`, 80 s, scripted
+press active, exit 0 (`work/logs/nz4.log`), with the delivery fix in the tree. `0x403b0f40` and `0x403af2d0`
+remain at zero entries. This pass did **not** meet its "done when".
+
+frame diff: no capture and no rendering change this pass; the standing measurement remains `(nu)`'s — `out/frames/current` 40 frames at median 1,312 colours and 100.0 % lit against `out/frames/reference` 240 frames at median 1,362, ratio 0.963 (`work/logs/nu6.log`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'sceNpCheckCallback delivery thread'` and
+`'np state callback listener vector'` — see the (nz) section of `docs/BLOCKER-REFERENCES.md`. Delivery thread:
+shadPS4 `np_manager.cpp:1176-1189`, RyGT `libSceNpManager/Export.cpp:225`. The title's listener registry is
+**NOT COVERED** by any checkout.
+
+**Reference comparison.** No rendering change; `python3 tools/frame_compare.py out/frames/current --against
+out/frames/reference` returns the `(nu)` figures above and nothing new was compared.
+
+**Next measurement.** Prove whether the title ever adds a listener: arm `P2_CODE_COUNT` on the six
+`mov %rXX,0x58(%rYY)` stores in the `0x4033c000..0x4035b000` region (`0x4033cf01`, `0x4033fbc6`, `0x40342d0c`,
+`0x40345467`, `0x4034b133`, `0x40353439`) and see whether the registries they fill are entered at all. If none
+is entered, the missing caller is the title's own screen chain, and the next real lever is whatever event the
+title waits for before it builds that chain.

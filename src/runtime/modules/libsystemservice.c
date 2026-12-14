@@ -121,6 +121,9 @@ static int system_event_pop(void)
 static uint64_t h_get_status(uint64_t status, uint64_t b, uint64_t c, uint64_t d, uint64_t e,
                              uint64_t f)
 {
+    /* The title's frame thread is the port's stand-in for the NP manager's own thread: the state
+     * callback must not run nested inside the title's NP poll (libnpmanager.c). */
+    p2_np_deliver_pending();
     (void)b; (void)c; (void)d; (void)e; (void)f;
     if (!status || !p2_hle_guest_writable(status, 8))
         return (uint64_t)0x80250001ull; /* ORBIS_SYSTEM_SERVICE_ERROR_PARAMETER */

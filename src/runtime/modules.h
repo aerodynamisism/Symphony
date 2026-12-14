@@ -362,6 +362,10 @@ uint64_t p2_hle_call_guest(uint64_t fn, uint64_t a1, uint64_t a2);
  * callback is (userId, state, npId, userdata)). */
 uint64_t p2_hle_call_guest4(uint64_t fn, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4);
 
+/* libnpmanager: deliver the pending NP state callback if the state changed. Called by the status read
+ * a title makes from its frame thread, never from `sceNpCheckCallback` itself (see libnpmanager.c). */
+void p2_np_deliver_pending(void);
+
 /* Walks [lo,hi) in 8-byte steps and counts the words equal to `want`, writing at most `max` of the
  * addresses that hold it. `read` supplies each word (the live probe goes through the guest-pointer
  * guard; a test reads a plain buffer), so the scan is testable without a running guest. The loader
