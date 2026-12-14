@@ -246,6 +246,16 @@ overlapping, and that row set is the one the (dr) transform verified. The pixel-
 confirmed twice over: the instruction's own `srsrc`/`ssamp` fields name them, and the guest's
 `SET_SH_REG 0x010`/`0x018` packets write exactly those registers immediately before the draw.
 
+**The sampler's filter (measured 2026-12-14 (od)).** The S# in that window decides how a texel is
+read, and the port now obeys it. Fields are the vendored reference's (`shadPS4
+src/video_core/amdgpu/resource.h`, `union Sampler`): `xy_mag_filter` at bit 20 and `xy_min_filter` at
+bit 22, two bits each, with `Filter` = Point 0, Bilinear 1, AnisoPoint 2, AnisoLinear 3. This title
+binds exactly two S# words in a whole run, `{00000000 00fff000 01500000 00000000}` (58,859 sampled
+draws) and `{00007012 00fff000 05500000 00000000}` (9,719), and both read mag 1 / min 1, i.e.
+**bilinear**; an anisotropic mode is sampled bilinearly here, because the port has no anisotropy. The
+software sampler (`quad_texel()`, `libgnmdriver.c`) is the only place the filter is applied, so a draw
+whose descriptor says Point keeps the point sample it always had.
+
 **The T#, decoded and sampled.** `{1641bf80 00a00000 010dc77f 94a00f2e}` gives base `0x1641bf80`,
 DW2 `0x010dc77f` = `0x77f+1` x `0x437+1` = 1920x1080, DW1 bits 25:20 = 10 = `8_8_8_8`, m_type 0,
 tiling_index 15. The base word equals the `CB_COLOR0_BASE` of the draw that paints the surface, and

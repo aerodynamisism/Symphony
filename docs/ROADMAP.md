@@ -10,6 +10,17 @@ State legend: **done**, **in progress**, **queued**.
 
 ## Current state
 
+- Current stop (od): **Gate 3 is NOT MET; the presented title now filters as the guest asks.** The
+  software sampler read every draw at the nearest texel while the draw's own sampler descriptor asks for
+  bilinear: both S# words this title binds read `xy_mag_filter` 1 / `xy_min_filter` 1 over 68,578 sampled
+  draws, so the cloud layer came out in 4x4 blocks. `quad_texel()` filters now, and the geometry replay
+  stores the bytes it wrote instead of a texel index, so replay and record cannot disagree. Measured A/B on
+  one machine: 7.8 flips/s and a 2,123.9 ms heaviest submission with the filter, 8.1 and 1,797.5 ms with
+  `P2_GPU_FILTER=0`; 10 dumped title frames at median 1,293 colours, 100.0 % lit, colour ratio 0.949 against
+  the reference's 1,362. Supersedes the (oc) reading only for the frame path; the front-end stop is unchanged.
+- Next measurement (od): run `P2_GPU_COMPOSE_STATS=1` over a 75 s run and attribute the title submission's
+  ~2.1 s to its stages and draw classes, then take the largest one - the blended full-target fades that run
+  through the per-pixel loop - to the row path.
 - M1 and M2 are done. M3 is in progress (80 %), M4 in progress (70 %), M5 in
   progress (10 %), M6 in progress (25 %). Source: [boot-progress.json](boot-progress.json).
 - Current stop (jq): **Gate 3 is NOT MET. The fade's own state machine is measured, and it is not

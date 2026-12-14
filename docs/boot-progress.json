@@ -49,15 +49,15 @@
  },
  "status": {
   "headline": "Not playable yet",
-  "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.975, with 39 of 40 dumped frames at 0.00 % pure black. Gate 3 is NOT MET. The frame dump no longer writes nothing: its gate read a composition flag the title's route never sets, and now 40 frames of the title come out of a 75 s run. The remaining defect is fidelity - every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.), which (lh) proved never reaches the guest's own vertex records, so the missing entry is in the guest's capital-size glyph table rather than in the port's fetch - and the first composed flip lands at about 55 s, so a 20 s probe measures the flip rate and not the picture.",
+  "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.949 over 10 dumped frames, every one of them 100.0 % lit. Gate 3 is NOT MET. The software sampler now obeys the filter the guest's own sampler descriptor asks for - both S# words this title binds read bilinear - so the cloud layer is smooth where the point sample left 4x4 blocks. What is left is fidelity and rate: every text run loses its leading capital (LAY, LECTRONIC, RTS, NC.), which (lk) proved the guest never submits as a cell at all (B63), and the title phase runs at 7.8 flips/s because its blended full-target fades go through the per-pixel loop.",
   "points": [
    "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
-   "GPU: 100 % - the title page is the guest's own composite at colour ratio 0.975 and 0.00 % pure black on 39 of 40 dumped frames. The capture gate is fixed (lg), so P2_FRAME_DUMP writes the title instead of nothing; the remaining fidelity defect is that every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.).",
+   "GPU: 100 % - the title page is the guest's own composite, 10 of 10 dumped frames at 100.0 % lit and median 1,293 colours against the reference's 1,362. The sampler now filters as the guest asks (bilinear, measured on 68,578 sampled draws), so the cloud layer is smooth; the remaining fidelity defect is that every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.), which the guest never submits (B63).",
    "Audio/input/save/profile: the pad is polled for the whole run and save reads, dialogs and ATRAC9 work. A Cross press sets OrbisProfileData+0xb0 bit 1 at 0x403b154a and the App pump 0x40014030 runs; the switch then cycles 0 -> 1 -> 2 -> 5 -> 2, and the screen install (state 4) needs the profile job's phase 3, which is never written.",
-   "Next: break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; (lh) proved the leading cell never reaches the guest's vertex records (21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, every draw op 0x2d) and that the missing cells are the large word-initial capitals."
+   "Next: attribute the title submission's ~2.1 s with P2_GPU_COMPOSE_STATS=1, stage by stage and draw class by draw class, then take the largest one - the blended full-target fades that run through the per-pixel loop - to the row path."
   ]
  },
- "stop": "(oc) the thread inventory falsifies the blocked-main-thread premise and sceKernelUsleep now sleeps the full requested time; the profile arm and the pump still have 0 hits.",
+ "stop": "(oc) the thread inventory falsifies the blocked-main-thread premise and sceKernelUsleep now sleeps the full requested time; the profile arm and the pump still have 0 hits. (od) the presented title now filters as the guest asks, and the title phase runs at 7.8 flips/s with the heaviest submission at 2,123.9 ms.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,8 +104,8 @@
   {
    "name": "GPU (GNM to Vulkan)",
    "value": 100,
-   "detail": "(lg) 40 dumped presenter frames (flips 400-455) at median 1,328 colours, 100.0 % lit, colour ratio 0.975; 39 of 40 frames hold 0.00 % pure black; 44.1 flips/s on a 20 s probe, and the first composed flip lands at about 55 s",
-   "gap": "colour ratio 0.975 and every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.); 44.1 flips/s is below the 60 fps floor"
+   "detail":    "(od) 10 title frames at median 1,293 colours, 100.0 % lit, ratio 0.949; the sampler filters as the S# asks (bilinear), so the clouds are smooth",
+   "gap": "colour ratio 0.949; text loses its leading cell (B63, the guest submits none); the title phase runs at 7.8 flips/s"
   },
   {
    "name": "Audio, input, save, profile",
@@ -114,10 +114,11 @@
    "gap": "no guest thread is parked in a completable HLE call; the profile's arm 0x403af0e0 and the pump 0x40014030 stay at 0 hits because the title's app layer never starts."
   }
  ],
- "next_measurement": "Arm the code count on the gate instructions 0x40003108-0x40003111 and log the [app+0x58] object they dereference, to confirm the app calls the profile's +0xc0 slot every frame and only its answer keeps the pump closed.",
+ "next_measurement": "Run P2_GPU_COMPOSE_STATS=1 over a 75 s run and attribute the title submission's ~2.1 s to its stages and draw classes, then take the largest one - the blended full-target fades that run through the per-pixel loop - to the row path.",
  "verified": [
   "(ob) build clean, ctest 34/34, 80 s runs: deliveries happen from the notification thread; 0x3af0e0 and 0x14030 still 0 hits.",
-  "(oc) build clean, ctest 34/34, 80 s run: 19-thread inventory, usleep fixed, 0x3af0e0 and 0x14030 still 0 hits."
+  "(oc) build clean, ctest 34/34, 80 s run: 19-thread inventory, usleep fixed, 0x3af0e0 and 0x14030 still 0 hits.",
+  "(od) build clean, ctest 34/34, 75 s runs: bilinear 7.8 flips/s against point 8.1; 10 title frames at median 1,293 colours, 100.0 % lit, ratio 0.949."
  ],
  "phases": [
   {

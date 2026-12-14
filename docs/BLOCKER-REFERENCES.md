@@ -5093,3 +5093,36 @@ vulkan-ps4). Nothing was copied.
 | # | Blocker | Root Cause | Dependencies | Status | Verification |
 | --- | --- | --- | --- | --- | --- |
 | B63 | every text run loses its first cell | **measured (lk), conclusive on the port side: the cell is never submitted.** A full-run census (`P2_GPU_DRAW_SEQ=1-40000`, 21,460 draws, any target) finds the copyright line's 21 glyph positions drawn 44 times each and the capital slots (869.5, 1009.5, 1066.5) and the pill's `P` **zero times** on any surface in any frame; `P2_GPU_DRAW_DEGEN` finds no zero-size quad in the text band; all 1,857 submissions carry `count 1` and return 0; all Fios reads report `want == got`. The laid-out string is the reference's line minus the four capitals and the line is centred accordingly (port 533..741 in 1,280x720, reference 519..757, both centred at 638) | the render list built for a text widget (the stack widget at `0x403bbb7c`, `rbx=0x207ef8b0`) and the string it is built from | open, **next blocker**, no port fix available without a hack | `work/logs/lk3.log` (full census), `work/logs/lk2.log` (degenerate quads), `work/logs/lk1.log` (break at `0x403bbb7c`), `FUN_004453d0`/`FUN_0083e580`/`FUN_003bbac0` decompiled |
+
+## (od) the sampler's filter: no checkout samples a texture on the CPU, the field layout is shadPS4's
+
+**Pattern.** `python3 tools/ref_search.py 'bilinear sampler filter xy_mag_filter'` — **NOT COVERED** by all
+21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). Second wording `'AnisoLinear'`:
+
+| Reference | Path:line | What it supplies |
+| --- | --- | --- |
+| shadPS4 | `src/video_core/amdgpu/resource.h:416` | `Filter::AnisoLinear = 3` in the enum the S# decodes to |
+| resogun-recomp | `gpu/shadps4/video_core/amdgpu/resource.h:411` | the same enum, vendored copy |
+| RyGT | `renderer/src/video_core/amdgpu/resource.h:409` | the same enum |
+| bbport | `gpu/render/raster_textures.cpp:561` | a CPU rasteriser reading `sharp.xy_min_filter` |
+| fpPS4 | `tools/gfx6_chip/si_ci_vi_merged_enum.h:6298` | `TEX_XYFilter_AnisoLinear = 0x3` (hardware enum) |
+| orbital-qemu | `hw/ps4/liverpool/gca/gfx_7_2_enum.h:3776` | `TEX_XYFilter_AnisoLinear = 0x3` (hardware enum) |
+
+NOT COVERED by: ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, peggle2recomp, uplift, vulkan-ps4.
+
+Third wording `'SamplerResource'` — GPCS4 `GPCS4/Graphics/Gcn/GcnCompilerVectorMemory.cpp:1049`,
+Kyty `source/emulator/src/Graphics/Shader.cpp:1233`, RyGT and Ryty `ShaderDiskCache.cpp:84`,
+bbport `gpu/shader/resource.h:226`, shadPS4 `tests/stubs/resource_tracking_pass_stub.cpp:169`; all of them
+carry the descriptor to a shader compiler, none filters a texel on the CPU.
+
+**What the sweep decided.** The field layout is read from shadPS4's `union Sampler`
+(`resource.h:438-472`: `xy_mag_filter` `:462`, `xy_min_filter` `:463`, `Filter` `:412-417`), which is the
+same authority `xf_image_decode()` already names for the T#. Nothing was copied: no checkout has a CPU
+sample to copy, and the reference's filtering is one hardware instruction per fragment.
+
+| # | Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- | --- |
+| B65 | the presented title's cloud layer is blocky where the reference is smooth | `quad_texel()` point-sampled every draw, while the S# the draw binds asks for bilinear (`xy_mag_filter` / `xy_min_filter` = 1 in both words this title uses) | the draw's own S# window, and a replay table that can hold a filtered pixel | **fixed (od)**, `src/runtime/modules/libgnmdriver.c` (`quad_tex_filter_from_draw()`, `quad_texel_linear()`, the byte replay) | A/B on one machine: 7.8 flips/s with the filter against 8.1 with `P2_GPU_FILTER=0`; frame median 1,293 colours at 100.0 % lit; two title frames viewed, smooth against 4x4 blocks |

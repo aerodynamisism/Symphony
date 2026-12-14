@@ -22806,3 +22806,80 @@ out/frames/reference` returns the `(nu)` figures above and nothing new was compa
 blocked thread and instead test the gate itself: arm `P2_CODE_COUNT` on the two instructions that read the
 gate (`0x40003108`-`0x40003111`) and log the object `[app+0x58]` it dereferences, to confirm the app calls the
 profile's `+0xc0` slot on every frame and the port's answer is the only thing between the loop and the pump.
+
+## 2026-12-14 (od) — the sampler obeys the guest's own filter: every S# this title binds asks for bilinear, and the title's cloud layer loses its 4x4 blocks
+
+**The defect, read out of the guest's own descriptor.** The port's software sampler (`quad_texel()`,
+`src/runtime/modules/libgnmdriver.c`) always point-sampled. The guest tells it otherwise: the sampler
+descriptor (S#) in the window the draw's `IMAGE_SAMPLE` names carries its filter in word 2. The fields
+are the vendored reference's, word for word (`third_party/refs/shadPS4/src/video_core/amdgpu/resource.h`,
+`union Sampler`: `xy_mag_filter` at `:462`, `xy_min_filter` at `:463`, `Filter` at `:412-417` — Point 0,
+Bilinear 1, AnisoPoint 2, AnisoLinear 3). A whole 75 s run binds exactly two S# words:
+
+```
+58,859 x S# = {00000000 00fff000 01500000 00000000}   mag (w2>>20)&3 = 1, min (w2>>22)&3 = 1
+ 9,719 x S# = {00007012 00fff000 05500000 00000000}   mag 1, min 1
+```
+
+Both ask for **bilinear**, and the port gave them nearest. That is the blocky cloud field in every
+captured title frame: a texture magnified over the whole target with a point sample shows its texels as
+4x4 blocks, which the reference (a real GPU sampler) does not.
+
+**What shipped.** Three changes, all in `src/runtime/modules/libgnmdriver.c`:
+
+1. `quad_tex_filter_from_draw()` decodes the draw's own sampler (`xf_ps_decode()` then `xf_ps_sgprs()`,
+   the same readers the scan and the shade dump use) and sets `g_tex_linear` from word 2; a bound word
+   that is a trampoline falls back to `SH 0x18`, the window this title's `ssamp 3` names. `quad_texel()`
+   then filters through `quad_texel_linear()`: texel centres at `u*aw - 0.5`, clamp to the edge, 8-bit
+   fixed-point weights on the texel bytes. A sample that lands on a texel centre (every 1:1 copy, i.e.
+   the full-target fades) takes one texel and costs what it always cost.
+2. The geometry replay stores the bytes it wrote. `g_ft_out` (one pixel per pixel) and `g_ft_mask` (one
+   written flag) replace `g_ft_idx`/`g_ft_tint`/`g_ft_lut`/`g_ft_id`; `quad_ft_finalize()` is deleted.
+   The recording pass writes each kept pixel's final four bytes and the replay copies them back, row by
+   row or pixel by pixel. A per-tint byte permutation of a single texel cannot express a bilinear sample,
+   so the old table had to go; exactness is now structural, because the replay copies the pass it recorded.
+   `quad_ft_hash()` includes the filter, so a table recorded under one filter is never replayed under another.
+3. `P2_GPU_FILTER=0` forces the point sample back, which is what makes the cost below an A/B on one machine.
+
+**Verified** (build warning-clean, `ctest` 34/34, fresh runs, all exit 0, 360 exports, 0 unresolvable):
+
+| Run | Command | flips/s | longest submission |
+| --- | --- | ---: | ---: |
+| bilinear (default) | `scripts/headless_probe.sh --seconds 75 --name od-bi` | 7.8 | 2123.9 ms (122 draws) |
+| point | the same with `--env P2_GPU_FILTER=0` (`od-pt75`) | 8.1 | 1797.5 ms (124 draws) |
+
+The 20 s probes (the band the probe script grades) read 39.9/44.5 flips/s with the filter and 45.9/s with
+it forced off; those runs are in the loading phase, where few textured draws exist, so the 75 s pair above
+is the figure that means something. The filter costs 0.3 flips/s and 326 ms on the title's heaviest
+submission: it is paid per pixel, four texels instead of one, on the draws that magnify a texture.
+
+**What the picture is now.** `out/frames/oldframes/od3-20261214-145004/frame-0009.png` (viewed with
+`cloud_read_image` after a 1024-wide downscale) is the title screen with a **smooth** cloud field, a
+continuous sunburst and the same wordmark, ball, pill and caption as before; the same frame from the run
+before this pass (`out/frames/oldframes/oe2-20261214-143737`, captured with the point sample) shows the
+clouds as 4x4 blocks. Nothing else moved: the pill still reads `LAY` and the caption `©2014 LECTRONIC RTS NC.`,
+which is B63 (the guest never submits those cells) and not this pass's path.
+
+frame diff: port `out/frames/oldframes/od3-20261214-145004` 10 frames at median **1,293** colours and **100.0 %** lit against `out/frames/reference` 240 frames at median **1,362** and **100.0 %**, colour ratio **0.949**; the same measurement with the filter forced off (`od-pt75-20261214-145434`) is median **1,316** at **100.0 %**, ratio **0.966**, i.e. smoothing merges distinct colours and the count metric cannot grade a filter, so the filtering is graded by the two viewed frames above.
+
+**Reference sweep.** `python3 tools/ref_search.py 'bilinear sampler filter xy_mag_filter'` — `NOT COVERED`
+by all 21 checkouts. Second wording `'AnisoLinear'` — shadPS4 `src/video_core/amdgpu/resource.h:416`,
+resogun-recomp `gpu/shadps4/video_core/amdgpu/resource.h:411`, RyGT `renderer/src/video_core/amdgpu/resource.h:409`,
+bbport `gpu/render/raster_textures.cpp:561` (`sharp.xy_min_filter != Gcn::Filter::AnisoLinear`),
+fpPS4 `tools/gfx6_chip/si_ci_vi_merged_enum.h:6298`, orbital-qemu
+`hw/ps4/liverpool/gca/gfx_7_2_enum.h:3776`; third wording `'SamplerResource'` — GPCS4
+`GPCS4/Graphics/Gcn/GcnCompilerVectorMemory.cpp:1049`, Kyty `source/emulator/src/Graphics/Shader.cpp:1233`,
+RyGT/Ryty `ShaderDiskCache.cpp:84`, bbport `gpu/shader/resource.h:226`, shadPS4
+`tests/stubs/resource_tracking_pass_stub.cpp:169`. The field layout is taken from shadPS4's `union Sampler`
+(`resource.h:438-472`); the port's own `xf_image_decode()` already names that struct as its authority.
+Nothing was copied: the sample arithmetic is the port's (the reference has no CPU sampler; its filtering is
+one hardware instruction per fragment).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run this pass (no rendering *route*
+change, and the recorded capture in `out/frames/reference` is the same 240 frames); the comparison used is
+`python3 tools/frame_compare.py out/frames/oldframes/od3-20261214-145004 --against out/frames/reference`, whose
+figures are on the `frame diff:` line above.
+
+**Next measurement.** Run `P2_GPU_COMPOSE_STATS=1` over a 75 s run and attribute the title submission's
+~2.1 s to its stages and draw classes, then take the largest one — the blended full-target fades that run
+through the per-pixel loop — to the row path.

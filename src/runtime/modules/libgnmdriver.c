@@ -7150,9 +7150,131 @@ static const float *quad_255_tab(void)
     return t;
 }
 
+/* ---- the sampler's own filter ---------------------------------------------------------------
+ *
+ * The guest's sampler descriptor (S#) says how a texel is read, and the hardware obeys it. The fields
+ * are the vendored reference's, word for word (third_party/refs/shadPS4/src/video_core/amdgpu/resource.h,
+ * union Sampler: `xy_mag_filter` at bit 20, `xy_min_filter` at bit 22, two bits each, `Filter`
+ * Point = 0, Bilinear = 1, AnisoPoint = 2, AnisoLinear = 3), so a value of 1 or 3 means the sample is a
+ * bilinear one.
+ *
+ * Measured 2026-12-14 (od) over 68,578 sampled draws of a whole run: this title binds exactly two S#
+ * words, `{00000000 00fff000 01500000 00000000}` (58,859 draws) and
+ * `{00007012 00fff000 05500000 00000000}` (9,719), and both read mag 1 / min 1, i.e. **bilinear**. The
+ * port point-sampled, which is why the title's magnified cloud layer came out in blocks where the
+ * reference is smooth. Anisotropic modes are sampled bilinearly here: the port has no anisotropy, and a
+ * bilinear sample is the closer of the two it can produce. */
+static int g_tex_linear;
+
+static void quad_tex_filter_from_draw(void)
+{
+    uint32_t s[4] = {0u, 0u, 0u, 0u};
+    int have = 0;
+    uint64_t ps_addr = 0;
+    const uint8_t *code = xform_program(0x08u, &ps_addr);
+    if (code) {
+        struct xf_psinfo ps;
+        xf_ps_decode(code, 0x400u, &ps);
+        if (ps.nmimg) {
+            /* The SGPR file after the program's own scalar loads: the sampler the IMAGE_SAMPLE
+             * instruction names, read the way the rest of this file reads it. */
+            uint32_t sg[P2_PS_SGPRS];
+            char note[256];
+            xf_ps_sgprs(&ps, sg, note, sizeof(note));
+            memcpy(s, &sg[ps.mimg[0].ssamp * 4u], sizeof(s));
+            have = 1;
+        }
+    }
+    if (!have) {
+        /* A bound word that is a trampoline has no IMAGE_SAMPLE to read; this title's UI sample names
+         * s12..s15 (SH 0x18), measured as `ssamp 3` in the same dump. */
+        memcpy(s, &g_xf.sh[0x18], sizeof(s));
+    }
+    const unsigned mag = (s[2] >> 20) & 3u, min = (s[2] >> 22) & 3u;
+    g_tex_linear = (mag == 1u || mag == 3u || min == 1u || min == 3u);
+    /* `P2_GPU_FILTER=0` forces the point sample back, so the filter can be graded A/B on one
+     * machine: it is the only switch in this path, and the default is the guest's own answer. */
+    static int forced = -1;
+    if (forced < 0) {
+        const char *v = getenv("P2_GPU_FILTER");
+        forced = (v && v[0] == '0') ? 0 : 1;
+    }
+    if (!forced)
+        g_tex_linear = 0;
+}
+
+/* One bilinear sample of the decoded texture at normalised (u,v), clamped to the edge: the sample point
+ * of texel x is its centre, so the coordinate is `u*aw - 0.5` and the neighbours are weighted by the
+ * fraction between them. The four channels filter independently, which is what GCN does for this BC3
+ * surface (alpha is its coverage, not a premultiply). */
+static inline void quad_texel_linear(const uint8_t *atlas, unsigned aw, unsigned ah, float u,
+                                     float v, float out[4])
+{
+    const float fx = u * (float)aw - 0.5f;
+    const float fy = v * (float)ah - 0.5f;
+    int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+    const float tx = fx - (float)x0;
+    const float ty = fy - (float)y0;
+    const int xmax = (int)aw - 1, ymax = (int)ah - 1;
+    const float *t = quad_255_tab();
+    /* A sample that lands on a texel centre is that texel: the weights are zero, so filtering a 1:1
+     * copy (the full-target fades, whose source is the target's own size) costs what the point sample
+     * always cost. Measured 2026-12-14 (od): without this, a 1920x1080 fade draw cost 116 ms against
+     * the ~90-250 ms the point path recorded (lz), because it paid four texels for a 1:1 sample. */
+    if (tx < 0.001f && ty < 0.001f) {
+        int px = x0, py = y0;
+        if (px < 0)
+            px = 0;
+        if (py < 0)
+            py = 0;
+        if (px > xmax)
+            px = xmax;
+        if (py > ymax)
+            py = ymax;
+        const uint8_t *p = atlas + ((size_t)py * aw + (size_t)px) * 4u;
+        for (unsigned k = 0; k < 4u; k++)
+            out[k] = t[p[k]];
+        return;
+    }
+    int x1 = x0 + 1, y1 = y0 + 1;
+    if (x0 < 0)
+        x0 = 0;
+    if (y0 < 0)
+        y0 = 0;
+    if (x1 < 0)
+        x1 = 0;
+    if (y1 < 0)
+        y1 = 0;
+    if (x0 > xmax)
+        x0 = xmax;
+    if (y0 > ymax)
+        y0 = ymax;
+    if (x1 > xmax)
+        x1 = xmax;
+    if (y1 > ymax)
+        y1 = ymax;
+    const uint8_t *p00 = atlas + ((size_t)y0 * aw + (size_t)x0) * 4u;
+    const uint8_t *p10 = atlas + ((size_t)y0 * aw + (size_t)x1) * 4u;
+    const uint8_t *p01 = atlas + ((size_t)y1 * aw + (size_t)x0) * 4u;
+    const uint8_t *p11 = atlas + ((size_t)y1 * aw + (size_t)x1) * 4u;
+    /* The weights are 8-bit fixed point: the filter runs on the texel bytes themselves, so one channel
+     * costs four integer products and a shift instead of four conversions to float and three lerps. */
+    const int wx = (int)(tx * 256.0f + 0.5f), wy = (int)(ty * 256.0f + 0.5f);
+    const int ix = 256 - wx, iy = 256 - wy;
+    for (unsigned k = 0; k < 4u; k++) {
+        const int c = ((int)p00[k] * ix * iy + (int)p10[k] * wx * iy + (int)p01[k] * ix * wy +
+                       (int)p11[k] * wx * wy + 32768) >> 16;
+        out[k] = t[c];
+    }
+}
+
 static inline void quad_texel(const uint8_t *atlas, unsigned aw, unsigned ah, float u, float v,
                               float out[4])
 {
+    if (g_tex_linear) {
+        quad_texel_linear(atlas, aw, ah, u, v, out);
+        return;
+    }
     int tx = (int)(u * (float)aw);
     int ty = (int)(v * (float)ah);
     if (tx < 0)
@@ -7183,78 +7305,19 @@ static inline void quad_texel(const uint8_t *atlas, unsigned aw, unsigned ah, fl
  * keeps no table at all.
  */
 #define P2_FT_MAX_PIXELS 4000000u
-static unsigned *g_ft_idx;
-static size_t g_ft_cap;
 static uint64_t g_ft_key = 1u;
 static unsigned long g_ft_replays, g_ft_records;
 static uint64_t g_ft_prev;
-/* The interpolated tint of every kept pixel of the recorded geometry (measured (bs): it is
- * 0.99999994 for most pixels but not all of them, so the replay must apply each pixel's own value to
- * be byte-exact). It is one float per pixel because the four channels of this quad's tint are equal. */
-static float *g_ft_tint;
-static size_t g_ft_tint_cap;
-static unsigned g_ft_cint_drops;
-/* The replay's per-byte table (measured (bt)). Every pixel of the recorded quad multiplies its texel by
- * the same interpolated tint and converts the same way, so the whole replay is a byte permutation of
- * the source: `lut[p] = (uint8_t)(min((float)p / 255.0f * c, 1.0f) * 255.0f)` for the recording pass's
- * own `c`. Built once from the recorded values and used only when every kept pixel recorded the same
- * `c`; otherwise the float path below stays, so no byte can change. Non-zero when usable. */
-#define P2_FT_MAX_TINTS 8u
-static uint8_t g_ft_lut[P2_FT_MAX_TINTS][256];
-static uint8_t *g_ft_id; /* per pixel: which of the recorded tints it used */
-static size_t g_ft_id_cap;
-static int g_ft_lut_ok;
-/* `P2_GPU_FT_CHECK=1` only: bytes where the table and the float arithmetic differ. */
-static unsigned long g_ft_check_ok, g_ft_check_bad;
-
-/* Reads the recorded table's tint back and builds the byte table when it is one value for the whole
- * transparent-cut and opaque pixels alike. Called when the recording pass ends. */
-static void quad_ft_finalize(unsigned dw, unsigned dh)
-{
-    g_ft_lut_ok = 0;
-    if (!g_ft_idx || !g_ft_tint || !g_ft_cap || !g_ft_tint_cap)
-        return;
-    const size_t need = (size_t)dw * (size_t)dh;
-    if (need > g_ft_cap || need > g_ft_tint_cap)
-        return;
-    if (g_ft_id_cap < need) {
-        uint8_t *grown = (uint8_t *)realloc(g_ft_id, need);
-        if (!grown) {
-            g_ft_id_cap = 0;
-            return;
-        }
-        g_ft_id = grown;
-        g_ft_id_cap = need;
-    }
-    float tint[P2_FT_MAX_TINTS];
-    unsigned ntints = 0;
-    for (size_t i = 0; i < need; i++) {
-        if (g_ft_idx[i] == 0xFFFFFFFFu)
-            continue;
-        const float c = g_ft_tint[i];
-        unsigned k = 0;
-        for (; k < ntints; k++)
-            if (tint[k] == c)
-                break;
-        if (k == ntints) {
-            if (ntints == P2_FT_MAX_TINTS)
-                return; /* more tints than the table keeps: the float path stays */
-            tint[ntints++] = c;
-        }
-        g_ft_id[i] = (uint8_t)k;
-    }
-    if (!ntints)
-        return;
-    const float *t = quad_255_tab();
-    for (unsigned k = 0; k < ntints; k++)
-        for (int p = 0; p < 256; p++) {
-            float cv = t[p] * tint[k];
-            if (cv > 1.0f)
-                cv = 1.0f;
-            g_ft_lut[k][p] = (uint8_t)(cv * 255.0f);
-        }
-    g_ft_lut_ok = 1;
-}
+/* The replay's table is the recording pass's own **output bytes**: one 32-bit pixel for every pixel of
+ * the quad, plus one "this pass wrote it" flag per pixel (measured 2026-12-14 (od), replacing (bt)'s
+ * per-tint byte table). The recording pass writes each kept pixel with the same arithmetic the draw
+ * itself uses - now including the sampler's bilinear filter, which no byte permutation of a single texel
+ * can express - and the replay copies those bytes back. Exactness is therefore structural: the replay
+ * cannot disagree with the pass that recorded it, whatever arithmetic that pass used. */
+static uint32_t *g_ft_out;
+static size_t g_ft_out_cap;
+static uint8_t *g_ft_mask; /* per pixel: 1 when the recording pass wrote it */
+static size_t g_ft_mask_cap;
 
 static uint64_t quad_ft_hash(const struct p2_quad *q, unsigned aw, unsigned ah, unsigned dw,
                              unsigned dh)
@@ -7267,8 +7330,11 @@ static uint64_t quad_ft_hash(const struct p2_quad *q, unsigned aw, unsigned ah, 
             memcpy(&bits, &parts[p][i], sizeof bits);
             h = (h ^ bits) * 1099511628211ull;
         }
-    const unsigned extra[4] = {aw, ah, dw, dh};
-    for (unsigned i = 0; i < 4u; i++)
+    /* The sampler's filter is part of the geometry's identity: the same quad sampled bilinearly and
+     * point-sampled produces different bytes, so a table recorded under one filter cannot be replayed
+     * under the other. */
+    const unsigned extra[5] = {aw, ah, dw, dh, (unsigned)g_tex_linear};
+    for (unsigned i = 0; i < 5u; i++)
         h = (h ^ extra[i]) * 1099511628211ull;
     return h ? h : 1u;
 }
@@ -8175,6 +8241,10 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
     float mat[16];
     float uv0 = 0.0f;
     const int textured = im != NULL;
+    /* The sampler this draw binds decides whether its texel is a point sample or a bilinear one.
+     * Measured (od): every S# of this title reads bilinear, so the port filters (`quad_texel()`). */
+    if (textured)
+        quad_tex_filter_from_draw();
     /* The UV attribute slot is a property of the draw's attribute table, not of the vertex range, so
      * it is read once and used for every quad of the strip. */
     const int slot = compose_uv_rect_from(first, 4u, &uv0, &uv0, &uv0, &uv0);
@@ -8831,71 +8901,27 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
         if (exact_unit) {
             const uint64_t key = quad_ft_hash(&q, aw, ah, dw, dh);
             const size_t need = (size_t)dw * (size_t)dh;
-            if (g_ft_idx && g_ft_tint && g_ft_key == key && g_ft_cap >= need &&
-                g_ft_tint_cap >= need) {
+            if (g_ft_out && g_ft_mask && g_ft_key == key && g_ft_out_cap >= need &&
+                g_ft_mask_cap >= need) {
                 const double t0f = xform_now_ms();
-                const float *t = quad_255_tab();
-                if (g_ft_lut_ok) {
-                    /* Every pixel multiplies by one of the recorded tints: the multiply, the clamp and
-                     * the conversion are a table per tint, so the replay reads four bytes and writes
-                     * four. Same values as the float path below, by construction (see
-                     * quad_ft_finalize()). */
-                    const uint8_t *id = g_ft_id;
-                    for (unsigned y = 0; y < dh; y++) {
-                        uint8_t *row = dst + (size_t)y * dpitch;
-                        const unsigned *ip = g_ft_idx + (size_t)y * (size_t)dw;
-                        for (unsigned x = 0; x < dw; x++, ip++, id++) {
-                            if (*ip == 0xFFFFFFFFu)
-                                continue;
-                            const uint8_t *tp = atlas + (size_t)*ip * 4u;
-                            const uint8_t *L = g_ft_lut[*id];
-                            uint8_t *o = row + (size_t)x * 4u;
-                            o[0] = L[tp[0]];
-                            o[1] = L[tp[1]];
-                            o[2] = L[tp[2]];
-                            o[3] = L[tp[3]];
-                            /* `P2_GPU_FT_CHECK=1` re-runs the float arithmetic the table
-                             * replaces and counts a pixel whose bytes differ: the check is
-                             * made on the guest's own draw, not on a synthetic one. */
-                            static int ft_check = -1;
-                            if (ft_check < 0)
-                                ft_check = getenv("P2_GPU_FT_CHECK") != NULL;
-                            if (ft_check) {
-                                const float cc = g_ft_tint[(size_t)y * (size_t)dw + (size_t)x];
-                                for (unsigned k = 0; k < 4u; k++) {
-                                    float cv = t[tp[k]] * cc;
-                                    if (cv > 1.0f)
-                                        cv = 1.0f;
-                                    if (o[k] != (uint8_t)(cv * 255.0f))
-                                        g_ft_check_bad++;
-                                    else
-                                        g_ft_check_ok++;
-                                }
-                            }
-                        }
-                    }
-                } else
                 for (unsigned y = 0; y < dh; y++) {
                     uint8_t *row = dst + (size_t)y * dpitch;
-                    const unsigned *ip = g_ft_idx + (size_t)y * (size_t)dw;
-                    for (unsigned x = 0; x < dw; x++, ip++) {
-                        if (*ip == 0xFFFFFFFFu)
+                    const uint32_t *rec = g_ft_out + (size_t)y * (size_t)dw;
+                    const uint8_t *kept = g_ft_mask + (size_t)y * (size_t)dw;
+                    unsigned x = 0;
+                    while (x < dw && kept[x])
+                        x++;
+                    if (x == dw) {
+                        /* A row the recording pass wrote on every pixel is that row, one copy. */
+                        p2_copy_bytes(row, (const uint8_t *)(const void *)rec, (size_t)dw * 4u);
+                        continue;
+                    }
+                    for (; x < dw; x++) {
+                        if (!kept[x])
                             continue;
-                        const uint8_t *tp = atlas + (size_t)*ip * 4u;
-                        uint8_t *o = row + (size_t)x * 4u;
-                        const float c = g_ft_tint[(size_t)y * (size_t)dw + (size_t)x];
-                        for (unsigned k = 0; k < 4u; k++) {
-                            float cv = t[tp[k]] * c;
-                            if (cv > 1.0f)
-                                cv = 1.0f;
-                            o[k] = (uint8_t)(cv * 255.0f);
-                        }
+                        memcpy(row + (size_t)x * 4u, rec + x, 4u);
                     }
                 }
-                if (g_ft_lut_ok && getenv("P2_GPU_FT_CHECK"))
-                    fprintf(stderr,
-                            "[copy] LUT check: %lu byte(s) equal the float arithmetic, %lu differ\n",
-                            g_ft_check_ok, g_ft_check_bad);
                 g_compose_ms_in_sec += xform_now_ms() - t0f;
                 g_compose_calls++;
                 g_compose_pixels += (unsigned long)dw * (unsigned long)dh;
@@ -8903,33 +8929,32 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                 g_ft_replays++;
                 if (getenv("P2_GPU_COPY_TRACE") && g_ft_replays <= 6u)
                     fprintf(stderr,
-                            "[copy] replay: draw #%lu sampled from the recorded geometry table, "
+                            "[copy] replay: draw #%lu copied the recorded pixel table, "
                             "%ux%u in %.2f ms (recorded once)\n",
                             draw_no, dw, dh, xform_now_ms() - t0f);
                 return 1;
             }
-            if (g_ft_cap < need) {
-                unsigned *grown = (unsigned *)realloc(g_ft_idx, need * sizeof *grown);
+            if (g_ft_out_cap < need) {
+                uint32_t *grown = (uint32_t *)realloc(g_ft_out, need * sizeof *grown);
                 if (grown) {
-                    g_ft_idx = grown;
-                    g_ft_cap = need;
+                    g_ft_out = grown;
+                    g_ft_out_cap = need;
                 } else {
-                    g_ft_cap = 0;
+                    g_ft_out_cap = 0;
                 }
             }
-            if (g_ft_tint_cap < need) {
-                float *grown_t = (float *)realloc(g_ft_tint, need * sizeof *grown_t);
-                if (grown_t) {
-                    g_ft_tint = grown_t;
-                    g_ft_tint_cap = need;
+            if (g_ft_mask_cap < need) {
+                uint8_t *grown_m = (uint8_t *)realloc(g_ft_mask, need);
+                if (grown_m) {
+                    g_ft_mask = grown_m;
+                    g_ft_mask_cap = need;
                 } else {
-                    g_ft_tint_cap = 0;
+                    g_ft_mask_cap = 0;
                 }
             }
-            if (g_ft_cap >= need && g_ft_tint_cap >= need) {
-                memset(g_ft_idx, 0xFF, need * sizeof *g_ft_idx);
+            if (g_ft_out_cap >= need && g_ft_mask_cap >= need) {
+                memset(g_ft_mask, 0, need);
                 g_ft_key = key;
-                g_ft_lut_ok = 0;
                 ft_record = 1;
                 g_ft_records++;
                 if (getenv("P2_GPU_COPY_TRACE"))
@@ -9200,21 +9225,6 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                     const float u = w0 * q.u[ia] + w1 * q.u[ib] + w2 * q.u[ic];
                     const float v = w0 * q.v[ia] + w1 * q.v[ib] + w2 * q.v[ic];
                     quad_texel(atlas, aw, ah, u, v, tex);
-                    if (ft_record) {
-                        /* The index this pixel's sample used, so a later pass over the same geometry
-                         * reads the same texel without the barycentric arithmetic. */
-                        int tx = (int)(u * (float)aw), ty = (int)(v * (float)ah);
-                        if (tx < 0)
-                            tx = 0;
-                        if (ty < 0)
-                            ty = 0;
-                        if ((unsigned)tx >= aw)
-                            tx = (int)aw - 1;
-                        if ((unsigned)ty >= ah)
-                            ty = (int)ah - 1;
-                        g_ft_idx[(size_t)y * (size_t)dw + (size_t)x] =
-                            (unsigned)((size_t)ty * (size_t)aw + (size_t)tx);
-                    }
                 }
                 float cint[4];
                 for (unsigned k = 0; k < 4u; k++)
@@ -9247,17 +9257,6 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                     b = 1.0f;
                 if (a > 1.0f)
                     a = 1.0f;
-                if (ft_record) {
-                    /* The replay applies this pixel's own interpolated tint, so it needs the four
-                     * channels to be the same one (they are for every draw this path accepts). */
-                    if (cint[0] == cint[1] && cint[1] == cint[2] && cint[2] == cint[3])
-                        g_ft_tint[(size_t)y * (size_t)dw + (size_t)x] = cint[0];
-                    else {
-                        if (getenv("P2_GPU_COPY_TRACE") && g_ft_cint_drops++ < 3u)
-                            fprintf(stderr, "[copy] record: tint channels differ, table dropped\n");
-                        g_ft_key = 0u;
-                    }
-                }
                 uint8_t *o = row + (size_t)x * 4u;
                 if (blend) {
                     o[0] = (uint8_t)(r * a * 255.0f + (float)o[0] * (1.0f - a));
@@ -9269,6 +9268,12 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                     o[1] = (uint8_t)(g * 255.0f);
                     o[2] = (uint8_t)(b * 255.0f);
                     o[3] = (uint8_t)(a * 255.0f);
+                }
+                if (ft_record) {
+                    /* The bytes this pass wrote, so a later pass over the same geometry copies them
+                     * instead of recomputing them. */
+                    memcpy(g_ft_out + (size_t)y * (size_t)dw + (size_t)x, o, 4u);
+                    g_ft_mask[(size_t)y * (size_t)dw + (size_t)x] = 1u;
                 }
                 written++;
             }
@@ -9289,10 +9294,8 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
                     (double)(bw * bh), (double)(bw * bh * 0.5f));
         }
     }
-    /* The recording pass is over: its per-pixel tints are what the replay will apply, so the byte
-     * table is built here, once, and the next pass over this geometry uses it. */
-    if (ft_record)
-        quad_ft_finalize(dw, dh);
+    /* The recording pass is over: its own bytes are what the replay copies, so nothing is built here
+     * and the next pass over this geometry uses them directly. */
     {
         const double msq = xform_now_ms() - t0;
         if (getenv("P2_GPU_COPY_TRACE") && msq >= 2.0) {

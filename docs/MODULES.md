@@ -295,6 +295,17 @@ of its own and used to draw the whole source instead. It fires 0 times on this f
 is a full-target viewport (`960 960 -540 540`) with a 1920x1080 pixel-to-NDC matrix and UV `0..1`, so the guest
 itself commands the whole-sheet draw. Status `done` for both rules, `partial` for the frame.
 
+**Measured, as of (od).** The software sampler now obeys the draw's own S# filter, and the geometry replay
+stores the bytes it wrote instead of a texel index. Supersedes (bu)'s mechanism: the replay used to keep a
+per-pixel texel index and a per-tint byte table, which can only reproduce a point sample. The recording pass
+now writes every kept pixel's final four bytes into `g_ft_out` (with `g_ft_mask` for the transparent cut) and
+the replay copies them back row by row, so replay and record cannot disagree whatever arithmetic the pass
+used. `quad_ft_hash()` includes the filter, because the same quad under a different filter is different
+bytes. Measured: every S# this title binds reads mag 1 / min 1 (bilinear, `docs/GRAPHICS.md`), and the title's
+cloud layer comes out smooth where the point sample left 4x4 blocks. `P2_GPU_FILTER=0` forces the point
+sample back for A/B. Status `done` for the filter and the replay; the sampler's mip and anisotropy fields are
+still unread.
+
 **Measured, as of (br).** `P2_GPU_FLIP_COST=1` reports one flip's whole composition time and its stages. It found
 the frame's real cost: one `compose_blit()` of a scaled surface at 182.6 ms, from a 64-bit division per pixel. The
 horizontal map is now a per-draw table (and a target row that repeats a source row is a row copy), the per-quad
