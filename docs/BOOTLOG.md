@@ -21598,6 +21598,8 @@ vulkan-ps4); the run splitter and the glyph table are the game's own code. Nothi
 **Reference comparison.** The frame path did not change, and the graded run (`work/logs/lj6.log`,
 `P2_FRAME_DUMP=40 P2_FRAME_AFTER=400`, 75 s) confirms it: p2boot still writes 40 PNGs.
 
+`scripts/reference_probe.sh` was not re-run (no rendering change), so `python3 tools/frame_compare.py out/frames/current --against out/frames/reference` is the comparison.
+
 frame diff: port `out/frames/current` 40 frames at a median of 1,328 colours (best 1,455) and 100.0 % lit against `out/frames/reference` 240 frames at a median of 1,362 colours (best 1,457, 233 lit) on the common 1280x720 grid, colour ratio 0.975; the crops and the ink-column runs recorded in (lh) still stand.
 
 **Verification.** `cmake --build build` warning-clean; `ctest --test-dir build` **34/34**; five fresh
