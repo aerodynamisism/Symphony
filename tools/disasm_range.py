@@ -3,7 +3,7 @@
 
 Reading a stall out of the guest's own code means jumping to an address a trace printed
 (`0x40300e80`, `0x40624b40`) and reading the instructions around it. `objdump` on the 12 MB image
-takes a few seconds per range; `scripts/prepare.py` already writes `out/disasm/load0.txt` once, so
+takes a few seconds per range; `scripts/prepare.py` already writes `work/disasm/load0.txt` once, so
 this tool just cuts a window out of it.
 
     python3 tools/disasm_range.py 0x40300e80 0x140      # start and length
@@ -19,14 +19,14 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TEXT = ROOT / "out" / "disasm" / "load0.txt"
-IMAGE = ROOT / "out" / "disasm" / "load0.bin"
+TEXT = ROOT / "work" / "disasm" / "load0.txt"
+IMAGE = ROOT / "work" / "disasm" / "load0.bin"
 BASE = 0x40000000
 LINE = re.compile(r"^\s*([0-9a-f]+):\t(\S+)\s*(.*)$")
 
 
 def ensure_text() -> None:
-    """Generate out/disasm/load0.txt from out/disasm/load0.bin when it is missing."""
+    """Generate work/disasm/load0.txt from work/disasm/load0.bin when it is missing."""
     if TEXT.exists():
         return
     if not IMAGE.exists():

@@ -10769,6 +10769,84 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
      * decoding after the guest stops sampling it (2026-12-09 (bk)). */
     compose_atlas_advance();
     compose_stats_print();
+    /* `P2_GPU_DRAW_SEQ=<a>-<b>`: every draw in that number range, before any gate, with the surface it
+     * names, the texture word it binds, its own vertex window and the quad that window places. A draw
+     * that is absent from this list was never submitted; a draw that is here but absent from a later
+     * trace was dropped by a gate. Non-acting: it prints and decides nothing. */
+    {
+        static unsigned long seq_a, seq_b;
+        static int seq_read;
+        if (!seq_read) {
+            seq_read = 1;
+            const char *e = getenv("P2_GPU_DRAW_SEQ");
+            if (e && e[0]) {
+                seq_a = strtoul(e, NULL, 10);
+                const char *d = strchr(e, '-');
+                seq_b = d ? strtoul(d + 1, NULL, 10) : seq_a;
+            }
+        }
+        if (seq_b && draw_no >= seq_a && draw_no <= seq_b) {
+            unsigned cw = 0, ch = 0, cp = 0;
+            struct p2_quad sq;
+            float sm[16];
+            float su0 = 0.0f, sv0 = 0.0f, su1 = 0.0f, sv1 = 0.0f;
+            const unsigned wf = quad_draw_first(nverts);
+            memset(&sq, 0, sizeof(sq));
+            const int placed = p2_vo_surface(&cw, &ch, &cp) == 0 && cw && ch &&
+                               quad_prepare_from(wf, nverts, &sq, sm, cw, ch);
+            const int suv = compose_uv_rect_from(wf, nverts, &su0, &sv0, &su1, &sv1);
+            fprintf(stderr,
+                    "[seq] #%lu cb 0x%08x T# 0x%08x verts %u first %u indx 0x%x prim %u quad %s"
+                    "(%.1f,%.1f)-(%.1f,%.1f) uv %d (%.4f,%.4f)-(%.4f,%.4f)\n",
+                    draw_no, (unsigned)g_xf.ctx[0x318], (unsigned)g_xf.sh[0x10], nverts, wf,
+                    (unsigned)g_xf.ctx[0x102u], g_xf.uc[0x242], placed ? "" : "MISSING ",
+                    (double)sq.x0, (double)sq.y0, (double)sq.x1, (double)sq.y1, suv, (double)su0,
+                    (double)sv0, (double)su1, (double)sv1);
+            /* The records around this draw's window, read from the buffer itself: a record set
+             * that holds a position no draw names is an append whose submit was skipped, which
+             * is a different fault from an append that never happened. */
+            if (getenv("P2_GPU_DRAW_SEQ_RECS")) {
+                const unsigned lo = wf > 4u ? wf - 4u : 0u;
+                fprintf(stderr, "[seqrec] #%lu window %u..%u:", draw_no, lo, wf + 8u);
+                for (unsigned k = lo; k < wf + 8u; k++) {
+                    float p4[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    float t4[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                    const int hp = xf_fetch(g_xf_attr_tab, 0u, k, p4);
+                    const int ht = xf_fetch(g_xf_attr_tab, 1u, k, t4);
+                    fprintf(stderr, " [%u %s(%.1f,%.1f) %s(%.4f,%.4f)]", k, hp ? "" : "?",
+                            (double)p4[0], (double)p4[1], ht ? "" : "?", (double)t4[0],
+                            (double)t4[1]);
+                }
+                fprintf(stderr, "\n");
+            }
+            /* `P2_GPU_DRAW_SEQ_ABS=<lo>-<hi>`: the same record view over an absolute index range, so a
+             * whole run's records can be read in order - including any set that no draw names. */
+            {
+                static long abs_lo = -2, abs_hi = -2;
+                static unsigned long abs_printed;
+                if (abs_lo == -2) {
+                    const char *e = getenv("P2_GPU_DRAW_SEQ_ABS");
+                    abs_lo = abs_hi = -1;
+                    if (e && *e)
+                        sscanf(e, "%ld-%ld", &abs_lo, &abs_hi);
+                }
+                if (abs_lo >= 0 && abs_hi >= abs_lo && abs_printed < 400u) {
+                    abs_printed++;
+                    fprintf(stderr, "[seqabs] abs %ld..%ld:", abs_lo, abs_hi);
+                    for (long k = abs_lo; k <= abs_hi; k++) {
+                        float p4[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                        float t4[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                        const int hp = xf_fetch(g_xf_attr_tab, 0u, (unsigned)k, p4);
+                        const int ht = xf_fetch(g_xf_attr_tab, 1u, (unsigned)k, t4);
+                        fprintf(stderr, " [%ld %s(%.1f,%.1f) %s(%.4f,%.4f)]", k, hp ? "" : "?",
+                                (double)p4[0], (double)p4[1], ht ? "" : "?", (double)t4[0],
+                                (double)t4[1]);
+                    }
+                    fprintf(stderr, "\n");
+                }
+            }
+        }
+    }
     const double ct_pre0 = compose_cost_on() ? xform_now_ms() : 0.0;
     if (getenv("P2_GPU_UI_TRACE") &&
         ((uint32_t)g_xf.sh[0x10] == 0x1e61380u || (uint32_t)g_xf.sh[0x10] == 0x1e71380u)) {
@@ -11593,6 +11671,29 @@ static int compose_try_inner(unsigned long draw_no, unsigned nverts)
                     presented);
         }
         return 0;
+    }
+    /* `P2_GLYPH_WATCH=1`: arm the range write watch on the glyph page's own vertex records once a
+     * title frame is on screen, so the guest instruction that appends a glyph quad names itself (the
+     * same method (di) used for the page quad). Non-acting beyond the watch. */
+    {
+        static int armed;
+        static int on = -1;
+        if (on < 0)
+            on = getenv("P2_GLYPH_WATCH") != NULL;
+        if (on && !armed && p2_vo_flips() >= 400u && im.dfmt == 37u && im.width == 2048u &&
+            nverts == 6u) {
+            xf_vsharp gw;
+            if (xf_vsharp_at(g_xf_attr_tab, 0u, &gw) && gw.base && gw.stride == 32u) {
+                const unsigned gwf = quad_draw_first(nverts);
+                const uint64_t off = (uint64_t)gwf * 32ull;
+                const uint8_t *gh = xf_resolve(gw.base + off, 0x1000u);
+                if (gh && p2_watch_write_range((uintptr_t)gh, 0x1000u, "glyph-records")) {
+                    armed = 1;
+                    fprintf(stderr, "[glyphwatch] armed at draw #%lu: base 0x%llx first %u host %p\n",
+                            draw_no, (unsigned long long)gw.base, gwf, (const void *)gh);
+                }
+            }
+        }
     }
     const uint64_t saddr = (im.base_field << 8) | xf_map_tag();
     const unsigned sw = im.width, sh2 = im.height, dfmt = im.dfmt;

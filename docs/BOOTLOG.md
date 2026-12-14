@@ -21477,3 +21477,62 @@ line above.
 draw with the string the run draws: print every draw of the run with its position, its atlas cell and the
 first record of its window, and find which draw the first cell is missing from, so the fix is made in the
 fetch and graded on the pill against `out/frames/reference`.
+
+## 2026-12-14 (lh) — the title's missing leading cells are absent from the guest's own vertex records, before any port fetch
+
+**What was measured, and how.** Two record views were added to the own-window draw probe in
+`src/runtime/modules/libgnmdriver.c` (`compose_try_inner`, after the `[seq]` line): `P2_GPU_DRAW_SEQ_RECS`
+prints the records of a draw's **own window** (`first-4 .. first+8`) read from the buffer itself, and
+`P2_GPU_DRAW_SEQ_ABS=<lo>-<hi>` prints an absolute record range, so a run's records can be read in order
+**including any set that no draw names**. `tools/disasm_range.py` was also repaired: it still read
+`out/disasm/load0.{txt,bin}`, which d10652b moved to `work/disasm`, so every disassembly read through the
+tool failed ("out/disasm/load0.bin is missing").
+
+**The result: there is no quad to find.** Five fresh 75 s runs (`work/logs/li5..li9.log`) read the
+copyright line of the title flip two ways.
+
+1. Draw census (`P2_GPU_DRAW_SEQ`, run li7): the line is `#17876..#17896`, 21 draws, every one
+   `cb 0x01f88900 T# 0x01e71380 verts 6 first 343+6k prim 4` — exactly one draw per *visible* glyph, no
+   extra draw at any capital slot, no zero-count draw, and no draw in the whole 75 s run that is not
+   `IT_DRAW_INDEX_AUTO` (21,831 draws, all op `0x2d`, 0 strays, so no indexed/indirect variant is being
+   dropped by the decoder).
+2. Record view (`P2_GPU_DRAW_SEQ_ABS=330-470`, run li9): records `361..468` are the line's 21 quads,
+   **six records each, contiguous, with no unnamed six-record set anywhere between them**; the set before
+   them (`355..360`) is the wordmark quad. A quad that was appended but not submitted would sit exactly
+   there; none does.
+
+The cells are self-consistent: the repeated letters carry the same cell (`C 0.9810`, `R 0.8804`,
+`T 0.8379`, `N 0.8198`), so the atlas map is right and the cell fetch is not dropping anything.
+
+The ink columns settle where the word starts. On the common 1,280x720 grid the reference frame's line
+reads `©`(519) `2`(528) `0`(538) `1`(549) `4`(557) `E`(575) `L`(585) `E`(594) ..., and the port's frame,
+scaled the same way, reads `©`(533) `2`(542) `0`(552) `1`(563) `4`(571) `L`(588) `E`(594) ...: the port's
+digits are 14 px right of the reference's, and **its `L` sits at 588 - 14 = 574, exactly the reference's
+`E` slot**. So the leading capital contributes neither a quad nor an advance: every letter of the word is
+one cell left of the reference's, and the word keeps its own cells (`L` 588, `E` 594, ...). The missing
+cells are the four *large* word-initial capitals (`P`, `E`, `A`, `I`) — the only cells in the line that
+are not small caps; in the reference crop they are visibly taller than the letters that follow them.
+
+**Refuted by measurement, not by argument.** A dropped packet or a decoder miss (all draws are `0x2d`,
+0 strays); an append whose submit was skipped (record view); a zero-count draw; a scissor or viewport clip
+(`[seq]` prints before every clip gate and shows no draw at those slots); a same-position dedup in the
+composition (`compose_try()` calls `compose_try_inner()` for every draw, and the census is printed inside
+it); a window/base-vertex stride error (each draw's `first` and its records agree, 6 vertices per glyph).
+
+**What this means for the fix.** The rule is inside the guest's own glyph table: the capital-sized
+entries carry metrics but no quad, so the layout advances and emits nothing. A port-side fix therefore has
+to put the missing entry there (the atlas allocation / glyph-table build the guest performs at start-up),
+and that entry was not located in this pass. Re-drawing the missing capitals at the four known positions
+was **not** done: it is the compensating hack the task rules out.
+
+**Shipped.** The two record views (diagnostics, env-gated, silent by default) and the
+`tools/disasm_range.py` path repair. No rendering behaviour changed, so the picture and its grade are the
+ones (lg) recorded: 40 frames, median 1,328 colours, 100.0 % lit, colour ratio 0.975.
+
+**Verification.** `cmake --build build` warning-clean; `ctest --test-dir build` **34/34**; five fresh
+`./build/src/p2boot Game/CUSA00743 --timeout 75` runs exit 0 with no fault line; the records above are
+from those runs.
+
+**Next measurement.** Break on the guest's glyph-table entry (the structure whose cell rectangle the draw
+census reads as `T#`/uv) at the title, and compare the entry for `P`/`E`/`A`/`I` with the entry for a
+small-cap letter: the difference is the field the port is not supplying.

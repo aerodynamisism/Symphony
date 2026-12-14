@@ -49,15 +49,15 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.975, with 39 of 40 dumped frames at 0.00 % pure black. Gate 3 is NOT MET. The frame dump no longer writes nothing: its gate read a composition flag the title's route never sets, and now 40 frames of the title come out of a 75 s run. The remaining defect is fidelity - every text run loses its first cell (LAY, LECTRONIC, RTS, NC.) - and the first composed flip lands at about 55 s, so a 20 s probe measures the flip rate and not the picture.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.975, with 39 of 40 dumped frames at 0.00 % pure black. Gate 3 is NOT MET. The frame dump no longer writes nothing: its gate read a composition flag the title's route never sets, and now 40 frames of the title come out of a 75 s run. The remaining defect is fidelity - every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.), which (lh) proved never reaches the guest's own vertex records, so the missing entry is in the guest's capital-size glyph table rather than in the port's fetch - and the first composed flip lands at about 55 s, so a 20 s probe measures the flip rate and not the picture.",
     "points": [
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
-      "GPU: 100 % - the title page is the guest's own composite at colour ratio 0.975 and 0.00 % pure black on 39 of 40 dumped frames. The capture gate is fixed (lg), so P2_FRAME_DUMP writes the title instead of nothing; the remaining fidelity defect is that every text run loses its first cell (LAY, LECTRONIC, RTS, NC.).",
+      "GPU: 100 % - the title page is the guest's own composite at colour ratio 0.975 and 0.00 % pure black on 39 of 40 dumped frames. The capture gate is fixed (lg), so P2_FRAME_DUMP writes the title instead of nothing; the remaining fidelity defect is that every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.).",
       "Audio/input/save/profile: the pad is polled for the whole run and save reads, dialogs and ATRAC9 work. A Cross press sets OrbisProfileData+0xb0 bit 1 at 0x403b154a and the App pump 0x40014030 runs; the switch then cycles 0 -> 1 -> 2 -> 5 -> 2, and the screen install (state 4) needs the profile job's phase 3, which is never written.",
-      "Next: trace one glyph run's own-window draws (the PLAY pill) and find the draw the run's first cell is missing from, so the fix is made in the glyph fetch and graded against out/frames/reference."
+      "Next: break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; (lh) proved the leading cell never reaches the guest's vertex records (21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, every draw op 0x2d) and that the missing cells are the large word-initial capitals."
     ]
   },
-  "stop": "(lg) the capture no longer stops anything: the frame dump's gate read `p2_gpu_present_composed()`, which the title's route never sets, so it wrote nothing; the gate is fixed and 40 frames of the title now come out at 100.0 % lit, 39 of 40 at 0.00 % pure black. What stops Gate 3 is fidelity: colour ratio 0.975, and every text run loses its first cell (LAY, LECTRONIC, RTS, NC.).",
+  "stop": "(lh) the capture no longer stops anything; what stops Gate 3 is fidelity: colour ratio 0.975, and every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.). (lh) proved that cell is absent from the guest's own stream - 21 draws for 21 visible glyphs, contiguous six-record quads with no unnamed set, all draws op 0x2d - and that the missing cells are the large word-initial capitals, so the port must supply the glyph-table entry that is missing rather than repair a fetch.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -105,7 +105,7 @@
       "name": "GPU (GNM to Vulkan)",
       "value": 100,
       "detail": "(lg) 40 dumped presenter frames (flips 400-455) at median 1,328 colours, 100.0 % lit, colour ratio 0.975; 39 of 40 frames hold 0.00 % pure black; 44.1 flips/s on a 20 s probe, and the first composed flip lands at about 55 s",
-      "gap": "colour ratio 0.975 and every text run loses its first cell (LAY, LECTRONIC, RTS, NC.); 44.1 flips/s is below the 60 fps floor"
+      "gap": "colour ratio 0.975 and every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.); 44.1 flips/s is below the 60 fps floor"
     },
     {
       "name": "Audio, input, save, profile",
@@ -114,7 +114,7 @@
       "gap": "the profile job's dispatcher 0x402f7b40, which alone writes phase 3, is reached only through the std::function at 0x402f7e15 and is not yet measured"
     }
   ],
-  "next_measurement": "Trace one glyph run's own-window draws (the PLAY pill) with its position, atlas cell and window records, find the draw the run's first cell is missing from, fix the fetch and grade the pill against out/frames/reference.",
+  "next_measurement": "Break on the guest's capital-size glyph-table entry at the title and compare it with a small-cap entry; the field the guest reads to decide 'no quad' is the one the port is not supplying.",
   "verified": [
     "(lg) exit 0 at 465 flips: P2_FRAME_DUMP=4 wrote 4 PNGs of 2,073,600 non-black (0 reverted); 40 frames graded 0.975 ratio; ctest 34/34.",
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0",
