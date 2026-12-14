@@ -21040,3 +21040,50 @@ written.
 the invoker `0x40809ea0` ever calls `0x402f7b40` with argument 1 (the code that writes `+0x48 = 3`), or
 whether the task it belongs to never completes; that tells whether the missing phase-3 write is a port
 task/callback delivery defect or guest state.
+
+## (ju) the profile job body runs but neither phase-3 store site is ever reached, 2026-12-14
+
+**Measurement.** A 150 s guest run with one-shot INT3 probes on four guest addresses and no other
+instrumentation (`out/logs/jt4.log`, 19.6 flips/s, the profile thread started: `GetNetworkPrivlegesThread`
+4 hits) records:
+
+| Site | Meaning | Hits |
+| --- | --- | --- |
+| `0x2f7e43` | the job body `0x402f7d80` writing `+0x48 = 4` and queuing its `std::function` | **2** |
+| `0x2f73f0` | entry of the result dispatcher whose jump table `0x402f77f4` holds `0x402f7426` (`+0x48 = 3`) | **0** |
+| `0x2f7b7b` | the `+0x48 = 3` arm of the second dispatcher `0x402f7b20` (jump table `0x402f7bb0`) | **0** |
+| `0x2f7426` | the phase-3 store itself | **0** |
+
+So in a run where the job body executes twice, **no code that writes phase 3 executes at all**. This is
+not a timing artifact of the probes: the same run reached the front end and the profile thread, and the
+`0x2f7e43` site fired, so the armed breakpoints were being serviced.
+
+**Why the dispatchers are skipped.** Both `0x402f73f0` and `0x402f7b20` compute their next phase from a
+*record*, not from a return value: around `0x402f7349` the code loads `[controller+0x58]`, walks the tree
+at that address (node layout `+0x00` parent, `+0x08` left, `+0x10` right, `+0x19` nil, `+0x20` the result
+code, `+0x30` the payload), and for each node calls `0x403630e0` / `0x403630f0` and then dispatches on
+`[node+0x20]`. An empty tree makes the loop fall straight through to `0x402f7453` without ever reaching
+the jump table. The job body's own completion path (`0x402f7bd0`, the `std::function` target recorded at
+`0x2f7e15`) only writes `+0x48 = 5`.
+
+**Conclusion for B55.** The missing phase 3 is not a wrong vtable slot and not a refused dependency call:
+the guest's own dispatch sites are entered zero times, because the record container they read
+(`[controller+0x58]`) never holds a node. The next unknown is therefore who inserts the profile job's
+result record; that is the producer to measure, and it is recorded as B57 rather than guessed at.
+
+**A probe method that must not be reused.** `P2_CODE_COUNT` on `0x2f73f0` (`out/logs/jt2.log`,
+`out/logs/jt3.log`) reports 0 hits with the page trap in force, but the trap costs every instruction
+fetch in the page and drags the guest to 4.4 and 2.5 flips/s, so those two runs are recorded as
+inconclusive and are not used as evidence. The INT3 run above is the measurement of record.
+
+**Reference sweep.** `python3 tools/ref_search.py 'profile result record tree dispatch next phase'` and
+`'std::function task completion callback phase advance'` — **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). Nothing was copied.
+
+**Reference comparison.** No reference-emitter capture exists on this machine (`docs/TOOLING.md`), so
+`scripts/reference_probe.sh` cannot run and there is no new capture to diff with
+`tools/frame_compare.py`; the last recorded diff stays (js)'s `out/js7` against
+`out/ref-reference/frames` (37 frames, best 1,354 colours, 100.0 % lit, colour ratio 0.409). This pass
+added no drawing change, so the frame is unchanged by construction and no new capture was written.
