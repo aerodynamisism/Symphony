@@ -93,6 +93,9 @@ struct P2GpuContext {
             return false;
         }
 
+        /* Decoded draws and SET_RESOURCES are recorded through the renderer. */
+        cmd_processor->setRenderer(renderer.get());
+
         if (config.headless && !createHeadlessTarget(err, err_len)) {
             shutdown();
             return false;
@@ -137,11 +140,9 @@ struct P2GpuContext {
         }
 
         const uint8_t* guest_memory = static_cast<const uint8_t*>(dmem);
-        const uint8_t* cmd_buffer = guest_memory + (cmd_vaddr - config.width); // Adjust based on mapping
 
-        // The guest memory passed is the direct memory pool
-        // cmd_vaddr is the GPU address within that pool
-        // For now, assume dmem is the direct memory pool and cmd_vaddr is offset
+        /* The guest memory passed is the flat window; cmd_vaddr and every address in the
+         * stream are offsets in it. */
         if (cmd_vaddr >= dmem_size) {
             snprintf(last_error, sizeof(last_error),
                      "Command buffer address 0x%llx outside memory range 0x%zx",
@@ -149,7 +150,7 @@ struct P2GpuContext {
             return false;
         }
 
-        cmd_buffer = guest_memory + cmd_vaddr;
+        const uint8_t* cmd_buffer = guest_memory + cmd_vaddr;
         if (cmd_vaddr + cmd_bytes > dmem_size) {
             snprintf(last_error, sizeof(last_error),
                      "Command buffer exceeds memory range");
@@ -196,8 +197,19 @@ struct P2GpuContext {
             return false;
         }
         char err[128] = {0};
-        const auto* v = reinterpret_cast<const Renderer::Vertex*>(vertices);
-        if (!renderer->drawIndexed(v, vertex_count, indices, index_count, err, sizeof err)) {
+        /* p2_gpu_vertex carries position and colour only; the bootstrap pipeline also reads a
+         * uv, so sample the default texture at its centre. */
+        std::vector<Renderer::Vertex> verts(vertex_count);
+        for (uint32_t i = 0; i < vertex_count; i++) {
+            for (int k = 0; k < 4; k++) {
+                verts[i].position[k] = vertices[i].position[k];
+                verts[i].colour[k] = vertices[i].colour[k];
+            }
+            verts[i].uv[0] = 0.5f;
+            verts[i].uv[1] = 0.5f;
+        }
+        if (!renderer->drawIndexed(verts.data(), vertex_count, indices, index_count, err,
+                                   sizeof err)) {
             snprintf(last_error, sizeof(last_error), "%s", err[0] ? err : "draw failed");
             return false;
         }

@@ -18,37 +18,17 @@ Renderer::~Renderer() {
 bool Renderer::initialize(const RendererConfig& config, char*, size_t) {
     config_ = config;
 
-    // Create descriptor set layout
-    VkDescriptorSetLayoutBinding bindings[4] = {};
-
-    // Binding 0: Uniform buffer (constant buffer)
-    bindings[0].binding = 0;
-    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    bindings[0].descriptorCount = 1;
-    bindings[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    // Binding 1: Sampled image (texture)
-    bindings[1].binding = 1;
-    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    bindings[1].descriptorCount = 1;
-    bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    // Binding 2: Sampler
-    bindings[2].binding = 2;
-    bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-    bindings[2].descriptorCount = 1;
-    bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-    // Binding 3: Storage buffer (vertex buffer)
-    bindings[3].binding = 3;
-    bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    bindings[3].descriptorCount = 1;
-    bindings[3].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    // Create descriptor set layout: the fragment shader's texture sampler (set 0, binding 1).
+    VkDescriptorSetLayoutBinding binding = {};
+    binding.binding = 1;
+    binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    binding.descriptorCount = 1;
+    binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo layout_info = {};
     layout_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    layout_info.bindingCount = 4;
-    layout_info.pBindings = bindings;
+    layout_info.bindingCount = 1;
+    layout_info.pBindings = &binding;
 
     VkResult result = vkCreateDescriptorSetLayout(config_.device, &layout_info, nullptr,
                                                   &desc_set_layout_);
@@ -57,20 +37,14 @@ bool Renderer::initialize(const RendererConfig& config, char*, size_t) {
     }
 
     // Create descriptor pool
-    VkDescriptorPoolSize pool_sizes[4] = {};
-    pool_sizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    pool_sizes[0].descriptorCount = config_.max_frames_in_flight;
-    pool_sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    pool_sizes[1].descriptorCount = config_.max_frames_in_flight;
-    pool_sizes[2].type = VK_DESCRIPTOR_TYPE_SAMPLER;
-    pool_sizes[2].descriptorCount = config_.max_frames_in_flight;
-    pool_sizes[3].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    pool_sizes[3].descriptorCount = config_.max_frames_in_flight;
+    VkDescriptorPoolSize pool_size = {};
+    pool_size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    pool_size.descriptorCount = config_.max_frames_in_flight;
 
     VkDescriptorPoolCreateInfo pool_info = {};
     pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pool_info.poolSizeCount = 4;
-    pool_info.pPoolSizes = pool_sizes;
+    pool_info.poolSizeCount = 1;
+    pool_info.pPoolSizes = &pool_size;
     pool_info.maxSets = config_.max_frames_in_flight;
 
     result = vkCreateDescriptorPool(config_.device, &pool_info, nullptr,
@@ -91,6 +65,18 @@ bool Renderer::initialize(const RendererConfig& config, char*, size_t) {
     result = vkAllocateDescriptorSets(config_.device, &alloc_info, desc_sets_.data());
     if (result != VK_SUCCESS) {
         return false;
+    }
+
+    /* Default texture: 1x1 white, so an unbound draw writes its vertex colour unchanged. */
+    {
+        const uint8_t white[4] = {255, 255, 255, 255};
+        white_image_ = createImage(1, 1, VK_FORMAT_R8G8B8A8_UNORM,
+                                   VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (!white_image_.image || !white_image_.view || !white_image_.sampler)
+            return false;
+        updateImageFromGuest(white_image_, white, 0);
+        writeTextureBinding(white_image_.view, white_image_.sampler);
     }
 
     // Create render pass if not provided
@@ -349,6 +335,16 @@ VulkanBuffer Renderer::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
 
 void Renderer::destroyBuffer(VulkanBuffer& buffer) {
     if (buffer.buffer) {
+        /* A destroyed buffer must also leave the tracking list, or shutdown() frees it again
+         * (staging buffers from updateImageFromGuest did exactly that, 2026-12-14 (ok)). */
+        {
+            std::lock_guard<std::mutex> lock(resource_mutex_);
+            buffers_.erase(std::remove_if(buffers_.begin(), buffers_.end(),
+                                          [&](const VulkanBuffer& b) {
+                                              return b.buffer == buffer.buffer;
+                                          }),
+                           buffers_.end());
+        }
         vkDestroyBuffer(config_.device, buffer.buffer, nullptr);
         buffer.buffer = VK_NULL_HANDLE;
     }
@@ -838,17 +834,18 @@ VulkanPipeline Renderer::createPipeline(const PipelineKey& key) {
     shader_stages[1].pName = "main";
 
     const VkVertexInputBindingDescription binding = {0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
-    const VkVertexInputAttributeDescription attributes[2] = {
+    const VkVertexInputAttributeDescription attributes[3] = {
         {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
         {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 16},
+        {2, 0, VK_FORMAT_R32G32_SFLOAT, 32},
     };
 
-    // Vertex input: one interleaved stream, position at location 0 and colour at location 1
+    // Vertex input: one interleaved stream, position, colour and uv
     VkPipelineVertexInputStateCreateInfo vertex_input = {};
     vertex_input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     vertex_input.vertexBindingDescriptionCount = 1;
     vertex_input.pVertexBindingDescriptions = &binding;
-    vertex_input.vertexAttributeDescriptionCount = 2;
+    vertex_input.vertexAttributeDescriptionCount = 3;
     vertex_input.pVertexAttributeDescriptions = attributes;
 
     // Input assembly
@@ -1020,6 +1017,8 @@ bool Renderer::drawIndexed(const Vertex* vertices, uint32_t vertex_count,
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draw_pipeline_.pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draw_pipeline_.layout, 0, 1,
+                            &desc_sets_[frame], 0, nullptr);
     VkDeviceSize offset = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &vbuf_.buffer, &offset);
     vkCmdBindIndexBuffer(cmd, ibuf_.buffer, 0, VK_INDEX_TYPE_UINT16);
@@ -1044,6 +1043,42 @@ bool Renderer::drawIndexed(const Vertex* vertices, uint32_t vertex_count,
     }
     config_.current_frame = (config_.current_frame + 1) % config_.max_frames_in_flight;
     stats_.draws_submitted++;
+    return true;
+}
+
+void Renderer::writeTextureBinding(VkImageView view, VkSampler sampler) {
+    VkDescriptorImageInfo info = {};
+    info.sampler = sampler;
+    info.imageView = view;
+    info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    for (VkDescriptorSet set : desc_sets_) {
+        VkWriteDescriptorSet write = {};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = set;
+        write.dstBinding = 1;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.pImageInfo = &info;
+        vkUpdateDescriptorSets(config_.device, 1, &write, 0, nullptr);
+    }
+}
+
+bool Renderer::bindTexture(const void* rgba, uint32_t width, uint32_t height,
+                           char* err, size_t err_len) {
+    if (!rgba || width == 0 || height == 0) {
+        snprintf(err, err ? err_len : 0, "Empty texture");
+        return false;
+    }
+    bound_image_ = createImage(width, height, VK_FORMAT_R8G8B8A8_UNORM,
+                               VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (!bound_image_.image || !bound_image_.view || !bound_image_.sampler) {
+        snprintf(err, err ? err_len : 0, "Texture image creation failed");
+        return false;
+    }
+    updateImageFromGuest(bound_image_, static_cast<const uint8_t*>(rgba), 0);
+    writeTextureBinding(bound_image_.view, bound_image_.sampler);
+    stats_.descriptor_sets_updated++;
     return true;
 }
 

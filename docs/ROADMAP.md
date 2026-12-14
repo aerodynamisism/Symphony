@@ -556,8 +556,10 @@ State legend: **done**, **in progress**, **queued**.
 - The Vulkan route (`gpu/`) is the only 60 fps path: the software composer is measured at 57-62 % of its
   own per-pixel ceiling and cannot meet 16.6 ms at the title's 37M px/frame (oi, B70). `gpu/` renders a real
   indexed draw on the host's Vulkan device (oj, B71): both SPIR-V modules validate, a pipeline with vertex
-  input exists, and `vkCmdDrawIndexed` reads back an interpolated-colour quad. The GCN translator is still a
-  stub, no guest draw is lifted, and it is not linked into `p2boot`.
+  input exists, and `vkCmdDrawIndexed` reads back an interpolated-colour quad. Since (ok) a synthetic GNM
+  stream (`SET_RESOURCES` + `DRAW_INDEX_AUTO`) through `p2_gpu_submit` draws a texture-bound quad, with
+  the bound resource changing the readback colour. The GCN translator is still a stub, the stream
+  layouts are port placeholders, and it is not linked into `p2boot`.
 
 ## M0 — Scaffold — done
 

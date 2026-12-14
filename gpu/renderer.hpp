@@ -172,10 +172,11 @@ public:
     // Get statistics
     const RendererStats& getStats() const { return stats_; }
 
-    /* One vertex as the bootstrap pipeline reads it: NDC position then RGBA colour. */
+    /* One vertex as the bootstrap pipeline reads it: NDC position, RGBA colour, UV. */
     struct Vertex {
         float position[4];
         float colour[4];
+        float uv[2];
     };
 
     /* The target a draw renders into. Headless sets the offscreen framebuffer here; with no
@@ -187,6 +188,12 @@ public:
      * translator replaces them (B71). */
     bool drawIndexed(const Vertex* vertices, uint32_t vertex_count,
                      const uint16_t* indices, uint32_t index_count,
+                     char* err, size_t err_len);
+
+    /* Binds an RGBA8 texture for the fragment sampler (set 0, binding 1): this is what the
+     * command processor's SET_RESOURCES fills. Until one is bound, draws sample a 1x1 white
+     * image, so the output is the vertex colour alone. */
+    bool bindTexture(const void* rgba, uint32_t width, uint32_t height,
                      char* err, size_t err_len);
 
     // Resource management
@@ -260,6 +267,10 @@ private:
     bool have_draw_pipeline_ = false;
     VulkanBuffer vbuf_;
     VulkanBuffer ibuf_;
+    VulkanImage white_image_;
+    VulkanImage bound_image_;
+
+    void writeTextureBinding(VkImageView view, VkSampler sampler);
 
     // Vulkan helpers
     VkShaderModule createShaderModule(const std::vector<uint32_t>& spirv);

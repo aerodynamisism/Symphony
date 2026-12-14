@@ -14,6 +14,7 @@
 #include <array>
 
 namespace p2gpu {
+class Renderer;
 
 // PM4 packet types
 enum class Pm4Type : uint32_t {
@@ -103,6 +104,13 @@ enum class RegAddr : uint32_t {
     SPI_SHADER_PGM_HI_VS   = 0x049,
     SPI_SHADER_USER_DATA_PS_0 = 0x00C,
     SPI_SHADER_USER_DATA_VS_0 = 0x04C,
+    /* Port stream state until the real GNM user-data layout is decoded (2026-12-14 (ok)):
+     * VS_0 = vertex-window base offset in guest memory, VS_1 = vertex stride in bytes,
+     * VS_2 = index-buffer base offset, VS_3 = vertex count in the window. */
+    SH_USER_DATA_VERTEX_BASE  = 0x04C,
+    SH_USER_DATA_VERTEX_STRIDE = 0x04D,
+    SH_USER_DATA_INDEX_BASE   = 0x04E,
+    SH_USER_DATA_VERTEX_COUNT = 0x04F,
 };
 
 // PM4 packet header
@@ -257,6 +265,9 @@ public:
     // Reset for new frame
     void resetFrame();
 
+    /* The renderer decoded draws and resource bindings are recorded through (null = decode only). */
+    void setRenderer(Renderer* renderer) { renderer_ = renderer; }
+
     // Statistics
     uint64_t getDrawsDecoded() const { return state_.draws_decoded; }
     uint64_t getPacketsDecoded() const { return state_.packets_decoded; }
@@ -264,6 +275,9 @@ public:
 
 private:
     CommandProcessorState state_;
+    Renderer* renderer_ = nullptr;
+    const uint8_t* guest_memory_ = nullptr;
+    size_t guest_size_ = 0;
 
     // Packet decoding
     bool decodePacket(const uint32_t*& ptr, const uint32_t* end, Pm4Packet& packet);

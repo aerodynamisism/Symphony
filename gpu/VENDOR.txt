@@ -48,3 +48,8 @@ Local fixes recorded
   numbers fixed; entry point/function id shared; NUL-padded literal strings; added
   addTypeFunction/reserveId/addVariableWithId/addSimpleExecutionMode). renderer.cpp
   creates real shader modules, a vertex-input pipeline and vkCmdDrawIndexed.
+- 2026-12-14 (ok): command_processor.cpp handles SET_RESOURCES (uploads an RGBA8 texture to
+  descriptor set 0 binding 1) and DRAW_INDEX_AUTO (vertex window from SH_USER_DATA_* state ->
+  vkCmdDrawIndexed); renderer.cpp adds a sampler to the bootstrap shaders, a default white
+  texture, bindTexture() and descriptor binding. gcn_decode.cpp addTypeImage emits the optional
+  access qualifier only when present. Resource/user-data layouts are port placeholders.

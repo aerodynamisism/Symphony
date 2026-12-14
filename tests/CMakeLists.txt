@@ -239,6 +239,15 @@ if(TARGET p2gpu)
   set_target_properties(test_gpu_frame PROPERTIES LINKER_LANGUAGE CXX)
   p2_warnings(test_gpu_frame)
   add_test(NAME gpu_frame COMMAND test_gpu_frame)
+
+  # A synthetic GNM-shaped stream (SET_SH_REG, SET_RESOURCES, DRAW_INDEX_AUTO) through
+  # p2_gpu_submit: the decoded state names the vertex window and the bound texture, and the
+  # readback must show the interpolated quad scaled by the sampled texture.
+  add_executable(test_gpu_stream test_gpu_stream.c)
+  target_link_libraries(test_gpu_stream PRIVATE p2gpu)
+  set_target_properties(test_gpu_stream PROPERTIES LINKER_LANGUAGE CXX)
+  p2_warnings(test_gpu_stream)
+  add_test(NAME gpu_stream COMMAND test_gpu_stream)
 endif()
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)

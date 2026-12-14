@@ -17,6 +17,7 @@
 #include <cstring>
 #include <algorithm>
 #include <bit>
+#include <vector>
 
 namespace p2gpu {
 
@@ -60,11 +61,14 @@ void CommandProcessor::resetFrame() {
 
 bool CommandProcessor::decodeAndExecute(const uint8_t* cmd_buffer, size_t cmd_bytes,
                                         uint64_t,
-                                        const uint8_t* guest_memory, size_t,
+                                        const uint8_t* guest_memory, size_t guest_memory_size,
                                         VkCommandBuffer vk_cmd_buffer) {
     if (!cmd_buffer || cmd_bytes < 4) {
         return false;
     }
+    guest_memory_ = guest_memory;
+    guest_size_ = guest_memory_size;
+    const uint64_t draws_before = state_.draws_decoded;
 
     const uint32_t* dwords = reinterpret_cast<const uint32_t*>(cmd_buffer);
     const uint32_t* end = dwords + (cmd_bytes / 4);
@@ -105,6 +109,8 @@ bool CommandProcessor::decodeAndExecute(const uint8_t* cmd_buffer, size_t cmd_by
         ptr += count;
     }
 
+    if (state_.draws_decoded > draws_before)
+        has_draws = true;
     return has_draws;
 }
 
@@ -222,25 +228,48 @@ void CommandProcessor::executePacket(const Pm4Packet& packet,
     }
 }
 
+/* DRAW_INDEX_AUTO (opcode 0x2D): payload[0] is the index count. The vertex window and the
+ * index buffer come from the decoded state (SH_USER_DATA_* above), the same way the guest
+ * names its vertex buffer in user data; the bytes are read from the guest memory window the
+ * stream was submitted with and recorded as one vkCmdDrawIndexed. */
 void CommandProcessor::handleDrawIndexAuto(const Pm4Packet& packet,
-                                           const uint8_t*,
-                                           VkCommandBuffer vk_cmd_buffer) {
-    if (packet.count < 3) return;
+                                           const uint8_t* guest_memory,
+                                           VkCommandBuffer) {
+    if (packet.count < 1) return;
 
+    updatePipelineState();
     state_.draws_decoded++;
 
-    // Update pipeline state from current registers
-    updatePipelineState();
+    const uint32_t index_count = packet.payload[0];
+    const uint64_t vertex_base = readShReg(static_cast<uint32_t>(RegAddr::SH_USER_DATA_VERTEX_BASE));
+    const uint32_t vertex_stride =
+        readShReg(static_cast<uint32_t>(RegAddr::SH_USER_DATA_VERTEX_STRIDE));
+    const uint64_t index_base = readShReg(static_cast<uint32_t>(RegAddr::SH_USER_DATA_INDEX_BASE));
+    const uint32_t vertex_count = readShReg(static_cast<uint32_t>(RegAddr::SH_USER_DATA_VERTEX_COUNT));
 
-    // Apply pipeline if dirty
-    if (isPipelineDirty()) {
-        applyPipeline(vk_cmd_buffer);
-        state_.pipeline.dirty = false;
+    if (!renderer_ || !guest_memory || index_count < 3 || vertex_count == 0 ||
+        vertex_stride != sizeof(Renderer::Vertex))
+        return;
+
+    const uint64_t vb_bytes = static_cast<uint64_t>(vertex_count) * vertex_stride;
+    const uint64_t ib_bytes = static_cast<uint64_t>(index_count) * 2u;
+    if (vertex_base + vb_bytes > guest_size_ || index_base + ib_bytes > guest_size_) {
+        fprintf(stderr, "[draw] DRAW_INDEX_AUTO: window out of range (verts 0x%llx+%llu, idx 0x%llx+%llu, "
+                        "guest %zu)\n", (unsigned long long)vertex_base, (unsigned long long)vb_bytes,
+                (unsigned long long)index_base, (unsigned long long)ib_bytes, guest_size_);
+        return;
     }
 
-    // Record draw command
-    // For now, just track that we had a draw
-    // Real implementation would bind vertex buffers, descriptors, and issue vkCmdDrawIndexed
+    std::vector<Renderer::Vertex> verts(vertex_count);
+    memcpy(verts.data(), guest_memory + vertex_base, static_cast<size_t>(vb_bytes));
+    std::vector<uint16_t> indices(index_count);
+    memcpy(indices.data(), guest_memory + index_base, static_cast<size_t>(ib_bytes));
+
+    char err[128] = {0};
+    if (!renderer_->drawIndexed(verts.data(), vertex_count, indices.data(), index_count, err,
+                                sizeof err))
+        fprintf(stderr, "[draw] DRAW_INDEX_AUTO: %s\n", err[0] ? err : "failed");
+    state_.pipeline.dirty = false;
 }
 
 void CommandProcessor::handleSetShReg(const Pm4Packet& packet) {
@@ -394,43 +423,38 @@ void CommandProcessor::handleWriteConstRam(const Pm4Packet&) {
  */ void CommandProcessor::handleSetResources(const Pm4Packet& packet) {
     if (packet.count < 1) return;
 
-    // Resource descriptor count is in the first payload dword
-    uint32_t num_records = packet.payload[0];
-    fprintf(stderr, "[resources] SET_RESOURCES: %u resource records\n", num_records);
+    const uint32_t num_records = packet.payload[0];
+    if (num_records == 0 || packet.count < 5) return;
 
-    // Process each resource descriptor
-    // We track resources by their GPU base address so the pixel shader
-    // can find and sample from them
-    for (uint32_t i = 1; i <= packet.count && i < 65; i += 2) {
-        if (i + 1 > packet.count) break;
-
-        // DW0: low 32 bits of base address
-        uint32_t base_lo = packet.payload[i];
-        // DW1: high 32 bits of base address + format info
-        uint32_t base_hi = packet.payload[i + 1];
-        uint64_t base_address = ((uint64_t)base_hi << 32) | base_lo;
-
-        // Skip if base address is 0 (no resource)
-        if (base_address == 0) {
-            i++;  // still consume the format dword
-            continue;
-        }
-
-        // Log the resource being set
-        fprintf(stderr, "[resources] Record %u: base 0x%016llx", i/2, (unsigned long long)base_address);
-
-        // TODO: In a full implementation, we would:
-        // 1. Create a Vulkan image with the appropriate format/dimensions
-        //    from the remaining descriptor dwords (format, tiling, dimensions)
-        // 2. Create a sampler view for the pixel program to use
-        // 3. Bind the sampler to the PS shader stage at the appropriate slot
-        // 4. Upload the decompressed texels copied by IT_COPY_DATA into the image
-        //    at the GPU pool base address
-        // For now, just track that a resource was set and mark pipeline dirty
-        fprintf(stderr, " (format info in following dwords)\n");
+    /* Port stream layout until the real GNM resource descriptor is decoded (2026-12-14 (ok)):
+     *   payload[0] = record count (1)
+     *   payload[1] = texture base offset low 32 bits (in the submitted guest memory window)
+     *   payload[2] = texture base offset high 32 bits
+     *   payload[3] = width | (height << 16)
+     *   payload[4] = GcnFormat (R8G8B8A8_UNORM = 0x70)
+     * The pixels are the guest's RGBA8 bytes at that offset; the record is bound to the fragment
+     * shader's sampler (descriptor set 0, binding 1) so the next draw samples it. */
+    const uint64_t base = (static_cast<uint64_t>(packet.payload[2]) << 32) | packet.payload[1];
+    const uint32_t width = packet.payload[3] & 0xFFFFu;
+    const uint32_t height = (packet.payload[3] >> 16) & 0xFFFFu;
+    const uint32_t format = packet.payload[4];
+    if (!guest_memory_ || !renderer_ || width == 0 || height == 0) return;
+    if (format != static_cast<uint32_t>(GcnFormat::R8G8B8A8_UNORM)) {
+        fprintf(stderr, "[resources] SET_RESOURCES: unsupported format 0x%x\n", format);
+        return;
+    }
+    const uint64_t bytes = static_cast<uint64_t>(width) * height * 4u;
+    if (base + bytes > guest_size_) {
+        fprintf(stderr, "[resources] SET_RESOURCES: texture 0x%llx+%llu outside guest memory %zu\n",
+                (unsigned long long)base, (unsigned long long)bytes, guest_size_);
+        return;
     }
 
-    // Mark pipeline dirty so the next draw will re-apply with resources bound
+    char err[128] = {0};
+    if (!renderer_->bindTexture(guest_memory_ + base, width, height, err, sizeof err)) {
+        fprintf(stderr, "[resources] SET_RESOURCES: %s\n", err[0] ? err : "bind failed");
+        return;
+    }
     state_.pipeline.dirty = true;
 }
 

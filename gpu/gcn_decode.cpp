@@ -956,7 +956,9 @@ uint32_t SpirvBuilder::addTypeImage(uint32_t sampled_type, uint32_t dim, uint32_
                                     uint32_t arrayed, uint32_t ms, uint32_t sampled,
                                     uint32_t format, uint32_t access) {
     uint32_t id = impl_->next_id++;
-    impl_->words.push_back(((((9)) << 16) | 25)); // OpTypeImage
+    /* Result Id + 7 operands = 8 words after the opcode; the access qualifier is an optional
+     * trailing operand and is only present when non-zero (2026-12-14 (ok)). */
+    impl_->words.push_back(((access ? 10u : 9u) << 16) | 25u); // OpTypeImage
     impl_->words.push_back(id);
     impl_->words.push_back(sampled_type);
     impl_->words.push_back(dim);
@@ -965,7 +967,8 @@ uint32_t SpirvBuilder::addTypeImage(uint32_t sampled_type, uint32_t dim, uint32_
     impl_->words.push_back(ms);
     impl_->words.push_back(sampled);
     impl_->words.push_back(format);
-    impl_->words.push_back(access);
+    if (access)
+        impl_->words.push_back(access);
     return id;
 }
 

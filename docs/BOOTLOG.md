@@ -23327,3 +23327,84 @@ the 34 that existed).
 **Next step.** Translate the guest's own vertex and pixel programs with the corrected builder (port
 shadPS4's backend) and validate them with `spirv-val`, then feed one guest draw's vertex window through
 `drawIndexed`.
+
+## (ok) a GNM-shaped command stream draws: SET_RESOURCES binds a sampled texture and DRAW_INDEX_AUTO records a real vkCmdDrawIndexed
+
+**Task.** Own the command-stream path end to end: a draw that originates from a GNM-shaped PM4
+stream must reach Vulkan and show up in the readback, with resource binding no longer a no-op.
+
+**What was implemented.**
+- `gpu/command_processor.cpp` `handleSetResources()`: parses a resource record from the stream and
+  calls `Renderer::bindTexture()`. Port stream layout until the real GNM descriptor is decoded is
+  documented at the function: `[count=1][base_lo][base_hi][width | height<<16][format]`, format
+  `R8G8B8A8_UNORM`, base an offset in the guest memory window the stream was submitted with. The
+  RGBA8 texels are uploaded into a Vulkan image and written to descriptor set 0, binding 1 (the
+  fragment sampler). Out-of-range records and other formats are refused with a printed reason.
+- `gpu/command_processor.cpp` `handleDrawIndexAuto()`: reads the index count from the packet
+  payload and the vertex window base, vertex stride, index base and vertex count from decoded SH
+  state (`SH_USER_DATA_VERTEX_BASE/STRIDE/INDEX_BASE/VERTEX_COUNT`, `0x04C`-`0x04F` - the port's
+  placeholder placement in the VS user-data range until GNM's real user-data layout is decoded),
+  bounds-checks them against the submitted guest memory, copies the vertex and index bytes from
+  guest memory and calls `Renderer::drawIndexed()` -> one `vkCmdDrawIndexed`. The state, not a
+  host array, decides what is drawn. A draw now makes `decodeAndExecute()` return true, so
+  `p2_gpu_submit()` returns 0 for a stream that drew.
+- `gpu/renderer.cpp/.hpp`: `Vertex` gained a `uv[2]` (stride 40); the bootstrap shaders now sample
+  a texture: vertex shader forwards position, colour and uv; fragment shader outputs
+  `colour * texture(set 0, binding 1, uv)`. The descriptor set layout is the one combined image
+  sampler; a 1x1 white default texture is bound at initialize, so an unbound draw writes the
+  vertex colour (the (oj) test's assertions are unchanged). `bindTexture()` creates the image,
+  uploads it and writes the descriptor for all in-flight sets; `drawIndexed()` binds the set.
+  `destroyBuffer()` now also removes the buffer from the tracking list (staging buffers from
+  `updateImageFromGuest()` were freed twice at shutdown).
+- `gpu/gcn_decode.cpp`: `addTypeImage()` emitted an extra always-present access-qualifier word;
+  it is now optional and the word count matches the grammar, which is what the sampler module
+  needed to validate.
+- `gpu/p2gpu.cpp`: passes the renderer to the command processor (`setRenderer`) and expands the
+  `p2_gpu_vertex` helper path with a centred uv; `gpu/VENDOR.txt` records the deltas.
+- `tests/test_gpu_stream.c` + `tests/CMakeLists.txt`: new `gpu_stream` ctest. Builds a PM4 stream
+  (four `SET_SH_REG`, `SET_RESOURCES`, `DRAW_INDEX_AUTO`) with the vertex window, indices and
+  texture in guest memory, submits it with `p2_gpu_submit()` and asserts on the readback: drawn
+  region 16,000 px +/- 400, background at the clear colour, interpolated corner colours, and a
+  colour difference between unbound, texture A (64,192,255) and texture B (0,255,0).
+
+**Verification on this host (AMD BC-250, radv).** `./build/tests/test_gpu_frame`: both bootstrap
+modules validate with `spirv-val --target-env vulkan1.0` (vertex 131 words, fragment 135 words;
+`spirv-val` is installed at `/usr/sbin/spirv-val`, so it was used, not substituted) and the
+(oj) clear and draw assertions are unchanged and pass. `./build/tests/test_gpu_stream` prints:
+
+```
+ok [unbound]: TL B14 G5 R246, centre B129 G0 R127, 16000 drawn pixels
+ok [texture A]: TL B14 G4 R62, centre B129 G0 R32, 15989 drawn pixels
+ok [texture B]: TL B0 G5 R0, centre B0 G0 R0, 16000 drawn pixels
+ok: bound resources differ: texture A TL R=62, texture B TL R=0
+PASS: gpu_stream
+```
+
+The top-left red pixel reads R 246 unbound, R 62 with texture A (red 246 x 64/255) and R 0 with
+texture B (pure green), so the bound resource is sampled, not a silent no-op. An empty or dropped
+draw fails the 16,000 +/- 400 drawn-pixel bound and the non-clear colour probes. Honest tag:
+**host-verified / integration-tested on this host's Vulkan device**, not **guest-verified**. The
+guest's own shaders were not translated: `gpu/shader_translator.cpp` is still a stub and nothing
+in `libSceGnmDriver` calls `p2_gpu_submit()`, so a guest run cannot yet show a Vulkan draw; both
+are required for that and neither was attempted here.
+
+frame diff: no new dump, because nothing in the composer changed this pass; the last graded set
+stands at 10 of 10 frames coloured, median 1,292 colours at 100.0 % lit, ratio 0.949, best 1,339
+against the reference capture's median 1,362 at 100.0 % lit.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not run this pass: no pixel path of the
+port changed, so `tools/frame_compare.py` would re-measure the (oj) build. The figures above are
+that last graded pair.
+
+**Reference sweep.** `python3 tools/ref_search.py 'SET_RESOURCES DRAW_INDEX_AUTO PM4 descriptor'`:
+NOT COVERED by all 20 checkouts it lists (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+PopCapFramework, RyGT, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm,
+opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). Nothing
+was copied: the stream decode and descriptor write are this port's own placeholders, recorded as
+such in the BOOTLOG entry above.
+
+**Tests and build.** `cmake --build build` warning-clean; `ctest` 36/36 (new `gpu_stream` plus the
+35 that existed).
+
+**Next step.** Port shadPS4's GCN-to-SPIR-V backend for guest shaders, decode the real GNM resource
+and vertex descriptors, and wire libSceGnmDriver to p2_gpu_submit().
