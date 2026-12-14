@@ -743,6 +743,16 @@ keeps the title art, but the black wedges do not close: the family's own fills l
 and the presented frame does not change (2.17-2.49 % black against the baseline's 2.29 % / 2.44 %).
 Next: a draw census on the art flip to find the backdrop behind the sunburst rays.
 
+State (lg): **the capture is open and the frame is measured at colour ratio 0.975.** `P2_FRAME_DUMP`
+wrote nothing because its gate read `p2_gpu_present_composed()`, a flag the title's route never sets;
+with the gate removed from the read path, 40 frames of a 75 s run come out at a median 1,328 colours and
+100.0 % lit against the reference's 1,362, 39 of the 40 at 0.00 % pure black. The title, the wordmark,
+the rainbow sphere, the sunburst, the clouds, the PLAY pill and the copyright line are all present and
+viewed. The measured fidelity gap is now the glyph runs: every run loses its first cell (`LAY`,
+`LECTRONIC`, `RTS`, `NC.` against the reference's `PLAY`, `ELECTRONIC`, `ARTS`, `INC.`), which (jb)'s
+"the guest submits three quads" reading does not explain across four runs in one frame. Next: trace one
+glyph run's own-window draws and find the draw the first cell is missing from.
+
 ## M4 — Input and audio — in progress (70)
 
 `libSceAudioOut`, `libSceAjm` (ATRAC9), `libScePad` over the host keyboard and

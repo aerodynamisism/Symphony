@@ -21407,3 +21407,73 @@ frames, title with PLAY, median 1,362 colours at 100.0 % lit) is the recorded si
 **Next measurement.** Make `xform_scanout_of()` resolve the guest's `0x01f...` colour-buffer word to a
 registered buffer (using the existing `xf_resolve` masking), then re-run with `P2_FRAME_DUMP=4` and
 grade with `tools/frame_compare.py` against `out/ref-peggle2/frames`.
+
+## (lg) the frame dump's gate, not the target match, was what blocked the capture: 40 frames of the title at 100.0 % lit and 0.00 % pure black, 2026-12-14
+
+**Supersedes (lf)'s conclusion and its next step.** (lf) said no draw resolves to a registered flip
+buffer and named `xform_scanout_of()` as the fix. The log (lf) quotes refutes that on its own:
+`[target] draw #8: CB_COLOR0_BASE 0x1fc7680 is the surface a flip presents` appears in
+`work/logs/lf2.log`, and `work/logs/lg2.log` carries `[target]` lines for the same word. The draws do
+reach a registered buffer. What (lf) measured is the capture path: `dump_frame()` returned before it
+read any surface.
+
+**Root cause, measured.** `dump_frame()` (`src/runtime/modules/libvideoout.c`) opened with
+`if (!P2_FRAME_DUMP_ALL && !p2_gpu_present_composed()) return 0;`. `p2_gpu_present_composed()` is
+`g_present_composed_any`, which only the composition routes that write a registered buffer directly set.
+The title reaches the flip through the surface the presenter samples (`p2_gnm_present_alias()` /
+`p2_gnm_present_source()`), so the predicate stayed 0 on every flip and the function never reached its own
+read order - the registered buffer, the alias, the composed page, then the buffer of the last
+composition, and `[hle] flip ... buffer N empty, retrying next flip` for an empty one. The runtime's
+own flip-time measurement on the same buffers read `2,073,600 non-black pixel(s)`, so the surface was
+never empty; only the gate was wrong. The guard's second half was wrong the same way: the
+`p2_gpu_present_buffer() != (int)index` test refuses every flip while no composition has recorded a
+presented buffer (present buffer -1), which the code's own comment predicted and did not apply.
+
+**Changed 1: `src/runtime/modules/libvideoout.c`, `dump_frame()`.** The early return is gone. The
+sequence guard now runs only when `p2_gpu_present_composed()` is true, so it still dumps one flip per
+composition and never a later flip of the same buffer, and it no longer refuses a frame the composition
+did not record. The read order, the `P2_FRAME_DUMP_ALL` empty-surface case and the "write nothing for a
+surface with no pixel" rule are unchanged. Status `implemented`, `guest-verified` below.
+
+**Measured A/B, same build and same window.** `P2_FRAME_DUMP=4 --timeout 70` with only the gate reverted
+wrote **0** PNGs and printed `video out: 465 flip(s) presented, 0 frame(s) written out`
+(`work/logs/lg1.log`); with the fix the same command writes 4 PNGs of `2,073,600 non-black pixel(s)`
+each at flips 425-428 (`work/logs/lh1.log`), and `P2_FRAME_DUMP=40 P2_FRAME_AFTER=400 --timeout 75`
+writes 40 PNGs (`out/frames/current`, `work/logs/lh3.log`).
+
+**The second fact this pass measured: when the title is composed.** A 20 s run is too short. The first
+composed flips of this build land at about 55 s of wall time (flip 425 at 70 s in `lh1.log`; flip 400 in
+`lh3.log` was still mid-composition: its first captured frame is 50.0 % pure black), and every pass since
+(ke) graded a 20 s window, which is why they read "no frame" beside this gate. `scripts/headless_probe.sh
+--seconds 20` therefore measures the flip rate and the exports, not the picture: 44.1 flips/s, 849
+buffers, 204,795 packets, 16,231 draws, 0 unresolvable, 355 exports, frames=0, verdict OK.
+
+**Verification.** `cmake --build build` warning-clean; `ctest --test-dir build` **34/34**;
+`./build/src/p2boot Game/CUSA00743 --timeout 75` exit 0, no fault line, 465 flips, 40 frames written;
+`scripts/headless_probe.sh --seconds 20` verdict OK at 44.1 flips/s.
+
+frame diff: port `out/frames/current` 40 frames (flips 400-455, `P2_FRAME_DUMP=40 P2_FRAME_AFTER=400`) at a median of 1,328 colours and 100.0 % lit (best 1,455) against `out/frames/reference` 240 frames at a median of 1,362 colours and 100.0 % lit (best 1,457) on the common 1280x720 grid, colour ratio 0.975; 39 of the 40 port frames hold 0.00 % pure black, the exception being the first capture at flip 400, which is mid-composition.
+
+**What is still wrong in the picture.** The title, the wordmark, the rainbow sphere, the sunburst, the
+clouds, the PLAY pill and the copyright line are all there (frame 20 and frame 39 viewed, both
+`cloud_read_image`, both 0.00 % pure black). Every text run still loses its first cell: the pill reads
+`LAY`, the copyright line reads `©2014 LECTRONIC RTS NC.` against the reference's `© 2014 ELECTRONIC ARTS
+INC.` (`out/frames/reference/frame-0120.png`, same crop viewed). (jb) concluded from the census that the
+guest submits three glyph quads and called the label upstream; the same first-cell loss on four
+independent runs in one frame is a rule, not a coincidence, and it is the next measurement.
+
+**Reference sweep.** `python3 tools/ref_search.py 'frame dump gate presented composed buffer capture'` and
+`'presented surface capture screenshot presence check'` - **NOT COVERED** by all 20 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4); the capture is this project's own tooling. Nothing was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not re-run; the recorded capture
+`out/frames/reference` (240 frames, 233 lit, median 1,362 colours at 100.0 % lit) is the compared side,
+and `python3 tools/frame_compare.py out/frames/current --against out/frames/reference` is the frame diff
+line above.
+
+**Next measurement.** Trace one glyph run's own-window draws (the PLAY pill) and compare the cell of each
+draw with the string the run draws: print every draw of the run with its position, its atlas cell and the
+first record of its window, and find which draw the first cell is missing from, so the fix is made in the
+fetch and graded on the pill against `out/frames/reference`.

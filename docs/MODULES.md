@@ -3816,6 +3816,24 @@ buffer the last composition presented (`p2_gpu_present_buffer()`), else writes n
 next flip (`g_flip_retry_empty`). Status: `implemented`, `guest-verified` (`out/au6/flip-0444.png`, 100.0
 % lit, 161 colours, viewed).
 
+### `P2_FRAME_DUMP`'s gate is the surface's own pixels, not a composition flag (lg)
+
+The same function (`dump_frame()`, `libvideoout.c`) opened with
+`if (!P2_FRAME_DUMP_ALL && !p2_gpu_present_composed()) return 0;`. `p2_gpu_present_composed()` is
+`g_present_composed_any`, which only the composition routes that write a registered buffer directly
+set; the title reaches the flip through the surface the presenter samples (`p2_gnm_present_alias()` /
+`p2_gnm_present_source()`), so the predicate stayed 0 and the read order below it never ran. The early
+return is removed and the sequence guard (`p2_gpu_present_seq()` / `p2_gpu_present_buffer()`) applies
+only while `p2_gpu_present_composed()` is true, because with no recorded presented buffer it refuses
+every flip (present buffer -1). The read order, `P2_FRAME_DUMP_ALL` and the "never write an empty
+surface" rule are unchanged. Measured: `P2_FRAME_DUMP=4 --timeout 70` wrote **0** PNGs with the gate
+reverted and **4** PNGs of `2,073,600 non-black pixel(s)` each with the fix; `P2_FRAME_DUMP=40
+P2_FRAME_AFTER=400` wrote 40, graded at a median 1,328 colours and 100.0 % lit against the reference's
+1,362, colour ratio 0.975, 39 of 40 at 0.00 % pure black. Status `implemented`, `guest-verified`.
+
+Observed with the same runs: the first composed flip of this build lands at about 55 s of wall time, so
+a 20 s `scripts/headless_probe.sh` window measures the flip rate and the exports, not the picture.
+
 
 ### RTTI class names, once (ge)
 

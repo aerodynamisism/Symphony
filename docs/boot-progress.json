@@ -49,15 +49,15 @@
   },
   "status": {
     "headline": "Not playable yet",
-    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.960-0.967. Gate 3 is NOT MET. The front-end switch's state-5 exit is now read from the guest's own code: 0x403001a4 returns 2 when [[switch+0x98]+0x19] is non-zero, and the guest sets that byte itself at 0x403498d0, so returning to 2 is the machine's home state and not a fault. The screen install is state 4, entered from state 2 only when [[switch+0x90]+0x48] is 3; the measured cycle of that phase is 5 -> 0 -> 1 -> 4 -> 5 and 3 is never written, so no screen is installed.",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.975, with 39 of 40 dumped frames at 0.00 % pure black. Gate 3 is NOT MET. The frame dump no longer writes nothing: its gate read a composition flag the title's route never sets, and now 40 frames of the title come out of a 75 s run. The remaining defect is fidelity - every text run loses its first cell (LAY, LECTRONIC, RTS, NC.) - and the first composed flip lands at about 55 s, so a 20 s probe measures the flip rate and not the picture.",
     "points": [
       "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
-      "GPU: 100 % - the title page is the guest's own composite. The flip capture is repaired (au): it reads the guest's recorded composed page instead of the usually-unwritten flip buffer, so captures are no longer black. The visible fidelity defect is the PLAY label losing its first two glyphs (LAY).",
+      "GPU: 100 % - the title page is the guest's own composite at colour ratio 0.975 and 0.00 % pure black on 39 of 40 dumped frames. The capture gate is fixed (lg), so P2_FRAME_DUMP writes the title instead of nothing; the remaining fidelity defect is that every text run loses its first cell (LAY, LECTRONIC, RTS, NC.).",
       "Audio/input/save/profile: the pad is polled for the whole run and save reads, dialogs and ATRAC9 work. A Cross press sets OrbisProfileData+0xb0 bit 1 at 0x403b154a and the App pump 0x40014030 runs; the switch then cycles 0 -> 1 -> 2 -> 5 -> 2, and the screen install (state 4) needs the profile job's phase 3, which is never written.",
-      "Next: step the std::function built at 0x402f7e15 (target 0x402f7bd0, invoker 0x40809ea0) and record whether 0x402f7b40 is ever called with argument 1, the only code that writes phase 3."
+      "Next: trace one glyph run's own-window draws (the PLAY pill) and find the draw the run's first cell is missing from, so the fix is made in the glyph fetch and graded against out/frames/reference."
     ]
   },
-  "stop": "(lf) no draw resolves to a registered flip buffer: 28 composition attempts, all `-> buffer -1`, because the guest's colour-buffer word (0x01f9bf80) does not match the registered buffers (0x6001fb160000) in xform_scanout_of (libgnmdriver.c:2031). So the presenter never copies into a flip buffer and the dump has nothing to store.",
+  "stop": "(lg) the capture no longer stops anything: the frame dump's gate read `p2_gpu_present_composed()`, which the title's route never sets, so it wrote nothing; the gate is fixed and 40 frames of the title now come out at 100.0 % lit, 39 of 40 at 0.00 % pure black. What stops Gate 3 is fidelity: colour ratio 0.975, and every text run loses its first cell (LAY, LECTRONIC, RTS, NC.).",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -104,8 +104,8 @@
     {
       "name": "GPU (GNM to Vulkan)",
       "value": 100,
-      "detail": "(lz) a captured title flip at 1280x720 grid: 1,316 colours, 100.0 % lit, colour ratio 0.967; the fade's longest submission 1260.9 ms after inlining the per-pixel stage rules (was 1493.0 ms), 44.1 flips/s on a 20 s run",
-      "gap": "colour ratio 0.967; a full-target fade draw still costs ~1.26 s in the barycentric loop (6 draws per fade), and 44.1 flips/s is below the 60 fps floor"
+      "detail": "(lg) 40 dumped presenter frames (flips 400-455) at median 1,328 colours, 100.0 % lit, colour ratio 0.975; 39 of 40 frames hold 0.00 % pure black; 44.1 flips/s on a 20 s probe, and the first composed flip lands at about 55 s",
+      "gap": "colour ratio 0.975 and every text run loses its first cell (LAY, LECTRONIC, RTS, NC.); 44.1 flips/s is below the 60 fps floor"
     },
     {
       "name": "Audio, input, save, profile",
@@ -114,9 +114,9 @@
       "gap": "the profile job's dispatcher 0x402f7b40, which alone writes phase 3, is reached only through the std::function at 0x402f7e15 and is not yet measured"
     }
   ],
-  "next_measurement": "Make xform_scanout_of resolve the guest's 0x01f... aperture offset to a registered buffer, then dump 4 frames and grade with tools/frame_compare.py against out/ref-peggle2/frames.",
+  "next_measurement": "Trace one glyph run's own-window draws (the PLAY pill) with its position, atlas cell and window records, find the draw the run's first cell is missing from, fix the fetch and grade the pill against out/frames/reference.",
   "verified": [
-    "(lf) dump path reads the presenter's page (no cleared PNG); probe verdict reconciled (49.0 flips/s, OK); 28 compose draws all buffer -1.",
+    "(lg) exit 0 at 465 flips: P2_FRAME_DUMP=4 wrote 4 PNGs of 2,073,600 non-black (0 reverted); 40 frames graded 0.975 ratio; ctest 34/34.",
     "(lz) exit 0: 37.8 pad reads/s over 13.77 s; 0x406240f0 fires once with Circle held and never without; switch state 0, gate terms 0",
     "(jq) exit 0: 128-hit INT3 probe at 0x351c0d; fade states 2/3/4 measured, pending clears; plain 60 s run still state 1."
   ],

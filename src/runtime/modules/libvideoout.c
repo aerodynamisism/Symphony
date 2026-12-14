@@ -434,21 +434,23 @@ static long dump_frame(const p2_vo_port *p, uint32_t index)
     unsigned cap = want && want[0] ? (unsigned)strtoul(want, NULL, 0) : 16u;
     if (g_dumps >= cap)
         return 0;
-    /* A flip is only dumped once the graphics stage has composed a frame into a registered
-     * buffer: before that the buffer is empty by construction and a dump of it says nothing
-     * about the frame path. P2_FRAME_DUMP_ALL=1 dumps anyway, for the empty case itself. */
+    /* A flip is dumped when the surface it presents holds pixels, and the read below decides that:
+     * the registered buffer first, then the alias the composition elided, then the composed page the
+     * presenter sampled, then the buffer of the last composition. The earlier gate required
+     * `p2_gpu_present_composed()`, which is set only by the composition routes that write a registered
+     * buffer directly; the title's frame reaches the flip through the page the guest's own copy carries
+     * (`p2_gnm_present_alias`), so the gate answered "no frame" on every flip while the flip-time
+     * measurement on the same buffer read 2,073,600 non-black pixels, and the run printed "0 frame(s)
+     * written out" (measured (lg), `out/logs/lg4.log`). Nothing is written for a surface that holds no
+     * pixel unless P2_FRAME_DUMP_ALL asks for the empty case. */
     {
         const char *all = getenv("P2_FRAME_DUMP_ALL");
-        if (!(all && all[0] && all[0] != '0') && !p2_gpu_present_composed())
-            return 0;
         /* Dump the flip that presents the buffer the last composition wrote, and only the first
          * such flip: a later flip of the same buffer would show whatever later draws left.
-         * P2_FRAME_DUMP_ALL asks for the buffer as the guest left it, which on a port whose
-         * graphics stage has not composed anything yet is the only buffer there is: the flip
-         * sequence is then empty (present buffer -1), so this guard has to be off as well or
-         * the dump never happens and every run reports "0 frame(s) written out". */
+         * The sequence guard is only meaningful once a composition has recorded a presented
+         * buffer; without one it would refuse every flip (present buffer -1). */
         static unsigned long dumped_seq;
-        if (!(all && all[0] && all[0] != '0')) {
+        if (!(all && all[0] && all[0] != '0') && p2_gpu_present_composed()) {
             if (p2_gpu_present_seq() == dumped_seq || p2_gpu_present_buffer() != (int)index)
                 return 0;
             dumped_seq = p2_gpu_present_seq();
