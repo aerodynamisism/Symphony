@@ -159,13 +159,13 @@ not be reported as done — until all of this is true in the same change:
 7. **Record the sweep and the comparison.** Every pass runs `python3 tools/ref_search.py` across
    all checkouts and records the pattern, the hits and the `NOT COVERED` rows in a new section of
    `docs/BLOCKER-REFERENCES.md`. Every pass also states what the reference-emulator comparison did
-   — `scripts/reference_probe.sh`, then `python3 tools/frame_compare.py` against `out/frames` — or
+   — `scripts/reference_probe.sh`, then `python3 tools/frame_compare.py` against `out/frames/current` — or
    why the harness cannot run here and what was compared instead. `ctest` case `pass_commit` fails
    when either record is missing, so neither step can be skipped quietly.
 8. **No frame claim without a measured comparison.** An entry that says the presented frame
    carries content (any of `non-black`, `presented frame`, `carries the guest`) must also carry a
    line that starts with `frame diff:` and holds the two sides' measured figures — the port's
-   frames against a reference capture, from `python3 tools/frame_compare.py out/frames --against
+   frames against a reference capture, from `python3 tools/frame_compare.py out/frames/current --against
    out/ref-*/frames`. Measured colours and lit percentage on both sides, and the ratio between
    them, go on that line. "The frame has content" is not evidence that the frame is *right*: this
    rule exists because (cv) claimed the loading screen from a frame whose own comparison shows

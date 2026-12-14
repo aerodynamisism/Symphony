@@ -43,7 +43,7 @@ invariants every healthy run has printed since `docs/BOOTLOG.md` (la)/(lb).
 ```bash
 scripts/headless_probe.sh --seconds 20                    # plain run
 scripts/headless_probe.sh --seconds 20 --audio            # require the ALSA sink
-scripts/headless_probe.sh --seconds 12 --frames 3         # dump 3 frames to out/frames
+scripts/headless_probe.sh --seconds 12 --frames 3         # dump 3 frames to out/frames/current
 scripts/headless_probe.sh --seconds 20 --env P2_TRACE_IMPORT=scePad
 ```
 
@@ -85,12 +85,28 @@ counts a difference as drift when one of those moves by more than 10%. That is
 what makes a 12-second run comparable with a 20-second one: the totals differ by
 design, the work per buffer must not.
 
+## Frame folders — `out/frames`
+
+Every frame picture lives under `out/frames`, in three folders and nothing else:
+
+| Folder | Holds |
+| --- | --- |
+| `reference/` | the emulator capture the port is graded against (240 frames of the title screen, `capture/` holds its logs and XDG data) |
+| `current/` | the port's own frames, written by `P2_FRAME_DUMP`; cleared at the start of each probe |
+| `oldframes/` | every earlier capture and test dump, one folder per run name, kept for comparison and never graded |
+
+Grading reads the other two by name, so no run has to change a default:
+
+```bash
+python3 tools/frame_compare.py out/frames/current --against out/frames/reference
+```
+
 ## `scripts/reference_probe.sh` — what the original does
 
 Runs the original game in shadPS4 on a private virtual display, captures what the
 emulator presented, grades it the way the port's own frames are graded (distinct
 colours quantised to 5 bits per channel, how much is lit), and prints the port's
-frames from `out/frames` beside it.
+frames from `out/frames/current` beside it.
 
 ```bash
 scripts/headless_probe.sh --seconds 20 --frames 8   # port side
@@ -145,7 +161,7 @@ Measured invocation and result (no manual path fixing):
 scripts/reference_probe.sh --seconds 80 --name peggle2
 # 160 frames captured, 154 with content, best 1442 distinct colours, median 1353, lit 100.0 %
 # rc=124 (still running at the budget), crash_lines=0
-# DIFF vs out/frames: median_colours +1352, colour_ratio 0.001, median_lit +100.0 pp
+# DIFF vs out/frames/current: median_colours +1352, colour_ratio 0.001, median_lit +100.0 pp
 ```
 
 That asymmetry is the honest reading: the original renders Peggle 2's title
@@ -190,7 +206,7 @@ It prints two kinds of line, both bounded: the first six draws' gate inputs
 
 What it currently cannot do is measured in `docs/BOOTLOG.md` (le): the present surface is filled by draws
 sampling a 4096x4096 BC3 atlas (`dfmt 37`) through a UV sub-rect, which an identity copy cannot express,
-so 360,217 draws in that run were refused and `out/frames` stayed clears. `xf_texel` already decodes BC3
+so 360,217 draws in that run were refused and `out/frames/current` stayed clears. `xf_texel` already decodes BC3
 (case 37); the missing piece is a UV sampling blit, not a decoder.
 
 ### The sampling blit inside `P2_GPU_COMPOSE`

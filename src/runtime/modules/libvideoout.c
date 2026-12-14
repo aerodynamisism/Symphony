@@ -3,7 +3,7 @@
  * This is the frame path the harness measures. The port does not own a PS4
  * display, so a port handle is a slot in this file, a registered buffer is the
  * guest address the engine handed over, and a flip presents that buffer into
- * out/frames as a PNG the moment it is submitted. What comes out is exactly what
+ * out/frames/current as a PNG the moment it is submitted. What comes out is exactly what
  * the guest wrote into its own buffer: the honest measurement of whether the
  * engine's draw calls reached memory, not a picture this file invented.
  *
@@ -405,7 +405,7 @@ long p2_vo_dump_composition(int index, const uint8_t *source, uint32_t sw, uint3
         }
         const char *dir = getenv("P2_FRAME_DIR");
         if (!dir || !dir[0])
-            dir = "out/frames";
+            dir = "out/frames/current";
         mkdir(dir, 0777);
         char path[512];
         snprintf(path, sizeof(path), "%s/frame-%04u.png", dir, g_dumps);
@@ -474,7 +474,7 @@ static long dump_frame(const p2_vo_port *p, uint32_t index)
     }
     const char *dir = getenv("P2_FRAME_DIR");
     if (!dir || !dir[0])
-        dir = "out/frames";
+        dir = "out/frames/current";
     mkdir(dir, 0777);
     char path[512];
     snprintf(path, sizeof(path), "%s/frame-%04u.png", dir, g_dumps);
@@ -4356,7 +4356,7 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
             }
             const char *dir = getenv("P2_FRAME_DIR");
             if (!dir || !dir[0])
-                dir = "out/frames";
+                dir = "out/frames/current";
             mkdir(dir, 0777);
             char path[512];
             snprintf(path, sizeof(path), "%s/flip-%04lu.png", dir, g_flips_total);

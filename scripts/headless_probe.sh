@@ -20,7 +20,7 @@
 #
 #   --audio        enable the ALSA device sink (P2_AUDIO_DEVICE=alsa) and require
 #                  it to open, accept frames and drain cleanly.
-#   --frames N     dump up to N presented frames to out/frames (P2_FRAME_DUMP),
+#   --frames N     dump up to N presented frames to out/frames/current (P2_FRAME_DUMP),
 #                  which is what reference_probe.sh compares the emulator against.
 #   --env K=V      add any runtime environment variable (repeatable), so a probe
 #                  can exercise a flag without a second script.
@@ -92,8 +92,9 @@ LOG="$LOG_DIR/${NAME}.log"
 # A probe starts from a clean frame directory so a stale frame from an earlier
 # run can never be graded as this run's output.
 if [ "$KEEP_FRAMES" -eq 0 ]; then
-    rm -rf "$ROOT/out/frames"
+    rm -rf "$ROOT/out/frames/current"
 fi
+mkdir -p "$ROOT/out/frames/current"
 
 START=$(date +%s)
 ENV_ARGS=()
@@ -130,7 +131,7 @@ BUFFERS=$(last_metric "[0-9]+ command buffer\(s\)" | grep -oE "^[0-9]+")
 PACKETS=$(last_metric "\([0-9]+ packet\(s\)" | grep -oE "[0-9]+")
 UNRES=$(last_metric "[0-9]+ not resolvable" | grep -oE "^[0-9]+")
 EXPORTS=$(last_metric "HLE: [0-9]+ export" | grep -oE "[0-9]+")
-FRAMES=$(ls -1 "$ROOT/out/frames"/frame-*.png 2>/dev/null | wc -l)
+FRAMES=$(ls -1 "$ROOT/out/frames/current"/frame-*.png 2>/dev/null | wc -l)
 : "${FLIPS:=0}"; : "${DRAWS:=0}"; : "${BUFFERS:=0}"; : "${PACKETS:=0}"; : "${UNRES:=0}"
 : "${EXPORTS:=0}"
 
@@ -173,7 +174,7 @@ if [ "$EXPORTS" -lt 250 ]; then
 fi
 if [ "$FRAMES" -eq 0 ]; then
     if [ "$DUMP_FRAMES" -gt 0 ]; then
-        note "--frames $DUMP_FRAMES was requested but no frame reached out/frames"
+        note "--frames $DUMP_FRAMES was requested but no frame reached out/frames/current"
     else
         echo "  note: no frames were written (pass --frames N to dump presented frames)"
     fi

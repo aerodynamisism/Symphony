@@ -13,10 +13,10 @@ The measure is the one the port's own frame investigation already used
 renderer presented something" from "the renderer presented black".
 
 Both sides are measured with this same function, so the diff means the same thing
-whether the frames came from `out/frames` (the port) or from an emulator capture.
+whether the frames came from `out/frames/current` (the port) or from an emulator capture.
 
 Usage:
-    python3 tools/frame_compare.py out/frames --against out/ref-1/frames
+    python3 tools/frame_compare.py out/frames/current --against out/frames/reference
     python3 tools/frame_compare.py A B --json
     python3 tools/frame_compare.py A --json          # one side, just the measurement
 """
@@ -197,7 +197,7 @@ def compare(a: str, b: str) -> int:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("a", help="frame directory or glob (the port's out/frames)")
+    ap.add_argument("a", help="frame directory or glob (the port's out/frames/current)")
     ap.add_argument("--against", "-b", dest="b", help="the other side's frames")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.add_argument("--limit", type=int, default=0, help="measure at most N frames per side")

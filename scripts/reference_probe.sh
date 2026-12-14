@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Reference probe: run the ORIGINAL game in shadPS4 with no window on the user's
 # desktop, capture what the emulator presented, and print a numeric frame diff
-# against this port's own frames (out/frames), measured with the same colour
+# against this port's own frames (out/frames/current), measured with the same colour
 # measure on both sides (tools/frame_compare.py).
 #
 # Everything is discovered from what is on disk:
@@ -45,7 +45,7 @@ GAME="$ROOT/Game/CUSA00743"
 SHADPS4_BIN="${SHADPS4_BIN:-}"
 DISPLAY_ARG=""
 ICD_ARG=""
-COMPARE_DIR="out/frames"
+COMPARE_DIR="out/frames/current"
 MIN_COLORS=2
 FPS=2
 DO_BUILD=0
@@ -134,7 +134,9 @@ fi
 
 # --- the display -------------------------------------------------------------
 OUT="out/ref-${NAME}"
-FRAMES="$OUT/frames"
+# The capture the port is graded against lives in out/frames/reference, beside the
+# port's own frames in out/frames/current. Old captures are in out/frames/oldframes.
+FRAMES="$ROOT/out/frames/reference"
 XDG="$PWD/$OUT/xdg"
 RUNDIR="$PWD/$OUT/run"
 mkdir -p "$FRAMES" "$XDG/shadPS4" "$RUNDIR"

@@ -9,7 +9,7 @@ the viewport it applied, the target address and the surface geometry).
 This tool does not trust those numbers: it re-runs the guest's transform, re-derives the
 screen-space quad, re-computes which pixel centres the two strip triangles cover and the
 bounding box of that coverage, and compares the result with what the run recorded. It
-also decodes the presented frame (`out/frames/frame-0000.png`, written with stored
+also decodes the presented frame (`out/frames/current/frame-0000.png`, written with stored
 deflate blocks so no decompressor is needed) and reports how many of its pixels are
 non-black, which is a separate fact from the coverage: the guest's colour target is not
 necessarily the surface the flip presents.
@@ -108,7 +108,7 @@ def png_rgb(path: str) -> tuple[int, int, list[bytes]]:
 
 def main(argv: list[str]) -> int:
     dir_path = argv[1] if len(argv) > 1 else "out/xform"
-    frame = argv[2] if len(argv) > 2 else "out/frames/frame-0000.png"
+    frame = argv[2] if len(argv) > 2 else "out/frames/current/frame-0000.png"
     if not os.path.isdir(dir_path):
         print(f"no such directory: {dir_path}", file=sys.stderr)
         print("run once with P2_GPU_XFORM=1 P2_GPU_RASTER=1 to write it", file=sys.stderr)

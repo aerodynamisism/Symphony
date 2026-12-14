@@ -1378,7 +1378,7 @@ sceVideoOutRegisterBuffers(port 1, 2 buffer(s) from index 0)
 ```
 
 `h_video_out_submit_flip` and the frame dump (`P2_FRAME_DUMP`, `P2_FRAME_DIR`) exist and are unchanged,
-but the engine never calls them yet: no `AddFlipEvent`, no `SubmitFlip`, no `GetFlipStatus`. `out/frames`
+but the engine never calls them yet: no `AddFlipEvent`, no `SubmitFlip`, no `GetFlipStatus`. `out/frames/current`
 is 0 PPM, so the module has never produced a frame. The attribute call's width field also arrives as 0
 (height 1920, pitch 1080): either the guest's argument layout is not the one this module models, or the
 surface is described that way. `unknown` until a flip makes it observable. `unknown`: `sceVideoOutAddFlipEvent`,
@@ -2337,7 +2337,7 @@ reached it yet), and `3353d0` prints `0 hit(s)` at `--timeout 20`.
 
 ### `sceVideoOutSubmitFlip` — frame dump (kr)
 
-`P2_FRAME_DUMP_ALL=1` now writes the buffer the guest presented as `out/frames/frame-NNNN.png`
+`P2_FRAME_DUMP_ALL=1` now writes the buffer the guest presented as `out/frames/current/frame-NNNN.png`
 (`P2_FRAME_DIR`, `P2_FRAME_DUMP=<count>`, `P2_FRAME_SKIP=<flips>` as before). Before this pass the all-mode
 path still required the flip to present the buffer the graphics stage had just composed, and on this port
 that stage has composed nothing, so the composition sequence is 0 with present buffer `-1` and every flip
