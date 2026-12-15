@@ -277,6 +277,16 @@ texture pixels into GPU memory, so `IMAGE_SAMPLE` samples a surface no write eve
 **Next step.** Name and implement the copy that should put the decompressed image into the allocated
 texture; the T# texel decode is correct and has nothing to read.
 
+**Vendored Vulkan path, as of (oq).** The optional `p2_gpu` backend no longer uses a host-set
+linear texture. It reads the pixel program's MIMG `srsrc`/`ssamp`, takes the 8-dword T# at
+`SH 0x10+srsrc*4` and the 4-dword S# at `SH 0x18+ssamp*4`, detiles the guest surface and binds
+the guest sampler (`gpu/command_processor.cpp:1034-1120`, `gpu/guest_texture.cpp`). The accepted
+layouts are linear 8/31 RGBA8, Display2DThin 10 RGBA8 and Thin1DThin 13 BC3; a real 1920x1080
+textured draw and the 4096/2048 BC3 UI atlases now render, and a headless readback matches the
+sampled source (`docs/BOOTLOG.md` (oq)). Other tile modes and formats remain refused with the
+tiling/format named, and 7-8 guest-submitted `DRAW_INDEX_AUTO` packets per run remain named
+refusals. This path is separate from the composer above and does not present yet.
+
 **Measured, as of (bs).** The per-flip interval is now split into wall time and this thread's own CPU time, and
 the gap is the host's. It showed one 1920x1080 full-target textured quad sampling a 4096x4096 surface at 83-89 ms
 per flip: the largest item in the port. `quad_ft_hash()` records that draw's per-pixel texel index and

@@ -40,6 +40,13 @@ struct GcnTranslation {
     std::string error;          // unsupported encoding/opcode with name, encoding, offset
     std::vector<uint32_t> spirv;
     bool uses_texture = false;
+    /* The SGPR windows the program's IMAGE_SAMPLE srsrc/ssamp fields name.
+     * Both are in units of four SGPRs; the pixel user-data window starts at
+     * SH 0x0c, so the T# is at SH 0x0c + image_srsrc*4 and the S# at
+     * SH 0x0c + image_ssamp*4 (shadPS4 frontend/decode.cpp MIMG, GCN ISA). */
+    uint32_t image_srsrc = 0;
+    uint32_t image_ssamp = 0;
+    uint32_t image_descriptor_count = 0;
     uint32_t instructions = 0;
     uint32_t max_vgpr = 0;
     uint32_t max_sgpr = 0;

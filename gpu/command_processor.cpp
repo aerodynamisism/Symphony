@@ -11,6 +11,7 @@
 #include "command_processor.hpp"
 #include "gcn_decode.hpp"
 #include "shader_translator.hpp"
+#include "guest_texture.hpp"
 #include "renderer.hpp"
 #include "resources.hpp"
 #include <cstdio>
@@ -440,6 +441,26 @@ static bool vertex_format(uint32_t dfmt, uint32_t nfmt, VkFormat& format,
 void CommandProcessor::handleDrawIndexAuto(const Pm4Packet& packet, VkCommandBuffer) {
     if (packet.count < 1) return;
 
+    /* The guest really emits a two-dword DRAW_INDEX_AUTO whose first payload word
+     * is 0xC0017900 (21 times, measured in the 2026-12-14 (oq) DCB dump).  That is
+     * the header of the SET_UCONFIG_REG packet that follows, not an index count;
+     * the guest's own runtime calls the draw a 1:1 surface copy.  Refusing it with
+     * this named cause is safer than asking Vulkan for a 3.2-billion-index draw. */
+    const uint32_t raw_count = packet.payload[0];
+    if (raw_count > (1u << 20)) {
+        const bool header_like = ((raw_count >> 30) & 0x3u) == 3u &&
+                                 ((raw_count >> 8) & 0xFFu) ==
+                                     static_cast<uint32_t>(Pm4Opcode::SET_UCONFIG_REG);
+        fprintf(stderr,
+                "[draw] guest-program draw refused: DRAW_INDEX_AUTO at dword %u: index_count "
+                "0x%08x%s is not a sane extent (payload[1]=0x%08x)\n",
+                packet.offset, raw_count,
+                header_like ? " is the following SET_UCONFIG_REG header and" :
+                              " exceeds 1,048,576 and",
+                packet.count >= 2u ? packet.payload[1] : 0u);
+        return;
+    }
+
     updatePipelineState();
     state_.draws_decoded++;
 
@@ -796,14 +817,10 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
                 (unsigned long long)translatedShaderCount(),
                 (unsigned long long)unsupportedOpcodeCount());
 
-    /* A pixel shader that samples needs an uploaded texture.  The guest's T# at SH 0x10 is
-     * tiled (tiling_index 10); the uploader only reads linear RGBA8, so the draw is refused
-     * with that cause instead of sampling a stale or default image. */
-    if (ps.uses_texture && !ps_texture_valid_) {
-        fprintf(stderr, "[draw] guest-program draw refused: pixel shader IMAGE_SAMPLE needs the T# "
-                        "at SH 0x10, which is not an uploaded linear RGBA8 texture\n");
+    /* The descriptors come from the SGPR windows the program's own IMAGE_SAMPLE
+     * srsrc/ssamp fields name, not from a fixed host binding. */
+    if (ps.uses_texture && !bindGuestTextureForDraw(ps.image_srsrc, ps.image_ssamp))
         return false;
-    }
 
     std::vector<uint16_t> indices(index_count);
     for (uint32_t i = 0; i < index_count; i++)
@@ -829,6 +846,11 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
         return false;
     }
     state_.pipeline.dirty = false;
+    if (ps.uses_texture) {
+        textured_guest_draws_++;
+        if (guest_observer_)
+            guest_observer_(guest_observer_ctx_);
+    }
     return true;
 }
 
@@ -840,16 +862,10 @@ void CommandProcessor::handleSetShReg(const Pm4Packet& packet) {
     if (packet.count < 2) return;
 
     const uint32_t reg = packet.payload[0];
-    int touched_tex = 0;
     for (uint32_t i = 1; i < packet.count; i++) {
         const uint32_t addr = reg + i - 1u;
         writeShReg(addr, packet.payload[i]);
-        if (addr >= static_cast<uint32_t>(RegAddr::SH_PS_TEX_RESOURCE) &&
-            addr < static_cast<uint32_t>(RegAddr::SH_PS_TEX_RESOURCE) + 4u)
-            touched_tex = 1;
     }
-    if (touched_tex)
-        tryBindPsTexture();
 }
 
 void CommandProcessor::handleSetContextReg(const Pm4Packet& packet) {
@@ -997,15 +1013,159 @@ void CommandProcessor::handleSetResources(const Pm4Packet& packet) {
         const uint32_t at = 1u + r * 4u;
         if (at + 4u > packet.count)
             break;
-        ps_texture_valid_ = bindImageDescriptor(&packet.payload[at], "SET_RESOURCES");
+        bindImageDescriptor(&packet.payload[at], "SET_RESOURCES");
     }
 }
 
-void CommandProcessor::tryBindPsTexture() {
-    uint32_t d[4];
-    for (uint32_t i = 0; i < 4u; i++)
-        d[i] = readShReg(static_cast<uint32_t>(RegAddr::SH_PS_TEX_RESOURCE) + i);
-    ps_texture_valid_ = bindImageDescriptor(d, "PS T# SH 0x10");
+static void writeRgbaPpm(const char* path, const std::vector<uint8_t>& rgba,
+                         uint32_t width, uint32_t height) {
+    FILE* f = fopen(path, "wb");
+    if (!f)
+        return;
+    fprintf(f, "P6\n%u %u\n255\n", width, height);
+    /* The detiler emits the guest's dst_sel order (real T# is B,G,R,A); a PPM is
+     * R,G,B, matching the headless readback's B8G8R8A8 -> RGB conversion. */
+    for (size_t i = 0; i < rgba.size(); i += 4u) {
+        const uint8_t rgb[3] = {rgba[i + 2u], rgba[i + 1u], rgba[i + 0u]};
+        fwrite(rgb, 1, sizeof rgb, f);
+    }
+    fclose(f);
+    fprintf(stderr, "[resources] dumped %ux%u RGBA8 source -> %s\n", width, height, path);
+}
+
+bool CommandProcessor::bindGuestTextureForDraw(uint32_t srsrc, uint32_t ssamp) {
+    if (!renderer_ || !resolve_)
+        return false;
+
+    const uint32_t tbase = static_cast<uint32_t>(RegAddr::SPI_SHADER_USER_DATA_PS_0) + srsrc * 4u;
+    const uint32_t sbase = static_cast<uint32_t>(RegAddr::SPI_SHADER_USER_DATA_PS_0) + ssamp * 4u;
+    uint32_t td[8], sd[4];
+    for (uint32_t i = 0; i < 8u; i++) td[i] = readShReg(tbase + i);
+    for (uint32_t i = 0; i < 4u; i++) sd[i] = readShReg(sbase + i);
+
+    GuestImageDescriptor image;
+    std::string why;
+    if (!decodeGuestImage(td, image, why)) {
+        fprintf(stderr, "[resources] pixel SAMPLE srsrc %u (T# SH 0x%02x): %s\n", srsrc, tbase,
+                why.c_str());
+        return false;
+    }
+    GuestSamplerDescriptor sampler;
+    if (!decodeGuestSampler(sd, sampler, why)) {
+        fprintf(stderr, "[resources] pixel SAMPLE ssamp %u (S# SH 0x%02x): %s\n", ssamp, sbase,
+                why.c_str());
+        return false;
+    }
+
+    if (guestImageIsThin1DBC3(image)) {
+        if (cached_bc3_valid_ && memcmp(cached_bc3_t_, td, sizeof td) == 0 &&
+            memcmp(cached_bc3_s_, sd, sizeof sd) == 0)
+            return true;
+        cached_bc3_valid_ = false;
+        const size_t bc3_span = guestImageSpan(image);
+        if (!bc3_span) {
+            fprintf(stderr,
+                    "[resources] SH 0x%02x T#: BC3 pitch %u is not a whole 32-texel micro tile\n",
+                    tbase, image.pitch);
+            return false;
+        }
+        const uint8_t* bc3_src = resolveGpuAddress(image.base, bc3_span);
+        if (!bc3_src) {
+            fprintf(stderr, "[resources] SH 0x%02x T#: BC3 surface 0x%llx+%zu does not resolve\n",
+                    tbase, (unsigned long long)image.base, bc3_span);
+            return false;
+        }
+        std::vector<uint8_t> blocks;
+        if (!detileGuestImageBC3(image, bc3_src, bc3_span, blocks, why)) {
+            fprintf(stderr, "[resources] SH 0x%02x T#: %s\n", tbase, why.c_str());
+            return false;
+        }
+        char err[160] = {0};
+        if (!renderer_->bindTextureFormat(blocks.data(), blocks.size(), image.width, image.height,
+                                          VK_FORMAT_BC3_UNORM_BLOCK, err, sizeof err, &sampler)) {
+            fprintf(stderr, "[resources] SH 0x%02x T#: BC3 upload: %s\n", tbase,
+                    err[0] ? err : "bind failed");
+            return false;
+        }
+        memcpy(cached_bc3_t_, td, sizeof td);
+        memcpy(cached_bc3_s_, sd, sizeof sd);
+        cached_bc3_valid_ = true;
+        state_.pipeline.dirty = true;
+        return true;
+    }
+    cached_bc3_valid_ = false;
+
+    const bool linear_rgba8 = (image.tile == 8u || image.tile == 31u) &&
+                              image.dfmt == 10u && image.nfmt == 0u && image.depth == 1u;
+    if (!linear_rgba8 && !guestImageIsDisplay2DThinRGBA8(image)) {
+        if (image.tile == 10u) {
+            fprintf(stderr,
+                    "[resources] SH 0x%02x T#: Display2DThin with data_format %u%s / "
+                    "num_format %u is not the 8_8_8_8 UNORM layout (BC3 is supported only "
+                    "on Thin1DThin 13)\n",
+                    tbase, image.dfmt,
+                    image.dfmt == 37u ? " (BC3)" : image.dfmt == 36u ? " (BC2)" : "",
+                    image.nfmt);
+        } else {
+            fprintf(stderr,
+                    "[resources] SH 0x%02x T# (srsrc %u ssamp %u): tiling_index %u is not "
+                    "linear (8/31), Display2DThin 10 RGBA8, or Thin1DThin 13 BC3: "
+                    "%08x %08x %08x %08x %08x %08x "
+                    "%08x %08x (base 0x%llx, %ux%u, dfmt %u, type %u, pitch %u)\n",
+                    tbase, srsrc, ssamp, image.tile, td[0], td[1], td[2], td[3], td[4], td[5],
+                    td[6], td[7], (unsigned long long)image.base, image.width, image.height,
+                    image.dfmt, image.type, image.pitch);
+        }
+        return false;
+    }
+
+    const size_t span = guestImageSpan(image);
+    if (!span) {
+        fprintf(stderr, "[resources] SH 0x%02x T#: pitch %u is not a whole 128-pixel macro tile\n",
+                tbase, image.pitch);
+        return false;
+    }
+    const uint8_t* src = resolveGpuAddress(image.base, span);
+    if (!src) {
+        fprintf(stderr, "[resources] SH 0x%02x T#: surface 0x%llx+%zu does not resolve\n", tbase,
+                (unsigned long long)image.base, span);
+        return false;
+    }
+
+    std::vector<uint8_t> rgba;
+    if (!detileGuestImage(image, src, span, rgba, why)) {
+        fprintf(stderr, "[resources] SH 0x%02x T#: %s\n", tbase, why.c_str());
+        return false;
+    }
+
+    bool nonblack = false;
+    for (size_t i = 0; i < rgba.size(); i += 4u) {
+        if (rgba[i] || rgba[i + 1u] || rgba[i + 2u]) {
+            nonblack = true;
+            break;
+        }
+    }
+    guest_texture_source_nonblack_ = nonblack;
+    const char* readback = getenv("P2_GPU_GUEST_READBACK");
+    if (readback && *readback && nonblack) {
+        static bool dumped;
+        if (!dumped) {
+            dumped = true;
+            char path[512];
+            snprintf(path, sizeof path, "%s.src.ppm", readback);
+            writeRgbaPpm(path, rgba, image.width, image.height);
+        }
+    }
+
+    char err[160] = {0};
+    if (!renderer_->bindTexture(rgba.data(), image.width, image.height, err, sizeof err,
+                                &sampler)) {
+        fprintf(stderr, "[resources] SH 0x%02x T#: %s\n", tbase,
+                err[0] ? err : "bind failed");
+        return false;
+    }
+    state_.pipeline.dirty = true;
+    return true;
 }
 
 bool CommandProcessor::bindImageDescriptor(const uint32_t d[4], const char* what) {

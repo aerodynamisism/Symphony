@@ -19,6 +19,7 @@
 #include <mutex>
 #include <thread>
 #include <chrono>
+#include <vector>
 
 #define P2_STR_(x) #x
 #define P2_STR(x) P2_STR_(x)
@@ -41,6 +42,7 @@ struct P2GpuContext {
     VulkanImage head_image;
     VkFramebuffer head_fb = VK_NULL_HANDLE;
     bool headless_target = false;
+    bool guest_readback_done = false;
 
     /* Legacy flat-window addressing (p2_gpu_submit): addresses are offsets in dmem. */
     struct WindowCtx {
@@ -111,6 +113,9 @@ struct P2GpuContext {
             return false;
         }
 
+        if (headless_target)
+            cmd_processor->setGuestTextureDrawObserver(&P2GpuContext::onGuestTextureDraw, this);
+
         initialized = true;
         return true;
     }
@@ -129,6 +134,9 @@ struct P2GpuContext {
             resource_manager->clearAllResources();
             resource_manager.reset();
         }
+        if (cmd_processor && cmd_processor->texturedGuestDrawCount())
+            fprintf(stderr, "[guest-texture] %llu translated draw(s) sampled a guest T#/S#\n",
+                    (unsigned long long)cmd_processor->texturedGuestDrawCount());
         if (renderer) {
             renderer->shutdown();
             renderer.reset();
@@ -248,7 +256,57 @@ struct P2GpuContext {
     /* Headless only: the last presented frame, top row first, B8G8R8A8. */
     bool readPixels(void* out, size_t bytes) {
         std::lock_guard<std::mutex> lock(mutex);
+        return readPixelsLocked(out, bytes);
+    }
 
+    /* P2_GPU_GUEST_READBACK=<path>: once the first translated draw that sampled a
+     * guest T#/S# has completed, copy the headless target and write it as a PPM.
+     * The draw path has already waited its fence, so these are that draw's pixels. */
+    static void onGuestTextureDraw(void* ctx) {
+        static_cast<P2GpuContext*>(ctx)->captureGuestReadback();
+    }
+    void captureGuestReadback() {
+        const char* path = getenv("P2_GPU_GUEST_READBACK");
+        if (!path || !*path || guest_readback_done || !headless_target || !cmd_processor)
+            return;
+        static long want = -2;
+        if (want == -2) {
+            const char* at = getenv("P2_GPU_GUEST_READBACK_AT");
+            want = (at && *at) ? strtol(at, nullptr, 0) : 0;
+        }
+        const uint64_t count = cmd_processor->texturedGuestDrawCount();
+        if (want > 0) {
+            if (count != static_cast<uint64_t>(want))
+                return;
+        } else if (!cmd_processor->guestTextureSourceNonBlack()) {
+            return;
+        }
+        guest_readback_done = true;
+        const size_t need = static_cast<size_t>(head_image.extent.width) *
+                            head_image.extent.height * 4u;
+        std::vector<uint8_t> px(need);
+        if (!readPixelsLocked(px.data(), px.size())) {
+            fprintf(stderr, "[guest-readback] %s\n", last_error);
+            return;
+        }
+        FILE* f = fopen(path, "wb");
+        if (!f) {
+            fprintf(stderr, "[guest-readback] cannot write %s\n", path);
+            return;
+        }
+        fprintf(f, "P6\n%u %u\n255\n", head_image.extent.width, head_image.extent.height);
+        for (size_t i = 0; i < need; i += 4u) {
+            const uint8_t rgb[3] = {px[i + 2u], px[i + 1u], px[i + 0u]};
+            fwrite(rgb, 1, sizeof rgb, f);
+        }
+        fclose(f);
+        fprintf(stderr, "[guest-readback] first textured guest draw -> %s (%ux%u)\n", path,
+                head_image.extent.width, head_image.extent.height);
+    }
+
+    /* Caller holds mutex.  The guest-texture observer runs inside decodeAndExecute,
+     * which already holds it, so the copy cannot take the lock a second time. */
+    bool readPixelsLocked(void* out, size_t bytes) {
         if (!initialized || !renderer || !headless_target) {
             snprintf(last_error, sizeof(last_error), "No headless target to read");
             return false;

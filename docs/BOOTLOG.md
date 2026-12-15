@@ -23758,3 +23758,110 @@ three guest-origin modules quoted above.
 **Next step.** Decode the guest's tiled T# at SH 0x10 (`tiling_index 10`) so the PS at
 0x6001fcfffe00 draws with the guest's own sampled texture, and bind the VS constants as a
 uniform buffer instead of baking them into a module per draw.
+
+## (oq) the guest's own T#/S# now bind the real tiled surface: Display2DThin RGBA8 and Thin1DThin BC3
+
+**State.** Gate 3 is still NOT MET, but the texture refusal is closed. A real
+`P2_GPU_BACKEND=1` run now has **zero** `not an uploaded linear RGBA8 texture` lines and
+**zero** `tiling_index 13` refusals. The pixel program's `IMAGE_SAMPLE srsrc`/`ssamp` select
+the T# and S#, so the sampler and the surface are the guest's own state. At least one real
+guest-origin textured draw renders, and its readback matches the guest source it sampled.
+
+**Root cause.** The command processor bound the T# from `SET_RESOURCES` (or the fixed SH 0x10
+word) and always required a linear RGBA8 upload. The real PS `0x6001fcfffe00` samples
+`srsrc=1 ssamp=3`, and the guest programs a 1920x1080 `Display2DThin` (`tiling_index 10`)
+RGBA8 surface there, not a linear texture. Later UI draws program two `Thin1DThin`
+(`tiling_index 13`) BC3 (`data_format 37`) atlases, 4096x4096 and 2048x2048, which the old
+path also refused.
+
+**What shipped.**
+- `gpu/shader_translator.cpp:407-408,929-934` decodes the MIMG `srsrc` (bits 52:48) and
+  `ssamp` (bits 55:53) from the guest opcode and records `image_srsrc` / `image_ssamp`; a
+  second `IMAGE_SAMPLE` naming a different window is refused by name/dword.
+- `gpu/command_processor.cpp:1034-1120` reads the 8-dword T# at
+  `SPI_SHADER_USER_DATA_PS_0 + srsrc*4` (real SH 0x10) and the 4-dword S# at
+  `SPI_SHADER_USER_DATA_PS_0 + ssamp*4` (real SH 0x18), then decodes, detiles and binds
+  that surface. `gpu/renderer.cpp:1304-1358` gained a format/byte-count upload path and a
+  guest sampler built from the S# (clamp/filter/mip/border), so addressing and filtering
+  are the guest's, not the host's defaults.
+- `gpu/guest_texture.cpp` ports the layouts from shadPS4: `Image` fields at
+  `video_core/amdgpu/resource.h:155-196`; `TileMode`/`ArrayMode`/`MacroTileMode` at
+  `video_core/amdgpu/tiling.h:35-106`; Display micro order and the macro address formula
+  at `video_core/host_shaders/tiling.comp:66-119,340-416`; `Display2DThin`'s
+  `P8_32x32_16x16`, 1x1_16 macro tile at `amdgpu/tiling.cpp:353-390`; `Thin1DThin` =
+  `Array1DTiledThin1` (micro-tiled only) at `tiling.h:94,116`. `gpu/VENDOR.txt` records
+  the port.
+- BC3 is gathered as 8x8-block Morton micro tiles (32x32 texels, 1024 bytes) and uploaded
+  as `VK_FORMAT_BC3_UNORM_BLOCK` after checking the device samples that format. Consecutive
+  draws with the same BC3 T#/S# reuse the upload; any other texture bind invalidates it.
+- T# fields that cannot be established still fail closed: linear 8/31 RGBA8,
+  Display2DThin 10 RGBA8 and Thin1DThin 13 BC3 are the only accepted layouts; every other
+  tiling/format prints the tiling index, data format, descriptor words and surface extent
+  rather than emitting wrong pixels.
+
+**Malformed draws.** The 20 old refusals decoded to `DRAW_INDEX_AUTO` header `0xC0012D00`
+(type 3, count 2, opcode 0x2d), payload `0xC0017900 0x00000242`. `0xC0017900` is the header
+of the following `SET_UCONFIG_REG` packet, so the guest really submits that word as the index
+count; this is not a decoder field error. `gpu/command_processor.cpp:455-461` refuses an
+extent larger than 1,048,576 indices with the dword offset and names the following packet
+header, consumes both payload dwords, and lets the next valid draw render. Fresh DCB dumps
+(`/tmp/dcb_oo2/00674-dcb[0].bin` dword 621 and 20 siblings) carry the same sequence.
+
+**Real guest run** (`P2_GPU_BACKEND=1 P2_GPU_SH_TRACE=1 P2_GPU_SPIRV_DIR=/tmp/spirv_oo
+./build/src/p2boot Game/CUSA00743 --timeout 45`, exit 0):
+
+```
+[shader] VS 0x6001fcffff00: 35 instructions -> 361 SPIR-V words
+[shader] PS 0x6001fcfffd00: 13 instructions -> 149 SPIR-V words
+[shader] PS 0x6001fcfffe00: 26 instructions -> 258 SPIR-V words
+[shader] translated guest programs=12874 unsupported events=0
+[resources] ... (no linear-RGBA8 or tiling_index 13 refusal)
+[draw] guest-program draw refused: DRAW_INDEX_AUTO at dword 621: index_count 0xc0017900 is the following SET_UCONFIG_REG header and is not a sane extent (payload[1]=0x00000242)   (7 times)
+[guest-readback] first textured guest draw -> /tmp/guest_rb.ppm (320x200)
+```
+
+`spirv-val` exits 0 for all three dumped modules. The 703 draws that previously refused with
+`tiling_index 13` now upload and sample the guest BC3 atlas; the guest's own runtime atlas
+probe also reports 173,784 non-zero samples in the 4096x4096 BC3 source and 65,536 in the
+2048x2048 one.
+
+**Readback against the source.** `P2_GPU_GUEST_READBACK` dumps the 320x200 headless target and
+`<path>.src.ppm` the detiled guest source at the first non-zero RGBA bind. The target has
+32,000 drawn pixels and 32,000 untouched clear pixels (B76 G51 R25). The source is
+1920x1080 and non-zero. Comparing each drawn target pixel with the source at the same
+normalized coordinate, with the guest's Y flip, gives mean max-channel difference 4.85 and
+30,535/32,000 pixels within 8 levels; identity UV gives 14.70. The target's drawn white/orange
+content is therefore the sampled source, not a host colour, and the clear region is untouched.
+The image pair is `/tmp/guest_rb2.png` (target) and `/tmp/guest_rb2.png.src.png` (source).
+
+**Tests.** `tests/test_guest_texture.cpp` decodes the captured real T# and S# and checks the
+Display2DThin offsets (including pipe/bank 16640 and the second macro tile 36864), component
+swizzle, linear pitch, and the Thin1DThin BC3 16 MiB micro-tile walk with Morton block
+indices. `tests/test_gnm_hle.c` now programs the T#/S# through SH 0x10/0x18 and samples
+through the `srsrc`/`ssamp` path. `tests/test_gpu_stream.c` uses the real `0xC0017900`
+malformed extent and proves the following valid draw still renders. Existing assertions are
+unchanged. Build warning-clean; `ctest` 38/38.
+
+**Remaining, recorded in B71.** The 7-8 malformed draws per run are the guest's own packet
+stream and stay refused by name (they are not a playable surface). Other tile modes/formats
+outside linear 8/31, Display2DThin 10 RGBA8 and Thin1DThin 13 BC3 remain named refusals.
+VS constants are still baked into each module (no UBO), wider GCN encodings remain refused
+by name/encoding/dword, and the composer presenter is unchanged; the verified frame is the
+headless 320x200 target, not the game's own presentation.
+
+**Reference comparison.** `tools/frame_compare.py` was not run: the presenter and the
+software composer are unchanged, so there is no new output frame to diff. The comparison
+used is the headless readback against the detiled source above (32,000 drawn pixels, 32,000
+clear, Y-flipped mean max-channel difference 4.85) plus `spirv-val` on the three guest-origin
+modules. `scripts/reference_probe.sh` was not run for the same reason.
+
+**Reference sweep.** `python3 tools/ref_search.py 'AMDGCN tiling Thin1DThin BC3 Display2DThin
+ComputeSurfaceAddrFromCoordMacroTiled'`: NOT COVERED by the checkouts as a ready-made
+detiler; the layouts above are transcribed from the vendored shadPS4 tree with `file:line`
+in `gpu/guest_texture.cpp` and `gpu/VENDOR.txt`. The runtime's independently written BC3
+atlas walk (`src/runtime/modules/libgnmdriver.c`) agrees with the micro-tile order and is
+cross-checked by the guest's own atlas probe.
+
+**Next step.** Move VS constants to a uniform buffer, then widen GCN coverage; separately,
+decide whether the composer presenter can use these guest-sampled draws instead of the
+software path.

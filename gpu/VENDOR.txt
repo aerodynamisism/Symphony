@@ -71,6 +71,19 @@ Local fixes recorded
   previous local stub translator was removed. command_processor.cpp resolves SH program
   addresses, decodes V#s at 0x54/0x58/0x5C into a Vulkan vertex layout, and refuses unsupported
   opcodes/descriptor formats. renderer.cpp adds drawTranslated() with translated pipelines.
+- 2026-12-14 (oq): guest_texture.cpp/hpp is a scoped port of shadPS4's AMD GPU resource
+  and tiling descriptions (GPL-2.0-or-later): Image descriptor fields from
+  src/video_core/amdgpu/resource.h:155-196 (base_address, data_format, num_format, width,
+  height, dst_sel, tiling_index, type, depth, pitch); TileMode/MicroTileMode/MacroTileMode/
+  ArrayMode from src/video_core/amdgpu/tiling.h:35-106; Display2DThin's
+  MacroTileMode::Mode_1x1_16 selection from amdgpu/tiling.cpp:353-390; display micro-tile
+  order and the macro-tiled address formula from host_shaders/tiling.comp:66-119,340-416.
+  Thin1DThin = Array1DTiledThin1 (tiling.h:94,116) is micro-tiled with the Thin micro order
+  at tiling.comp:167-174. command_processor.cpp reads the T# at SH 0x10+srsrc*4 and S# at
+  SH 0x18+ssamp*4, using the MIMG srsrc/ssamp fields decoded in shader_translator.cpp. BC3
+  (data_format 37) is gathered as 8x8-block micro tiles and uploaded as
+  VK_FORMAT_BC3_UNORM_BLOCK. renderer.cpp's format/byte-count texture upload and guest
+  sampler are local. The swizzle/component mapping follows the ported dst_sel table.
 - 2026-12-14 (on): shader_translator.cpp extends the shadPS4 shader_recompiler port:
   V# num_format/data_format field positions from video_core/amdgpu/resource.h:16-35 (num_format
   bits[14:12], data_format bits[18:15]); opcode numbers from frontend/opcodes.h:86-114,199-205,

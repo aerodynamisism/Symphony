@@ -257,6 +257,16 @@ if(TARGET p2gpu)
   set_target_properties(test_gnm_hle PROPERTIES LINKER_LANGUAGE CXX)
   p2_warnings(test_gnm_hle)
   add_test(NAME gnm_hle COMMAND test_gnm_hle)
+
+  # The real guest T#/S# words decode to the measured Display2DThin RGBA8
+  # surface and bilinear/wrap sampler; the detile walk places each synthetic
+  # texel at the offset the shadPS4 tiling tables name.
+  add_executable(test_guest_texture test_guest_texture.cpp)
+  target_include_directories(test_guest_texture PRIVATE ${CMAKE_SOURCE_DIR}/gpu)
+  target_link_libraries(test_guest_texture PRIVATE p2gpu)
+  set_target_properties(test_guest_texture PROPERTIES LINKER_LANGUAGE CXX)
+  p2_warnings(test_guest_texture)
+  add_test(NAME guest_texture COMMAND test_guest_texture)
 endif()
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)

@@ -110,6 +110,32 @@ static uint32_t *emit_texture(uint32_t *p, uint32_t tex_gpu, uint32_t w, uint32_
     return emit(p, OP_SET_RESOURCES, payload, 5u);
 }
 
+/* The 8-dword T# at SH 0x10, as the IMAGE_SAMPLE srsrc field names it.  Identity
+ * dst_sel (R,G,B,A) keeps the existing colour probes; the real B,G,R,A swizzle is
+ * covered by test_guest_texture. */
+static uint32_t *emit_texture_sh(uint32_t *p, uint32_t tex_gpu, uint32_t w, uint32_t h)
+{
+    const uint64_t base_field = (uint64_t)tex_gpu >> 8;
+    uint32_t payload[9];
+    payload[0] = 0x10u;
+    payload[1] = (uint32_t)base_field;
+    payload[2] = (uint32_t)(((base_field >> 32) & 0x3Fu) | (10u << 20));
+    payload[3] = (w - 1u) | ((h - 1u) << 14);
+    payload[4] = (4u << 0) | (5u << 3) | (6u << 6) | (7u << 9) | (8u << 20) | (9u << 28);
+    payload[5] = (w - 1u) << 13; /* pitch-1 */
+    payload[6] = 0u;
+    payload[7] = 0u;
+    payload[8] = 0u;
+    return emit(p, OP_SET_SH_REG, payload, 9u);
+}
+
+/* The 4-dword S# at SH 0x18: wrap/wrap/wrap, bilinear, no mips. */
+static uint32_t *emit_sampler_sh(uint32_t *p)
+{
+    const uint32_t payload[5] = {0x18u, 0u, 0u, 0x01500000u, 0u};
+    return emit(p, OP_SET_SH_REG, payload, 5u);
+}
+
 static uint32_t *emit_draw_index_auto(uint32_t *p, uint32_t index_count)
 {
     const uint32_t payload[2] = {index_count, 0u};
@@ -172,7 +198,9 @@ static uint32_t *mimg_sample(uint32_t *p, uint32_t dmask, uint32_t unrm, uint32_
                              uint32_t vdata)
 {
     *p++ = (0x3Cu << 26) | (32u << 18) | ((dmask & 0xFu) << 8) | ((unrm & 1u) << 12);
-    *p++ = (vaddr & 0xFFu) | ((vdata & 0xFFu) << 8) | (0u << 16) | (0u << 21);
+    /* srsrc 1 -> T# at SH 0x10 (s4..s11), ssamp 3 -> S# at SH 0x18 (s12..s15):
+     * the real fcfffe00 program's fields, and the windows these tests program. */
+    *p++ = (vaddr & 0xFFu) | ((vdata & 0xFFu) << 8) | (1u << 16) | (3u << 21);
     return p;
 }
 static uint32_t *sopp_endpgm(uint32_t *p)
@@ -495,7 +523,8 @@ int main(void)
             p = emit_vertex_buffer_at(p, 0, gpu_at(OFF_POS), 8u, 6u, 11u, 7u);  /* 32_32 float */
             p = emit_vertex_buffer_at(p, 1, gpu_at(OFF_COL), 16u, 6u, 14u, 7u); /* 32_32_32_32 float */
             p = emit_vertex_buffer_at(p, 2, gpu_at(OFF_UV), 8u, 6u, 11u, 7u);
-            p = emit_texture(p, gpu_at(tex_offs[run]), TEX_W, TEX_H);
+            p = emit_texture_sh(p, gpu_at(tex_offs[run]), TEX_W, TEX_H);
+            p = emit_sampler_sh(p);
             p = emit_draw_index_auto(p, 6u);
             const uint32_t bytes = (uint32_t)((unsigned char *)p - (g_block + OFF_CMDS));
             int have_pixels = 0;

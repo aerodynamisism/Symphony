@@ -7,6 +7,7 @@
 
 #include "p2gpu.h"
 #include "command_processor.hpp"
+#include "guest_texture.hpp"
 #include <vulkan/vulkan.h>
 #include <vector>
 #include <unordered_map>
@@ -194,7 +195,13 @@ public:
      * command processor's SET_RESOURCES fills. Until one is bound, draws sample a 1x1 white
      * image, so the output is the vertex colour alone. */
     bool bindTexture(const void* rgba, uint32_t width, uint32_t height,
-                     char* err, size_t err_len);
+                     char* err, size_t err_len,
+                     const GuestSamplerDescriptor* sampler = nullptr);
+    /* Same, for a surface whose Vulkan format and byte count are not RGBA8 (for example a
+     * BC3 guest atlas).  bytes is the exact upload size. */
+    bool bindTextureFormat(const void* data, size_t bytes, uint32_t width, uint32_t height,
+                           VkFormat format, char* err, size_t err_len,
+                           const GuestSamplerDescriptor* sampler = nullptr);
 
     /* A draw driven by translated guest shader programs.  The vertex layout is decoded from
      * the V# descriptors in the submitted stream; the vertex streams are the guest's own
@@ -233,7 +240,7 @@ public:
                                            const uint8_t* guest_memory);
     void destroyImage(VulkanImage& image);
     void updateImageFromGuest(VulkanImage& image, const uint8_t* guest_memory,
-                              uint64_t gpu_addr);
+                              uint64_t gpu_addr, size_t bytes = 0);
 
     // Pipeline management
     VulkanPipeline getOrCreatePipeline(const PipelineKey& key);
@@ -291,6 +298,10 @@ private:
     VulkanBuffer ibuf_;
     VulkanImage white_image_;
     VulkanImage bound_image_;
+    /* Guest S# samplers created for the translated sampler path.  They are
+     * separate from VulkanImage::sampler so the default image sampler stays
+     * valid for the bootstrap path. */
+    std::vector<VkSampler> guest_samplers_;
 
     /* Translated-shader draws: one cached pipeline per shader/layout key and one host vertex
      * buffer per active binding. */

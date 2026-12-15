@@ -269,6 +269,19 @@ public:
     /* The renderer decoded draws and resource bindings are recorded through (null = decode only). */
     void setRenderer(Renderer* renderer) { renderer_ = renderer; }
 
+    /* Called after a translated draw that sampled a guest T#/S#.  The GPU context
+     * uses it to capture the headless target once the draw has completed. */
+    typedef void (*GuestTextureDrawObserver)(void* ctx);
+    void setGuestTextureDrawObserver(GuestTextureDrawObserver fn, void* ctx) {
+        guest_observer_ = fn;
+        guest_observer_ctx_ = ctx;
+    }
+    uint64_t texturedGuestDrawCount() const { return textured_guest_draws_; }
+    /* True when the most recent RGBA8 guest source had at least one non-zero byte.  The
+     * headless readback waits for this so it compares real content, not an all-black
+     * composition surface that the guest has not filled yet. */
+    bool guestTextureSourceNonBlack() const { return guest_texture_source_nonblack_; }
+
     // Statistics
     uint64_t getDrawsDecoded() const { return state_.draws_decoded; }
     uint64_t getPacketsDecoded() const { return state_.packets_decoded; }
@@ -308,10 +321,19 @@ private:
     /* Decodes one 4-dword GCN image resource descriptor (T#) and binds its texels to the
      * fragment sampler; used by SET_RESOURCES and by the PS user-data window SH 0x10. */
     bool bindImageDescriptor(const uint32_t d[4], const char* what);
-    void tryBindPsTexture();
-    /* True when the current pixel T# at SH 0x10 produced an uploaded linear RGBA8 image;
-     * a translated draw whose PS samples is refused with that cause otherwise. */
-    bool ps_texture_valid_ = false;
+    /* Binds the T#/S# pair the pixel program's IMAGE_SAMPLE srsrc/ssamp fields
+     * name, reading both from the guest's pixel user-data SH window. */
+    bool bindGuestTextureForDraw(uint32_t srsrc, uint32_t ssamp);
+    GuestTextureDrawObserver guest_observer_ = nullptr;
+    void* guest_observer_ctx_ = nullptr;
+    uint64_t textured_guest_draws_ = 0;
+    /* The guest's 4096x4096 BC3 atlas is immutable across the many consecutive draws that
+     * sample it.  Remember the exact T#/S# of the last successful BC3 bind so the 16 MiB
+     * detile/upload is not repeated for every sprite; any other bind clears this. */
+    uint32_t cached_bc3_t_[8] = {};
+    uint32_t cached_bc3_s_[4] = {};
+    bool cached_bc3_valid_ = false;
+    bool guest_texture_source_nonblack_ = false;
 
     // Register access
     void writeShReg(uint32_t reg, uint32_t value);

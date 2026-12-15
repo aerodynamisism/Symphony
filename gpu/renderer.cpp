@@ -138,6 +138,9 @@ void Renderer::shutdown() {
         if (image.sampler) vkDestroySampler(config_.device, image.sampler, nullptr);
     }
     images_.clear();
+    for (VkSampler sampler : guest_samplers_)
+        if (sampler) vkDestroySampler(config_.device, sampler, nullptr);
+    guest_samplers_.clear();
 
     // Destroy shader modules
     for (auto& [hash, module] : shader_cache_) {
@@ -1249,21 +1252,94 @@ void Renderer::writeTextureBinding(VkImageView view, VkSampler sampler) {
     }
 }
 
+/* shadPS4 renderer_vulkan/liverpool_to_vk.cpp:331-417: the guest S# clamp,
+ * filter and mip enums map to these Vulkan sampler states. */
+static VkSamplerAddressMode guestAddressMode(uint32_t mode) {
+    switch (mode) {
+        case 0: return VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        case 1: return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+        case 2: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        case 3:
+        case 5: return VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE;
+        case 4:
+        case 6: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+        default: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    }
+}
+
+static VkFilter guestFilter(uint32_t filter) {
+    return filter == 0u || filter == 2u ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+}
+
+static VkSampler createGuestSampler(VkDevice device, const GuestSamplerDescriptor& s) {
+    VkSamplerCreateInfo info = {};
+    info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    info.magFilter = guestFilter(s.mag_filter);
+    info.minFilter = guestFilter(s.min_filter);
+    info.addressModeU = guestAddressMode(s.clamp_x);
+    info.addressModeV = guestAddressMode(s.clamp_y);
+    info.addressModeW = guestAddressMode(s.clamp_z);
+    info.mipmapMode = s.mip_filter == 2u ? VK_SAMPLER_MIPMAP_MODE_LINEAR
+                                         : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    info.minLod = static_cast<float>(s.min_lod) / 256.0f;
+    info.maxLod = s.mip_filter == 0u ? 0.0f : static_cast<float>(s.max_lod) / 256.0f;
+    static constexpr float aniso[] = {1.0f, 2.0f, 4.0f, 8.0f, 16.0f};
+    info.anisotropyEnable = s.max_aniso > 0u ? VK_TRUE : VK_FALSE;
+    info.maxAnisotropy = aniso[s.max_aniso <= 4u ? s.max_aniso : 0u];
+    info.compareEnable = VK_FALSE;
+    info.compareOp = VK_COMPARE_OP_ALWAYS;
+    switch (s.border_color) {
+        case 0: info.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK; break;
+        case 2: info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE; break;
+        case 1:
+        case 3: /* custom border colour table is not resolved yet */
+        default: info.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK; break;
+    }
+    VkSampler sampler = VK_NULL_HANDLE;
+    if (vkCreateSampler(device, &info, nullptr, &sampler) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    return sampler;
+}
+
 bool Renderer::bindTexture(const void* rgba, uint32_t width, uint32_t height,
-                           char* err, size_t err_len) {
-    if (!rgba || width == 0 || height == 0) {
+                           char* err, size_t err_len,
+                           const GuestSamplerDescriptor* sampler) {
+    return bindTextureFormat(rgba, static_cast<size_t>(width) * height * 4u, width, height,
+                             VK_FORMAT_R8G8B8A8_UNORM, err, err_len, sampler);
+}
+
+bool Renderer::bindTextureFormat(const void* data, size_t bytes, uint32_t width, uint32_t height,
+                                 VkFormat format, char* err, size_t err_len,
+                                 const GuestSamplerDescriptor* sampler) {
+    if (!data || bytes == 0 || width == 0 || height == 0) {
         snprintf(err, err ? err_len : 0, "Empty texture");
         return false;
     }
-    bound_image_ = createImage(width, height, VK_FORMAT_R8G8B8A8_UNORM,
+    VkFormatProperties props = {};
+    vkGetPhysicalDeviceFormatProperties(config_.physical_device, format, &props);
+    if (!(props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
+        snprintf(err, err ? err_len : 0,
+                 "Vulkan format %d is not sampleable with optimal tiling on this device", (int)format);
+        return false;
+    }
+    bound_image_ = createImage(width, height, format,
                                VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (!bound_image_.image || !bound_image_.view || !bound_image_.sampler) {
         snprintf(err, err ? err_len : 0, "Texture image creation failed");
         return false;
     }
-    updateImageFromGuest(bound_image_, static_cast<const uint8_t*>(rgba), 0);
-    writeTextureBinding(bound_image_.view, bound_image_.sampler);
+    VkSampler guest_sampler = VK_NULL_HANDLE;
+    if (sampler) {
+        guest_sampler = createGuestSampler(config_.device, *sampler);
+        if (!guest_sampler) {
+            snprintf(err, err ? err_len : 0, "Guest sampler creation failed");
+            return false;
+        }
+        guest_samplers_.push_back(guest_sampler);
+    }
+    updateImageFromGuest(bound_image_, static_cast<const uint8_t*>(data), 0, bytes);
+    writeTextureBinding(bound_image_.view, sampler ? guest_sampler : bound_image_.sampler);
     stats_.descriptor_sets_updated++;
     return true;
 }
@@ -1271,12 +1347,13 @@ bool Renderer::bindTexture(const void* rgba, uint32_t width, uint32_t height,
 // Upload a guest-surface's bytes into an image through a host-visible staging
 // buffer. The guest pointer is already resolved, so gpu_addr is informational.
 void Renderer::updateImageFromGuest(VulkanImage& image, const uint8_t* guest_memory,
-                                    uint64_t gpu_addr) {
+                                    uint64_t gpu_addr, size_t bytes) {
     (void)gpu_addr;
     if (!image.image || !guest_memory || !image.extent.width || !image.extent.height)
         return;
 
-    VkDeviceSize size = (VkDeviceSize)image.extent.width * image.extent.height * 4;
+    VkDeviceSize size = bytes ? (VkDeviceSize)bytes
+                              : (VkDeviceSize)image.extent.width * image.extent.height * 4;
     VulkanBuffer staging = createBuffer(
         size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);

@@ -100,6 +100,8 @@ struct Inst {
     int mubuf_vdata = -1;
     uint32_t mubuf_srsrc = 0;
     uint32_t mubuf_offset = 0;
+    uint32_t mimg_srsrc = 0;
+    uint32_t mimg_ssamp = 0;
 };
 
 static uint32_t bits(uint64_t v, uint32_t hi, uint32_t lo) {
@@ -402,6 +404,8 @@ static void decode(const uint32_t* code, size_t count, size_t at, Inst& inst, st
             inst.unrm = bits(q, 12, 12) != 0;
             inst.vaddr = static_cast<int>(bits(q, 39, 32));
             inst.vdata = static_cast<int>(bits(q, 47, 40));
+            inst.mimg_srsrc = bits(q, 52, 48);
+            inst.mimg_ssamp = bits(q, 55, 53);
             inst.src_count = 0;
             return;
         }
@@ -921,6 +925,18 @@ bool Lowering::run(const std::vector<Inst>& insts, GcnTranslation& out) {
                     sampled_var_ = m_.variable(m_.typePtr(0, sampled_type_), 0);
                     m_.binding(sampled_var_, 0, 1);
                 }
+                if (out.image_descriptor_count == 0u) {
+                    out.image_srsrc = in.mimg_srsrc;
+                    out.image_ssamp = in.mimg_ssamp;
+                } else if (out.image_srsrc != in.mimg_srsrc || out.image_ssamp != in.mimg_ssamp) {
+                    out.error = "a second IMAGE_SAMPLE names a different T#/S# window (srsrc " +
+                                std::to_string(in.mimg_srsrc) + ", ssamp " +
+                                std::to_string(in.mimg_ssamp) + " at dword " +
+                                std::to_string(in.offset) +
+                                "); this port binds one guest image per draw";
+                    return false;
+                }
+                out.image_descriptor_count++;
                 uses_texture_ = true;
                 const uint32_t coord =
                     m_.construct(m_.typeVec(f32, 2), {vreg(in.vaddr), vreg(in.vaddr + 1)});

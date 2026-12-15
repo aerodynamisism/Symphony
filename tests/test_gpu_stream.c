@@ -287,6 +287,35 @@ int main(void)
         printf("ok: bound resources differ: texture A TL R=%u, texture B TL R=%u\n",
                tl_texa_r, tl_texb_r);
 
+    /* A malformed DRAW_INDEX_AUTO with the guest's measured 0xC0017900 payload (the
+     * SET_UCONFIG_REG header that follows it) is refused, but its two payload dwords
+     * are still consumed: the valid draw after it must render.  This is the packet
+     * walk's guard against a nonsensical extent and against a one-packet desync. */
+    {
+        uint32_t *p = (uint32_t *)(dmem + 0);
+        p = emit_vertex_buffer(p, OFF_VERTICES, (uint32_t)sizeof(StreamVertex), 6u);
+        p = emit_texture(p, OFF_TEX_A, TEX_W, TEX_H);
+        p = emit_draw_index_auto(p, 0xC0017900u);
+        p = emit_vertex_buffer(p, OFF_VERTICES, (uint32_t)sizeof(StreamVertex), 6u);
+        p = emit_texture(p, OFF_TEX_A, TEX_W, TEX_H);
+        p = emit_draw_index_auto(p, 6u);
+        const size_t bytes = (size_t)((unsigned char *)p - dmem);
+        if (p2_gpu_submit(gpu, dmem, DMEM_SIZE, 0, bytes) != 0) {
+            printf("FAIL [malformed draw guard]: submit: %s\n", p2_gpu_last_error(gpu));
+            ok = 0;
+        } else if (p2_gpu_read_pixels(gpu, px, (size_t)W * H * 4u) != 0) {
+            printf("FAIL [malformed draw guard]: readback: %s\n", p2_gpu_last_error(gpu));
+            ok = 0;
+        } else {
+            const struct probe probes[] = {
+                {85, 55, 14, 4, 62, 12, "valid draw after the refused extent"},
+                {5, 5, 76, 51, 25, 3, "corner clear"},
+            };
+            ok = check_readback(px, probes, sizeof probes / sizeof probes[0],
+                                "malformed draw guard") && ok;
+        }
+    }
+
     free(dmem);
     free(px);
     p2_gpu_destroy(gpu);
