@@ -71,6 +71,16 @@ Local fixes recorded
   previous local stub translator was removed. command_processor.cpp resolves SH program
   addresses, decodes V#s at 0x54/0x58/0x5C into a Vulkan vertex layout, and refuses unsupported
   opcodes/descriptor formats. renderer.cpp adds drawTranslated() with translated pipelines.
+- 2026-12-14 (or): command_processor.hpp/cpp adds Pm4Walker, the single PM4/DCB framing
+  authority. Type-0 base/count and type-3 count are read from shadPS4
+  src/video_core/amdgpu/pm4_cmds.h:28-57; the DRAW_INDEX_AUTO body is index_count then
+  draw_initiator from pm4_cmds.h:292-324; type-0 is not an implemented draw packet according
+  to amdgpu/liverpool.cpp:287-292. The captured DCB's word 0xC0012D00 at dword 621 is skipped
+  as inline data because its payload starts a valid SET_UCONFIG_REG packet at 622. The
+  local rule (header-shaped payload plus a small register index plus a fitting inner packet)
+  and its test tests/test_pm4_walk.cpp are local. RyGT amdgpu/pm4_type0.h and bbport
+  tests/test_cp_decoder.cpp were read for the type-0 field layout; no code was copied from
+  them.
 - 2026-12-14 (oq): guest_texture.cpp/hpp is a scoped port of shadPS4's AMD GPU resource
   and tiling descriptions (GPL-2.0-or-later): Image descriptor fields from
   src/video_core/amdgpu/resource.h:155-196 (base_address, data_format, num_format, width,

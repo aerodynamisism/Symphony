@@ -23865,3 +23865,102 @@ cross-checked by the guest's own atlas probe.
 **Next step.** Move VS constants to a uniform buffer, then widen GCN coverage; separately,
 decide whether the composer presenter can use these guest-sampled draws instead of the
 software path.
+
+## (or) the DCB word that looked like a draw is inline data: the packet walker now keeps the real SET_UCONFIG/SET_CONTEXT packets
+
+**State.** Gate 3 is still NOT MET. The GPU path's malformed-packet refusals are gone: a
+fresh `P2_GPU_BACKEND=1` run reports **0** `attribute V#0` refusals, **0** `DRAW_INDEX_AUTO`
+refusals, **0** `not an uploaded linear RGBA8` refusals and **0** `tiling_index` refusals.
+The translated-draw path still runs (11,996 translated programs), `spirv-val` accepts all
+three modules, and the headless readback still matches its source.
+
+**Root cause.** The captured DCB (`/tmp/dcb_oo2/00674-dcb[0].bin`, dwords 621-634) reads:
+
+```
+621 c0012d00   DRAW_INDEX_AUTO, count 1
+622 c0017900   SET_UCONFIG_REG header, count 1
+623 00000242   VGT_PRIMITIVE_TYPE
+624 00000004   value 4
+625 c0016900   SET_CONTEXT_REG header, count 1
+626 00000102   VGT_INDX_OFFSET
+627 0000000a   value 10
+628 c0026900   SET_CONTEXT_REG header, count 2
+...
+634 c0087600   SET_SH_REG header, count 8, T# at SH 0x10
+```
+
+The word at 621 is not a draw. Its first payload word `0xC0017900` is the next packet's
+header, its second payload word `0x242` is that packet's register, and the word after the
+draw is that packet's value `0x4`. The real packet therefore starts at 622. The old walker
+accepted the draw header, consumed 622-623 as its payload, then saw `0x4` at 624 as a type-0
+packet and swallowed the `SET_CONTEXT_REG` at 625. That lost `VGT_INDX_OFFSET = 10` and made
+the next translated draw use a stale vertex cursor. The same 21 DCBs carry the same words.
+
+This is the signature the last pass missed: a packet whose payload is the next packet's
+header is data, not a draw. The runtime's `[drawpkt]`/`[owncopy]` path sees the same word as
+a 1:1 copy, which is a workaround for the misparse rather than evidence that the guest meant
+a 3.2-billion-index draw.
+
+**What shipped.**
+- `gpu/command_processor.hpp:124-155` adds `Pm4Walker`, the single framing authority used by
+  `CommandProcessor::decodeAndExecute` and by the new test. Its rules follow shadPS4
+  `amdgpu/pm4_cmds.h:28-36` (type-0 base/count), `:44-57` (type-3 count), and
+  `:292-324` (`PM4CmdDrawIndexAuto`: index_count then draw_initiator), and
+  `amdgpu/liverpool.cpp:287-292` (type-0 is not an implemented draw packet).
+- `gpu/command_processor.cpp:150-290` skips a `DRAW_INDEX_AUTO` header when its first payload
+  is a known type-3 header, its second payload is a small register index, and the inner packet
+  fits in the stream. It then decodes the real `SET_UCONFIG_REG` and `SET_CONTEXT_REG` packets.
+  A genuine type-0 register write whose payload is data is still decoded; a one-word type-0
+  whose payload is a type-3 header is treated as the data word it is.
+- The old `handleDrawIndexAuto` guard remains for a genuinely oversized numeric count that is
+  not a header-shaped packet. It now names the payload `header-shaped (type 3 SET_UCONFIG_REG)`
+  instead of claiming the word is the following packet.
+- `gpu/VENDOR.txt` records the new shadPS4 packet-layout citations.
+
+**Captured-stream test.** `tests/test_pm4_walk.cpp` replays dwords 621-634 from the real
+DCB. It asserts the DRAW word is skipped, `SET_UCONFIG_REG 0x242 = 4` starts at offset 1,
+`SET_CONTEXT_REG 0x102 = 0xA` starts at offset 4, the second `SET_CONTEXT_REG` starts at 7,
+the `SET_SH_REG` T# packet starts at 11, and a genuine type-0 register write with data
+payload is still a packet. `ctest` case `pm4_walk` passes; the existing `gpu_frame`,
+`gpu_stream`, `gnm_hle`, `guest_texture` and translated-draw assertions are unchanged.
+
+**Real guest run** (`P2_GPU_BACKEND=1 P2_GPU_SH_TRACE=1 P2_GPU_SPIRV_DIR=/tmp/spirv_or2
+P2_GPU_GUEST_READBACK=/tmp/guest_or2.ppm ./build/src/p2boot Game/CUSA00743 --timeout 45`,
+exit 0):
+
+```
+[pm4] dword 621: DRAW_INDEX_AUTO 0xc0012d00 is misaligned data; the real packet 0xc0017900 starts at dword 622
+[shader] translated guest programs=11996 unsupported events=0
+[resources] dumped 1920x1080 RGBA8 source -> /tmp/guest_or2.ppm.src.ppm
+[guest-readback] first textured guest draw -> /tmp/guest_or2.ppm (320x200)
+(no attribute V#, DRAW_INDEX_AUTO, linear-RGBA8 or tiling_index refusal)
+```
+
+`spirv-val` exits 0 for the VS and both PS modules. The 320x200 target has 32,000 drawn
+pixels and 32,000 untouched clear pixels (B76 G51 R25). Against the 1920x1080 source, with
+the guest's Y flip, the mean max-channel difference is 3.70 and 31,305/32,000 drawn pixels
+are within 8 levels; identity UV gives 13.20. The image pair is `/tmp/guest_or2.png` (target)
+and `/tmp/guest_or2.png.src.png` (source).
+
+**Remaining.** The former malformed packets are no longer draws at all, so no draw executes
+for them; the real packets behind them now set the state the next draw uses. Unsupported tile
+modes/formats outside linear 8/31, Display2DThin 10 RGBA8 and Thin1DThin 13 BC3 still fail
+closed with the tiling/format named. VS constants remain baked per module, wider GCN
+encodings remain refused by name/encoding/dword, and the composer presenter is unchanged.
+
+**Reference sweep.** `python3 tools/ref_search.py 'PM4 type0 header base count DrawIndexAuto
+packet framing'`: shadPS4 `amdgpu/pm4_cmds.h` and `amdgpu/liverpool.cpp`, RyGT
+`amdgpu/pm4_type0.h`, bbport `tests/test_cp_decoder.cpp`, and orbital-qemu
+`hw/ps4/liverpool/lvp_gfx.c` cover the header and type-0 layouts. The local `Pm4Walker` is
+the only framing authority in `gpu/`; the ported field layouts and the new section are in
+`gpu/VENDOR.txt` and `docs/BLOCKER-REFERENCES.md` (or).
+
+**Reference comparison.** `tools/frame_compare.py` was not run: the composer presenter is
+unchanged, so there is no new output frame to diff. The comparison used is the headless
+readback against the detiled source above (32,000 drawn, 32,000 clear, Y-flipped mean
+max-channel difference 3.70) plus `spirv-val` on the three guest-origin modules.
+`scripts/reference_probe.sh` was not run for the same reason.
+
+**Next step.** Move VS constants to a uniform buffer, then widen GCN coverage; separately,
+decide whether the composer presenter can use these guest-sampled draws instead of the
+software path.

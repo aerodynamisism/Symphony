@@ -54,10 +54,10 @@
    "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
    "GPU: 100 % - the title page is the guest's own composite, 10 of 10 dumped frames at 100.0 % lit and median 1,293 colours against the reference's 1,362. The sampler now filters as the guest asks (bilinear, measured on 68,578 sampled draws), so the cloud layer is smooth; the remaining fidelity defect is that every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.), which the guest never submits (B63).",
    "Audio/input/save/profile: the pad is polled for the whole run and save reads, dialogs and ATRAC9 work. A Cross press sets OrbisProfileData+0xb0 bit 1 at 0x403b154a and the App pump 0x40014030 runs; the switch then cycles 0 -> 1 -> 2 -> 5 -> 2, and the screen install (state 4) needs the profile job's phase 3, which is never written.",
-   "Next: move VS constants to a uniform buffer and widen GCN coverage; the guest T#/S# texture path and its readback now match the source, while 7-8 guest-submitted malformed draws remain named refusals."
+   "Next: move VS constants to a uniform buffer and widen GCN coverage; the packet walker now decodes the captured stream in sync, so no malformed draw is refused."
   ]
  },
- "stop": "(oq) the pixel program's own T#/S# bind the real surface: P2_GPU_BACKEND=1 translates VS 0x6001fcffff00 + PS 0x6001fcfffd00/fe00 (12,874 translations, 0 unsupported ops, spirv-val ok), 0 linear-RGBA8 and 0 tiling_index 13 refusals, and a 320x200 headless readback matches the guest source (32,000 drawn px, 32,000 clear px, Y-flipped mean max-channel diff 4.85). 7-8 guest-submitted malformed DRAW_INDEX_AUTO packets still refuse by name.",
+ "stop": "(or) the PM4 walker keeps the real packets: the captured DRAW word at 621 is inline data, so SET_UCONFIG 0x242=4 and SET_CONTEXT 0x102=0xA decode, and a real run has 0 attribute-V#, 0 DRAW_INDEX_AUTO, 0 linear-RGBA8 and 0 tiling_index refusals (11,996 translated programs, 3/3 spirv-val); the 320x200 headless readback matches its source (32,000 drawn, 32,000 clear, Y-flipped mean diff 3.70).",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,8 +104,8 @@
   {
    "name": "GPU (software composition)",
    "value": 100,
-   "detail": "(oq) guest T#/S# from srsrc/ssamp: 1920 RGBA8 and 4096/2048 BC3 atlases sample; textured readback matches source (12,874 programs, spirv-val ok).",
-   "gap": "VS constants UBO, wider GCN, presenter; 7-8 malformed guest draws refused (B71)"
+   "detail": "(or) one Pm4Walker framing: the 621 DRAW word is data, SET_UCONFIG/SET_CONTEXT decode, guest T#/S# sample (11,996 programs, 0 malformed refusals, spirv-val ok).",
+   "gap": "VS constants UBO, wider GCN, presenter (B71)"
   },
   {
    "name": "Audio, input, save, profile",
@@ -118,7 +118,7 @@
  "verified": [
   "(ol) build clean, ctest 37/37; gnm_hle submits only via sceGnmSubmitCommandBuffers and reads a textured quad - host-only.",
   "(om) ctest 37/37; gnm_hle translates guest-shaped GCN shaders via the HLE export, spirv-val ok, TL R252/63/0, 36000 px - host-only.",
-  "(oq) ctest 38/38; real run: 12,874 programs, 3/3 spirv-val, 0 T# refusals; readback matches source (diff 4.85) - guest-verified."
+  "(or) ctest 39/39; real run: 11,996 programs, 3/3 spirv-val, 0 malformed/T# refusals; readback matches source (diff 3.70) - guest-verified."
  ],
  "phases": [
   {

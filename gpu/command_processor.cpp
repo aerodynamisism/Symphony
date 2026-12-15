@@ -151,6 +151,123 @@ void CommandProcessor::resetFrame() {
     state_.pipeline.rt.pitch = 7680;
 }
 
+bool Pm4Walker::isKnownOpcode(uint32_t op) {
+    switch (op) {
+    case 0x10: case 0x11: case 0x12: case 0x13: case 0x15: case 0x16: case 0x1D:
+    case 0x1E: case 0x1F: case 0x20: case 0x21: case 0x22: case 0x24: case 0x25:
+    case 0x26: case 0x27: case 0x28: case 0x2A: case 0x2D: case 0x2F: case 0x30:
+    case 0x33: case 0x35: case 0x36: case 0x37: case 0x3C: case 0x3F: case 0x40:
+    case 0x41: case 0x43: case 0x46: case 0x47: case 0x48: case 0x49: case 0x4A:
+    case 0x50: case 0x58: case 0x5F: case 0x68: case 0x69: case 0x76: case 0x77:
+    case 0x78: case 0x79: case 0x81: case 0x9B: case 0xA0:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool Pm4Walker::isType3Header(uint32_t word) {
+    if (((word >> 30) & 0x3u) != 3u)
+        return false;
+    const uint32_t op = (word >> 8) & 0xFFu;
+    const uint32_t count = (word >> 16) & 0x3FFFu;
+    return isKnownOpcode(op) &&
+           !(op == static_cast<uint32_t>(Pm4Opcode::NOP) && count != 0u);
+}
+
+Pm4Walker::Pm4Walker(const uint32_t* dwords, size_t count)
+    : dwords_(dwords), count_(count) {}
+
+bool Pm4Walker::next(Pm4Packet& out) {
+    while (at_ < count_) {
+        /* The engine pads reserved regions with zero dwords.  A run of zeros with
+         * command data behind it is a gap to step over; zeros to the end are padding
+         * (libgnmdriver.c:15496-15535). */
+        if (dwords_[at_] == 0u) {
+            size_t rest = at_;
+            while (rest < count_ && dwords_[rest] == 0u)
+                rest++;
+            if (rest == count_)
+                return false;
+            skipped_ += static_cast<uint64_t>(rest - at_);
+            at_ = rest;
+            continue;
+        }
+
+        const uint32_t header = dwords_[at_];
+        /* GCN/Orbis PM4 header: type in bits[31:30], opcode in bits[15:8], payload
+         * dwords - 1 in bits[29:16].  Type-3 NOP is one dword with a zero count. */
+        const uint32_t type = (header >> 30) & 0x3u;
+        const uint32_t opcode = (header >> 8) & 0xFFu;
+        const uint32_t count = (header >> 16) & 0x3FFFu;
+        uint32_t payload_words = 0;
+        if (type == 3u) {
+            payload_words = (opcode == static_cast<uint32_t>(Pm4Opcode::NOP)) ? 0u : count + 1u;
+        } else if (type == 0u) {
+            payload_words = count + 1u;
+        } else if (type == 2u) {
+            payload_words = count;
+        }
+
+        /* Type 0 is a base-register write (pm4_cmds.h:28-36).  The guest stream
+         * also carries inline data at packet boundaries; a one-word type-0 whose
+         * payload is itself a valid type-3 header is that data, not a write, and
+         * swallowing it loses the packet that starts at the payload word.  The
+         * captured DCB at dword 624 is exactly this case: 0x00000004 followed by
+         * the SET_CONTEXT_REG header 0xC0016900.  Step over the data word so the
+         * real packet at 625 is decoded. */
+        const bool type0_header_payload =
+            type == 0u && payload_words == 1u && at_ + 1u < count_ &&
+            isType3Header(dwords_[at_ + 1u]);
+        /* The captured stream's DRAW_INDEX_AUTO at 621 is not a draw: its first
+         * payload word 0xC0017900 is a type-3 SET_UCONFIG_REG header, its second
+         * payload word 0x242 is that packet's register, and the word after the
+         * draw is that packet's value 0x4.  The real packet therefore starts one
+         * dword after the draw header.  A draw with an index count that large
+         * cannot be real; treat the draw header as the inline data word it is,
+         * or the SET_UCONFIG/SET_CONTEXT packets behind it are lost. */
+        bool draw_header_is_data = false;
+        if (type == 3u && opcode == static_cast<uint32_t>(Pm4Opcode::DRAW_INDEX_AUTO) &&
+            payload_words >= 2u && at_ + 2u < count_ &&
+            isType3Header(dwords_[at_ + 1u]) &&
+            dwords_[at_ + 2u] < 0x10000u) {
+            const uint32_t inner_count = (dwords_[at_ + 1u] >> 16) & 0x3FFFu;
+            if (at_ + 2u + inner_count <= count_) {
+                draw_header_is_data = true;
+                fprintf(stderr,
+                        "[pm4] dword %zu: DRAW_INDEX_AUTO 0x%08x is misaligned data; "
+                        "the real packet 0x%08x starts at dword %zu\n",
+                        at_, header, dwords_[at_ + 1u], at_ + 1u);
+            }
+        }
+        const bool stray = type == 1u || (type == 0u && payload_words > 256u) ||
+                           type0_header_payload || draw_header_is_data ||
+                           (type == 3u && (!isKnownOpcode(opcode) ||
+                                           (opcode == static_cast<uint32_t>(Pm4Opcode::NOP) && count != 0u)));
+        if (stray) {
+            skipped_++;
+            at_++;
+            continue;
+        }
+        if (at_ + 1u + payload_words > count_) {
+            /* A candidate that runs past the buffer is data, not a packet. */
+            skipped_++;
+            at_++;
+            continue;
+        }
+
+        out.type = static_cast<Pm4Type>(type);
+        out.opcode = static_cast<Pm4Opcode>(opcode);
+        out.count = payload_words;
+        out.header_dword = header;
+        out.payload = dwords_ + at_ + 1u;
+        out.offset = static_cast<uint32_t>(at_);
+        at_ += 1u + payload_words;
+        return true;
+    }
+    return false;
+}
+
 bool CommandProcessor::decodeAndExecute(const uint8_t* cmd_buffer, size_t cmd_bytes,
                                         uint64_t,
                                         ResolveFn resolve, void* resolve_ctx,
@@ -162,101 +279,16 @@ bool CommandProcessor::decodeAndExecute(const uint8_t* cmd_buffer, size_t cmd_by
     resolve_ctx_ = resolve_ctx;
     const uint64_t draws_before = state_.draws_decoded;
 
-    const uint32_t* dwords = reinterpret_cast<const uint32_t*>(cmd_buffer);
-    const uint32_t* end = dwords + (cmd_bytes / 4);
-    const uint32_t* ptr = dwords;
-
-    bool has_draws = false;
-
-    auto known_it = [](uint32_t op) {
-        switch (op) {
-        case 0x10: case 0x11: case 0x12: case 0x13: case 0x15: case 0x16: case 0x1D:
-        case 0x1E: case 0x1F: case 0x20: case 0x21: case 0x22: case 0x24: case 0x25:
-        case 0x26: case 0x27: case 0x28: case 0x2A: case 0x2D: case 0x2F: case 0x30:
-        case 0x33: case 0x35: case 0x36: case 0x37: case 0x3C: case 0x3F: case 0x40:
-        case 0x41: case 0x43: case 0x46: case 0x47: case 0x48: case 0x49: case 0x4A:
-        case 0x50: case 0x58: case 0x5F: case 0x68: case 0x69: case 0x76: case 0x77:
-        case 0x78: case 0x79: case 0x81: case 0x9B: case 0xA0:
-            return true;
-        default:
-            return false;
-        }
-    };
-
-    while (ptr < end) {
-        /* The engine pads reserved regions with zero dwords.  The runtime walker treats a
-         * run of zeros with command data behind it as a gap to step over, and zeros to the
-         * end as padding (libgnmdriver.c:15496-15535). */
-        if (*ptr == 0u) {
-            const uint32_t* rest = ptr;
-            while (rest < end && *rest == 0u)
-                rest++;
-            if (rest == end)
-                break;
-            state_.packets_skipped += static_cast<uint64_t>(rest - ptr);
-            ptr = rest;
-            continue;
-        }
-
-        const uint32_t offset = static_cast<uint32_t>(ptr - dwords);
-        const uint32_t header = *ptr;
-
-        /* GCN/Orbis PM4 header, the encoding the guest's own bytes use (docs/GRAPHICS.md,
-         * "Type-3 packet length, settled"): type in bits[31:30], opcode in bits[15:8], and the
-         * count field in bits[29:16] is the payload dword count minus one.  Type-3 NOP is a
-         * single dword with a zero count; a dword that claims a non-zero-count NOP, a type-1
-         * packet or an unknown type-3 opcode is inline constant data and is stepped over one
-         * dword at a time, the same rule and guards as libgnmdriver.c:15478-15573. */
-        const uint32_t type = (header >> 30) & 0x3u;
-        const uint32_t opcode = (header >> 8) & 0xFFu;
-        const uint32_t count = (header >> 16) & 0x3FFFu;
-        uint32_t payload_words = 0;
-        if (type == 3u) {
-            payload_words = (opcode == static_cast<uint32_t>(Pm4Opcode::NOP)) ? 0u : count + 1u;
-        } else if (type == 0u) {
-            /* Type 0: base register in bits[15:0], count+1 payload dwords. */
-            payload_words = count + 1u;
-        } else if (type == 2u) {
-            /* Type 2 (fill): count payload dwords (libgnmdriver.c:15517). */
-            payload_words = count;
-        } else {
-            payload_words = 0u;
-        }
-
-        const bool stray = type == 1u || (type == 0u && payload_words > 256u) ||
-                           (type == 3u && (!known_it(opcode) ||
-                                           (opcode == static_cast<uint32_t>(Pm4Opcode::NOP) && count != 0u)));
-        if (stray) {
-            state_.packets_skipped++;
-            ptr++;
-            continue;
-        }
-        if (ptr + 1 + payload_words > end) {
-            // A candidate that runs past the buffer is data, not a packet: step one dword.
-            state_.packets_skipped++;
-            ptr++;
-            continue;
-        }
-
-        Pm4Packet packet;
-        packet.type = static_cast<Pm4Type>(type);
-        packet.opcode = static_cast<Pm4Opcode>(opcode);
-        packet.count = payload_words;
-        packet.header_dword = header;
-        packet.payload = ptr + 1;
-        packet.offset = offset;
-
+    Pm4Walker walker(reinterpret_cast<const uint32_t*>(cmd_buffer), cmd_bytes / 4);
+    Pm4Packet packet;
+    while (walker.next(packet)) {
         state_.packets_decoded++;
-        ptr += 1 + payload_words;
-        if (type != 3u)
-            continue;
-
-        executePacket(packet, vk_cmd_buffer);
+        if (packet.type == Pm4Type::TYPE_3)
+            executePacket(packet, vk_cmd_buffer);
     }
+    state_.packets_skipped += walker.skipped();
 
-    if (state_.draws_decoded > draws_before)
-        has_draws = true;
-    return has_draws;
+    return state_.draws_decoded > draws_before;
 }
 
 void CommandProcessor::executePacket(const Pm4Packet& packet, VkCommandBuffer vk_cmd_buffer) {
@@ -455,7 +487,7 @@ void CommandProcessor::handleDrawIndexAuto(const Pm4Packet& packet, VkCommandBuf
                 "[draw] guest-program draw refused: DRAW_INDEX_AUTO at dword %u: index_count "
                 "0x%08x%s is not a sane extent (payload[1]=0x%08x)\n",
                 packet.offset, raw_count,
-                header_like ? " is the following SET_UCONFIG_REG header and" :
+                header_like ? " is a header-shaped payload (type 3 SET_UCONFIG_REG) and" :
                               " exceeds 1,048,576 and",
                 packet.count >= 2u ? packet.payload[1] : 0u);
         return;

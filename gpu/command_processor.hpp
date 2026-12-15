@@ -130,6 +130,25 @@ struct Pm4Packet {
     uint32_t offset;         // Offset in command buffer (dwords)
 };
 
+/* Walks a DCB/CCB word stream.  It is separate from CommandProcessor so the
+ * framing can be tested on captured guest bytes without a Vulkan device, and
+ * so one set of rules decides where every packet starts and ends. */
+class Pm4Walker {
+public:
+    Pm4Walker(const uint32_t* dwords, size_t count);
+    /* Fills out with the next accepted packet.  Returns false at the end. */
+    bool next(Pm4Packet& out);
+    uint64_t skipped() const { return skipped_; }
+    static bool isKnownOpcode(uint32_t opcode);
+    static bool isType3Header(uint32_t word);
+
+private:
+    const uint32_t* dwords_;
+    size_t count_;
+    size_t at_ = 0;
+    uint64_t skipped_ = 0;
+};
+
 // Shader stage
 enum class ShaderStage {
     VS = 0,

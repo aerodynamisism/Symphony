@@ -267,6 +267,16 @@ if(TARGET p2gpu)
   set_target_properties(test_guest_texture PROPERTIES LINKER_LANGUAGE CXX)
   p2_warnings(test_guest_texture)
   add_test(NAME guest_texture COMMAND test_guest_texture)
+
+  # The PM4/DCB walker on the guest's captured packet stream: the type-0 data
+  # word at dword 624 is skipped, the SET_CONTEXT_REG packet that follows is
+  # decoded, and a genuine type-0 register write still decodes as a packet.
+  add_executable(test_pm4_walk test_pm4_walk.cpp)
+  target_include_directories(test_pm4_walk PRIVATE ${CMAKE_SOURCE_DIR}/gpu)
+  target_link_libraries(test_pm4_walk PRIVATE p2gpu)
+  set_target_properties(test_pm4_walk PROPERTIES LINKER_LANGUAGE CXX)
+  p2_warnings(test_pm4_walk)
+  add_test(NAME pm4_walk COMMAND test_pm4_walk)
 endif()
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
