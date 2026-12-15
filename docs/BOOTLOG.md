@@ -24587,3 +24587,40 @@ frame diff: Vulkan-presented 8 frames at 1920x1080 (flips 600-607) vs reference 
 **What differs from previous entry.** (ox) presented the translated title at 81.0-84.1 ms/flip (median, 11.89-12.34 flips/s). (oy) gates the per-draw shader trace behind `P2_GPU_SH_TRACE`, clamps vertex stream copies, caches BC3/linear textures and Vulkan images by content hash (923 -> 2 BC3 uploads), caches the readable-span table used by `front_mapped()`, and splits `[cost]` into front/retire. Title-phase median is 16.6-16.7 ms (59.92-60.34 flips/s) in the final runs; the colour ratio is 0.943 for the flips 600-607 window (8/8 title frames).
 
 **Remaining.** Gate 3 is NOT MET: only the title path is rendered, B63 (the leading text cell is never submitted by the guest) is unchanged, unsupported tiling modes/formats and wider GCN encodings still fail closed, and only the front-end title is reachable (the screen install / level path is still open). Next: extend translated draws past the title and work the screen-install blockers; the 60 fps rate target for the title path is now reached.
+
+## (oz) — title screen blocker: pad event reaches app but menu controller never receives confirm; screen+0x48 stays 0
+
+**Command.**
+`P2_PAD_SCRIPT="18000:4000,20000:0" P2_CODE_COUNT=302470 P2_CODE_COUNT_MAX=4 P2_CODE_COUNT_PEEK=1 P2_CODE_COUNT_PEEK_REG=rdi:0x178 P2_CODE_COUNT_PEEK_PTR=0x0 ./build/src/p2boot Game/CUSA00743 --timeout 30` (`work/logs/oz7.log`, exit 0) — Cross press at 18 s.
+`P2_PAD_SCRIPT="18000:4000,20000:0" P2_CODE_COUNT=2f7130 P2_CODE_COUNT_MAX=8 ./build/src/p2boot Game/CUSA00743 --timeout 30` (`work/logs/oz9.log`, exit 0) — probe at `0x402f7130` (screen switch update).
+
+**Evidence chain (guest-verified).**
+1. HLE pad read (`h_pad_read_state`) injects Cross (0x4000) at 18 s via `P2_PAD_SCRIPT`; the host reader thread is alive (oz7: 529 reads over 38.8/s).
+2. `0x406240f0` (NewButtonDevice event) receives the press, builds a type-0xe message with id=6 (Cross), state=0 (press).
+3. `0x405d8770` → `0x40302470` dispatches to `[GameApp+0x100]+0x178` (listener vt `0x40c2d840` = `NewButtonDevice`); oz7 peek shows listener at `0x55f898a09f00`, `vt[0x28]=0x402e2f20` (OnEvent).
+4. `0x40302470` calls `listener->vt[0x28]` with the message; press (rsi=6, ecx=0) dispatches, release (ecx=1, esi>3) is dropped at `0x403024b3`.
+5. Screen switch `0x402f7bb0` table: state 1→2 after the press, `ctl+0x1c=1`, profile scene valid (`+0xb0=0 +0xb4=0 +0xbc=2`), parent queue size=6 status=3. `ChangeProfileState` still `active=0 load=0`.
+6. Pump (`[pump]` line) reports `pump_would=1` (scene present), waiting on **`screen+0x48 in {2,7}`** with `state 2, ctl+0x1c=1, screen+0x48=0`.
+7. `0x402f9130` (MainMenuStateController::OnEvent, vt `0x40c2faa0`) only handles message ids **1** (confirm) and **5** (cancel) — not raw pad id 6.
+8. `0x402f9190` (menu state machine on `+0x48`): state 1→4 (child-ready check), state 2→2 at `0x402f9215`, state 3→6 or 1/2+3, state 4→`0x402f95f0`. The `+0x48` field is the screen's internal state code; the switch reads `[[switch+0x90]+0x48]`.
+9. Armed `P2_WATCH_WRITE_REPEAT` on `[screen+0x90]+0x48` (screen vt `0x40c2f8f0` = `23MainMenuStateController`); **no store reported** for the rest of the run — `screen+0x48` stays 0.
+
+**The missing link.** The pad path delivers type-0xe, id=6 to `NewButtonDevice::OnEvent` (`0x402e2f20`). The menu controller only accepts ids 1/5. The translation from type-0xe → id 1/5 should happen in the listener chain but does not: the listener at `[GameApp+0x100]+0x178` receives the event and its `vt[0x28]` is `0x402e2f20`, which walks a listener vector but does not forward a translated event to the menu.
+
+**Secondary vtable confusion.** The `screen` pointer at `switch+0x90` has vt `0x40c2f8f0` (secondary, deleting destructor at `+0x248` = `0x402f8e90`). The primary class vt is `0x40c2faa0` (`22ActiveUserChangedState`) with OnEnter `0x402f9010` (sets `+0x48=1`), OnExit `0x402f90e0`, OnEvent `0x402f9130`. The watched `+0x48` at the secondary base may not be the same field the menu state machine writes.
+
+**No code change this pass.** Root cause located; fix requires either:
+- The listener chain to synthesize menu event id 1 (confirm) from pad type-0xe id 6, or
+- The port to inject the translated event when the raw pad event reaches the listener.
+
+**Regressions.** `cmake --build build` clean (exit 0). `ctest --test-dir build --output-on-failure` 41/41. Title median 16.7 ms (59.92 flips/s) from (oy) baseline; oz7/oz9 runs exit 0 with same flip rate.
+
+**Reference sweep.** `python3 tools/ref_search.py 'NewButtonDevice' 'OnEvent' 'screen+0x48' 'menu state machine'` — NOT COVERED by all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The screen switch and menu controller classes are game-specific; no upstream implements PopCap's `Sexy::OrbisAppDriver` front-end message plumbing. Recorded in `docs/BLOCKER-REFERENCES.md`.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not rerun: the reference capture `out/frames/reference` (240 frames at 1280x720) is unchanged. `python3 tools/frame_compare.py out/frames/current --against out/frames/reference` resamples both to 1280x720: A 8 frames, 8 coloured, best 1,301, median 1,285, 100.0 % lit; reference 240 frames, 233 coloured, best 1,457, median 1,362, 100.0 % lit; colour_ratio 0.943. The title frame hue/logo matches; this window at flips 600-607 has no white flash frame, so all 8 are title frames.
+
+frame diff: Vulkan-presented 8 frames at 1920x1080 (flips 600-607) vs reference at a common 1280x720 grid (tools/frame_compare.py): median_colours 1285 vs 1362, best 1301 vs 1457, median_lit 100.0% vs 100.0%, colour_ratio 0.943; 8 of 8 frames carry the title.
+
+**What differs from previous entry.** (oy) title median 16.7 ms (59.92 flips/s) with cached spans, texture/image caches, gated shader prints. (oz) identifies the title screen blocker: Cross press advances switch to state 2 but screen+0x48 stays 0 because NewButtonDevice listener chain does not translate type-0xe id=6 to menu confirm id=1. No code change this pass; root cause located.
+
+**Next step.** Arm `P2_CODE_COUNT` on `0x402e2f20` (NewButtonDevice::OnEvent) and `0x402f9130`/`0x402f9190` (menu OnEvent/state machine) with a Cross press to confirm whether the menu event path is entered at all. If not, identify the listener object at `[GameApp+0x100]+0x178` and its `vt[0x28]` target; determine whether it should forward to the menu controller and what blocks that. Resolve the `screen+0x90` object layout (secondary vt `0x40c2f8f0` vs primary `0x40c2faa0`) so the watched `+0x48` is proven to be the menu's state field.

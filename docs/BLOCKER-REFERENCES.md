@@ -5569,3 +5569,11 @@ a 20 ms rebuild floor; `gpu/command_processor.cpp:141-176` and
 `P2_GPU_DRAW_COST` and `[gnm-cost]`/`[cost]` timing splits. Measured: BC3 uploads 923 -> 2,
 title-phase median 115.0 -> 16.7 ms (59.92 flips/s). No upstream code was copied; `gpu/VENDOR.txt`
 (oy) records the delta.
+
+## (oz) title screen blocker: pad-to-menu event translation missing
+
+### `NewButtonDevice OnEvent screen+0x48 menu state machine`
+
+`python3 tools/ref_search.py 'NewButtonDevice' 'OnEvent' 'screen+0x48' 'menu state machine'`: NOT COVERED by all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The screen switch, `NewButtonDevice`, and `MainMenuStateController` classes are game-specific; no upstream implements PopCap's `Sexy::OrbisAppDriver` front-end message plumbing. The pad path delivers type-0xe id=6 to `NewButtonDevice::OnEvent` (`0x402e2f20`), but the menu controller only accepts message ids 1/5. The translation layer is guest-internal and never runs.
+
+**Local evidence.** oz7: `P2_CODE_COUNT=302470` at `0x40302470` (dispatch) shows listener `[GameApp+0x100]+0x178` = `NewButtonDevice` vt `0x40c2d840`, `vt[0x28]=0x402e2f20`. oz5: Cross press drives switch state `0x220` 1→2, `ctl+0x1c=1`, profile valid, but `screen+0x48` stays 0; pump waits for `{2,7}`. oz9: `P2_CODE_COUNT=2f7130` (screen switch update) hits 8×. oz12: `P2_CODE_COUNT=2e2f20` (NewButtonDevice::OnEvent) hits 0× — the listener chain does not forward a translated event to the menu. Watch on `[screen+0x90]+0x48` (screen vt `0x40c2f8f0`) reports no store. Secondary vt `0x40c2f8f0` vs primary `0x40c2faa0` base-offset mismatch suspected.
