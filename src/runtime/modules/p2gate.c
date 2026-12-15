@@ -11,9 +11,10 @@
  *   - `p2_switch_wait_reason(state, ctl_phase, gate, screen_result, mode_phase)` is the screen
  *     switch's own state table (`0x403000a0`: `jmp *0x40300220[state]`, eight entries decoded from the
  *     table): state 0 advances on the gate (`0x403000ce`), state 1 only when the controller's `+0x1c`
- *     is 1 (`0x403000ed`), state 2 only when the current screen's `+0x48` is 2 or 7 (`0x40300108`,
- *     which maps 7 -> 1, 2 -> 3, 3 -> 4, 1 -> 5, 6 -> 6), and state 3 only when the single-player
- *     mode state's `+0x118` is `0x12` (`0x4030013e`). States 4 to 7 wait on fields this port does not
+ *     is 1 (`0x403000ed`), state 2 advances on any of the current screen's `+0x48` results 1, 2, 3, 6
+ *     or 7 (`0x40300108`, which maps 7 -> 1, 2 -> 3, 3 -> 4, 1 -> 5, 6 -> 6; 0, 4, 5, 8 and other
+ *     values fall through with no state change), and state 3 only when the single-player mode
+ *     state's `+0x118` is `0x12` (`0x4030013e`). States 4 to 7 wait on fields this port does not
  *     model yet and are reported as no wait rather than guessed.
  *
  *   - `p2_store_src_index()` decodes which register a store instruction's value comes from (or says the
@@ -121,13 +122,17 @@ int p2_switch_wait_reason(unsigned state, int ctl_phase, int gate, int screen_re
         return gate ? P2_SWITCH_WAIT_NONE : P2_SWITCH_WAIT_GATE;
     if (state == 1u)
         return ctl_phase == 1 ? P2_SWITCH_WAIT_NONE : P2_SWITCH_WAIT_CTL_PHASE;
-    /* 0x40300108 (table entry 2 of 0x40300220): `mov 0x90(%rbx),%rax; mov 0x48(%rax),%ecx` maps the
-     * current screen's own result code - 7 -> 1, 2 -> 3 (and clears `[b0+0x19]`), 3 -> 4, 1 -> 5,
-     * 6 -> 6 - so only 2 and 7 let the state advance without that mapping. Measured 2026-12-14 (lm):
-     * the menu's code stays 0, which this names instead of calling it "other". */
+    /* 0x40300108 (table entry 2 of 0x40300220): `mov 0x90(%rbx),%rax; mov 0x48(%rax),%ecx` jumps
+     * through `0x4030014x` on the current screen's own result code: 7 -> switch state 1, 2 -> 3
+     * (and clears `[b0+0x19]`), 3 -> 4, 1 -> 5, 6 -> 6. Measured 2026-12-15 (pa): a Cross press that
+     * sets screen+0x48 to 1 moves the switch from state 2 to state 5, which the earlier {2,7} model
+     * reported as a wait. A result of 0 (the initial menu state), 4, 5, 8 or unreadable falls through
+     * with no state change. */
     if (state == 2u)
-        return (screen_result == 2 || screen_result == 7) ? P2_SWITCH_WAIT_NONE
-                                                          : P2_SWITCH_WAIT_SCREEN_RESULT;
+        return (screen_result == 1 || screen_result == 2 || screen_result == 3 ||
+                screen_result == 6 || screen_result == 7)
+                   ? P2_SWITCH_WAIT_NONE
+                   : P2_SWITCH_WAIT_SCREEN_RESULT;
     /* 0x4030013e (table entry 3): `mov 0xb0(%rbx),%rcx; cmpl $0x12,0x118(%rcx)` - the single-player
      * mode state's own phase, and only 0x12 advances. */
     if (state == 3u)

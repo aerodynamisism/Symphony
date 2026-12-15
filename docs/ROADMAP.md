@@ -825,6 +825,12 @@ gamepads, menus and one level playable end to end.
 Exit (not met): start a game from the menu, finish a level, with sound and a
 gamepad.
 
+Measured (pa): the title/attract Cross press enters the menu screen (switch state 0 -> 1 -> 2, six jobs
+built by `0x402f6990`, scene and profile valid); the ring's ready bytes are those jobs' click flags and a
+second press sets the active item 3 flag, runs `0x402f7d80` and writes `screen+0x48` 4, 5, 0, 1. The
+state-2 wait model was corrected to accept results 1, 2, 3, 6, 7. A single press still cannot click the
+item it creates; Gate 3 remains not met.
+
 Measured (kk): input cannot reach the title screen yet, and the reason is the guest, not the
 library. A scripted press is read 2 times while the game loads (`P2_PAD_SCRIPT="3000:4000,3400:0"`,
 216 reads) and not at all after the front end is up (6500/7500/9500/12000 ms steps: 0 button-mask

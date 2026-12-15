@@ -113,14 +113,20 @@ int main(void)
     CHECK(p2_switch_wait_reason(1, -1, 1, 0, 0) == P2_SWITCH_WAIT_CTL_PHASE,
           "an unreadable phase is not phase 1");
 
-    /* State 2 (`0x40300108`) advances only when the current screen's own `+0x48` is 2 or 7; 3, 1 and 6
-     * are mapped to other states there, and 0 is the value the menu was measured holding (lm). */
+    /* State 2 (`0x40300108`) advances on the current screen's own `+0x48` results 1, 2, 3, 6 and 7:
+     * each jump target maps the result to a next switch state (7 -> 1, 2 -> 3, 3 -> 4, 1 -> 5,
+     * 6 -> 6). The measured run (pa) moved the switch from state 2 to state 5 on result 1. */
     CHECK(p2_switch_wait_reason(2, 1, 1, 0, 0) == P2_SWITCH_WAIT_SCREEN_RESULT,
           "state 2 waits while the screen holds 0");
-    CHECK(p2_switch_wait_reason(2, 1, 1, 2, 0) == P2_SWITCH_WAIT_NONE, "screen 2 releases state 2");
-    CHECK(p2_switch_wait_reason(2, 1, 1, 7, 0) == P2_SWITCH_WAIT_NONE, "screen 7 releases state 2");
-    CHECK(p2_switch_wait_reason(2, 1, 1, 3, 0) == P2_SWITCH_WAIT_SCREEN_RESULT,
-          "screen 3 is a mapping, not a release");
+    CHECK(p2_switch_wait_reason(2, 1, 1, 2, 0) == P2_SWITCH_WAIT_NONE, "screen 2 advances state 2");
+    CHECK(p2_switch_wait_reason(2, 1, 1, 7, 0) == P2_SWITCH_WAIT_NONE, "screen 7 advances state 2");
+    CHECK(p2_switch_wait_reason(2, 1, 1, 3, 0) == P2_SWITCH_WAIT_NONE, "screen 3 advances state 2");
+    CHECK(p2_switch_wait_reason(2, 1, 1, 1, 0) == P2_SWITCH_WAIT_NONE, "screen 1 advances state 2");
+    CHECK(p2_switch_wait_reason(2, 1, 1, 6, 0) == P2_SWITCH_WAIT_NONE, "screen 6 advances state 2");
+    CHECK(p2_switch_wait_reason(2, 1, 1, 4, 0) == P2_SWITCH_WAIT_SCREEN_RESULT,
+          "screen 4 is not a jump-table case");
+    CHECK(p2_switch_wait_reason(2, 1, 1, 5, 0) == P2_SWITCH_WAIT_SCREEN_RESULT,
+          "screen 5 is not a jump-table case");
     CHECK(p2_switch_wait_reason(2, 1, 1, -1, 0) == P2_SWITCH_WAIT_SCREEN_RESULT,
           "an unreadable screen code is not a release");
 

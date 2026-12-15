@@ -5577,3 +5577,31 @@ title-phase median 115.0 -> 16.7 ms (59.92 flips/s). No upstream code was copied
 `python3 tools/ref_search.py 'NewButtonDevice' 'OnEvent' 'screen+0x48' 'menu state machine'`: NOT COVERED by all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The screen switch, `NewButtonDevice`, and `MainMenuStateController` classes are game-specific; no upstream implements PopCap's `Sexy::OrbisAppDriver` front-end message plumbing. The pad path delivers type-0xe id=6 to `NewButtonDevice::OnEvent` (`0x402e2f20`), but the menu controller only accepts message ids 1/5. The translation layer is guest-internal and never runs.
 
 **Local evidence.** oz7: `P2_CODE_COUNT=302470` at `0x40302470` (dispatch) shows listener `[GameApp+0x100]+0x178` = `NewButtonDevice` vt `0x40c2d840`, `vt[0x28]=0x402e2f20`. oz5: Cross press drives switch state `0x220` 1→2, `ctl+0x1c=1`, profile valid, but `screen+0x48` stays 0; pump waits for `{2,7}`. oz9: `P2_CODE_COUNT=2f7130` (screen switch update) hits 8×. oz12: `P2_CODE_COUNT=2e2f20` (NewButtonDevice::OnEvent) hits 0× — the listener chain does not forward a translated event to the menu. Watch on `[screen+0x90]+0x48` (screen vt `0x40c2f8f0`) reports no store. Secondary vt `0x40c2f8f0` vs primary `0x40c2faa0` base-offset mismatch suspected.
+
+
+## (pa) ring ready bytes are button click flags; state-2 wait table corrected
+
+### `screen switch state table result code 0x48`
+
+`python3 tools/ref_search.py 'screen switch state table result code 0x48'`: NOT COVERED by all 21 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp,
+shadPS4, uplift, vulkan-ps4). The switch state table `0x403000a0` / jump table `0x40300220` is this image's
+own front-end code. Measured (pa): state 2 entry `0x40300108` maps screen+0x48 7 -> switch state 1, 2 -> 3,
+3 -> 4, 1 -> 5, 6 -> 6; only 0, 4, 5, 8 and unreadable values fall through. `work/logs/pb5.log:4721` shows
+the switch in state 5 with screen+0x48 = 1. `src/runtime/modules/p2gate.c:117` now returns no wait for 1,
+2, 3, 6, 7 and wait otherwise; `src/runtime/modules/libgnmdriver.c:17387` prints `{1,2,3,6,7}`;
+`tests/test_pump_gate.c:116` checks each case.
+
+### `NewButtonDevice click completion flag ring ready byte`
+
+`python3 tools/ref_search.py 'NewButtonDevice click completion flag ring ready byte'`: NOT COVERED by all 21
+checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). The ring nodes and job flags are PopCap/Sexy engine code
+inside the image. Local evidence: `src/runtime/modules/p2gate.c`; ring node `+0x30` holds the 1-byte flag
+allocated at `0x402f6c14` in `0x402f6bd0`, set by `0x403630d0` from the `NewButtonDevice` completion list
+fired by `0x402e3180` (`0x402e2fb0`); `work/logs/pb4.log` shows the press flag `0x55ff25a624b0` is not one of
+the six ring flags; `work/logs/pa1.log` shows six jobs created (keys 0..4, -1) during the first press;
+`work/logs/pa2.log:2606..2616` shows the second press writing screen+0x48 4, 5, 0, 1 and starting
+`GetNetworkPrivlegesThread`; `work/logs/pb16.log:2604` hits `0x403b154a`.

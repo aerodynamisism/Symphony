@@ -555,8 +555,8 @@ int p2_front_wait(unsigned attempts, unsigned limit);
 
 /* The screen switch's wait reasons, as `p2_switch_wait_reason()` answers (`src/runtime/modules/p2gate.c`):
  * the branch the app's own state table takes, named so a log line says which field is still missing.
- * `SCREEN_RESULT` is the current screen's own `+0x48` (2 or 7 advance the state), and `MODE_PHASE` is
- * the single-player mode state's `+0x118` (0x12 advances it). */
+ * `SCREEN_RESULT` is the current screen's own `+0x48` (1, 2, 3, 6 and 7 advance the switch state; 0 and
+ * other values wait), and `MODE_PHASE` is the single-player mode state's `+0x118` (0x12 advances it). */
 enum {
     P2_SWITCH_WAIT_NONE = 0,
     P2_SWITCH_WAIT_GATE = 1,

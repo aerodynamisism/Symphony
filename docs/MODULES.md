@@ -4158,9 +4158,15 @@ $0x12,0x118(%rcx)`). Measured 2026-12-13: the scene manager's current scene is 0
 pump is skipped and the controller's phase stays 0. Measured 2026-12-14 (lm): the scene and its profile
 object exist, the guest reads a pressed Cross, the switch reaches state 2, and the pump is *still* skipped
 because `[profile+0xb0]` bit 0 is 0 - and the guest never runs the profile refresh `0x403b1460` that sets
-it (no `sceNpCreateRequest` or `sceNpCheckNpAvailability` call in 95 s). Tests: ctest `pump_gate`,
-`front_retry`. Tags: `implemented`, `unit-tested`, `integration-tested` (the `[pump]` line prints the live
-chain and names the wait), not `guest-verified` for the pump itself (it never runs).
+it (no `sceNpCreateRequest` or `sceNpCheckNpAvailability` call in 95 s). Measured 2026-12-15 (pa): state 2
+advances on every jump-table result (7 -> 1, 2 -> 3, 3 -> 4, 1 -> 5, 6 -> 6), not only on 2 and 7; a second
+Cross press wrote `screen+0x48` to 1 and moved the switch to state 5 (`work/logs/pb5.log:4721`), so
+`p2_switch_wait_reason()` and the `[pump]` wait string now accept 1, 2, 3, 6 and 7 and wait otherwise
+(`src/runtime/modules/p2gate.c:117`, `libgnmdriver.c:17387`). The ring's ready byte is the 1-byte flag of
+each menu job (`0x402f6bd0`, set by `0x403630d0`), signalled on the press that clicks the active job, not on
+the press that creates the jobs. Tests: ctest `pump_gate`, `front_retry`. Tags: `implemented`,
+`unit-tested`, `guest-verified` for the state-2 table and the ring flag, not for the pump itself (it stays
+shut until `profile+0xb0` bit 0 is set after Play).
 
 
 ### `Sexy::OrbisProfileDriver` (hi)

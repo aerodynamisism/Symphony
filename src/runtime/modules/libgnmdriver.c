@@ -17384,7 +17384,7 @@ static void front_switch_watch(void)
                     p2_scene_present(scene),
                     reason == P2_SWITCH_WAIT_GATE            ? "gate"
                     : reason == P2_SWITCH_WAIT_CTL_PHASE     ? "ctl+0x1c==1"
-                    : reason == P2_SWITCH_WAIT_SCREEN_RESULT ? "screen+0x48 in {2,7}"
+                    : reason == P2_SWITCH_WAIT_SCREEN_RESULT ? "screen+0x48 in {1,2,3,6,7}"
                     : reason == P2_SWITCH_WAIT_MODE_PHASE    ? "mode+0x118==0x12"
                                                              : "none",
                     st, f1c, vres48, (unsigned)m118, pbd[0], pbd[1], pbd[2],

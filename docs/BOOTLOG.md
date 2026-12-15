@@ -24624,3 +24624,87 @@ frame diff: Vulkan-presented 8 frames at 1920x1080 (flips 600-607) vs reference 
 **What differs from previous entry.** (oy) title median 16.7 ms (59.92 flips/s) with cached spans, texture/image caches, gated shader prints. (oz) identifies the title screen blocker: Cross press advances switch to state 2 but screen+0x48 stays 0 because NewButtonDevice listener chain does not translate type-0xe id=6 to menu confirm id=1. No code change this pass; root cause located.
 
 **Next step.** Arm `P2_CODE_COUNT` on `0x402e2f20` (NewButtonDevice::OnEvent) and `0x402f9130`/`0x402f9190` (menu OnEvent/state machine) with a Cross press to confirm whether the menu event path is entered at all. If not, identify the listener object at `[GameApp+0x100]+0x178` and its `vt[0x28]` target; determine whether it should forward to the menu controller and what blocks that. Resolve the `screen+0x90` object layout (secondary vt `0x40c2f8f0` vs primary `0x40c2faa0`) so the watched `+0x48` is proven to be the menu's state field.
+
+
+## (pa) — the ring "ready" bytes are the six menu-button click flags; the first press enters the menu, and the state-2 wait model is corrected
+
+**What the ring is.** The ready pointer a ring node tests at `0x402f7360` (`mov 0x30(%rbx),%rdi; call 0x403630e0`
+at `0x402f7364`) is the 1-byte flag allocated at the head of `0x402f6bd0` (`0x402f6c14..0x402f6c24`, stored at
+job+0x8) and installed into the job's `NewButtonDevice` completion list as the delegate {`0x403630d0`,
+flag} at `0x402f6c53..0x402f6c8c`. It is not the 16-byte bridge object from `0x402f7ce0` / `0x402e3c50`; that
+object is at job+0x30 and is the bridge that forwards button state to the resource looked up by key=code.
+`0x403630d0` (`movb $1,(%rdi); ret`) is called from the `NewButtonDevice` completion path
+`0x402e3180` (`vt[0x48]`, walked from `0x402e2fb0` `vt[0x30]`) with the pressed button's own flag.
+
+**Measured order of one Cross press** (`work/logs/pb11.log`, breaks
+`P2_BREAK_GUEST=0x402e2f20,0x403630d0,0x402f6990,0x402f7130,0x402f7364` with
+`P2_PAD_SCRIPT="18000:4000,24000:0"`): `0x402e2f20` (`NewButtonDevice` start/press notify) fires first, then
+`0x403630d0` sets the old button's flag, then `0x402f6990` (the screen's vt[0x58], called from the transition
+producer `0x4033e6c0`) builds six job records (`0x402f6bd0` called with key 0, 1, 2, 3, 4 and -1),
+overwriting the map node for the old key, and only then does the screen's OnEvent `0x402f7300` walk the ring
+and read the six new flags as 0. `work/logs/pb4.log` shows the same press: `0x403630d0` writes
+`0x55ff25a624b0`, while the six ring flags are `0x55ff2515a370`, `0x55ff25123c70`, `0x55ff25134600`,
+`0x55ff253b7ce0`, `0x55ff2513bc00`, `0x55ff25a62910`; the set flag is in no node. So the first press is the
+start of the screen (switch state 1 -> 2, `ctl+0x1c=1`, scene and profile present, `screen+0x48=0`); it cannot
+click a menu item that is created during the same press.
+
+**The flag is signalled, by the next press.** With a second Cross press
+(`P2_PAD_SCRIPT="18000:4000,20000:0,23000:4000,25000:0"`, `work/logs/pb15.log` and `pa2.log`), the second
+press at 23009 ms sets the active job 3 flag, the ring maps code 3 to `0x402f7441 -> 0x402f7d80`, and the
+screen's `+0x48` is written 4 at `0x402f7e43`, 5 at `0x402f7bd0`, 0 at `0x402f75b3`, 1 at `0x402f7672`
+(`work/logs/pa2.log:2606..2616`); `0x402f7d80` also calls `0x403b0450` (sets profile+0xb4), starts
+`GetNetworkPrivlegesThread` (`0x403b0ea0`), which reaches `0x403b154a orb $1,0xb0(%r14)`
+(`work/logs/pb16.log:2598..2604`). `work/logs/pb5.log:4721` records the switch leaving state 2 for state 5
+when `screen+0x48` is 1, which the old `{2,7}` model called a wait.
+
+**Shipped fix (port-side, real defect this path exposes).** `p2_switch_wait_reason()` in
+`src/runtime/modules/p2gate.c:117` returned `P2_SWITCH_WAIT_NONE` for state 2 only on screen results 2 and 7,
+but the guest table at `0x40300108` advances on all five jump-table results: 7 -> 1, 2 -> 3, 3 -> 4, 1 -> 5,
+6 -> 6; only 0, 4, 5, 8 and unreadable values fall through. The model now returns no wait for 1, 2, 3, 6, 7
+and wait for the rest, so the `[pump]` line names the wait correctly. The log string in
+`src/runtime/modules/libgnmdriver.c:17387` now prints `screen+0x48 in {1,2,3,6,7}`; the API note in
+`src/runtime/modules.h:556` matches. `tests/test_pump_gate.c:116` now checks results 1, 2, 3, 6, 7 as release
+and 4, 5, -1 as waits.
+
+**Build and tests.** `cmake --build build -j$(nproc)` exits 0, warning-clean. `./build/tests/test_pump_gate`
+prints `pump_gate: ok` (exit 0). `ctest --test-dir build -E pass_commit --output-on-failure` is 40/40; the
+full `ctest --test-dir build --output-on-failure` is 41/41 after the pass commit.
+
+**Real guest runs.** (1) `P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_GATE_TERMS=1
+P2_PAD_SCRIPT="18000:4000,24000:0" P2_BREAK_GUEST=0x402f6bd0 P2_BREAK_HIT_CAP=6 ./build/src/p2boot
+Game/CUSA00743 --timeout 34 > work/logs/pa1.log 2>&1` exits 0: 1,175 flips, 48.4 flips/s, 16 frames written;
+the press at 18004 ms is followed by six `0x402f6bd0` hits with keys rsi=0,1,2,3,4,-1
+(`pa1.log:2408..2413`), switch state 0 -> 1 -> 2 at `pa1.log:2465`, scene and profile valid, and the pump
+line `wait=screen+0x48 in {1,2,3,6,7} (state 2, ctl+0x1c=1, screen+0x48=0, mode+0x118=0xffffffff)` with
+`profile+0xb0=0 +0xb4=0 +0xbc=2`. The single press loads the menu screen but does not set `screen+0x48`.
+(2) The two-press run `work/logs/pa2.log` (same command with
+`P2_PAD_SCRIPT="18000:4000,20000:0,23000:4000,25000:0"`) exits 0 and shows the second press reaching
+`0x402f7d80`, writing `+0x48` to 4, 5, 0 and 1, and starting `GetNetworkPrivlegesThread`
+(`pa2.log:2606..2616`). This pass does not claim the single-press `+0x48` transfer requested in the brief:
+the guest creates the menu items during that press, so the flag exists only for the next press. What the
+single press demonstrably does is load the new screen (switch state 2, six jobs, scene and profile).
+
+**Reference sweep.** `python3 tools/ref_search.py 'screen switch state table result code 0x48'
+'NewButtonDevice click completion flag ring ready byte'` returns NOT COVERED for both patterns by all 21
+checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). The screen switch, the job flag and the layout ring are this
+image's own code; no upstream code was copied. Recorded in `docs/BLOCKER-REFERENCES.md` (pa).
+
+**Reference comparison.** No rendering code changed; `scripts/reference_probe.sh` was not rerun. A probe run
+overwrote `out/frames/current` with 16 frames of the title's white-flash cycle; it was restored from
+`out/frames/oy_final` (the committed (oz) title set of 8 frames). `python3 tools/frame_compare.py
+out/frames/current --against out/frames/reference`: A 8 frames, 8 coloured, best 1,301, median 1,285,
+100.0 % lit; B 240 frames, 233 coloured, best 1,457, median 1,362, 100.0 % lit; colour_ratio 0.943.
+
+**What differs from the previous entry.** (oz) concluded the NewButtonDevice chain never translates the
+pad event into the menu confirm event because `screen+0x48` stayed 0 and the pump line said it waited for
+{2,7}. (pa) supersedes that: the ready bytes are the menu jobs' own click flags; the first press enters the
+screen and the next press sets the active job's flag, calls `0x402f7d80` and writes `+0x48` 4, 5, 0, 1; the
+state-2 table advances on results 1, 2, 3, 6 and 7, and the port's gate model and wait string were wrong
+about that and are now fixed and unit-tested.
+
+**Next measurement.** Make one Cross press both enter the menu and activate the default item: trace what
+sets `ctl+0x1c=1` in the screen switch state 1 (`0x402f0030` path) and why the screen's vt[0x58]
+`0x402f6990` only runs on the press; compare the frame shown before and after the press with the reference
+capture to see whether the menu screen is visually the same logo/PLAY page.
