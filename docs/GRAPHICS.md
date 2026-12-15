@@ -190,6 +190,34 @@ page`; 8 flipped frames at flips 450-457 are 1920x1080 and 7 of them carry the V
 (median 1,340 quantised colours at a common 1280x720 grid, 100.0 % lit, colour ratio 0.984
 against the reference; one white flash frame, as the reference also has).
 
+Since `(ox)` the presenter's readback is persistent and the translated draw ring has two slots.
+`gpu/p2gpu.cpp:428-540` reuses one host-visible staging buffer, command buffer and fence for
+readback and prefers a `HOST_CACHED` memory type; `readImageLocked` (`:541-617`) records
+alloc/record/submit+wait/host separately. Measured in `/tmp/ox_before.log` vs
+`/tmp/ox_finalrate.log`: host readback copy 68.55-71.72 ms -> 0.54-0.60 ms, presenter read
+68.90-72.06 -> 0.65-0.70 ms, presenter copy 2.47-2.72 ms. `gpu/renderer.cpp:1245-1300`,
+`:1629-1693` uses a two-slot translated draw ring with per-slot UBO/vertex/index buffers and
+descriptor texture latching, a same-target colour barrier, and only the slot's own fence wait;
+`gpu/renderer.hpp` holds the per-slot state and `fence_in_use_`; fences are reset only right
+before submit, and headless/swapchain draws wait all slots instead of sharing the cleared
+target concurrently. `gpu/renderer.cpp:1792-1838` destroys the replaced `bound_image_` after
+`waitAllDrawSlots()`, and `destroyImage`/`destroyBuffer` (`:612-638`, `:416`) wait all slots
+before destroying the view/sampler/image, erase the image from `images_` and subtract its
+bytes; this stops the `amdgpu` command-submission ENOMEM caused by
+leaked 2048x2048 BC3 images (256 tracked images / 5,247,451,830 bytes in `/tmp/ox_memdiag.log`).
+`src/runtime/modules/libvideoout.c:468-570` shares `swap_bgra_row`, `read_translated_target`,
+`p2_vo_present_translated_pixels` and `p2_vo_present_translated_target` with capture, and
+`vo_gpu_cost_report` (`:605-631`) prints `[gpu-cost]` under `P2_GPU_FLIP_COST`.
+`tests/test_presenter_copy.c` (ctest `presenter_copy`, `tests/CMakeLists.txt:229-232`) covers
+pitch/padding, BGRA -> R,G,B,A order, extent mismatch, missing target and alias clear. Final
+runs: `/tmp/ox_memfix.log` 682 flips, `/tmp/ox_scan.log` 632 flips with 64 frames at flips
+450-513, `/tmp/ox_finalrate.log` 388 flips, `/tmp/ox_default.log` 362 flips all from the
+translated target; title-phase last-16 medians 81.0, 84.1 and 81.9 ms (11.89-12.34 flips/s)
+versus 115.8 ms in `(ow)`; default compose (software composer plus translated target) 860.4 ms
+(1.16 flips/s). 8 contiguous frames from `ox_scan` (frames 35-42, flips 485-492) are 7 title
+frames and one white flash, median 1,334 colours, 100.0 % lit, colour ratio 0.979 against the
+reference (1,362).
+
 Run over those four vertices, the guest's own program (four `S_BUFFER_LOAD_DWORDX4` into `s0`, `s4`, `s12`, `s8`,
 then `V_MUL_F32` x4 and `V_MAC_F32` x12, then three `EXP`) produces
 

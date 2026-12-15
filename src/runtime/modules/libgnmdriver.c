@@ -5000,6 +5000,17 @@ void p2_gnm_present_alias_clear(unsigned buffer)
         g_present_alias[buffer] = NULL;
 }
 
+/* Records the exact-copy alias for `buffer` (used by the composition below and by the
+ * presenter-copy ctest to check that a presenter write clears it). */
+void p2_gnm_present_alias_set(unsigned buffer, const void *surface, uint32_t w, uint32_t h)
+{
+    if (buffer < 8u) {
+        g_present_alias[buffer] = surface;
+        g_present_alias_w[buffer] = w;
+        g_present_alias_h[buffer] = h;
+    }
+}
+
 static void compose_copy_trace_flush(unsigned long flips)
 {
     if (g_copy_flip_count && g_copy_printed < 40u) {
@@ -9070,9 +9081,7 @@ static int quad_exec_one(unsigned long draw_no, uint8_t *dst, unsigned dw, unsig
             }
             if (textured && atlas && exact_copy && flip_buf >= 0 && flip_buf < 8 &&
                 aw == dw && ah == dh && present_alias_on()) {
-                g_present_alias[(unsigned)flip_buf] = atlas;
-                g_present_alias_w[(unsigned)flip_buf] = dw;
-                g_present_alias_h[(unsigned)flip_buf] = dh;
+                p2_gnm_present_alias_set((unsigned)flip_buf, atlas, dw, dh);
                 g_copy_noops++;
                 g_copy_noop_bytes += (unsigned long long)dw * (unsigned long long)dh * 4ull;
                 /* Charged as written, so the allowance selects the same draws as without the alias. */
@@ -16441,6 +16450,29 @@ int p2_gnm_gpu_read_target(uint64_t gpu_addr, void *dst, size_t bytes, unsigned 
     return p2_gpu_read_target(gpu, gpu_addr, dst, bytes, w, h) == 0;
 }
 
+void p2_gnm_gpu_profile_take(p2_gnm_gpu_profile *out)
+{
+    if (!out)
+        return;
+    memset(out, 0, sizeof *out);
+    p2_gpu *gpu = g_gnm_gpu;
+    if (!gpu)
+        return;
+    p2_gpu_profile p;
+    if (p2_gpu_profile_take(gpu, &p) != 0)
+        return;
+    out->draws = p.draws;
+    out->draw_wait_ms = p.draw_wait_ms;
+    out->draw_record_ms = p.draw_record_ms;
+    out->draw_submit_ms = p.draw_submit_ms;
+    out->draw_fence_ms = p.draw_fence_ms;
+    out->reads = p.reads;
+    out->read_alloc_ms = p.read_alloc_ms;
+    out->read_record_ms = p.read_record_ms;
+    out->read_wait_ms = p.read_wait_ms;
+    out->read_copy_ms = p.read_copy_ms;
+}
+
 void p2_gnm_gpu_shutdown(void)
 {
     pthread_mutex_lock(&g_gnm_gpu_lock);
@@ -16470,6 +16502,11 @@ int p2_gnm_gpu_read_target(uint64_t gpu_addr, void *dst, size_t bytes, unsigned 
 {
     (void)gpu_addr; (void)dst; (void)bytes; (void)w; (void)h;
     return 0;
+}
+void p2_gnm_gpu_profile_take(p2_gnm_gpu_profile *out)
+{
+    if (out)
+        memset(out, 0, sizeof *out);
 }
 void p2_gnm_gpu_shutdown(void) {}
 #endif /* P2_HAVE_GPU */

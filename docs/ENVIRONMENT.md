@@ -69,7 +69,7 @@ line lists the ones in effect.
 | `P2_GPU_ATLAS_THREAD` | 0/1 | done | decode a texture on a worker thread (default on), off the call the guest blocks on. The draw that samples a texture whose decode is still in flight is refused for those frames, never drawn from a half-decoded surface. Measured (bk): 171.4 ms for the 4096x4096 BC3 atlas, longest submission 180.7 ms; with `0` the decode is put back on the presenting thread (245.7 ms) |
 | `P2_GPU_ATLAS_SLICE_MS` | ms (default 2.0) | done | the frame-sliced fallback, used when `P2_GPU_ATLAS_THREAD=0` or the host refuses the thread: at most one slice per frame, and a slice stops when it has spent this many milliseconds. A large value restores the single-shot decode for a comparison (`1000` measures 154.0 ms inside one submission, (bk)) |
 | `P2_GPU_PRESENT_ALIAS` | 0/1 | done | 1 (default) lets a copy into a registered flip buffer be elided when it writes exactly the source bytes: the composition records the source surface and the flip reads it (`p2_gnm_present_alias()`), and any other write into the buffer clears the record. 0 runs the copy. Measured (bq): 500 of 500 present copies elided in a run, one 8.1 MB write per flip not done, the frame byte-identical |
-| `P2_GPU_FLIP_COST` | 0/1/2 | done | print one line per flip with the flip's interval on the wall clock and on this thread's own CPU clock (the gap is time the host took away), and that flip's composition time by stage. `2` prints every flip. Measured (bs): 60/s flips at 1.4-1.6 ms of composition, and the full-target sample's 85 ms. |
+| `P2_GPU_FLIP_COST` | 0/1/2 | done | print one line per flip with the flip's interval on the wall clock and on this thread's own CPU clock (the gap is time the host took away), and that flip's composition time by stage. `2` prints every flip. With this set, `[gpu-cost]` also prints per sampling window (flips <16, 200, 440-560) the translated draw wait/record/submit/fence, readback alloc/record/submit+wait/host and presenter read/copy milliseconds. Measured (bs): 60/s flips at 1.4-1.6 ms of composition, and the full-target sample's 85 ms; measured (ox): baseline host readback copy 68.55-71.72 ms per flip -> 0.54-0.60 ms with persistent `HOST_CACHED` staging, title-phase median 115.8 -> 81.0-84.1 ms. |
 | `P2_GPU_COPY_TRACE` | 0/1 | done | print, when a flip moves on, every full-target copy of that flip folded by (source, target, path) with the byte count and the last draw; also print every copy and every per-quad draw that costs 2 ms or more, with its time. Measured (bp): 2 copies per flip, 8100 KB each, 3.1 ms each. |
 | `P2_GPU_COPY_NT` | 0/1 | done | 1 (default) uses non-temporal stores for a full-target copy; 0 uses `memcpy`. Measured (bp): no difference on this host, both 47-48 flips/s. |
 | `P2_GPU_ROW_SCAN` | 0/1 | done | 1 (default) takes a row of fully opaque texels as a row copy and a row of clear texels as a no-op in the blended full-target copy; 0 runs the float blend on every row. The bytes are the same either way (checked by the flip #520 sha256). |
@@ -125,3 +125,20 @@ Rules:
   behaviour is reported first.
 - `P2_HEADLESS` must not require a GPU: the HLE tests run with it on a build that
   has no Vulkan at all.
+
+Translated GPU path, as of `(ox)`. `gpu/p2gpu.cpp:428-540` keeps one persistent host-visible
+readback staging buffer, command buffer and fence and prefers `HOST_CACHED` memory
+(`readImageLocked`, `:541-617`), removing the per-flip allocation and uncached 8.3 MB host copy
+(69-72 ms -> 0.54-0.60 ms). `gpu/renderer.cpp:1245-1300`, `:1629-1693` uses a two-slot
+translated draw ring with per-slot UBO/vertex/index buffers and descriptor texture latches, a
+same-target colour barrier and no per-draw post-submit fence wait; `fence_in_use_` tracks
+submitted slots, the fence resets only immediately before submit, and headless/swapchain
+draws wait all slots. `bindTextureFormat` (`:1792-1838`) destroys the previous `bound_image_`
+after `waitAllDrawSlots()` and `destroyImage`/`destroyBuffer` (`:612-638`, `:416`) wait all
+slots, destroy view/sampler before image, remove destroyed images from `images_` and subtract
+their bytes; this stops the
+leaked 2048x2048 BC3 images (256 images / 5.25 GB) that caused `amdgpu` command-submission
+ENOMEM. `src/runtime/modules/libvideoout.c:468-570` shares the presenter read and BGRA ->
+R,G,B,A copy helper with capture; `vo_gpu_cost_report` (`:605-631`) prints `[gpu-cost]` under
+`P2_GPU_FLIP_COST`. `tests/test_presenter_copy.c` is ctest `presenter_copy`
+(`tests/CMakeLists.txt:229-232`); the suite has 41 tests.

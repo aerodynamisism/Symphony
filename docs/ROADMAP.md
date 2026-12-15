@@ -10,7 +10,21 @@ State legend: **done**, **in progress**, **queued**.
 
 ## Current state
 
-- Current stop (ow): **Gate 3 is NOT MET; the presenter now presents the translated Vulkan flip
+- Current stop (ox): **Gate 3 is NOT MET; the translated presenter has persistent cached
+  readback, a two-slot draw ring and bounded texture-image lifetimes.** `[gpu-cost]` measured
+  host readback 68.55-71.72 ms before -> 0.54-0.60 ms after (persistent `HOST_CACHED` staging);
+  two-slot translated draws removed the per-draw fence wait; releasing the replaced 2048x2048
+  BC3 texture images stopped the `amdgpu` command-submission ENOMEM (256 tracked images,
+  5.25 GB before; kernel ENOMEM at 02:54:03 preceded the 02:54:31 Freebuff SIGBUS coredump).
+  Final runs exit 0 with 682/632/388/362 flips all from the translated target and no kernel
+  amdgpu ENOMEM after 03:09; the hardened final build ran 695 flips (median 90.2 ms, 11.08/s)
+  with tracked slot fences, serialized headless/swapchain draws and slot waits in destroy. `out/frames/current` (8 contiguous frames, flips
+  485-492 at 1920x1080): 7 of 8 title frames, median 1,334 quantised colours, 100.0 % lit,
+  colour ratio 0.979 against the reference (ow: 0.984). Title phase median 81.0-84.1 ms
+  (11.89-12.34 flips/s; ow: 115.8 ms, 8.64 flips/s); default compose still presents the
+  translated target at 1.16 flips/s. B63 (leading text cell) and unsupported tiling/format/GCN
+  paths remain open.
+- Previous stop (ow): **Gate 3 is NOT MET; the presenter now presents the translated Vulkan flip
   target at 1920x1080.** The headless backend canvas follows the registered scanout surface
   (`p2_vo_surface()`, 1920x1080; fallback 320x200), and `sceVideoOutSubmitFlip` copies the
   presented buffer's named Vulkan target 1:1 into the registered buffer (R/B swap, alias cleared,

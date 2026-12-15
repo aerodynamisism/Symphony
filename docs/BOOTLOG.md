@@ -24410,3 +24410,152 @@ measure and remove. B63 (the leading text cell is never submitted by the guest) 
 Unsupported tiling modes/formats and wider GCN encodings still fail closed in translated draws,
 and only the title path has been rendered. Next: measure the per-draw submit/fence wait so the
 translated title reaches 60 fps, and keep the presenter evidence.
+
+## (ox) persistent readback staging, two-slot translated draws and bounded texture images
+
+**Measured problem.** `P2_GPU_FLIP_COST=1` split a translated flip into its parts. Baseline
+`/tmp/ox_before.log` (`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_GPU_FLIP_COST=1 ./build/src/p2boot Game/CUSA00743 --timeout 80`,
+run while Path of Exile 2 used ~570 % CPU): `[gpu-cost] flip 14/15/200` measured host readback
+copy 68.55-71.72 ms, presenter read 68.90-72.06 ms, presenter copy 2.61-2.67 ms; draw wait
+0.08-0.13, record 9.62-15.41, submit 0.98-1.70, fence 1.15-1.53 ms; readback alloc 0.10-0.13,
+record 0.03, submit+wait 0.09-0.10 ms. Flip 200's interval was 112.03 ms wall / 105.25 ms on
+this thread. Ranked: the uncached 8.3 MB host readback copy (66-77 ms) dominated; draw record
+was second (10-15 ms); draw fence and presenter copy were single-digit ms; allocation was
+about 0.1 ms per flip.
+
+**The crash and the leak.** The user reported that the whole PC kept crashing (Freebuff
+NetworkService PID 8292, SIGBUS BUS_ADRERR, 02:54:31). `journalctl -k` shows the GPU failure at
+02:54:03, 28 s before the coredump: `Failed to pin framebuffer: -ENOMEM`,
+`amdgpu_vm_validate() failed.` and repeated
+`amdgpu 0000:01:00.0: [drm] *ERROR* Not enough memory for command submission!`, followed by
+display stream drops; `/tmp/ox_ev6.log` (02:57:02) printed
+`radv/amdgpu: Not enough memory for command submission.` at flip ~623. A diagnostic build
+logging `[gpu-mem]` (`/tmp/ox_memdiag.log`) showed 64 tracked images / 1,220,919,954 bytes, 128
+/ 2,563,097,234, 192 / 3,905,274,550, 256 / 5,247,451,830, the last a 2048x2048 `fmt 137` (BC3)
+image. `Renderer::bindTextureFormat` created a new image for each guest atlas upload and kept
+every previous one in `images_` until shutdown, so the title's repeated upload exhausted VRAM.
+The fix destroys the previous `bound_image_` after `waitAllDrawSlots()`, clears the per-slot
+texture latches, and makes `destroyImage` erase the image from `images_` and subtract its bytes.
+After the fix, verification runs `/tmp/ox_memfix.log` (03:12-03:14), `/tmp/ox_scan.log`,
+`/tmp/ox_scan3.log`, `/tmp/ox_finalrate.log`, `/tmp/ox_default.log` (03:14-03:21) and the
+hardened-build run `/tmp/ox_hardened.log` (03:36-03:38) logged no OOM, and `journalctl -k
+--since '03:09'` has zero `Not enough memory for command submission` or
+`amdgpu_vm_validate() failed` lines. The Freebuff SIGBUS was outside Symphony; GPU memory
+exhaustion is fixed, but the desktop coredump cause was not reproduced or proven closed.
+
+**The fix.**
+- `gpu/p2gpu.cpp:428-540`: `releaseReadbackStaging` / `ensureReadbackStaging` / `readImageLocked`
+  keep one persistent host-visible staging buffer, command buffer and fence; the memory type
+  prefers `VK_MEMORY_PROPERTY_HOST_CACHED_BIT` and the mapping is reused. Readback records
+  alloc, record, submit+wait and host copy separately (`:47-75`, `:541-617`);
+  `p2_gpu_profile_take` (`:1199-1212`, declaration `gpu/include/p2gpu.h:100`) returns them.
+- `src/runtime/modules/libvideoout.c:468-570`: shared `swap_bgra_row`, `read_translated_target`,
+  `p2_vo_present_translated_pixels` and `p2_vo_present_translated_target`; the presenter
+  (`:588`) and capture (`:633-654`) use the same read/copy path. `vo_gpu_cost_report` (`:605-631`)
+  prints the draw/readback/presenter breakdown as `[gpu-cost]` under `P2_GPU_FLIP_COST`.
+  `src/runtime/modules/libgnmdriver.c:4997-5009` adds `p2_gnm_present_alias_set` next to
+  `_clear`; `:16453-16480` wraps `p2_gnm_gpu_profile_take`; exported in
+  `src/runtime/modules.h:273-284`, `:332-333`.
+- `gpu/renderer.cpp:1245-1300`, `:1629-1693`: the translated draw path uses a two-slot ring
+  (per-slot UBOs, vertex/index buffers and descriptor texture latch; wait only on the slot's
+  own fence, apply a same-target colour barrier, no per-draw post-submit fence wait).
+  `fence_in_use_` (`gpu/renderer.hpp`, `gpu/renderer.cpp:96`, `:344`, `:1682-1693`) tracks
+  submitted slots; the fence is reset only immediately before `vkQueueSubmit` (`:1444-1460`),
+  so a recording failure leaves a signaled fence; headless/swapchain draws wait all slots
+  (`:1264-1281`) because each clears the one shared target instead of using an image barrier.
+- `gpu/renderer.cpp:1792-1838`, `:416`, `:612-638`: `bindTextureFormat` replaces and destroys
+  the old `bound_image_` after `waitAllDrawSlots()`; `destroyImage` and `destroyBuffer` now
+  wait all in-flight slots themselves (resource-cache eviction included), destroy the
+  view/sampler before the image, remove the image from `images_` and adjust
+  `memory_allocated_bytes`.
+- `tests/test_presenter_copy.c:1-130`, `tests/CMakeLists.txt:229-232`: ctest `presenter_copy`
+  checks the BGRA->R,G,B,A copy with pitch/padding, extent-mismatch refusal, alias clear and
+  missing/null source refusal.
+
+**Tests.** `cmake --build build -j$(nproc)` is warning-clean (exit 0, 0 warnings; rebuilt
+warning-clean again after the slot-synchronization/lifetime audit fixes).
+`./build/tests/test_presenter_copy` exits 0 (`ok: copy keeps pitch and swaps B8G8R8A8 to R,G,B,A`,
+`ok: extent mismatch leaves the destination untouched`, `ok: presenter copy clears the composition alias record`,
+`ok: missing target and null source leave the destination untouched`).
+`ctest --test-dir build -E pass_commit --output-on-failure` is 40/40; the full
+`ctest --test-dir build --output-on-failure` is 41/41 after the commit and again after the
+audit fixes.
+
+**Real guest runs.**
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_FRAME_DUMP=0 P2_GPU_FLIP_COST=1 ./build/src/p2boot Game/CUSA00743 --timeout 50`
+(`/tmp/ox_memfix.log`, exit 0): 682 flips presented (682 from the translated target), 17.2/s
+over the presenting span, last 16 flips median 81.0 ms (12.34 flips/s); `[gpu-cost] flip 450`:
+124 draws, wait 0.26, record 23.14, submit 1.13, fence 0.00 ms; readback alloc 0.00, record
+0.03, submit+wait 0.08, host 0.54 ms; presenter read 0.65, copy 2.49 ms. No OOM.
+
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_FRAME_AFTER=450 P2_FRAME_DUMP=64 P2_FRAME_DIR=out/frames/ox_scan P2_GPU_FLIP_COST=1 ./build/src/p2boot Game/CUSA00743 --timeout 55`
+(`/tmp/ox_scan.log`, exit 0): 632 flips presented (632 from the translated target), 64 frames
+written at flips 450-513, 14.0/s over the span, last 16 flips median 84.1 ms (11.89 flips/s);
+`[gpu-cost] flip 450`: 123 draws, wait 0.34, record 26.14, submit 2.01, fence 0.00 ms; host
+0.54 ms; presenter read 0.65, copy 2.72 ms. No OOM.
+
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_FRAME_DUMP=0 P2_GPU_FLIP_COST=1 ./build/src/p2boot Game/CUSA00743 --timeout 25`
+(`/tmp/ox_finalrate.log`, exit 0): 388 flips presented (388 from the translated target), 25.8/s
+over the span, last 16 flips median 81.9 ms (12.21 flips/s); flip 200 interval 36.89 ms wall /
+36.35 ms on this thread (was 112.03 / 105.25 ms); `[gpu-cost] flip 200`: wait 0.13, record 9.15,
+submit 0.72, fence 0.00 ms; readback host 0.55 ms; presenter read 0.65, copy 2.47 ms. Host
+load average was 2.51-2.89 at 03:20-03:21, and the title phase reads ~80-84 ms per flip, so
+the presentable rate is 11.9-12.3 flips/s against 60 fps.
+
+Default compose (no `P2_GPU_COMPOSE=0`):
+`P2_GPU_BACKEND=1 P2_FRAME_DUMP=0 ./build/src/p2boot Game/CUSA00743 --timeout 35`
+(`/tmp/ox_default.log`, exit 0): 362 flips presented (362 from the translated target), 14.8/s
+over the presenting span, last 16 flips median 860.4 ms (1.16 flips/s) in the title phase. The
+default configuration still presents from the translated target; the software composer still
+runs alongside and dominates its rate.
+
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_FRAME_AFTER=485 P2_FRAME_DUMP=8 P2_FRAME_DIR=out/frames/ox_final P2_GPU_FLIP_COST=1 ./build/src/p2boot Game/CUSA00743 --timeout 55`
+(`/tmp/ox_hardened.log`, exit 0, final build after the slot-synchronization/lifetime audit
+fixes): 695 flips presented (695 from the translated target), 8 frames at flips 485-492,
+15.6/s over the span, last 16 flips median 90.2 ms (11.08 flips/s); `[gpu-cost] flip 450`:
+121 draws, wait 0.18, record 25.82, submit 1.84, fence 0.00 ms; readback host 0.54 ms;
+presenter read 0.77, copy 2.56 ms. No OOM; `journalctl -k --since '03:25'` has zero
+`Not enough memory for command submission` / `amdgpu_vm_validate() failed` lines. Host load
+average was 3.71-4.43. That run's animation phase had 4 coloured and 4 white flash frames at
+flips 485-492, so `out/frames/current` keeps the 7-of-8 contiguous window from
+`/tmp/ox_scan.log` (same rendering path; the audit fixes only changed synchronization and
+lifetime).
+
+The flipped frames in `out/frames/current` are 8 contiguous frames from `/tmp/ox_scan.log`
+(`out/frames/ox_scan/frame-0035.png` .. `frame-0042.png` = flips 485-492). Resampled colours:
+1324, 1 (white flash), 1334, 1322, 1334, 1320, 1355, 1365. The previous bad 16-frame
+`out/frames/current` was moved to `out/frames/oldframes/ox-pre`; `ow-pre` and `ow450` are intact.
+The hardened-build rebuild at the same flips (`out/frames/ox_final`, `/tmp/ox_final_compare.txt`)
+had 4 coloured frames (colour_ratio 0.923) because of the title's white-flash phase; it is kept
+as the hardening run, not the selected window.
+
+**Reference sweep.** `python3 tools/ref_search.py 'host visible staging buffer readback persistent fence' 'presenter copy framebuffer flip bgra swap alias' 'texture image destroy cache guest texture bind release'`
+returns `NOT COVERED` for all three queries by all 21 checkouts (ChonkyStation4 .. vulkan-ps4).
+No checkout keeps a persistent host-cached staging readback, a shared BGRA-swapping presenter
+copy helper, or bounded guest texture-image replacement. Recorded in
+`docs/BLOCKER-REFERENCES.md` (ox) and `gpu/VENDOR.txt` (ox); no upstream code was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` was not rerun: the reference capture
+`out/frames/reference` (240 frames at 1280x720) is unchanged. `python3 tools/frame_compare.py
+out/frames/current --against out/frames/reference` resamples both to 1280x720: A 8 frames, 7
+coloured, best 1,365, median 1,334, 100.0 % lit; reference 240 frames, 233 coloured, best
+1,457, median 1,362, 100.0 % lit; colour_ratio 0.979. The title frame hue/logo matches; one
+white flash frame is real guest content as the reference also has. The median is 6 colours
+(0.4 %) below the 1,340 target and the ratio is 0.979 vs the ~0.98 target.
+
+frame diff: Vulkan-presented 8 frames at 1920x1080 (flips 485-492) vs reference at a common 1280x720 grid (tools/frame_compare.py): median_colours 1334 vs 1362, best 1365 vs 1457, median_lit 100.0% vs 100.0%, colour_ratio 0.979; 7 of 8 frames carry the title (one white flash, as the reference has).
+
+**What differs from previous entry.** (ow) presented the translated title at 115.8 ms/flip
+(median) and read the target back with a per-flip uncached host copy. (ox) makes the staging
+persistent and host-cached, shares the presenter/capture copy helper under a unit test, moves
+the translated draw path to two slots, adds the `[gpu-cost]` breakdown, and releases replaced
+guest texture images, which stops the `amdgpu` command-submission ENOMEM. Title-phase median
+is 81.0-90.2 ms (11.08-12.34 flips/s) in the final runs; the colour ratio is 0.979 (ow: 0.984)
+with the cloud animation phase.
+
+**Remaining.** Gate 3 is NOT MET: only the title path is rendered, B63 (the leading text cell
+is never submitted by the guest) is unchanged, unsupported tiling modes/formats and wider GCN
+encodings still fail closed, and the title phase is ~12 flips/s against 60 fps (record 23-26
+ms plus guest work; the default compose path is 1.16 flips/s). Next: profile and cut the
+remaining ~80 ms title flip (record 23-26 ms plus guest work) toward 60 fps at 1920x1080, and
+extend translated draws past the title.

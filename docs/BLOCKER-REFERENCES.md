@@ -5480,3 +5480,46 @@ a translated present. Real final-binary run (`/tmp/ow_final.log`, exit 0):
 548 flips, 8 frames; `tools/frame_compare.py` against the reference: 7 of 8 title frames, median
 1,340 colours, 100.0 % lit, colour_ratio 0.984. No upstream code was copied; `gpu/VENDOR.txt`
 (ow) records the delta.
+
+## (ox) persistent readback staging, two-slot translated draws and bounded texture images
+
+### `host visible staging buffer readback persistent fence`
+
+`python3 tools/ref_search.py 'host visible staging buffer readback persistent fence'`: NOT COVERED
+by all 21 checked-out references (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework,
+RyGT, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). No checkout keeps a
+persistent host-visible (HOST_CACHED) staging buffer, command buffer and fence for reading a
+rendered target back to the host.
+
+### `presenter copy framebuffer flip bgra swap alias`
+
+`python3 tools/ref_search.py 'presenter copy framebuffer flip bgra swap alias'`: NOT COVERED by
+the same 21 checkouts. No checkout has a shared presenter copy helper with BGRA -> R,G,B,A row
+swapping, pitch handling, extent-mismatch refusal and alias clear.
+
+### `texture image destroy cache guest texture bind release`
+
+`python3 tools/ref_search.py 'texture image destroy cache guest texture bind release'`: NOT
+COVERED by the same 21 checkouts. No checkout destroys the replaced guest texture image when a
+texture format is bound again or removes destroyed images from its tracking list.
+
+**Local evidence.** `gpu/p2gpu.cpp:428-540` keeps one persistent host-visible readback staging
+buffer, command buffer and fence and prefers `VK_MEMORY_PROPERTY_HOST_CACHED_BIT`;
+`readImageLocked` (`:541-617`) records alloc/record/submit+wait/host copy and returns the
+counters through `p2_gpu_profile_take` (`:1199-1212`). `src/runtime/modules/libvideoout.c:468-570`
+shares `swap_bgra_row`, `read_translated_target`, `p2_vo_present_translated_pixels` and
+`p2_vo_present_translated_target` between the presenter (`:588`) and capture (`:633-654`);
+`tests/test_presenter_copy.c` is the ctest `presenter_copy` case (`tests/CMakeLists.txt:229-232`).
+`gpu/renderer.cpp:1245-1300` and `:1629-1693` run the translated draw path on two slots with
+per-slot resources and a same-target colour barrier; `fence_in_use_` tracks submitted slots, the
+fence is reset only immediately before submit, headless/swapchain draws wait all slots, and
+`bindTextureFormat` (`:1792-1838`) destroys the previous `bound_image_` after
+`waitAllDrawSlots()`; `destroyImage`/`destroyBuffer` (`:416`, `:612-638`) wait all slots
+before destroying the view/sampler/image in that order and remove the image from `images_` and
+adjust `memory_allocated_bytes`. The diagnostic
+`[gpu-mem]` run measured 256 tracked images / 5,247,451,830 bytes, all 2048x2048 `fmt 137`
+(BC3), before the fix; final runs (`/tmp/ox_memfix.log`, `/tmp/ox_scan.log`,
+`/tmp/ox_finalrate.log`, `/tmp/ox_default.log`) reached 682 flips with no
+`Not enough memory for command submission`. No upstream code was copied; `gpu/VENDOR.txt`
+(ox) records the delta.

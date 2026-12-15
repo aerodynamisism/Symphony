@@ -7,8 +7,15 @@
 #include <cstring>
 #include <algorithm>
 #include <set>
+#include <chrono>
 
 namespace p2gpu {
+
+static double draw_now_ms() {
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 Renderer::Renderer() = default;
 Renderer::~Renderer() {
@@ -78,16 +85,26 @@ bool Renderer::initialize(const RendererConfig& config, char*, size_t) {
         return false;
     }
 
-    /* One host-visible 64-byte user-constant block, refilled for each translated draw. */
-    translated_ubo_ = createBuffer(64u, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    translated_ps_ubo_ = createBuffer(64u, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (!translated_ubo_.buffer || !translated_ubo_.mapped ||
-        !translated_ps_ubo_.buffer || !translated_ps_ubo_.mapped)
-        return false;
+    /* One host-visible 64-byte user-constant block per frame-in-flight slot, refilled for each
+     * translated draw recorded in that slot. */
+    translated_vbufs_.resize(config_.max_frames_in_flight);
+    translated_ibufs_.resize(config_.max_frames_in_flight);
+    translated_ubos_.resize(config_.max_frames_in_flight);
+    translated_ps_ubos_.resize(config_.max_frames_in_flight);
+    slot_tex_views_.assign(config_.max_frames_in_flight, VK_NULL_HANDLE);
+    slot_tex_samplers_.assign(config_.max_frames_in_flight, VK_NULL_HANDLE);
+    fence_in_use_.assign(config_.max_frames_in_flight, 0);
+    for (size_t i = 0; i < config_.max_frames_in_flight; i++) {
+        translated_ubos_[i] = createBuffer(64u, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        translated_ps_ubos_[i] = createBuffer(64u, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                  VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (!translated_ubos_[i].buffer || !translated_ubos_[i].mapped ||
+            !translated_ps_ubos_[i].buffer || !translated_ps_ubos_[i].mapped)
+            return false;
+    }
     writeConstantBinding();
 
     /* Default texture: 1x1 white, so an unbound draw writes its vertex colour unchanged. */
@@ -99,7 +116,7 @@ bool Renderer::initialize(const RendererConfig& config, char*, size_t) {
         if (!white_image_.image || !white_image_.view || !white_image_.sampler)
             return false;
         updateImageFromGuest(white_image_, white, 0);
-        writeTextureBinding(white_image_.view, white_image_.sampler);
+        queueTextureBinding(white_image_.view, white_image_.sampler);
     }
 
     // Create render pass if not provided
@@ -149,11 +166,19 @@ void Renderer::shutdown() {
 
     /* Destroy the translated-draw buffers first: destroyBuffer removes each from buffers_, so
      * the general loop below cannot free the same VkBuffer/VkDeviceMemory twice. */
-    for (auto& buffer : translated_vbufs_)
+    for (auto& slot_bufs : translated_vbufs_)
+        for (auto& buffer : slot_bufs)
+            destroyBuffer(buffer);
+    for (auto& buffer : translated_ibufs_)
         destroyBuffer(buffer);
-    destroyBuffer(translated_ibuf_);
-    destroyBuffer(translated_ubo_);
-    destroyBuffer(translated_ps_ubo_);
+    for (auto& buffer : translated_ubos_)
+        destroyBuffer(buffer);
+    for (auto& buffer : translated_ps_ubos_)
+        destroyBuffer(buffer);
+    translated_vbufs_.clear();
+    translated_ibufs_.clear();
+    translated_ubos_.clear();
+    translated_ps_ubos_.clear();
 
     // Destroy resources
     for (auto& buffer : buffers_) {
@@ -174,12 +199,13 @@ void Renderer::shutdown() {
     }
 
     for (auto& image : images_) {
-        if (image.image) vkDestroyImage(config_.device, image.image, nullptr);
-        if (image.memory) vkFreeMemory(config_.device, image.memory, nullptr);
         if (image.view) vkDestroyImageView(config_.device, image.view, nullptr);
         if (image.sampler) vkDestroySampler(config_.device, image.sampler, nullptr);
+        if (image.image) vkDestroyImage(config_.device, image.image, nullptr);
+        if (image.memory) vkFreeMemory(config_.device, image.memory, nullptr);
     }
     images_.clear();
+    fence_in_use_.clear();
     for (auto& [key, sampler] : guest_sampler_cache_)
         if (sampler) vkDestroySampler(config_.device, sampler, nullptr);
     guest_sampler_cache_.clear();
@@ -221,8 +247,9 @@ bool Renderer::submitCommandBuffer(const CommandProcessorState& cp_state,
     VkCommandBuffer cmd = config_.command_buffers[frame];
     VkFence fence = config_.in_flight_fences[frame];
 
-    // Wait for fence
-    vkWaitForFences(config_.device, 1, &fence, VK_TRUE, UINT64_MAX);
+    // Wait for all draw slots and the fence, then publish the latched texture to every set.
+    waitAllDrawSlots();
+    applyPendingTextureAll();
     vkResetFences(config_.device, 1, &fence);
 
     // Reset command buffer
@@ -314,6 +341,8 @@ bool Renderer::submitCommandBuffer(const CommandProcessorState& cp_state,
     if (result != VK_SUCCESS) {
         return false;
     }
+    if (frame < fence_in_use_.size())
+        fence_in_use_[frame] = 1;
 
     stats_.frames_rendered++;
     config_.current_frame = (config_.current_frame + 1) % config_.max_frames_in_flight;
@@ -385,6 +414,9 @@ VulkanBuffer Renderer::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
 }
 
 void Renderer::destroyBuffer(VulkanBuffer& buffer) {
+    /* A buffer can still be read by a two-slot translated draw when a resource cache evicts
+     * it; retire the in-flight slots first so no destruction races the GPU. */
+    waitAllDrawSlots();
     if (buffer.buffer) {
         /* A destroyed buffer must also leave the tracking list, or shutdown() frees it again
          * (staging buffers from updateImageFromGuest did exactly that, 2026-12-14 (ok)). */
@@ -578,10 +610,28 @@ VulkanImage Renderer::createImageFromGuestMemory(uint64_t, uint32_t width,
 }
 
 void Renderer::destroyImage(VulkanImage& image) {
-    if (image.image) vkDestroyImage(config_.device, image.image, nullptr);
-    if (image.memory) vkFreeMemory(config_.device, image.memory, nullptr);
+    /* ResourceManager can evict a sampled image while a translated draw is in flight; wait for
+     * both slots here so every caller obeys the same lifetime rule. */
+    waitAllDrawSlots();
+    if (image.image) {
+        VkMemoryRequirements req = {};
+        vkGetImageMemoryRequirements(config_.device, image.image, &req);
+        if (stats_.memory_allocated_bytes >= req.size)
+            stats_.memory_allocated_bytes -= req.size;
+        /* A destroyed image must leave the tracking list, or shutdown() frees it again. */
+        {
+            std::lock_guard<std::mutex> lock(resource_mutex_);
+            images_.erase(std::remove_if(images_.begin(), images_.end(),
+                                         [&](const VulkanImage& tracked) {
+                                             return tracked.image == image.image;
+                                         }),
+                          images_.end());
+        }
+    }
     if (image.view) vkDestroyImageView(config_.device, image.view, nullptr);
     if (image.sampler) vkDestroySampler(config_.device, image.sampler, nullptr);
+    if (image.image) vkDestroyImage(config_.device, image.image, nullptr);
+    if (image.memory) vkFreeMemory(config_.device, image.memory, nullptr);
     image = VulkanImage();
 }
 
@@ -1212,18 +1262,34 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
     const size_t frame = config_.current_frame;
     VkCommandBuffer cmd = config_.command_buffers[frame];
     VkFence fence = config_.in_flight_fences[frame];
-    vkWaitForFences(config_.device, 1, &fence, VK_TRUE, UINT64_MAX);
-    vkResetFences(config_.device, 1, &fence);
+    const double tw0 = draw_now_ms();
+    if (!named_target) {
+        /* Headless/swapchain draws each clear the one shared target, so the two slots cannot
+         * overlap them; wait for every in-flight slot instead of one image barrier. */
+        waitAllDrawSlots();
+    } else if (frame < fence_in_use_.size() && fence_in_use_[frame]) {
+        if (vkWaitForFences(config_.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+            snprintf(err, err ? err_len : 0, "Draw fence wait failed");
+            return false;
+        }
+        fence_in_use_[frame] = 0;
+    }
+    const double t_rec0 = draw_now_ms();
+    stats_.draw_wait_ms += t_rec0 - tw0;
 
-    /* The previous draw has completed (fence above), so one host-visible UBO can carry this
-     * draw's guest constants.  The module is unchanged; only these 64 bytes differ. */
-    if (!translated_ubo_.buffer || !translated_ubo_.mapped ||
-        !translated_ps_ubo_.buffer || !translated_ps_ubo_.mapped) {
+    /* Only this slot's previous draw has to be complete (fence above): its UBO, vertex streams,
+     * index buffer and descriptor set are private to the slot, so the other slot's draw may still
+     * be executing on the GPU while this one is recorded. The fence is reset only immediately
+     * before the submit, so a recording failure leaves the slot fence signaled and waitable. */
+    VulkanBuffer& vs_ubo = translated_ubos_[frame];
+    VulkanBuffer& ps_ubo = translated_ps_ubos_[frame];
+    if (!vs_ubo.buffer || !vs_ubo.mapped || !ps_ubo.buffer || !ps_ubo.mapped) {
         snprintf(err, err ? err_len : 0, "User-constant buffer missing");
         return false;
     }
-    updateBuffer(translated_ubo_, draw.constants.data(), 64u);
-    updateBuffer(translated_ps_ubo_, draw.ps_constants.data(), 64u);
+    updateBuffer(vs_ubo, draw.constants.data(), 64u);
+    updateBuffer(ps_ubo, draw.ps_constants.data(), 64u);
+    ensureSlotTexture(frame);
     vkResetCommandBuffer(cmd, 0);
 
     VkCommandBufferBeginInfo begin_info = {};
@@ -1264,6 +1330,26 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
         } else if (rt->image.layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
             recordImageBarrier(cmd, rt->image.image, rt->image.layout,
                                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        } else {
+            /* Two draws into the same target can now be in flight at once (one per slot). A
+             * pipeline barrier in submission order makes this draw's colour writes wait for the
+             * previous submission's writes; without it the two render passes may overlap. */
+            VkImageMemoryBarrier wb = {};
+            wb.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            wb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            wb.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            wb.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            wb.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            wb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            wb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            wb.image = rt->image.image;
+            wb.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            wb.subresourceRange.levelCount = 1;
+            wb.subresourceRange.layerCount = 1;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr,
+                                 0, nullptr, 1, &wb);
         }
         rp_info.clearValueCount = 0;
         rp_info.pClearValues = nullptr;
@@ -1316,34 +1402,36 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
 
     VkDeviceSize offsets[4] = {0, 0, 0, 0};
     VkBuffer buffers[4] = {};
+    auto& slot_vbufs = translated_vbufs_[frame];
     for (uint32_t i = 0; i < draw.binding_count; i++) {
         const size_t bytes = draw.streams[i].bytes ? draw.streams[i].bytes : 1;
-        if (!translated_vbufs_[i].buffer || translated_vbufs_[i].size < bytes) {
-            translated_vbufs_[i] = createBuffer(
+        if (!slot_vbufs[i].buffer || slot_vbufs[i].size < bytes) {
+            slot_vbufs[i] = createBuffer(
                 bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         }
-        if (!translated_vbufs_[i].buffer || !translated_vbufs_[i].mapped) {
+        if (!slot_vbufs[i].buffer || !slot_vbufs[i].mapped) {
             snprintf(err, err ? err_len : 0, "Vertex stream %u creation failed", i);
             return false;
         }
-        updateBuffer(translated_vbufs_[i], draw.streams[i].data, draw.streams[i].bytes);
-        buffers[i] = translated_vbufs_[i].buffer;
+        updateBuffer(slot_vbufs[i], draw.streams[i].data, draw.streams[i].bytes);
+        buffers[i] = slot_vbufs[i].buffer;
     }
     vkCmdBindVertexBuffers(cmd, 0, draw.binding_count, buffers, offsets);
 
     const VkDeviceSize ib_bytes = (VkDeviceSize)draw.index_count * sizeof(uint16_t);
-    if (!translated_ibuf_.buffer || translated_ibuf_.size < ib_bytes) {
-        translated_ibuf_ = createBuffer(
+    VulkanBuffer& slot_ibuf = translated_ibufs_[frame];
+    if (!slot_ibuf.buffer || slot_ibuf.size < ib_bytes) {
+        slot_ibuf = createBuffer(
             ib_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     }
-    if (!translated_ibuf_.buffer || !translated_ibuf_.mapped) {
+    if (!slot_ibuf.buffer || !slot_ibuf.mapped) {
         snprintf(err, err ? err_len : 0, "Index buffer creation failed");
         return false;
     }
-    updateBuffer(translated_ibuf_, draw.indices, ib_bytes);
-    vkCmdBindIndexBuffer(cmd, translated_ibuf_.buffer, 0, VK_INDEX_TYPE_UINT16);
+    updateBuffer(slot_ibuf, draw.indices, ib_bytes);
+    vkCmdBindIndexBuffer(cmd, slot_ibuf.buffer, 0, VK_INDEX_TYPE_UINT16);
     vkCmdDrawIndexed(cmd, draw.index_count, 1, 0, 0, 0);
     vkCmdEndRenderPass(cmd);
 
@@ -1351,18 +1439,29 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
         snprintf(err, err ? err_len : 0, "Command buffer end failed");
         return false;
     }
+    const double t_rec1 = draw_now_ms();
+    stats_.draw_record_ms += t_rec1 - t_rec0;
+    if (vkResetFences(config_.device, 1, &fence) != VK_SUCCESS) {
+        snprintf(err, err ? err_len : 0, "Draw fence reset failed");
+        return false;
+    }
     VkSubmitInfo submit_info = {};
     submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submit_info.commandBufferCount = 1;
     submit_info.pCommandBuffers = &cmd;
-    if (vkQueueSubmit(config_.graphics_queue, 1, &submit_info, fence) != VK_SUCCESS) {
+    const VkResult submit_result = vkQueueSubmit(config_.graphics_queue, 1, &submit_info, fence);
+    const double t_sub1 = draw_now_ms();
+    stats_.draw_submit_ms += t_sub1 - t_rec1;
+    if (submit_result != VK_SUCCESS) {
         snprintf(err, err ? err_len : 0, "Translated draw submit failed");
         return false;
     }
-    if (vkWaitForFences(config_.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
-        snprintf(err, err ? err_len : 0, "Translated draw fence wait failed");
-        return false;
-    }
+    if (frame < fence_in_use_.size())
+        fence_in_use_[frame] = 1;
+    /* No per-draw fence wait: this slot's fence is waited when the same slot is reused two draws
+     * later. The readback command buffer is submitted to the same queue, so its own fence wait
+     * orders the host read after every draw submitted earlier. */
+    stats_.translated_draws_timed++;
     last_target_addr_ = draw.target_gpu_addr;
     if (named_target && rt) {
         rt->image.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1461,7 +1560,8 @@ bool Renderer::drawIndexed(const Vertex* vertices, uint32_t vertex_count,
     const size_t frame = config_.current_frame;
     VkCommandBuffer cmd = config_.command_buffers[frame];
     VkFence fence = config_.in_flight_fences[frame];
-    vkWaitForFences(config_.device, 1, &fence, VK_TRUE, UINT64_MAX);
+    waitAllDrawSlots();
+    applyPendingTextureAll();
     vkResetFences(config_.device, 1, &fence);
     vkResetCommandBuffer(cmd, 0);
 
@@ -1526,44 +1626,105 @@ bool Renderer::drawIndexed(const Vertex* vertices, uint32_t vertex_count,
     return true;
 }
 
-void Renderer::writeTextureBinding(VkImageView view, VkSampler sampler) {
+void Renderer::takeDrawProfile(unsigned long* draws, double* wait_ms, double* record_ms,
+                               double* submit_ms, double* fence_ms) {
+    if (draws)
+        *draws = (unsigned long)stats_.translated_draws_timed;
+    if (wait_ms)
+        *wait_ms = stats_.draw_wait_ms;
+    if (record_ms)
+        *record_ms = stats_.draw_record_ms;
+    if (submit_ms)
+        *submit_ms = stats_.draw_submit_ms;
+    if (fence_ms)
+        *fence_ms = stats_.draw_fence_ms;
+    stats_.translated_draws_timed = 0;
+    stats_.draw_wait_ms = 0.0;
+    stats_.draw_record_ms = 0.0;
+    stats_.draw_submit_ms = 0.0;
+    stats_.draw_fence_ms = 0.0;
+}
+
+void Renderer::queueTextureBinding(VkImageView view, VkSampler sampler) {
+    /* The texture for the next draw is latched, not written into every descriptor set at once:
+     * with two slots in flight, rewriting the other slot's set would race with its draw. It is
+     * applied to a slot's set after that slot's fence wait (ensureSlotTexture). */
+    pending_tex_view_ = view;
+    pending_tex_sampler_ = sampler;
+}
+
+void Renderer::applyTextureBinding(VkDescriptorSet set, VkImageView view, VkSampler sampler) {
     VkDescriptorImageInfo info = {};
     info.sampler = sampler;
     info.imageView = view;
     info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    for (VkDescriptorSet set : desc_sets_) {
-        VkWriteDescriptorSet write = {};
-        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet = set;
-        write.dstBinding = 1;
-        write.descriptorCount = 1;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        write.pImageInfo = &info;
-        vkUpdateDescriptorSets(config_.device, 1, &write, 0, nullptr);
+    VkWriteDescriptorSet write = {};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = set;
+    write.dstBinding = 1;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    write.pImageInfo = &info;
+    vkUpdateDescriptorSets(config_.device, 1, &write, 0, nullptr);
+}
+
+void Renderer::ensureSlotTexture(size_t frame) {
+    if (frame >= desc_sets_.size() || !pending_tex_view_)
+        return;
+    if (slot_tex_views_[frame] == pending_tex_view_ &&
+        slot_tex_samplers_[frame] == pending_tex_sampler_)
+        return;
+    applyTextureBinding(desc_sets_[frame], pending_tex_view_, pending_tex_sampler_);
+    slot_tex_views_[frame] = pending_tex_view_;
+    slot_tex_samplers_[frame] = pending_tex_sampler_;
+}
+
+void Renderer::waitAllDrawSlots() {
+    if (!config_.device)
+        return;
+    for (size_t i = 0; i < config_.in_flight_fences.size(); i++) {
+        const bool tracked = i < fence_in_use_.size();
+        if (tracked && !fence_in_use_[i])
+            continue;
+        if (vkWaitForFences(config_.device, 1, &config_.in_flight_fences[i], VK_TRUE,
+                            UINT64_MAX) == VK_SUCCESS && tracked)
+            fence_in_use_[i] = 0;
+    }
+}
+
+void Renderer::applyPendingTextureAll() {
+    if (!pending_tex_view_)
+        return;
+    for (size_t i = 0; i < desc_sets_.size(); i++) {
+        applyTextureBinding(desc_sets_[i], pending_tex_view_, pending_tex_sampler_);
+        slot_tex_views_[i] = pending_tex_view_;
+        slot_tex_samplers_[i] = pending_tex_sampler_;
     }
 }
 
 void Renderer::writeConstantBinding() {
-    if (!translated_ubo_.buffer || !translated_ps_ubo_.buffer)
-        return;
-    VkDescriptorBufferInfo vs_info = {};
-    vs_info.buffer = translated_ubo_.buffer;
-    vs_info.offset = 0;
-    vs_info.range = 64u;
-    VkDescriptorBufferInfo ps_info = {};
-    ps_info.buffer = translated_ps_ubo_.buffer;
-    ps_info.offset = 0;
-    ps_info.range = 64u;
-    for (VkDescriptorSet set : desc_sets_) {
+    for (size_t i = 0; i < desc_sets_.size(); i++) {
+        if (i >= translated_ubos_.size() || i >= translated_ps_ubos_.size())
+            break;
+        if (!translated_ubos_[i].buffer || !translated_ps_ubos_[i].buffer)
+            continue;
+        VkDescriptorBufferInfo vs_info = {};
+        vs_info.buffer = translated_ubos_[i].buffer;
+        vs_info.offset = 0;
+        vs_info.range = 64u;
+        VkDescriptorBufferInfo ps_info = {};
+        ps_info.buffer = translated_ps_ubos_[i].buffer;
+        ps_info.offset = 0;
+        ps_info.range = 64u;
         VkWriteDescriptorSet writes[2] = {};
         writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[0].dstSet = set;
+        writes[0].dstSet = desc_sets_[i];
         writes[0].dstBinding = 0;
         writes[0].descriptorCount = 1;
         writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         writes[0].pBufferInfo = &vs_info;
         writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[1].dstSet = set;
+        writes[1].dstSet = desc_sets_[i];
         writes[1].dstBinding = 2;
         writes[1].descriptorCount = 1;
         writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -1642,10 +1803,11 @@ bool Renderer::bindTextureFormat(const void* data, size_t bytes, uint32_t width,
                  "Vulkan format %d is not sampleable with optimal tiling on this device", (int)format);
         return false;
     }
-    bound_image_ = createImage(width, height, format,
-                               VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                               VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (!bound_image_.image || !bound_image_.view || !bound_image_.sampler) {
+    VulkanImage new_image = createImage(width, height, format,
+                                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (!new_image.image || !new_image.view || !new_image.sampler) {
+        destroyImage(new_image);
         snprintf(err, err ? err_len : 0, "Texture image creation failed");
         return false;
     }
@@ -1653,13 +1815,27 @@ bool Renderer::bindTextureFormat(const void* data, size_t bytes, uint32_t width,
     if (sampler) {
         guest_sampler = getOrCreateGuestSampler(*sampler);
         if (!guest_sampler) {
+            destroyImage(new_image);
             snprintf(err, err ? err_len : 0, "Guest sampler creation failed");
             return false;
         }
     }
-    updateImageFromGuest(bound_image_, static_cast<const uint8_t*>(data), 0, bytes);
+    updateImageFromGuest(new_image, static_cast<const uint8_t*>(data), 0, bytes);
+    /* The guest re-uploads the same 2048x2048 atlas repeatedly while the title runs. Keeping
+     * every upload alive exhausted the 6 GB Vega VRAM after a few hundred flips (amdgpu
+     * command-submission ENOMEM at flip ~500, measured 2026-12-15). Wait for both draw slots,
+     * release the previous bound image, and force the descriptor sets to latch the new view. */
+    if (bound_image_.image) {
+        waitAllDrawSlots();
+        destroyImage(bound_image_);
+        for (size_t i = 0; i < slot_tex_views_.size(); i++) {
+            slot_tex_views_[i] = VK_NULL_HANDLE;
+            slot_tex_samplers_[i] = VK_NULL_HANDLE;
+        }
+    }
+    bound_image_ = new_image;
     bound_target_addr_ = 0;
-    writeTextureBinding(bound_image_.view, sampler ? guest_sampler : bound_image_.sampler);
+    queueTextureBinding(bound_image_.view, sampler ? guest_sampler : bound_image_.sampler);
     stats_.descriptor_sets_updated++;
     return true;
 }
@@ -1715,7 +1891,7 @@ bool Renderer::bindTargetTexture(uint64_t gpu_addr, const GuestSamplerDescriptor
         }
     }
     bound_target_addr_ = gpu_addr;
-    writeTextureBinding(it->second.image.view,
+    queueTextureBinding(it->second.image.view,
                         sampler ? guest_sampler : it->second.image.sampler);
     stats_.descriptor_sets_updated++;
     return true;

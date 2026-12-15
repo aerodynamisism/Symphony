@@ -224,6 +224,13 @@ target_link_libraries(test_gate_terms PRIVATE p2core)
 p2_warnings(test_gate_terms)
 add_test(NAME gate_terms COMMAND test_gate_terms)
 
+# The presenter's copy path: B8G8R8A8 -> R,G,B,A with pitch, extent mismatch leaving the
+# destination untouched, alias clear, and missing-target fail-closed (2026-12-15 (ox)).
+add_executable(test_presenter_copy test_presenter_copy.c)
+target_link_libraries(test_presenter_copy PRIVATE p2core)
+p2_warnings(test_presenter_copy)
+add_test(NAME presenter_copy COMMAND test_presenter_copy)
+
 # The guest's clip rectangle: the GCN addresses, the field widths, the intersection of two applied
 # rectangles, and the empty written rectangle that discards the draw (2026-12-12 (ik)).
 add_executable(test_clip_rect test_clip_rect.c)

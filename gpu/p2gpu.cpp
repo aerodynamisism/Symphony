@@ -44,6 +44,33 @@ struct P2GpuContext {
     bool headless_target = false;
     bool guest_readback_done = false;
 
+    /* Readback timing counters for the flip cost probe (see takeProfile). */
+    unsigned long prof_reads = 0;
+    double prof_read_alloc_ms = 0.0;
+    double prof_read_record_ms = 0.0;
+    double prof_read_wait_ms = 0.0;
+    double prof_read_copy_ms = 0.0;
+
+    void takeProfile(p2_gpu_profile* out) {
+        if (!out)
+            return;
+        memset(out, 0, sizeof *out);
+        if (renderer) {
+            unsigned long draws = 0;
+            renderer->takeDrawProfile(&draws, &out->draw_wait_ms, &out->draw_record_ms,
+                                      &out->draw_submit_ms, &out->draw_fence_ms);
+            out->draws = draws;
+        }
+        out->reads = prof_reads;
+        out->read_alloc_ms = prof_read_alloc_ms;
+        out->read_record_ms = prof_read_record_ms;
+        out->read_wait_ms = prof_read_wait_ms;
+        out->read_copy_ms = prof_read_copy_ms;
+        prof_reads = 0;
+        prof_read_alloc_ms = prof_read_record_ms = 0.0;
+        prof_read_wait_ms = prof_read_copy_ms = 0.0;
+    }
+
     /* Legacy flat-window addressing (p2_gpu_submit): addresses are offsets in dmem. */
     struct WindowCtx {
         const uint8_t* base;
@@ -123,6 +150,7 @@ struct P2GpuContext {
     void shutdown() {
         std::lock_guard<std::mutex> lock(mutex);
 
+        releaseReadbackStaging();
         /* The framebuffer names the render pass Renderer owns, so it goes first. The image is
          * Renderer's too (createImage tracks it). */
         if (head_fb) {
@@ -386,9 +414,130 @@ struct P2GpuContext {
                                have_named ? named_target.gpu_addr : 0, out, bytes);
     }
 
+    /* Persistent readback staging: one host-visible buffer, mapped once and reused across
+     * flips. Prefers HOST_CACHED memory so the host read of the 8 MB frame is a cached copy
+     * instead of an uncached BAR read ((ox) measured 66-77 ms for the uncached copy). It is
+     * reallocated only when a larger target is read. */
+    VkBuffer readback_buffer = VK_NULL_HANDLE;
+    VkDeviceMemory readback_memory = VK_NULL_HANDLE;
+    void* readback_mapped = nullptr;
+    VkDeviceSize readback_size = 0;
+    VkCommandBuffer readback_cmd = VK_NULL_HANDLE;
+    VkFence readback_fence = VK_NULL_HANDLE;
+
+    void releaseReadbackStaging() {
+        if (!renderer_config.device)
+            return;
+        if (readback_buffer) {
+            if (readback_mapped)
+                vkUnmapMemory(renderer_config.device, readback_memory);
+            vkDestroyBuffer(renderer_config.device, readback_buffer, nullptr);
+        }
+        if (readback_memory)
+            vkFreeMemory(renderer_config.device, readback_memory, nullptr);
+        if (readback_fence)
+            vkDestroyFence(renderer_config.device, readback_fence, nullptr);
+        if (readback_cmd && renderer_config.command_pool)
+            vkFreeCommandBuffers(renderer_config.device, renderer_config.command_pool, 1,
+                                 &readback_cmd);
+        readback_buffer = VK_NULL_HANDLE;
+        readback_memory = VK_NULL_HANDLE;
+        readback_mapped = nullptr;
+        readback_cmd = VK_NULL_HANDLE;
+        readback_fence = VK_NULL_HANDLE;
+        readback_size = 0;
+    }
+
+    bool ensureReadbackStaging(VkDeviceSize need) {
+        if (readback_buffer && readback_size >= need && readback_mapped && readback_cmd &&
+            readback_fence)
+            return true;
+        releaseReadbackStaging();
+        VkCommandBufferAllocateInfo ai = {};
+        ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        ai.commandPool = renderer_config.command_pool;
+        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ai.commandBufferCount = 1;
+        if (vkAllocateCommandBuffers(renderer_config.device, &ai, &readback_cmd) != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Readback command buffer allocate failed");
+            releaseReadbackStaging();
+            return false;
+        }
+        VkFenceCreateInfo fi = {};
+        fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+        if (vkCreateFence(renderer_config.device, &fi, nullptr, &readback_fence) != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Readback fence create failed");
+            releaseReadbackStaging();
+            return false;
+        }
+        VkBufferCreateInfo bi = {};
+        bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bi.size = need;
+        bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(renderer_config.device, &bi, nullptr, &readback_buffer) != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Readback buffer create failed");
+            releaseReadbackStaging();
+            return false;
+        }
+        VkMemoryRequirements req;
+        vkGetBufferMemoryRequirements(renderer_config.device, readback_buffer, &req);
+        VkPhysicalDeviceMemoryProperties props;
+        vkGetPhysicalDeviceMemoryProperties(renderer_config.physical_device, &props);
+        const VkMemoryPropertyFlags base =
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        uint32_t type = UINT32_MAX;
+        int best = -1;
+        for (uint32_t i = 0; i < props.memoryTypeCount; i++) {
+            if (!(req.memoryTypeBits & (1u << i)))
+                continue;
+            const VkMemoryPropertyFlags f = props.memoryTypes[i].propertyFlags;
+            if ((f & base) != base)
+                continue;
+            const int score = (f & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) ? 2 : 1;
+            if (score > best) {
+                best = score;
+                type = i;
+            }
+        }
+        if (type == UINT32_MAX) {
+            snprintf(last_error, sizeof(last_error), "No host-visible coherent memory type");
+            releaseReadbackStaging();
+            return false;
+        }
+        VkMemoryAllocateInfo alloc_info = {};
+        alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        alloc_info.allocationSize = req.size;
+        alloc_info.memoryTypeIndex = type;
+        if (vkAllocateMemory(renderer_config.device, &alloc_info, nullptr, &readback_memory) !=
+            VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Readback memory allocate failed");
+            releaseReadbackStaging();
+            return false;
+        }
+        if (vkBindBufferMemory(renderer_config.device, readback_buffer, readback_memory, 0) !=
+            VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Readback memory bind failed");
+            releaseReadbackStaging();
+            return false;
+        }
+        if (vkMapMemory(renderer_config.device, readback_memory, 0, need, 0,
+                        &readback_mapped) != VK_SUCCESS ||
+            !readback_mapped) {
+            snprintf(last_error, sizeof(last_error), "Readback memory map failed");
+            releaseReadbackStaging();
+            return false;
+        }
+        readback_size = need;
+        return true;
+    }
+
     /* Copies `src_image` (in `src_layout`, width x height) to host memory, top row first,
      * B8G8R8A8. A named target's recorded layout moves to TRANSFER_SRC_OPTIMAL so the next
-     * translated draw transitions it back to a colour attachment. */
+     * translated draw transitions it back to a colour attachment. Uses the persistent staging
+     * buffer/command buffer/fence: no per-flip allocation, and only the final fence wait keeps
+     * the host read ordered after the GPU copy. */
     bool readImageLocked(VkImage src_image, VkImageLayout src_layout, uint32_t width,
                          uint32_t height, uint64_t layout_addr, void* out, size_t bytes) {
         const VkDeviceSize need = (VkDeviceSize)width * height * 4u;
@@ -397,53 +546,26 @@ struct P2GpuContext {
                      bytes, (unsigned long long)need);
             return false;
         }
+        const auto now = []() {
+            return std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now().time_since_epoch())
+                .count();
+        };
+        const double t_alloc0 = now();
+        if (!ensureReadbackStaging(need))
+            return false;
+        const double t_alloc1 = now();
+        prof_read_alloc_ms += t_alloc1 - t_alloc0;
 
-        VkBuffer buffer = VK_NULL_HANDLE;
-        VkDeviceMemory memory = VK_NULL_HANDLE;
-        VkBufferCreateInfo buffer_info = {};
-        buffer_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        buffer_info.size = need;
-        buffer_info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        if (vkCreateBuffer(renderer_config.device, &buffer_info, nullptr, &buffer) != VK_SUCCESS) {
-            snprintf(last_error, sizeof(last_error), "Readback buffer create failed");
+        VkCommandBuffer cmd = readback_cmd;
+        vkResetCommandBuffer(cmd, 0);
+        VkCommandBufferBeginInfo begin_info = {};
+        begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (vkBeginCommandBuffer(cmd, &begin_info) != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Readback command buffer begin failed");
             return false;
         }
-        VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(renderer_config.device, buffer, &req);
-        VkPhysicalDeviceMemoryProperties props;
-        vkGetPhysicalDeviceMemoryProperties(renderer_config.physical_device, &props);
-        uint32_t type = 0;
-        bool found = false;
-        const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        for (uint32_t i = 0; i < props.memoryTypeCount; i++) {
-            if ((req.memoryTypeBits & (1u << i)) &&
-                (props.memoryTypes[i].propertyFlags & want) == want) {
-                type = i;
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            vkDestroyBuffer(renderer_config.device, buffer, nullptr);
-            snprintf(last_error, sizeof(last_error), "No host-visible coherent memory type");
-            return false;
-        }
-        VkMemoryAllocateInfo alloc_info = {};
-        alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        alloc_info.allocationSize = req.size;
-        alloc_info.memoryTypeIndex = type;
-        if (vkAllocateMemory(renderer_config.device, &alloc_info, nullptr, &memory) != VK_SUCCESS) {
-            vkDestroyBuffer(renderer_config.device, buffer, nullptr);
-            snprintf(last_error, sizeof(last_error), "Readback memory allocate failed");
-            return false;
-        }
-        vkBindBufferMemory(renderer_config.device, buffer, memory, 0);
-        void* mapped = nullptr;
-        vkMapMemory(renderer_config.device, memory, 0, need, 0, &mapped);
-
-        VkCommandBuffer cmd = beginOneTime();
         VkImageMemoryBarrier barrier = {};
         barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         barrier.oldLayout = src_layout;
@@ -464,20 +586,37 @@ struct P2GpuContext {
         region.imageSubresource.layerCount = 1;
         region.imageExtent = {width, height, 1};
         vkCmdCopyImageToBuffer(cmd, src_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                               buffer, 1, &region);
-        const VkResult result = endOneTime(cmd);
+                               readback_buffer, 1, &region);
+        if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Readback command buffer end failed");
+            return false;
+        }
+        const double t_rec1 = now();
+        prof_read_record_ms += t_rec1 - t_alloc1;
+
+        vkResetFences(renderer_config.device, 1, &readback_fence);
+        VkSubmitInfo submit_info = {};
+        submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit_info.commandBufferCount = 1;
+        submit_info.pCommandBuffers = &cmd;
+        VkResult result = vkQueueSubmit(renderer_config.graphics_queue, 1, &submit_info,
+                                        readback_fence);
+        if (result == VK_SUCCESS)
+            result = vkWaitForFences(renderer_config.device, 1, &readback_fence, VK_TRUE,
+                                     UINT64_MAX);
+        const double t_wait1 = now();
+        prof_read_wait_ms += t_wait1 - t_rec1;
         if (result == VK_SUCCESS && layout_addr)
             renderer->setRenderTargetLayout(layout_addr,
                                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 
-        if (result == VK_SUCCESS && mapped)
-            memcpy(out, mapped, (size_t)need);
+        if (result == VK_SUCCESS && readback_mapped)
+            memcpy(out, readback_mapped, (size_t)need);
         else
             snprintf(last_error, sizeof(last_error), "Readback submit failed: %d", result);
-
-        vkUnmapMemory(renderer_config.device, memory);
-        vkDestroyBuffer(renderer_config.device, buffer, nullptr);
-        vkFreeMemory(renderer_config.device, memory, nullptr);
+        const double t_copy1 = now();
+        prof_read_copy_ms += t_copy1 - t_wait1;
+        prof_reads++;
         return result == VK_SUCCESS;
     }
 
@@ -1055,6 +1194,20 @@ int p2_gpu_read_target(p2_gpu* gpu, uint64_t gpu_addr, void* out, size_t bytes,
 
     auto* ctx = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
     return ctx->readTargetPixels(gpu_addr, out, bytes, w, h) ? 0 : -1;
+}
+
+int p2_gpu_profile_take(p2_gpu* gpu, p2_gpu_profile* out) {
+    if (!out)
+        return -1;
+    memset(out, 0, sizeof *out);
+    if (!gpu)
+        return -1;
+    auto* ctx = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    if (!ctx->initialized)
+        return -1;
+    ctx->takeProfile(out);
+    return 0;
 }
 
 const char* p2_gpu_last_error(p2_gpu* gpu) {

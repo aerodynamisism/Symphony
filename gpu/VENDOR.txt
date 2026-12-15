@@ -168,4 +168,21 @@ Local fixes recorded
   small-buffer refusals.  The reference sweep for (ow) (docs/BLOCKER-REFERENCES.md (ow)) found
   no checkout connecting a Vulkan target to sceVideoOutSubmitFlip or reading a named target back
   for presentation; the presenter copy is local and no upstream code was copied.
+- 2026-12-15 (ox): gpu/p2gpu.cpp keeps a persistent host-visible readback staging buffer,
+  command buffer and fence preferring HOST_CACHED memory, with timing counters exposed by
+  p2_gpu_profile_take.  gpu/renderer.cpp runs translated draws on a two-slot ring (per-slot
+  UBOs, vertex/index buffers, descriptor texture latch, same-target colour barrier, no
+  per-draw post-submit fence wait), destroys the replaced bound texture image after
+  waitAllDrawSlots(), and removes destroyed images from images_ / adjusts memory bytes in
+  destroyImage (stops the guest-texture VRAM leak); fence_in_use_ tracks submitted slots, the
+  fence resets only before submit, headless/swapchain draws wait all slots, and destroyImage /
+  destroyBuffer wait all slots and destroy view/sampler before image.
+  src/runtime/modules/libvideoout.c shares
+  swap_bgra_row, read_translated_target and p2_vo_present_translated_pixels /
+  p2_vo_present_translated_target between presenter and capture and adds the [gpu-cost] report under
+  P2_GPU_FLIP_COST; libgnmdriver.c adds p2_gnm_present_alias_set and
+  p2_gnm_gpu_profile_take; tests/test_presenter_copy.c tests the copy helper.  The reference
+  sweep for (ox) (docs/BLOCKER-REFERENCES.md (ox)) found no checkout covering persistent
+  staging readback, the shared presenter copy helper, or texture-image destruction; these are
+  local implementations and no upstream code was copied.
 

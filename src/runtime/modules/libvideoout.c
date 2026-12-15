@@ -85,6 +85,16 @@ static unsigned long g_flips_total;
  * and how many flips it filled that way in total (reported at shutdown). */
 static unsigned long g_translated_present_flip;
 static unsigned long g_translated_presents;
+/* Presenter read/copy time for the flip cost probe (P2_GPU_FLIP_COST). */
+static double g_translated_read_ms, g_translated_copy_ms;
+static unsigned long g_translated_timing_n;
+
+static double vo_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
 /* A flip-dump sample that landed on an empty buffer is retried on the next flip
  * (`P2_FLIP_EVERY`), so `flip-NNNN.png` never holds a cleared surface. */
 static int g_flip_retry_empty;
@@ -452,12 +462,117 @@ static uint64_t translated_target_key(uint64_t guest_addr)
     return ((guest_addr >> 8) & 0xFFFFFFFFull) << 8;
 }
 
+/* Swaps one row of a translated target's B8G8R8A8 bytes to the guest scanout order (R,G,B,A
+ * read by write_png and by the guest's own buffer layout). Source and destination may be the
+ * same row. */
+static void swap_bgra_row(uint8_t *dst, const uint8_t *src, uint32_t width)
+{
+    for (uint32_t x = 0; x < width; x++) {
+        const size_t at = (size_t)x * 4u;
+        const uint8_t b = src[at], g = src[at + 1u], r = src[at + 2u], a = src[at + 3u];
+        dst[at] = r;
+        dst[at + 1u] = g;
+        dst[at + 2u] = b;
+        dst[at + 3u] = a;
+    }
+}
+
+/* Reads the named translated target `target_key` into a reusable B8G8R8A8 buffer. When
+ * want_w/want_h are non-zero, an extent mismatch is refused before allocating and again after
+ * the readback. Returns 1 on success and the target's extent; 0 on missing target, mismatch or
+ * allocation failure. Shared by the translated presenter and the capture probe. */
+static int read_translated_target(uint64_t target_key, uint32_t want_w, uint32_t want_h,
+                                  uint8_t **px, size_t *cap, uint32_t *out_w, uint32_t *out_h)
+{
+    unsigned w = 0, h = 0;
+    if (!target_key || !px || !cap || !p2_gnm_gpu_target_extent(target_key, &w, &h) || !w || !h)
+        return 0;
+    if ((want_w || want_h) && (w != want_w || h != want_h))
+        return 0;
+    const size_t need = (size_t)w * h * 4u;
+    if (*cap < need) {
+        uint8_t *grown = (uint8_t *)realloc(*px, need);
+        if (!grown)
+            return 0;
+        *px = grown;
+        *cap = need;
+    }
+    if (!p2_gnm_gpu_read_target(target_key, *px, *cap, &w, &h) || !w || !h)
+        return 0;
+    if ((want_w || want_h) && (w != want_w || h != want_h))
+        return 0;
+    if (out_w)
+        *out_w = w;
+    if (out_h)
+        *out_h = h;
+    return 1;
+}
+
+/* Copies a target image (B8G8R8A8, src_w x src_h) into the guest scanout bytes at `dst`
+ * (surface reg_w x reg_h, row stride dst_pitch): 1:1 with the R/B swap, then clears the
+ * composition's alias record for `buffer_index`. A null pointer, short pitch or extent mismatch
+ * refuses and leaves `dst` untouched. Exposed for the presenter-copy ctest. */
+int p2_vo_present_translated_pixels(uint8_t *dst, uint32_t dst_pitch, uint32_t reg_w,
+                                    uint32_t reg_h, const uint8_t *src_bgra, uint32_t src_w,
+                                    uint32_t src_h, uint32_t buffer_index)
+{
+    if (!dst || !src_bgra || !reg_w || !reg_h || src_w != reg_w || src_h != reg_h)
+        return 0;
+    if ((uint64_t)dst_pitch < (uint64_t)reg_w * 4u)
+        return 0;
+    for (uint32_t y = 0; y < reg_h; y++) {
+        const uint8_t *srow = src_bgra + (size_t)y * (size_t)src_w * 4u;
+        uint8_t *drow = dst + (size_t)y * dst_pitch;
+        swap_bgra_row(drow, srow, reg_w);
+    }
+    /* The buffer now holds the target's bytes, so the composition's alias record no longer
+     * describes it. */
+    p2_gnm_present_alias_clear(buffer_index);
+    return 1;
+}
+
+/* Shared presenter step: reads the named translated target and fills a registered scanout
+ * buffer from it 1:1 (no scaling). Refuses and leaves `dst` untouched when the target is
+ * missing or its extent does not equal the registered surface, logging an extent mismatch
+ * once. Returns 1 when the pixels were copied. */
+int p2_vo_present_translated_target(uint8_t *dst, uint32_t dst_pitch, uint32_t reg_w,
+                                    uint32_t reg_h, uint64_t target_key, uint32_t buffer_index)
+{
+    if (!dst || !reg_w || !reg_h)
+        return 0;
+    unsigned tw = 0, th = 0;
+    if (!p2_gnm_gpu_target_extent(target_key, &tw, &th))
+        return 0; /* missing target: nothing copied */
+    if (tw != reg_w || th != reg_h) {
+        static int noted;
+        if (!noted) {
+            noted = 1;
+            fprintf(stderr,
+                    "[hle] flip #%lu: translated target 0x%llx is %ux%u, registered surface is "
+                    "%ux%u; not copied (set P2_GPU_BACKEND_WIDTH/HEIGHT to the surface size)\n",
+                    g_flips_total, (unsigned long long)target_key, tw, th, reg_w, reg_h);
+        }
+        return 0;
+    }
+    static uint8_t *px;
+    static size_t cap;
+    const double t_read0 = vo_now_ms();
+    if (!read_translated_target(target_key, reg_w, reg_h, &px, &cap, &tw, &th))
+        return 0;
+    const double t_read1 = vo_now_ms();
+    if (!p2_vo_present_translated_pixels(dst, dst_pitch, reg_w, reg_h, px, tw, th, buffer_index))
+        return 0;
+    const double t_copy1 = vo_now_ms();
+    g_translated_read_ms += t_read1 - t_read0;
+    g_translated_copy_ms += t_copy1 - t_read1;
+    g_translated_timing_n++;
+    return 1;
+}
+
 /* The translated Vulkan path at a flip: when the backend has a named target for the surface
  * this flip presents and its extent equals the registered surface, copy the target's pixels
- * into the flip buffer. The target is B8G8R8A8 and the guest scanout bytes are R,G,B,A
- * (write_png reads bytes 0..2 as RGB), so the copy swaps red and blue per pixel. Returns 1
- * when the buffer was filled. No scaling: an extent mismatch leaves the buffer untouched.
- * P2_GPU_PRESENT=0 disables it. */
+ * into the flip buffer through the shared helpers above. No scaling: an extent mismatch or a
+ * missing target leaves the buffer untouched. P2_GPU_PRESENT=0 disables it. */
 static int present_translated_target(p2_vo_port *p, uint32_t buffer_index)
 {
     static int on = -1;
@@ -468,59 +583,48 @@ static int present_translated_target(p2_vo_port *p, uint32_t buffer_index)
     if (!on || !p->width || !p->height || !p->buffers[buffer_index])
         return 0;
     const uint64_t key = translated_target_key(p->buffers[buffer_index]);
-    unsigned tw = 0, th = 0;
-    if (!p2_gnm_gpu_target_extent(key, &tw, &th))
-        return 0;
-    if (tw != p->width || th != p->height) {
-        static int noted;
-        if (!noted) {
-            noted = 1;
-            fprintf(stderr,
-                    "[hle] flip #%lu: translated target 0x%llx is %ux%u, registered surface is "
-                    "%ux%u; not copied (set P2_GPU_BACKEND_WIDTH/HEIGHT to the surface size)\n",
-                    g_flips_total, (unsigned long long)key, tw, th, p->width, p->height);
-        }
-        return 0;
-    }
-    static uint8_t *px;
-    static size_t cap;
-    const size_t need = (size_t)tw * th * 4u;
-    if (cap < need) {
-        uint8_t *grown = (uint8_t *)realloc(px, need);
-        if (!grown)
-            return 0;
-        px = grown;
-        cap = need;
-    }
-    if (!p2_gnm_gpu_read_target(key, px, cap, &tw, &th))
-        return 0;
-    /* Re-check the extent the readback reports: the copy below uses it as its row stride. */
-    if (tw != p->width || th != p->height)
-        return 0;
     const uint32_t pitch = p->pitch ? p->pitch : p->width * 4u;
     uint8_t *dst = (uint8_t *)(uintptr_t)p->buffers[buffer_index];
-    for (uint32_t y = 0; y < p->height; y++) {
-        const uint8_t *srow = px + (size_t)y * (size_t)tw * 4u;
-        uint8_t *drow = dst + (size_t)y * pitch;
-        for (uint32_t x = 0; x < tw; x++) {
-            const uint8_t b = srow[(size_t)x * 4u];
-            drow[(size_t)x * 4u] = srow[(size_t)x * 4u + 2u];
-            drow[(size_t)x * 4u + 1u] = srow[(size_t)x * 4u + 1u];
-            drow[(size_t)x * 4u + 2u] = b;
-            drow[(size_t)x * 4u + 3u] = srow[(size_t)x * 4u + 3u];
-        }
-    }
-    /* The buffer now holds the target's bytes, so the composition's alias record no longer
-     * describes it and this flip counts as a presented frame. */
-    p2_gnm_present_alias_clear(buffer_index);
+    if (!p2_vo_present_translated_target(dst, pitch, p->width, p->height, key, buffer_index))
+        return 0;
     g_translated_present_flip = g_flips_total;
     g_translated_presents++;
     static unsigned long presented;
     if (presented++ == 0)
         fprintf(stderr,
                 "[hle] flip #%lu: presented the translated target 0x%llx (%ux%u) instead of "
-                "the software page\n", g_flips_total, (unsigned long long)key, tw, th);
+                "the software page\n", g_flips_total, (unsigned long long)key, p->width,
+                p->height);
     return 1;
+}
+
+/* `P2_GPU_FLIP_COST=1` also prints where one flip's translated-path time went: the translated
+ * draws since the previous flip (ring-fence wait, record, submit, post-submit fence wait), the
+ * target readbacks (staging allocation, record, submit+wait, host copy) and this presenter's
+ * read and copy time. `=2` prints every flip. */
+static void vo_gpu_cost_report(unsigned long flip)
+{
+    const char *mode = getenv("P2_GPU_FLIP_COST");
+    if (!mode || !mode[0] || mode[0] == '0')
+        return;
+    p2_gnm_gpu_profile prof;
+    p2_gnm_gpu_profile_take(&prof);
+    const double read_ms = g_translated_read_ms, copy_ms = g_translated_copy_ms;
+    const unsigned long presents = g_translated_timing_n;
+    g_translated_read_ms = g_translated_copy_ms = 0.0;
+    g_translated_timing_n = 0;
+    static unsigned told;
+    const int all = mode[0] == '2';
+    if (!all && (told > 40u || !(flip < 16u || (flip >= 440u && flip <= 560u) || flip % 200u == 0u)))
+        return;
+    told++;
+    fprintf(stderr,
+            "[gpu-cost] flip %lu: %lu draw(s): wait %.2f, record %.2f, submit %.2f, fence %.2f ms; "
+            "%lu readback(s): alloc %.2f, record %.2f, submit+wait %.2f, host %.2f ms; "
+            "presenter read %.2f, copy %.2f ms (%lu present(s))\n",
+            flip, prof.draws, prof.draw_wait_ms, prof.draw_record_ms, prof.draw_submit_ms,
+            prof.draw_fence_ms, prof.reads, prof.read_alloc_ms, prof.read_record_ms,
+            prof.read_wait_ms, prof.read_copy_ms, read_ms, copy_ms, presents);
 }
 
 /* P2_GPU_PRESENT_CAPTURE=<png> + P2_GPU_PRESENT_CAPTURE_AT=<flip>: the translated backend's
@@ -528,38 +632,32 @@ static int present_translated_target(p2_vo_port *p, uint32_t buffer_index)
  * evidence for the present source: it does not write the flip buffer. */
 static int capture_gpu_present(const char *path, uint64_t target_key)
 {
-    unsigned w = 0, h = 0;
-    if (!target_key || !p2_gnm_gpu_target_extent(target_key, &w, &h) || !w || !h)
+    static uint8_t *px;
+    static size_t cap;
+    uint32_t w = 0, h = 0;
+    if (!read_translated_target(target_key, 0, 0, &px, &cap, &w, &h))
         return 0;
-    const size_t bytes = (size_t)w * h * 4u;
-    uint8_t *px = (uint8_t *)malloc(bytes);
-    if (!px)
-        return 0;
+    const size_t pixels = (size_t)w * h;
     int content = 0;
-    if (p2_gnm_gpu_read_target(target_key, px, bytes, &w, &h)) {
-        const size_t pixels = (size_t)w * h * 4u;
-        for (size_t i = 0; i < pixels && !content; i += 4u) {
-            const int zero = !px[i] && !px[i + 1u] && !px[i + 2u];
-            const int clear = px[i] >= 74u && px[i] <= 79u && px[i + 1u] >= 49u &&
-                              px[i + 1u] <= 53u && px[i + 2u] >= 23u && px[i + 2u] <= 28u;
-            if (!zero && !clear)
-                content = 1;
+    for (size_t i = 0; i < pixels * 4u && !content; i += 4u) {
+        const int zero = !px[i] && !px[i + 1u] && !px[i + 2u];
+        const int clear = px[i] >= 74u && px[i] <= 79u && px[i + 1u] >= 49u &&
+                          px[i + 1u] <= 53u && px[i + 2u] >= 23u && px[i + 2u] <= 28u;
+        if (!zero && !clear)
+            content = 1;
+    }
+    /* The target is B8G8R8A8; write_png copies bytes 0..2 as RGB, so convert each row to the
+     * guest R,G,B,A order through the shared row helper. */
+    if (content) {
+        for (uint32_t y = 0; y < h; y++) {
+            uint8_t *row = px + (size_t)y * (size_t)w * 4u;
+            swap_bgra_row(row, row, w);
         }
-        /* p2_gnm_gpu_read_target returns BGRA (B8G8R8A8); write_png copies bytes 0..2 as
-         * RGB, so swap red and blue before writing the PNG. */
-        if (content) {
-            for (size_t i = 0; i < pixels; i += 4u) {
-                const uint8_t b = px[i];
-                px[i] = px[i + 2u];
-                px[i + 2u] = b;
-            }
-        }
-        if (content && write_png(path, w, h, px, w * 4u) == 0)
+        if (write_png(path, w, h, px, w * 4u) == 0)
             fprintf(stderr, "[hle] translated present target -> %s (%ux%u)\n", path, w, h);
         else
             content = 0;
     }
-    free(px);
     return content;
 }
 
@@ -4573,6 +4671,7 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
     }
     p->flips++;
     p2_gnm_flip_cost_report(g_flips_total);
+    vo_gpu_cost_report(g_flips_total);
     p->flip_arg = flip_arg;
     p->current = (int32_t)buffer_index;
 

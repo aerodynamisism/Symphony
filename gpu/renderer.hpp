@@ -152,6 +152,12 @@ struct RendererStats {
     uint64_t target_sampled_draws = 0;
     uint64_t blended_draws = 0;
     double gpu_time_ms = 0.0;
+    /* Timing of the translated draw path in milliseconds (flip cost probe). */
+    uint64_t translated_draws_timed = 0;
+    double draw_wait_ms = 0.0;
+    double draw_record_ms = 0.0;
+    double draw_submit_ms = 0.0;
+    double draw_fence_ms = 0.0;
 };
 
 class Renderer {
@@ -178,6 +184,10 @@ public:
 
     // Get statistics
     const RendererStats& getStats() const { return stats_; }
+
+    /* Takes and resets the translated draw timing counters. */
+    void takeDrawProfile(unsigned long* draws, double* wait_ms, double* record_ms,
+                         double* submit_ms, double* fence_ms);
 
     /* One vertex as the bootstrap pipeline reads it: NDC position, RGBA colour, UV. */
     struct Vertex {
@@ -382,15 +392,26 @@ private:
     uint64_t bound_target_addr_ = 0;
     VkRenderPass target_render_pass_ = VK_NULL_HANDLE;
 
-    /* Translated-shader draws: one cached pipeline per shader/layout key and one host vertex
-     * buffer per active binding. */
+    /* Translated-shader draws: one cached pipeline per shader/layout key and one set of host
+     * vertex/uniform buffers per frame-in-flight slot, so recording slot N+1 does not
+     * overwrite buffers still read by the draw submitted from slot N. */
     std::unordered_map<uint64_t, VulkanPipeline> translated_pipelines_;
-    std::array<VulkanBuffer, 4> translated_vbufs_{};
-    VulkanBuffer translated_ibuf_;
-    VulkanBuffer translated_ubo_;
-    VulkanBuffer translated_ps_ubo_;
+    std::vector<std::array<VulkanBuffer, 4>> translated_vbufs_;
+    std::vector<VulkanBuffer> translated_ibufs_;
+    std::vector<VulkanBuffer> translated_ubos_;
+    std::vector<VulkanBuffer> translated_ps_ubos_;
+    VkImageView pending_tex_view_ = VK_NULL_HANDLE;
+    VkSampler pending_tex_sampler_ = VK_NULL_HANDLE;
+    std::vector<VkImageView> slot_tex_views_;
+    std::vector<VkSampler> slot_tex_samplers_;
+    /* Whether the slot's fence has a submission that has not been waited for yet. */
+    std::vector<uint8_t> fence_in_use_;
 
-    void writeTextureBinding(VkImageView view, VkSampler sampler);
+    void queueTextureBinding(VkImageView view, VkSampler sampler);
+    void applyTextureBinding(VkDescriptorSet set, VkImageView view, VkSampler sampler);
+    void ensureSlotTexture(size_t frame);
+    void waitAllDrawSlots();
+    void applyPendingTextureAll();
     void writeConstantBinding();
 
     // Vulkan helpers

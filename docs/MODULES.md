@@ -360,6 +360,29 @@ frames of 8, median 1,340 colours, 100.0 % lit, colour_ratio 0.984; the title ph
 8.64 flips/s (last 16 flips median 115.8 ms), not 60 fps yet. B63 (the leading text cell is
 never submitted) and unsupported tiling modes/formats and GCN encodings remain open.
 
+**Persistent readback, two-slot draws and texture lifetime, as of (ox).** `gpu/p2gpu.cpp:428-540`
+keeps one persistent host-visible readback staging buffer/command buffer/fence preferring
+`HOST_CACHED`; `readImageLocked` (`:541-617`) records alloc/record/submit+wait/host and
+`p2_gpu_profile_take` (`:1199-1212`) returns them. `src/runtime/modules/libvideoout.c:468-570`
+factors out `swap_bgra_row`, `read_translated_target`, `p2_vo_present_translated_pixels` and
+`p2_vo_present_translated_target` shared by the presenter (`:588`) and capture (`:633-654`);
+`vo_gpu_cost_report` (`:605-631`) prints `[gpu-cost]` under `P2_GPU_FLIP_COST`.
+`src/runtime/modules/libgnmdriver.c:4997-5009` adds `p2_gnm_present_alias_set` beside `_clear`,
+and `:16453-16480` wraps `p2_gnm_gpu_profile_take` (declared in `modules.h:273-284`, `:332-333`).
+`gpu/renderer.cpp:1245-1300`, `:1629-1693` runs translated draws through a two-slot ring
+(per-slot UBOs, vertex/index buffers, descriptor texture latch, same-target colour barrier, no
+per-draw post-submit fence wait); `fence_in_use_` tracks submitted slots, fences reset only
+right before submit, and headless/swapchain draws wait all slots. `bindTextureFormat`
+(`:1792-1838`) destroys the replaced `bound_image_` after `waitAllDrawSlots()`, and
+`destroyImage`/`destroyBuffer` (`:612-638`, `:416`) wait all slots, destroy view/sampler before
+image, erase destroyed images from `images_` and subtract their bytes, bounding the 2048x2048 BC3 uploads that had
+reached 5.25 GB at 256 tracked images and caused `amdgpu` command-submission ENOMEM.
+`tests/test_presenter_copy.c` (`presenter_copy`, `tests/CMakeLists.txt:229-232`) covers the copy
+helper's pitch, R/B order, extent-mismatch refusal, missing target and alias clear. Final guest
+runs: 682/632/388 flips (translated path) and 362 flips (default compose), all presented from
+the translated target; title phase medians 81.0-84.1 ms (11.89-12.34 flips/s) vs 115.8 ms in
+`(ow)`, default compose 1.16 flips/s; `ctest` 41/41 after the commit.
+
 **Measured, as of (bs).** The per-flip interval is now split into wall time and this thread's own CPU time, and
 the gap is the host's. It showed one 1920x1080 full-target textured quad sampling a 4096x4096 surface at 83-89 ms
 per flip: the largest item in the port. `quad_ft_hash()` records that draw's per-pixel texel index and

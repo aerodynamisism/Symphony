@@ -269,6 +269,18 @@ const void *p2_gnm_present_source(unsigned buffer, uint32_t *w, uint32_t *h);
 const void *p2_gnm_present_alias(unsigned buffer, uint32_t *w, uint32_t *h);
 /* The presenter wrote the buffer itself (from the translated Vulkan target): drop the alias. */
 void p2_gnm_present_alias_clear(unsigned buffer);
+/* Records an alias for `buffer` (the composition's exact-copy elision). */
+void p2_gnm_present_alias_set(unsigned buffer, const void *surface, uint32_t w, uint32_t h);
+
+/* Presenter copy path, exposed for tests: copy a target image (B8G8R8A8) into guest scanout
+ * bytes 1:1 with the R/B swap and clear the alias; returns 1 on success, 0 on null pointers,
+ * short pitch or extent mismatch (destination untouched). The target variant reads the named
+ * translated target first and fails closed when it is missing or its extent does not match. */
+int p2_vo_present_translated_pixels(uint8_t *dst, uint32_t dst_pitch, uint32_t reg_w,
+                                    uint32_t reg_h, const uint8_t *src_bgra, uint32_t src_w,
+                                    uint32_t src_h, uint32_t buffer_index);
+int p2_vo_present_translated_target(uint8_t *dst, uint32_t dst_pitch, uint32_t reg_w,
+                                    uint32_t reg_h, uint64_t target_key, uint32_t buffer_index);
 /* `P2_SURFACE_DUMP`: a guest surface's bytes as the GPU layer resolved them, for a flip-time dump. */
 const void *p2_gnm_surface(uint32_t cb, uint64_t bytes);
 /* `P2_GPU_COVER_MAP`: analyse the flip's map against the surface as that flip left it (2026-12-12 (ie)). */
@@ -304,6 +316,21 @@ void p2_kernel_thread_report(void);
 unsigned long p2_vo_flips(void);
 /* Flips whose buffer the presenter filled from the translated Vulkan target. */
 unsigned long p2_vo_translated_presents(void);
+
+/* Timing deltas (ms) of the translated path since the previous take, for the flip cost probe. */
+typedef struct {
+    unsigned long draws;
+    double draw_wait_ms;
+    double draw_record_ms;
+    double draw_submit_ms;
+    double draw_fence_ms;
+    unsigned long reads;
+    double read_alloc_ms;
+    double read_record_ms;
+    double read_wait_ms;
+    double read_copy_ms;
+} p2_gnm_gpu_profile;
+void p2_gnm_gpu_profile_take(p2_gnm_gpu_profile *out);
 /* The longest interval between two presented flips, and the flip that ended it: the frame path's
  * own stall, measured at the present rather than from the composition's accounting. */
 double p2_vo_longest_flip_gap_ms(unsigned long *at_flip);

@@ -82,6 +82,23 @@ int p2_gpu_target_extent(p2_gpu *gpu, uint64_t gpu_addr, unsigned *w, unsigned *
 int p2_gpu_read_target(p2_gpu *gpu, uint64_t gpu_addr, void *out, size_t bytes,
                        unsigned *w, unsigned *h);
 
+/* Timing deltas since the previous call: translated draws (wait for the ring fence, record,
+ * submit, post-submit fence wait) and target readbacks (staging allocation, copy record,
+ * submit+wait, host copy), all in milliseconds. Used by the flip cost probe. */
+typedef struct {
+    unsigned long draws;
+    double draw_wait_ms;
+    double draw_record_ms;
+    double draw_submit_ms;
+    double draw_fence_ms;
+    unsigned long reads;
+    double read_alloc_ms;
+    double read_record_ms;
+    double read_wait_ms;
+    double read_copy_ms;
+} p2_gpu_profile;
+int p2_gpu_profile_take(p2_gpu *gpu, p2_gpu_profile *out);
+
 /* Why the last call failed, or "" if it did not. */
 const char *p2_gpu_last_error(p2_gpu *gpu);
 
