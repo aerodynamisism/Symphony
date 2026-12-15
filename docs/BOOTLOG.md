@@ -24135,3 +24135,78 @@ against the `(or)` target/source. `scripts/reference_probe.sh` was not run for t
 constants remain refused by name rather than implemented. Other GCN encodings and tile
 modes/formats outside the existing set still fail closed. The composer presenter still does
 not use these guest-sampled draws. Next: widen PS scalar coverage and then the presenter.
+
+## (ou) translated draws use the guest's primitive topology; the presenter is still the software page
+
+**What the present path is.** `sceVideoOutSubmitFlip` enters `p2_vo_present_flip`
+(`src/runtime/modules/libvideoout.c:4168`). The picture it presents is the guest's composed page:
+`p2_gnm_present_repair()` fills the buffer from `g_present_src_buf` (`libgnmdriver.c:16187-16239`),
+`dump_frame()` reads that same page when the registered buffer is empty (`libvideoout.c:506-559`),
+and the frame writer is the software composer. The Vulkan backend never presents on this path:
+`gnm_gpu_submit()` only calls `p2_gpu_submit_resolved()` (`libgnmdriver.c:16386-16400`), and
+`p2_gpu_present()` is called only by `tests/test_gpu_frame.c:179`. The translated target is a
+headless 320x200 image used by `P2_GPU_GUEST_READBACK` (`gpu/p2gpu.cpp:262-303`), not the flip
+buffer.
+
+**Measured present source.** `P2_GPU_PRESENT_CAPTURE` is a new read-only probe: at a chosen flip it
+reads the translated target and writes it as a PNG (`libvideoout.c:440-460`, `libgnmdriver.c:16403`,
+`modules.h:208`). At flip 200 the 320x200 target is **one colour, `ffffff` on all 64,000 pixels**;
+at 1920x1080 it is `ffffff` on all 2,073,600 pixels. It is the guest's last white full-target draw,
+not the title. The software present source at the same run holds 5,418 colours in `frame-0000.png`.
+Switching the presenter to the translated target would replace the title with a white page, so this
+pass does not do it. B71's presenter gap stays open.
+
+**Root cause found in the translated path.** Every translated pipeline was created with
+`VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST` (`gpu/renderer.cpp:1022` and `:1187`), and
+`CommandProcessor` never put the guest's `VGT_PRIMITIVE_TYPE` into the draw. A four-index
+triangle strip therefore drew only its first triangle. This is why the old 320x200 readback
+reported 32,000 drawn pixels: the target has 64,000, and half of it was clear. `TranslatedDraw`
+now carries `primitive_type` (`gpu/renderer.hpp:231-235`), the command processor copies
+`state_.pipeline.primitive_type` into it (`gpu/command_processor.cpp:887`), and the renderer maps
+4 to a triangle list and 6 to a triangle strip into the pipeline key; every other type fails
+closed with its value (`gpu/renderer.cpp:1022-1034`).
+
+**Tests.** `tests/test_gnm_hle.c:729-789` adds two draws through the real-profile VS/PS with a
+four-index strip: one at 1.5 scale (240x150, 36,000 pixels) and one at 2.0 scale (full 320x200,
+64,000 pixels). Before the fix the first drew 18,000 and the second 32,000; both now match. The
+existing list draws set primitive 4 explicitly. `gnm_hle`, `gpu_frame`, `gpu_stream`,
+`guest_texture`, `pm4_walk`, `shader_cache` and the translated-draw pixel tests pass unchanged;
+full `ctest` is 40/40.
+
+**Real guest run** (`P2_GPU_BACKEND=1 P2_GPU_SH_TRACE=1 P2_GPU_SPIRV_DIR=/tmp/spirv_ou
+P2_GPU_GUEST_READBACK=/tmp/guest_ou.ppm P2_GPU_PRESENT_CAPTURE=/tmp/ou_gpu.png
+P2_GPU_PRESENT_CAPTURE_AT=200 ./build/src/p2boot Game/CUSA00743 --timeout 45`, exit 0):
+
+```
+translated guest programs=3 cache hits=24227 unsupported events=0
+[guest-readback] first textured guest draw -> /tmp/guest_ou.ppm (320x200)
+[hle] translated present target -> /tmp/ou_gpu.png (320x200)
+video out: 298 flip(s) presented, 1 frame(s) written out
+```
+
+The 320x200 readback now has **64,000 drawn pixels and 0 clear pixels**. Against the 1920x1080
+source with the guest Y flip, the mean max-channel difference is 6.97 and 61,569/64,000 drawn
+pixels are within 8. The transform, constant offsets, Y flip and projection are unchanged; only
+the primitive assembly differs, and the whole target is covered for the first time. `spirv-val
+--target-env vulkan1.0` accepts all three modules. Module count and cache-hit behaviour still do
+not depend on constant values (3 modules, 24,227 hits, 0 unsupported).
+
+**Reference sweep.** `python3 tools/ref_search.py 'VGT_PRIMITIVE_TYPE TriangleStrip QuadList
+primitive type enum'` and `'GT_PRIMITIVE_TYPE'`: no checkout carries the PS4 name-value table as
+a whole; ChonkyStation4 `ChonkyStation4/GCN/RegisterOffsets.hpp:7082`, RyGT/Ryty
+`Shader/include/ShaderConstants.hpp:19` and bbport `tools/re/pm4_scan_names.py:71` name the
+register, GPCS4 `Tools/gc_9_2_1_sh_mask.h:21091` and orbital-qemu
+`hw/ps4/liverpool/gca/gfx_7_2_sh_mask.h:15457` give its `PRIM_TYPE` field, and no file maps the
+values to Vulkan topologies. The mapping is this port's own; `gpu/VENDOR.txt` records it.
+
+**Reference comparison.** `tools/frame_compare.py` was not run: the presenter and its software
+source are unchanged, and the new translated target is a diagnostic image, not the presented
+frame. The comparison is the 320x200 translated readback against its 1920x1080 source above,
+plus `spirv-val` and the ctest pixel assertions. `scripts/reference_probe.sh` was not run for the
+same reason.
+
+**Remaining.** The presenter still reads the guest's composed page, and the translated target is
+the guest's last white overlay, not the title. Closing that needs translated coverage of the
+whole title draw list, not a present-source copy. B63 is unchanged: the leading cell is never
+submitted. Next: make the translated path draw the full title scene, then use its target as the
+present source.

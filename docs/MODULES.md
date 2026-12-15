@@ -313,6 +313,14 @@ identical SPIR-V for 1.0/0.5, and red 255 then 64. The VS sbase-4 path is unchan
 other S_BUFFER sbase and every other SMRD form is still refused by name, and `gpu/` has no
 driver-constant or `VGT_SHADER_STAGES`-style constant input to bake.
 
+**Translated primitive topology, as of (ou).** `TranslatedDraw` carries the guest's
+`VGT_PRIMITIVE_TYPE` from `state_.pipeline.primitive_type`; value 4 uses a triangle list and 6 a
+triangle strip in the pipeline key, and any other value fails closed by number. The old path
+always used a list, so a four-index guest strip drew one triangle. The real 320x200 readback is
+now the full **64,000** pixels, not the earlier 32,000 (which were half the target). The presenter
+still reads the software composed page: at flip 200 the translated target is one white colour
+and is not substituted. `P2_GPU_PRESENT_CAPTURE` records that target for inspection only.
+
 **Measured, as of (bs).** The per-flip interval is now split into wall time and this thread's own CPU time, and
 the gap is the host's. It showed one 1920x1080 full-target textured quad sampling a 4096x4096 surface at 83-89 ms
 per flip: the largest item in the port. `quad_ft_hash()` records that draw's per-pixel texel index and

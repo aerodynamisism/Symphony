@@ -137,6 +137,14 @@ static uint32_t *emit_sampler_sh(uint32_t *p)
     return emit(p, OP_SET_SH_REG, payload, 5u);
 }
 
+/* VGT_PRIMITIVE_TYPE lives in the uconfig file at 0x242; 4 is a triangle list and 6 a
+ * triangle strip.  The six-index test draws are lists. */
+static uint32_t *emit_primitive_type(uint32_t *p, uint32_t type)
+{
+    const uint32_t payload[2] = {0x242u, type};
+    return emit(p, 0x79u, payload, 2u);
+}
+
 static uint32_t *emit_draw_index_auto(uint32_t *p, uint32_t index_count)
 {
     const uint32_t payload[2] = {index_count, 0u};
@@ -437,6 +445,7 @@ int main(void)
             p = emit_texture(p, gpu_at(OFF_TEX_A), TEX_W, TEX_H);
         else if (run == 2)
             p = emit_texture(p, gpu_at(OFF_TEX_B), TEX_W, TEX_H);
+        p = emit_primitive_type(p, 4u);
         p = emit_draw_index_auto(p, 6u);
         const uint32_t bytes = (uint32_t)((unsigned char *)p - (g_block + OFF_CMDS));
         const char *label = run == 0 ? "HLE unbound" : (run == 1 ? "HLE texture A" : "HLE texture B");
@@ -526,7 +535,8 @@ int main(void)
             p = emit_vertex_buffer_at(p, 2, gpu_at(OFF_UV), 8u, 6u, 11u, 7u);
             p = emit_texture_sh(p, gpu_at(tex_offs[run]), TEX_W, TEX_H);
             p = emit_sampler_sh(p);
-            p = emit_draw_index_auto(p, 6u);
+            p = emit_primitive_type(p, 4u);
+        p = emit_draw_index_auto(p, 6u);
             const uint32_t bytes = (uint32_t)((unsigned char *)p - (g_block + OFF_CMDS));
             int have_pixels = 0;
             if (!submit_and_read(submit, bytes, px, &have_pixels)) {
@@ -653,6 +663,7 @@ int main(void)
         p = emit(p, OP_SET_SH_REG, shptr, 5u);
         const uint32_t constv[5] = {0x54u, gpu_at(OFF_CONST), 16u << 16, 4u, 0x20077facu};
         p = emit(p, OP_SET_SH_REG, constv, 5u);
+        p = emit_primitive_type(p, 4u);
         p = emit_draw_index_auto(p, 6u);
         const uint32_t bytes = (uint32_t)((unsigned char *)p - (g_block + OFF_CMDS));
         int have_pixels = 0;
@@ -683,6 +694,7 @@ int main(void)
         p = emit_program_bind(p, 0x08u, gpu_at(OFF_PS_REAL));
         p = emit(p, OP_SET_SH_REG, shptr, 5u);
         p = emit(p, OP_SET_SH_REG, constv, 5u);
+        p = emit_primitive_type(p, 4u);
         p = emit_draw_index_auto(p, 6u);
         if (!submit_and_read(submit, (uint32_t)((unsigned char *)p - (g_block + OFF_CMDS)),
                              px, &have_pixels)) {
@@ -713,6 +725,82 @@ int main(void)
         }
     }
 
+    /* ---- A four-index triangle strip is a quad, not one triangle ---------------------
+     * The real present copy is a four-index strip.  A triangle-list pipeline draws only
+     * its first triangle (half the target); the guest's own VGT_PRIMITIVE_TYPE 6 must
+     * select a strip so the same four indices cover all 320x200 pixels. */
+    {
+        const float ident[16] = {1.5f, 0, 0, 0, 0, 1.5f, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        memcpy(g_block + OFF_CONST, ident, sizeof ident);
+        const uint32_t shptr[5] = {0x4cu, gpu_at(OFF_VSBODY), 0u, gpu_at(OFF_ATTR), 0u};
+        const uint32_t constv[5] = {0x54u, gpu_at(OFF_CONST), 16u << 16, 4u, 0x20077facu};
+        /* A strip needs TL, TR, BR, BL in index order; the shared list has TL as its fourth
+         * record.  Replace it for this draw and restore it afterwards. */
+        const float strip_pos[2][2] = {{-0.5f, 0.5f}, {0.5f, 0.5f}}; /* index 2 = BL, 3 = BR */
+        const float strip_col[2][4] = {{1.0f, 1.0f, 1.0f, 1.0f}, {0.0f, 0.0f, 1.0f, 1.0f}};
+        const float strip_uv[2][2] = {{0.0f, 1.0f}, {1.0f, 1.0f}};
+        memcpy(g_block + OFF_POS + 2u * 8u, strip_pos, sizeof strip_pos);
+        memcpy(g_block + OFF_COL + 2u * 16u, strip_col, sizeof strip_col);
+        memcpy(g_block + OFF_UV + 2u * 8u, strip_uv, sizeof strip_uv);
+        uint32_t *p = (uint32_t *)(g_block + OFF_CMDS);
+        p = emit_program_bind(p, 0x48u, gpu_at(OFF_VS_REAL));
+        p = emit_program_bind(p, 0x08u, gpu_at(OFF_PS_REAL));
+        p = emit(p, OP_SET_SH_REG, shptr, 5u);
+        p = emit(p, OP_SET_SH_REG, constv, 5u);
+        p = emit_primitive_type(p, 6u);
+        p = emit_draw_index_auto(p, 4u);
+        int have_pixels = 0;
+        if (!submit_and_read(submit, (uint32_t)((unsigned char *)p - (g_block + OFF_CMDS)),
+                             px, &have_pixels)) {
+            ok = 0;
+        } else {
+            const struct probe strip_probes[] = {
+                {42, 27, 3, 0, 252, 12, "TL red of the four-index strip"},
+                {5, 5, 76, 51, 25, 3, "corner clear (four-index strip)"},
+            };
+            ok = check_readback(px, strip_probes, sizeof strip_probes / sizeof strip_probes[0],
+                                36000u, "four-index strip") && ok;
+        }
+        /* A second strip at 2.0 scale covers the whole 320x200 target (64,000 pixels).
+         * With a triangle-list pipeline this draw leaves half the target clear. */
+        const float full[16] = {2.0f, 0, 0, 0, 0, 2.0f, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        memcpy(g_block + OFF_CONST, full, sizeof full);
+        memcpy(g_block + OFF_POS + 2u * 8u, strip_pos, sizeof strip_pos);
+        memcpy(g_block + OFF_COL + 2u * 16u, strip_col, sizeof strip_col);
+        memcpy(g_block + OFF_UV + 2u * 8u, strip_uv, sizeof strip_uv);
+        p = (uint32_t *)(g_block + OFF_CMDS);
+        p = emit_program_bind(p, 0x48u, gpu_at(OFF_VS_REAL));
+        p = emit_program_bind(p, 0x08u, gpu_at(OFF_PS_REAL));
+        p = emit(p, OP_SET_SH_REG, shptr, 5u);
+        p = emit(p, OP_SET_SH_REG, constv, 5u);
+        p = emit_primitive_type(p, 6u);
+        p = emit_draw_index_auto(p, 4u);
+        if (!submit_and_read(submit, (uint32_t)((unsigned char *)p - (g_block + OFF_CMDS)),
+                             px, &have_pixels)) {
+            ok = 0;
+        } else {
+            const struct probe full_probes[] = {
+                {42, 27, 35, 69, 221, 20, "TL sampled colour of the full-target strip"},
+                {160, 100, 128, 254, 127, 12, "centre of the full-target strip"},
+            };
+            ok = check_readback(px, full_probes, sizeof full_probes / sizeof full_probes[0],
+                                64000u, "full-target strip") && ok;
+        }
+
+        const float br_pos[2] = {0.5f, 0.5f};
+        const float br_col[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+        const float br_uv[2] = {1.0f, 1.0f};
+        const float tl_pos[2] = {-0.5f, -0.5f};
+        const float tl_col[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+        const float tl_uv[2] = {0.0f, 0.0f};
+        memcpy(g_block + OFF_POS + 2u * 8u, br_pos, sizeof br_pos);
+        memcpy(g_block + OFF_COL + 2u * 16u, br_col, sizeof br_col);
+        memcpy(g_block + OFF_UV + 2u * 8u, br_uv, sizeof br_uv);
+        memcpy(g_block + OFF_POS + 3u * 8u, tl_pos, sizeof tl_pos);
+        memcpy(g_block + OFF_COL + 3u * 16u, tl_col, sizeof tl_col);
+        memcpy(g_block + OFF_UV + 3u * 8u, tl_uv, sizeof tl_uv);
+    }
+
     /* ---- Pixel user data through the cached module ----------------------------------
      * A pixel program that reads SGPR s0 (SH 0x0c) and exports it as a constant red
      * colour.  Two draws use the same VS/PS addresses and layout and differ only in
@@ -738,7 +826,8 @@ int main(void)
             p = emit_vertex_buffer_at(p, 2, gpu_at(OFF_UV), 8u, 6u, 11u, 7u);
             const uint32_t user[2] = {0x0Cu, values[run]};
             p = emit(p, OP_SET_SH_REG, user, 2u);
-            p = emit_draw_index_auto(p, 6u);
+            p = emit_primitive_type(p, 4u);
+        p = emit_draw_index_auto(p, 6u);
             const uint32_t bytes = (uint32_t)((unsigned char *)p - (g_block + OFF_CMDS));
             int have_pixels = 0;
             if (!submit_and_read(submit, bytes, px, &have_pixels)) {

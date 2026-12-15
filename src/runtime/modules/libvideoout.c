@@ -434,6 +434,34 @@ long p2_vo_dump_composition(int index, const uint8_t *source, uint32_t sw, uint3
     return -1;
 }
 
+/* P2_GPU_PRESENT_CAPTURE=<png> + P2_GPU_PRESENT_CAPTURE_AT=<flip>: the translated backend's
+ * final target at that flip, before any host composition. Read-only evidence for the present
+ * source: it does not write the flip buffer. */
+static int capture_gpu_present(const char *path)
+{
+    const size_t bytes = 1920u * 1080u * 4u;
+    uint8_t *px = (uint8_t *)malloc(bytes);
+    if (!px)
+        return 0;
+    unsigned w = 0, h = 0;
+    int content = 0;
+    if (p2_gnm_gpu_read_frame(px, bytes, &w, &h)) {
+        for (size_t i = 0; i < (size_t)w * h * 4u && !content; i += 4u) {
+            const int zero = !px[i] && !px[i + 1u] && !px[i + 2u];
+            const int clear = px[i] >= 74u && px[i] <= 79u && px[i + 1u] >= 49u &&
+                              px[i + 1u] <= 53u && px[i + 2u] >= 23u && px[i + 2u] <= 28u;
+            if (!zero && !clear)
+                content = 1;
+        }
+        if (content && write_png(path, w, h, px, w * 4u) == 0)
+            fprintf(stderr, "[hle] translated present target -> %s (%ux%u)\n", path, w, h);
+        else
+            content = 0;
+    }
+    free(px);
+    return content;
+}
+
 static long dump_frame(const p2_vo_port *p, uint32_t index)
 {
     if (!p->buffers[index] || !p->width || !p->height)
@@ -4241,6 +4269,18 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
                 fprintf(stderr, "[hle] flip #%lu: buffer %u had no copy since the previous flip; "
                                 "filled it from the guest's last composed source\n",
                         g_flips_total, (unsigned)buffer_index);
+        }
+    }
+    /* Diagnostic: the translated backend's own final target for this flip. Disabled unless a
+     * path is set; it changes no presented byte. */
+    {
+        const char *path = getenv("P2_GPU_PRESENT_CAPTURE");
+        static int captured;
+        if (path && path[0] && !captured) {
+            const char *at_env = getenv("P2_GPU_PRESENT_CAPTURE_AT");
+            const unsigned long at = at_env && at_env[0] ? strtoul(at_env, NULL, 0) : 1ul;
+            if (g_flips_total >= at)
+                captured = capture_gpu_present(path);
         }
     }
     if (dump_frame(p, buffer_index) < 0)

@@ -1019,8 +1019,19 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
         return false;
     }
 
+    VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    switch (draw.primitive_type) {
+    case 4u: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; break;
+    case 6u: topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP; break;
+    default:
+        snprintf(err, err ? err_len : 0,
+                 "translated draw: VGT_PRIMITIVE_TYPE %u is not a triangle list or strip",
+                 draw.primitive_type);
+        return false;
+    }
+
     PipelineKey key;
-    key.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    key.topology = topology;
     key.vs_hash = hashSpirv(*draw.vs);
     key.ps_hash = hashSpirv(*draw.ps);
     key.rt_format = config_.swapchain_format;

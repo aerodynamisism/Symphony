@@ -884,6 +884,7 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
     }
     draw.indices = indices.data();
     draw.index_count = index_count;
+    draw.primitive_type = state_.pipeline.primitive_type;
 
     char err[160] = {0};
     if (!renderer_->drawTranslated(draw, err, sizeof err)) {

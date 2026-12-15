@@ -131,3 +131,12 @@ Local fixes recorded
   this port's own.  The VS S_BUFFER_LOAD window at sbase other than 4 is already refused by
   name in shader_translator.cpp:1069-1087; gpu/ has no driver-constant or
   VGT_SHADER_STAGES-style constant input.
+- 2026-12-15 (ou): renderer.hpp/cpp and command_processor.cpp carry the guest's
+  VGT_PRIMITIVE_TYPE into TranslatedDraw and the pipeline key.  Value 4 maps to
+  VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST and 6 to TRIANGLE_STRIP; any other value is refused by
+  number.  Before this, translated draws always used a triangle list, so a four-index guest strip
+  drew one triangle and half its quad.  The mapping is local: the reference sweep (docs/
+  BLOCKER-REFERENCES.md (ou)) found the register and its PRIM_TYPE field, but no checkout maps
+  the values to Vulkan topologies.  src/runtime/modules/libvideoout.c and libgnmdriver.c add the
+  read-only P2_GPU_PRESENT_CAPTURE probe (the backend target at a flip); it writes no presented
+  byte.

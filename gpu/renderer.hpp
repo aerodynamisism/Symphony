@@ -229,6 +229,10 @@ public:
         uint32_t ps_constant_count = 0;
         const uint16_t* indices = nullptr;
         uint32_t index_count = 0;
+        /* Guest VGT_PRIMITIVE_TYPE (uconfig 0x242).  The translated pipeline must use the
+         * guest's topology: a four-index triangle strip on a triangle-list pipeline draws
+         * only its first triangle. */
+        uint32_t primitive_type = 6;
     };
     bool drawTranslated(const TranslatedDraw& draw, char* err, size_t err_len);
 

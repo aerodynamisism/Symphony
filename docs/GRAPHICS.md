@@ -142,6 +142,13 @@ cache hit whose module has pixel constant reads but no block, fail closed by SGP
 and count. The module key still contains only program bytes through `s_endpgm`, stage, vertex
 components and fetch body, so no constant value can compile or split a module.
 
+Since `(ou)` a translated draw also uses the guest's primitive type. `VGT_PRIMITIVE_TYPE` 4 is a
+triangle list and 6 a triangle strip in the pipeline key (`gpu/renderer.cpp:1022-1034`); other
+values fail closed by number. The earlier pipeline always used a list, so the real present copy's
+four-index strip drew only one triangle: the 320x200 readback showed 32,000 pixels, which is half
+of the target's 64,000. The real readback now covers all 64,000 pixels. The flip still presents
+the software composed page (`p2_vo_present_flip`), not the translated target.
+
 Run over those four vertices, the guest's own program (four `S_BUFFER_LOAD_DWORDX4` into `s0`, `s4`, `s12`, `s8`,
 then `V_MUL_F32` x4 and `V_MAC_F32` x12, then three `EXP`) produces
 

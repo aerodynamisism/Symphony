@@ -205,6 +205,7 @@ int p2_vo_surface(uint32_t *width, uint32_t *height, uint32_t *pitch);
 /* 1 once the graphics stage has composed a frame into a registered scanout buffer, so the
  * frame dump only reports flips that follow a composition. */
 int p2_gpu_present_composed(void);
+int p2_gnm_gpu_read_frame(void *dst, size_t bytes, unsigned *w, unsigned *h);
 unsigned long p2_gpu_present_seq(void);
 int p2_gpu_present_buffer(void);
 long p2_vo_dump_composition(int index, const uint8_t *source, uint32_t sw, uint32_t sh,

@@ -16398,6 +16398,26 @@ void *p2_gnm_gpu_context(void)
     return g_gnm_gpu;
 }
 
+/* Read the translated frame the backend has drawn so far, BGRA top-down. The caller
+ * supplies the configured extent; 0 means no backend or no frame. */
+int p2_gnm_gpu_read_frame(void *dst, size_t bytes, unsigned *w, unsigned *h)
+{
+    p2_gpu *gpu = g_gnm_gpu;
+    if (!gpu || !dst)
+        return 0;
+    const unsigned width = gnm_gpu_dim("P2_GPU_BACKEND_WIDTH", 320u);
+    const unsigned height = gnm_gpu_dim("P2_GPU_BACKEND_HEIGHT", 200u);
+    if (bytes < (size_t)width * height * 4u)
+        return 0;
+    if (p2_gpu_read_pixels(gpu, dst, (size_t)width * height * 4u) != 0)
+        return 0;
+    if (w)
+        *w = width;
+    if (h)
+        *h = height;
+    return 1;
+}
+
 void p2_gnm_gpu_shutdown(void)
 {
     pthread_mutex_lock(&g_gnm_gpu_lock);
@@ -16417,6 +16437,11 @@ static void gnm_gpu_submit(uint32_t gpu_addr, const uint8_t *cb, uint32_t len)
 void *p2_gnm_gpu_context(void)
 {
     return NULL;
+}
+int p2_gnm_gpu_read_frame(void *dst, size_t bytes, unsigned *w, unsigned *h)
+{
+    (void)dst; (void)bytes; (void)w; (void)h;
+    return 0;
 }
 void p2_gnm_gpu_shutdown(void) {}
 #endif /* P2_HAVE_GPU */
