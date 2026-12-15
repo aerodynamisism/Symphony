@@ -140,6 +140,18 @@ static int np_signed_in(void)
     return np_state() == P2_NP_STATE_SIGNED_IN;
 }
 
+static void np_online_id(unsigned char out[P2_NP_ONLINE_ID_SIZE]);
+
+int p2_np_signed_in(void)
+{
+    return np_signed_in();
+}
+
+void p2_np_online_id_current(unsigned char out[20])
+{
+    np_online_id(out);
+}
+
 /* The online id of this host's user: the account's name, upper case, at most 16
  * characters, NUL-terminated with a terminator of -1 - the layout `OrbisNpOnlineId`
  * uses (`char data[16]; s8 term; s8 dummy[3]`). It is the same account

@@ -10,6 +10,8 @@ State legend: **done**, **in progress**, **queued**.
 
 ## Current state
 
+- Current stop (pd): **Gate 3 is NOT MET; plain Cross on the default STORE now reaches the store's offline error screen instead of self-closing.** Ported `libSceNpWebApi` (11 imports: signed-in context, request ids, honest `NOT_SIGNED_IN 0x80552907`), `libSceMsgDialog` (5 imports: polled system/user dialog state machine, `TRC_EMPTY_STORE` -> "No product available in the store.", RGBA modal panel drawn in `p2_vo_present_flip`) and `libSceNpCommerce` (7 imports: polled offline dialog, store icon). Tests 42/42 (43/43 with `pass_commit`), build warning-clean. Fresh 45 s guest run (`work/logs/pd_store.log`): Cross at 33.025 s, MainMenu+0x48 4->5->0->1->0 gate writes, `sceNpWebApiSendRequest` `NOT_SIGNED_IN`, `sceMsgDialogOpen mode 3`, front manager state 2 with `StoreStateController[+0x19]=1`, overlay drawn; captured store frame flips 1400-1429, 40.5 flips/s, flip 1420 = 21,124 colours, 100.0 % non-black. Open: B63 leading cell, B75 Singleplayer `+0x118=0x9` loader/white transition, pad accept for the system dialog, real PSN catalog (not faked).
+- Previous stop (oy): **Gate 3 is NOT MET; the title path now runs at 60 fps.** The readable-span
 - Current stop (oy): **Gate 3 is NOT MET; the title path now runs at 60 fps.** The readable-span
   table in `p2_mem_readable()` is cached (a 20 ms rebuild floor, atomic lock), removing a
   per-call `/proc/self/maps` parse from `front_mapped()` on the flip path
@@ -873,7 +875,7 @@ Measured (js): a Cross press now moves the front end. The press starts the
 pump `0x40014030` runs (4 hits), and the screen switch moves `state(0x220) 0 -> 1 -> 2`, reaches 5 and
 falls back to 2. The exit criterion stays unmet: no menu is installed and no pad is opened.
 
-## M5 — Saves, dialogs, content — in progress (10)
+## M5 — Saves, dialogs, content — in progress (15)
 
 `libSceSaveData` and the save-data dialog writing PS4-format saves,
 `libSceAppContent` for the five add-ons in `Game/DLC/`, the launcher (game folder,
@@ -891,9 +893,12 @@ polled state machines (ko). `libSceSaveData` implements the three exports the ap
 check calls - initialize, an empty directory search, terminate ((ga), `docs/MODULES.md`) - so that
 check now gets a result instead of a bare 0; the mount, read and write side, the dialog's file side,
 the launcher and the `user/` layout are still planned. The title transition is measured to wait on
-the engine's save-data dialog, which no reached code opens ((ga)).
+the engine's save-data dialog, which no reached code opens ((ga)). (pd) adds `libSceMsgDialog` as a
+polled system/user dialog state machine with a modal RGBA system panel drawn over the guest's
+presented frame (`src/runtime/modules/libmsgdialog.c`, `libvideoout.c:4482`), guest-verified on the
+STORE `TRC_EMPTY_STORE` dialog (`work/logs/pd_store.log:2948,2960`).
 
-## M6 — Network, trophies, packaging — in progress (25)
+## M6 — Network, trophies, packaging — in progress (35)
 
 `libSceNpTrophy`, `libSceNet` and `libSceNetCtl` for RakNet, graceful failure for
 `libSceNp*`, packaging (AppImage and folder zip) and a performance pass.
@@ -906,8 +911,12 @@ State: the socket layer is real (mn). `libSceNet`'s sixteen imports and the ten
 descriptor table shared by files and sockets, and `libSceNetCtlGetInfo` reads this
 machine's link state. The engine's RakNet socket is created, configured and bound;
 the receive loop has not started yet. `libSceNpTrophy` and packaging are not
-started, and the 6 calls still answered 0 (Remoteplay, Ssl, Http, NpWebApi,
-NpMatching2, VoiceQoS) are this phase's next work.
+started, and the 5 calls still answered 0 (Remoteplay, Ssl, Http,
+NpMatching2, VoiceQoS) are this phase's next work. (pd) ports `libSceNpWebApi`
+(11 imports, real context/request lifecycle with honest offline
+`NOT_SIGNED_IN 0x80552907`) and `libSceNpCommerce` (7 imports), guest-verified
+on the STORE offline error path (`work/logs/pd_store.log:2946-2948`); the real
+PSN catalog needs a signed-in session and is not faked.
 
 ## Non-goals
 

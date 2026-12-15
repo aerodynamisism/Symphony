@@ -97,6 +97,17 @@ int p2_host_mac(uint8_t mac[6]);
 /* libSceErrorDialog: the dialog the engine opens when something fails, whose status
  * poll must reach FINISHED (see liberrordialog.c). */
 extern const p2_hle_export p2_hle_errordialog[];
+extern const p2_hle_export p2_hle_npwebapi[];
+extern const p2_hle_export p2_hle_msgdialog[];
+extern const p2_hle_export p2_hle_npcommerce[];
+
+/* The signed-in identity and its NpId, shared with the NpWebApi context model. */
+int p2_np_signed_in(void);
+void p2_np_online_id_current(unsigned char out[20]);
+
+/* libSceMsgDialog overlay presentation (libmsgdialog.c), called by the presenter. */
+int p2_msgdialog_draw_rgba(uint8_t *pixels, uint32_t width, uint32_t height, uint32_t pitch);
+int p2_msgdialog_overlay_text(char *out, size_t size);
 
 /* libSceNet and the socket half of libScePosix (see libnet.c). */
 extern const p2_hle_export p2_hle_libnet[];

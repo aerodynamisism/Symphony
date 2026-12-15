@@ -52,15 +52,15 @@ Fios2's mounts.
 | `libSceSaveData` | P1 | save slots; the Sexy engine wraps results in `SceSaveDataDialogResult` | partial: the three imports the guest calls are implemented ((ga)) and `DirNameSearch` now reads a real host-backed store ((ar), unit-tested); mount, read and write are not called yet |
 | `libSceSaveDataDialog` | P1 | the save/overwrite dialog the engine raises | partial: six imported exports implemented and unit-tested, not yet called by the guest ((ko)) |
 | `libSceCommonDialog` | P2 | message and error dialogs | partial: `sceCommonDialogInitialize` implemented and unit-tested, (ko) |
-| `libSceMsgDialog` | P2 | "corrupt save" and similar | unknown |
+| `libSceMsgDialog` | P2 | empty-store system message, "corrupt save" and similar | implemented/unit-tested/guest-verified (pd): system+user dialog state machine and RGBA system panel overlay |
 | `libSceErrorDialog` | P2 | fatal error path | unknown |
 | `libSceAppContent` + `libSceAppContentUtil` | P2 | enumerates installed add-ons (5 in `Game/DLC/`) | done: the three imported exports ((ks), (mb)) |
 | `libSceNpManager` | P2 | login state for online play | unknown |
 | `libSceNpScore` + `libSceNpScoreRanking` | P2 | leaderboards — network only, must fail cleanly | unknown |
 | `libSceNpTrophy` | P2 | trophies (`sce_sys/trophy/` present) | planned (M6) |
 | `libSceNpMatching2` | P2 | matchmaking for online party modes | unknown |
-| `libSceNpWebApi` | P2 | REST calls (`/v1/users/...` strings) | planned |
-| `libSceNpCommerce` | P3 | store UI entry points | P3 |
+| `libSceNpWebApi` | P2 | REST calls (`/v1/users/...` strings) | implemented/unit-tested/guest-verified (pd): lib/user contexts, request ids, honest `NOT_SIGNED_IN 0x80552907` SendRequest, status/body/header/delete |
+| `libSceNpCommerce` | P3 | store UI entry points | implemented/unit-tested (pd): polled commerce dialog state machine, offline result, store-icon show/hide |
 | `libSceNpProfileDialog`, `libSceInvitationDialog` | P3 | PSN UI | P3 |
 | `libSceHttp` + `libSceSsl` | P3 | HTTP client for the above | planned (M6) |
 | `libSceNet` + `libSceNetCtl` | P3 | RakNet sockets for PopNet (`RakPeer.cpp`, `CPopNet*`). Cross-version evidence (REFERENCES.md): a failed `RakPeer::Startup` destroyed the game's app object and later code used the dangling pointer, so "no network" is not a safe answer here | planned (M6) |
@@ -4384,3 +4384,30 @@ and `[gnm-cost]` every 200 buffers (`libgnmdriver.c:15345-15386`; resolve / soft
 gpu backend); `[cost]` splits `hle submit` into start/begin/retire
 (`libgnmdriver.c:18528-18553`, `:4780-4795`). Guest-verified: 2,078 flips in 45 s, title-phase
 median 16.7 ms (59.92 flips/s), 20 s headless probe 59.1 flips/s. Status `done`.
+
+## (pd) libSceNpWebApi, libSceMsgDialog, libSceNpCommerce — STORE offline presentation
+
+`src/runtime/modules/libnpwebapi.c` (exports at `:504-527`) ports the shadPS4 NpWebApi
+context/request lifecycle to the image's 11 imported NIDs: positive lib context ids from
+`sceNpWebApiInitialize` (`:161`), signed-in profile/online-id check in
+`sceNpWebApiCreateContext` (`:224`; helpers `libnpmanager.c:143-155`), request ids
+`((s64)titleUserCtxId<<32)|counter` from `sceNpWebApiCreateRequest` (`:296`), and the honest
+offline `sceNpWebApiSendRequest` answer `0x80552907 NOT_SIGNED_IN` (`:396`, the reference's
+answer with no PSN session). Status/body/header reads report no response; deletes and terminate
+validate ids and return the reference error codes (`shadPS4 np_error.h:446-476`).
+
+`src/runtime/modules/libmsgdialog.c` implements Initialize/Open/UpdateStatus/GetResult/Terminate/
+Close/GetStatus. `SYSTEM_MSG` mode 3 with `sysMsgType=0` is `TRC_EMPTY_STORE` ->
+"No product available in the store." (`shadPS4 msgdialog_ui.cpp:177`). The dialog runs a polled
+state machine (RUNNING -> FINISHED, OK button result 1). While it runs,
+`p2_msgdialog_draw_rgba` (`:433`) is called from `p2_vo_present_flip` (`libvideoout.c:4482`)
+after the translated target is presented and draws the modal system panel into the RGBA scanout
+buffer. Unit/guest-verified: `tests/test_npwebapi.c`, `work/logs/pd_store.log:2948,2951,2960`,
+`out/frames/pd_store/frame-0020.png` (21,124 colours, 100 % non-black, dialog over the store's
+dimmed overlay).
+
+`src/runtime/modules/libnpcommerce.c` ports the 7 commerce imports as a polled dialog state
+machine with an honest offline/cancel result and store-icon show/hide state. Registered in
+`src/runtime/modules.c:20` and declared in `src/runtime/modules.h:101-109`; `src/CMakeLists.txt`
+lists the three new sources. Tests: ctest `npwebapi` (`tests/test_npwebapi.c`) covers all three
+modules; 42/42 ctest (43/43 with `pass_commit`).

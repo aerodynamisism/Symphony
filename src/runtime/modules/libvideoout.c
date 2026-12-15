@@ -4475,6 +4475,12 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
      * this flip presents, fill the registered flip buffer from that target. It replaces the
      * software composed page for this flip; P2_GPU_PRESENT=0 keeps the old behaviour. */
     present_translated_target(p, buffer_index);
+    /* The system message dialog is drawn by the platform over the app's frame. This port
+     * has no ImGui layer, so the dialog paints into the presented RGBA scanout buffer here,
+     * after the guest's target has been read back and before the frame is captured/presented. */
+    if (buffer_index < P2_VO_MAX_BUFFERS && p->buffers[buffer_index])
+        p2_msgdialog_draw_rgba((uint8_t *)(uintptr_t)p->buffers[buffer_index], p->width, p->height,
+                               p->pitch ? p->pitch : p->width * 4u);
     /* Diagnostic: the translated backend's own final target for this flip. Disabled unless a
      * path is set; it changes no presented byte. */
     {

@@ -57,7 +57,7 @@
       "Next: find why SingleplayerModeState stops loading at +0x118=0x9 and why the StoreStateController activation alone only sets +0x19=1; locate the guest glyph/run-split entry behind B63."
     ]
   },
-  "stop": "(pc) Settled menu frame at flip 1183 draws the full button/label set (pc29.log); earlier missing draws were mid-animation capture. Fixed CB_BLEND0_CONTROL factors/ops (blend_state.hpp, renderer.cpp:1116-1129), unit-tested and guest-verified; B63 stays open. Second Cross after D-pad Up enters state 3 and Singleplayer load (+0x118=0x9), then stays white (B75). Gate 3 NOT MET.",
+  "stop": "(pd) Plain Cross on STORE leaves MainMenuStateController into the store offline error screen: NpWebApi/MsgDialog/NpCommerce ported (11+5+7 imports), SendRequest answers NOT_SIGNED_IN 0x80552907, TRC_EMPTY_STORE system dialog opened and drawn over the store overlay; flip 1420 = 21,124 colours, 100 % non-black, 40.5 flips/s. Tests 42/42 (43/43 with pass_commit), build warning-clean; B63 and B75 stay open. Gate 3 NOT MET.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -92,7 +92,7 @@
     {
       "name": "HLE runtime (libc, libkernel)",
       "value": 100,
-      "detail": "355 exports; 21.19 M calls, 13 zero answers; all traced imports return non-zero except the known ENOSYS set (measured (iz)).",
+      "detail": "(pd) libSceNpWebApi (11), libSceMsgDialog (5) and libSceNpCommerce (7) implemented and registered; 385 exports in HLE.",
       "gap": "none"
     },
     {
@@ -110,15 +110,15 @@
     {
       "name": "Audio, input, save, profile",
       "value": 90,
-      "detail": "(pc) single press reaches the settled menu (flip 1183); a later Cross after D-pad Up enters state 3 and starts SingleplayerModeState load (+0x118=0x9) before the white transition; plain Cross on STORE sets +0x19=1 only.",
-      "gap": "SingleplayerModeState loader stalls at +0x118=0x9 (B75); plain STORE activation does not transition; connected fix not guest-verified without a keyboard-less host"
+      "detail": "(pd) plain Cross on STORE draws the system empty-store dialog over the store overlay (flip 1420, 21,124 colours, 100.0 % non-black); Singleplayer still stalls in B75.",
+      "gap": "B75 Singleplayer +0x118=0x9; MsgDialog pad OK not wired; real PSN catalog needs a session"
     }
   ],
-  "next_measurement": "Find why SingleplayerModeState stalls at +0x118=0x9 and why STORE activation sets only +0x19=1 (B75); locate the guest glyph/run-split entry behind B63.",
+  "next_measurement": "Add pad accept/close for the system MsgDialog and verify the store returns cleanly after OK; then continue Singleplayer mode load (+0x118=0x9, B75) and locate the guest glyph entry for B63.",
   "verified": [
-    "(pa) test_pump_gate ok; pa1/pa2 exit 0; second press writes +0x48 4/5/0/1, hits 0x403b154a; single-press +0x48 NOT observed.",
     "(pb) test_pad ok; pb2 exit 0: switch state 2, post-press frames differ from title, +0x48=0; connected fix unit-tested only.",
-    "(pc) test_blend_state ok; gnm_hle alpha A191 ok; pc29 frame flip 1183 full menu; pc26/pc27 state 3 white; pc30 +0x19=1."
+    "(pc) test_blend_state ok; gnm_hle alpha A191 ok; pc29 frame flip 1183 full menu; pc26/pc27 state 3 white; pc30 +0x19=1.",
+    "(pd) test_npwebapi ok; pd_store.log exit 0: NOT_SIGNED_IN, TRC_EMPTY_STORE done, flip 1420 21,124 colours 100.0 %, 40.5 flips/s."
   ],
   "phases": [
     {
@@ -144,12 +144,12 @@
     {
       "name": "M5 save, dialogs, content",
       "state": "in progress",
-      "value": 10
+      "value": 15
     },
     {
       "name": "M6 network, trophies",
       "state": "in progress",
-      "value": 25
+      "value": 35
     }
   ]
 }

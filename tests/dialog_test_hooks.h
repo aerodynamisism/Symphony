@@ -10,5 +10,10 @@
 
 void p2_commondialog_reset(void);
 void p2_savedatadialog_reset(void);
+void p2_msgdialog_reset(void);
+void p2_msgdialog_advance_ms(unsigned ms);
+void p2_npwebapi_reset(void);
+void p2_npcommerce_reset(void);
+void p2_npcommerce_advance_ms(unsigned ms);
 
 #endif

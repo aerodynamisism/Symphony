@@ -5661,3 +5661,27 @@ capture was the title/menu transition;
 `work/logs/pc24.log` at flip 1180 still shows the menu mid-animation (no bottom pills), and
 `/tmp/pc29post` at flip 1183 shows the settled frame. No port draw is missing from the menu.
 
+## (pd) — plain Cross on STORE: NpWebApi, MsgDialog and NpCommerce
+
+**Reference files.** `shadPS4/src/core/libraries/np/np_web_api/np_web_api.cpp:539,969`
+(`sceNpWebApiSendRequest` export), `np_web_api/np_web_api_internal.cpp:776` (signed-in check
+`NOT_SIGNED_IN`), `:1852` (header lookup returns OK with empty value on a missing header),
+`shadPS4/src/core/libraries/np/np_error.h:446-476` (error codes `0x80552901..0x8055291F`),
+`shadPS4/src/core/libraries/system/msgdialog_ui.cpp:177` (`TRC_EMPTY_STORE` text "No product
+available in the store."), `shadPS4/src/core/libraries/system/msgdialog.cpp` (mode 3 system
+dialog), `shadPS4/src/core/libraries/np/np_commerce/np_commerce.cpp:21,66,87,176` (commerce
+dialog lifecycle and exports).
+
+**Reference sweep.** `python3 tools/ref_search.py 'sceNpWebApiSendRequest NOT_SIGNED_IN
+np_web_api' 'sceMsgDialogOpen TRC_EMPTY_STORE No product available in the store'
+'sceNpCommerceDialogInitialize Open UpdateStatus'`: NOT COVERED for all three phrases by all 21
+checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The behaviour is taken from the
+shadPS4 files above; no upstream file was copied verbatim.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| B76: plain Cross on STORE self-closed with no drawn next screen | all 11 `libSceNpWebApi`, 5 `libSceMsgDialog` and 7 `libSceNpCommerce` imports were unimplemented (returned 0): CreateContext found no signed-in user, CreateRequest never wrote a request id, SendRequest faked success without a response, and MsgDialog had no polled system-dialog state or overlay | `libSceNpManager` signed-in state/online id, `OrbisHttpTransaction` at `0x405f284f`, `OrbisMarketplaceDriver`, `OrbisNetworkConnectivityDriver` | **closed for the offline presentation (pd)**: ported `libnpwebapi.c:161-427` (`NOT_SIGNED_IN 0x80552907`, request ids `((s64)ctx<<32)|n`), `libmsgdialog.c:141-500` (`TRC_EMPTY_STORE` "No product available in the store.", RUNNING/FINISHED, RGBA modal drawn by `libvideoout.c:4482`), `libnpcommerce.c:1-240`; online catalog still needs a real PSN session and is not faked | `tests/test_npwebapi.c` (npwebapi ctest) passes; fresh guest run `work/logs/pd_store.log` exit 0: Cross 33.025 s (`:2934`), CreateRequest/SendRequest `NOT_SIGNED_IN` (`:2946-2947`), `sceMsgDialogOpen mode 3` (`:2948`), front manager state 2 with `StoreStateController[+0x19]=1` (`:2951`) after MainMenu+0x48 4->5->0->1->0 gate writes (`:2936-2949`), overlay drawn (`:2960`), `/tmp/store_final/frame-0020.png` = 21,124 colours, 100.0 % non-black, 40.5 flips/s |
+| B75: Singleplayer transition stays white / `+0x118=0x9` (and the path with a pending store response holding state 5) | after the menu Cross with D-pad Up the second press enters `state(0x220)=3 ... +0x48=2` and starts `21SingleplayerModeState` load (`+0x118=0x9`), then stays white; the plain STORE press now reaches its original offline dialog instead (B76 closed) | `21SingleplayerModeState` loader, dialogs/UI input, B63 | open; the STORE offline branch no longer self-closes (pd) | `work/logs/pc26.log:3009`, `work/logs/pc27.log`; `work/logs/pd_store.log:2951` for the STORE branch |
+| B63: every text run loses its first letter | guest text layout emits no quad for the first capital of each uppercase run | the guest's own glyph/run-split emit | open; unchanged (pd) | `work/logs/pc29.log`, `/tmp/pc29post/frame-0003.png`; the system dialog overlay uses the port's own 5x7 font, while the guest store panel behind it still shows the guest's clipped runs |

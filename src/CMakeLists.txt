@@ -29,6 +29,9 @@ add_library(p2core STATIC
   runtime/modules/libsavedatadialog.c
   runtime/modules/libsavedata.c
   runtime/modules/libnpmanager.c
+  runtime/modules/libnpwebapi.c
+  runtime/modules/libmsgdialog.c
+  runtime/modules/libnpcommerce.c
   runtime/modules/libappcontent.c
   runtime/modules/librtc.c
   runtime/modules/ehexcept.c

@@ -177,6 +177,13 @@ target_link_libraries(test_errordialog PRIVATE p2core)
 p2_warnings(test_errordialog)
 add_test(NAME errordialog COMMAND test_errordialog)
 
+# libSceNpWebApi's context/request lifecycle and offline SendRequest answer, the
+# libSceMsgDialog empty-store system dialog and its overlay, and libSceNpCommerce.
+add_executable(test_npwebapi test_npwebapi.c)
+target_link_libraries(test_npwebapi PRIVATE p2core)
+p2_warnings(test_npwebapi)
+add_test(NAME npwebapi COMMAND test_npwebapi)
+
 # The draw classifier that decides identity copy vs textured quad vs refusal: every one of the
 # frame's 38 UI draws samples a full-size surface, so classifying by the source's size copied the
 # whole surface and ignored the draw (2026-12-09 (mq)).

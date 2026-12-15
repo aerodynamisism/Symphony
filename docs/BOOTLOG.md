@@ -24884,3 +24884,109 @@ the loader and that white transition are the next Gate 3 blockers.
 **Next measurement.** Find why the pending `SingleplayerModeState` loader stops at `+0x118=0x9`
 (and why `StoreStateController` activation alone only sets `+0x19=1`), and locate the guest glyph
 entry that omits the first capital of each uppercase run (B63).
+
+## (pd) — plain Cross on STORE reaches the offline store error screen: NpWebApi, MsgDialog and NpCommerce ported; the empty-store system dialog is drawn over the store overlay
+
+**Current state.** Gate 3 is NOT MET. A plain Cross on the settled main menu's default STORE
+highlight now leaves `23MainMenuStateController` and reaches the store's offline error
+presentation. In a fresh 45 s run (`work/logs/pd_store.log`), the press at 33.025 s
+(`pd_store.log:2934`) writes MainMenuStateController+0x48 4 -> 5 -> 0 -> 1 -> 0 at the gate
+(`0x402f7e43`, `0x402f7bd0`, `0x402f75b3`, `0x402f7672`, `0x402f6b03`; `pd_store.log:2936-2949`),
+the commerce transaction fails honestly with `NOT_SIGNED_IN 0x80552907`
+(`pd_store.log:2946-2947`), `sceMsgDialogOpen` opens the system `TRC_EMPTY_STORE` message
+(`pd_store.log:2948`), the front manager returns to state 2 with the store's exit flag
+`StoreStateController+0x19=1` (`pd_store.log:2951`), and the modal dialog is drawn over the store
+overlay (`pd_store.log:2960`). The captured frame `/tmp/store_final/frame-0020.png`
+(`out/frames/pd_store/frame-0020.png`, flip 1420) is the dimmed menu with the store's blue
+overlay panel and the system dialog box "PLAYSTATION STORE / NO PRODUCT AVAILABLE IN THE STORE. /
+OK": 21,124 distinct colours, 2,073,600 non-black pixels (100.0 %), no white frame. Flips keep
+running at 40.5/s over the presenting span. The front manager state 5 is a one-frame handoff on
+the main thread (state 2 reads MainMenu+0x48=1, state 5 reads StoreStateController+0x19), and it
+closes before the next flip, so the per-flip `[frontmgr]` probe prints the state-2 line with
+`[+0x19]=1` and not a separate state-5 line in this run; its entry is the MainMenu+0x48=5 gate
+write at `0x402f7bd0` (`pd_store.log:2939`), and the previous pass's `work/logs/js11.log:100826`
+is the slow-response case where state 5 persisted across flips.
+
+**Root cause.** All 11 `libSceNpWebApi`, 5 `libSceMsgDialog` and 7 `libSceNpCommerce` imports
+were unimplemented and answered 0. `OrbisHttpTransaction`'s `sceNpWebApiCreateContext` therefore
+had no signed-in user context, `sceNpWebApiCreateRequest` never wrote a request id,
+`sceNpWebApiSendRequest` appeared to succeed with no response, and the app's store path showed the
+offline failure as a bare `+0x19=1` self-close instead of opening the system empty-store dialog.
+MsgDialog's `UpdateStatus` stayed at NONE and nothing drew the system dialog over the guest's
+frame.
+
+**Shipped fix — `libSceNpWebApi`, `libSceMsgDialog`, `libSceNpCommerce` (real behaviour port).**
+- `src/runtime/modules/libnpwebapi.c:161,224,274,296,396` (exports at `:504-527`): Initialize
+  returns a positive lib context id; CreateContext validates the signed-in profile and its
+  `OrbisNpOnlineId` against `sceNpManager` (`p2_np_signed_in`/`p2_np_online_id_current`,
+  `libnpmanager.c:143-155`) and returns `(libCtxId<<16)|userIdx`; CreateRequest allocates
+  `((s64)titleUserCtxId<<32)|counter`, validates and stores group/path/method/content, writes the
+  request id; SendRequest answers `0x80552907 NOT_SIGNED_IN` — the reference's answer when there
+  is no PSN session (`shadPS4 np_web_api_internal.cpp:776`) — instead of faking a response;
+  GetHttpStatusCode writes 0, ReadData returns 0, header lookups report an empty value/zero
+  length; DeleteRequest/DeleteContext/Terminate clean state and return the reference error codes
+  (`np_error.h:446-476`).
+- `src/runtime/modules/libmsgdialog.c:141,216,433` (+ `libmsgdialog.h`): Initialize/Open/
+  UpdateStatus/GetResult/Terminate/Close/GetStatus for `SYSTEM_MSG` (`mode 3`) and user text.
+  `systemMsgParam.sysMsgType=0` maps to `TRC_EMPTY_STORE` ->
+  "No product available in the store." (`shadPS4 msgdialog_ui.cpp:177`). UpdateStatus is a
+  polled state machine (RUNNING -> FINISHED after the display window, OK button result 1, or an
+  explicit accept), and `p2_msgdialog_draw_rgba` draws a modal RGBA system panel (dim, panel,
+  title, 5x7 uppercase text, OK button) into the scanout buffer in `p2_vo_present_flip`
+  (`libvideoout.c:4482`) while the dialog runs.
+- `src/runtime/modules/libnpcommerce.c:70-238`: the seven commerce imports as a real polled
+  dialog state machine with honest offline result and store-icon show/hide state.
+- Registration: `src/runtime/modules.h:101-109`, `src/runtime/modules.c:20`,
+  `src/CMakeLists.txt` (three new sources). `libSceNpCommerce` and `libSceMsgDialog` stay
+  available to other screens instead of falling through to the unimplemented path.
+- The temporary `[store]` probe is gone: `git diff src/runtime/modules/libgnmdriver.c` is empty.
+
+**New test.** `tests/test_npwebapi.c:1-300` (registered in `tests/CMakeLists.txt`, `npwebapi`,
+test hooks `tests/dialog_test_hooks.h`) drives every export through its image NID: signed-in
+CreateContext, CreateRequest request-id layout, SendRequest `NOT_SIGNED_IN`, status/body/header
+reads, DeleteContext/Terminate error codes, MsgDialog `TRC_EMPTY_STORE` text, RUNNING ->
+FINISHED, OK result `{mode 3, result 0, button 1}`, overlay draw refusal under 640x360 and a
+drawn 640x360 frame, plus NpCommerce lifecycle and icon calls.
+
+**Build and tests.** `cmake --build build -j$(nproc)` exits 0, warning-clean.
+`ctest --test-dir build -E pass_commit --output-on-failure` is **42/42**, including the new
+`npwebapi` case (43/43 with `pass_commit` after the commit). Fresh guest run:
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_PAD_SCRIPT="18000:4000,24000:0,33000:4000,36000:0"
+P2_FRAME_DIR=/tmp/store_final P2_FRAME_DUMP=30 P2_FRAME_AFTER=1400 ./build/src/p2boot
+Game/CUSA00743 --timeout 45` exits 0 with 1,430 flips (last captured flip 1429), 40.5 flips/s
+over the presenting span, 30 PNGs at flips 1400-1429, and the overlay frame statistics above.
+Earlier startup request also goes through the ported API: `CreateRequest ... /v1/users/me/
+container/?size=128&serviceLabel=0` -> `SendRequest ... NOT_SIGNED_IN` (`pd_store.log:1661-1662`).
+
+**Reference sweep.** `python3 tools/ref_search.py 'sceNpWebApiSendRequest NOT_SIGNED_IN
+np_web_api' 'sceMsgDialogOpen TRC_EMPTY_STORE No product available in the store'
+'sceNpCommerceDialogInitialize Open UpdateStatus'` reports NOT COVERED for all three phrases by
+all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4) because the search is phrase-based;
+the implementations were ported from shadPS4's files: `np_web_api/np_web_api.cpp:539,969`,
+`np_web_api/np_web_api_internal.cpp:776,1852`, `np/np_error.h:446-476`,
+`system/msgdialog_ui.cpp:177`, `system/msgdialog.cpp`, `np/np_commerce/np_commerce.cpp:21,66,87,176`.
+Recorded in `docs/BLOCKER-REFERENCES.md` (pd).
+
+**Reference comparison.** No reference menu/store capture exists (the reference set is the title
+only), so `scripts/reference_probe.sh` was not rerun. `out/frames/current` was restored from
+`out/frames/oy_final` (8 title frames) after an earlier capture had overwritten it; `python3
+tools/frame_compare.py out/frames/current --against out/frames/reference` reads A 8 frames, 8
+coloured, best 1,301, median 1,285 colours, 100.0 % lit; B 240 frames, 233 coloured, best 1,457,
+median 1,362 colours, 100.0 % lit; colour ratio 0.943. The post-press store frame is compared by
+viewing only (`out/frames/pd_store/frame-0020.png`, 1,920x1,080, 4,146 colours at a 160x90
+sample, 21,124 at full resolution, 100.0 % non-black).
+frame diff: port out/frames/current 8 frames median 1,285 colours (best 1,301) 100.0 % lit against out/frames/reference 240 frames median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.943.
+
+**What differs from the previous entry.** (pc) left plain Cross on STORE only setting
+StoreStateController+0x19=1 and closing with no drawn next screen (B75). This pass makes the
+commerce/NpWebApi path real, opens and draws the original `TRC_EMPTY_STORE` system dialog over
+the store overlay, and keeps the frame stream alive after the press. The guest did not poll
+MsgDialog UpdateStatus during the captured window, so the dialog stayed on screen (normal system
+dialog semantics); the unit test covers the auto-finish/OK path. Singleplayer's `+0x118=0x9` stall
+(B75), the leading menu letter loss (B63) and the original online store catalog (requires a PSN
+session; not faked) remain open.
+
+**Next measurement.** Poll/accept the system dialog from pad input so OK closes the modal and the
+store returns cleanly, then continue to Singleplayer mode load (B75) and the B63 glyph entry.
