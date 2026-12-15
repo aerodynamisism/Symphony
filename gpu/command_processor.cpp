@@ -302,16 +302,23 @@ bool Pm4Walker::next(Pm4Packet& out) {
          * or the SET_UCONFIG/SET_CONTEXT packets behind it are lost. */
         bool draw_header_is_data = false;
         if (type == 3u && opcode == static_cast<uint32_t>(Pm4Opcode::DRAW_INDEX_AUTO) &&
-            payload_words >= 2u && at_ + 2u < count_ &&
-            isType3Header(dwords_[at_ + 1u]) &&
-            dwords_[at_ + 2u] < 0x10000u) {
-            const uint32_t inner_count = (dwords_[at_ + 1u] >> 16) & 0x3FFFu;
-            if (at_ + 2u + inner_count <= count_) {
+            payload_words >= 2u && at_ + 1u < count_ && isType3Header(dwords_[at_ + 1u])) {
+            /* The next word only needs to be a valid type-3 packet header inside this buffer.
+             * The old guard also required its first payload word to be < 0x10000 (a register
+             * number), which rejected a real ACQUIRE_MEM whose first payload word is
+             * 0x82C40040 (pf_ok stream): the DRAW word was then taken as real and the whole
+             * packet behind it was lost. */
+            const uint32_t inner_header = dwords_[at_ + 1u];
+            const uint32_t inner_op = (inner_header >> 8) & 0xFFu;
+            const uint32_t inner_count = (inner_header >> 16) & 0x3FFFu;
+            const uint32_t inner_payload =
+                inner_op == static_cast<uint32_t>(Pm4Opcode::NOP) ? 0u : inner_count + 1u;
+            if (at_ + 2u + inner_payload <= count_) {
                 draw_header_is_data = true;
                 fprintf(stderr,
                         "[pm4] dword %zu: DRAW_INDEX_AUTO 0x%08x is misaligned data; "
                         "the real packet 0x%08x starts at dword %zu\n",
-                        at_, header, dwords_[at_ + 1u], at_ + 1u);
+                        at_, header, inner_header, at_ + 1u);
             }
         }
         const bool stray = type == 1u || (type == 0u && payload_words > 256u) ||
@@ -342,6 +349,33 @@ bool Pm4Walker::next(Pm4Packet& out) {
     return false;
 }
 
+bool parseCbExtentHint(uint32_t first, uint32_t values, const uint32_t* regs,
+                       const uint32_t* words, size_t word_count, size_t next,
+                       uint32_t current_base, CbExtentHint* out) {
+    if (!regs || !words || !out || values == 0u)
+        return false;
+    const uint32_t cb_base_reg = 0x318u;  /* CB_COLOR0_BASE */
+    const uint32_t cb_cmask_reg = 0x31Fu; /* CB_COLOR0_CMASK */
+    const bool has_base = first <= cb_base_reg && cb_base_reg < first + values;
+    const bool has_cmask = first <= cb_cmask_reg && cb_cmask_reg < first + values;
+    if (!has_base && !has_cmask)
+        return false;
+    if (next + 1u >= word_count || words[next] != 0xC0001000u)
+        return false;
+    const uint32_t raw = words[next + 1u];
+    const uint32_t w = raw & 0xFFFFu;
+    const uint32_t h = raw >> 16;
+    const uint32_t base = has_base ? regs[cb_base_reg - first] : current_base;
+    /* Reject a bare NOP packet followed by the next packet header (e.g. ACQUIRE_MEM starts
+     * 0xC0055800): a real extent has small dimensions and does not look like a type-3 header. */
+    if (!w || !h || w > 8192u || h > 8192u || !base || ((raw >> 30) & 3u) == 3u)
+        return false;
+    out->base = base;
+    out->width = w;
+    out->height = h;
+    return true;
+}
+
 bool CommandProcessor::decodeAndExecute(const uint8_t* cmd_buffer, size_t cmd_bytes,
                                         uint64_t,
                                         ResolveFn resolve, void* resolve_ctx,
@@ -354,12 +388,30 @@ bool CommandProcessor::decodeAndExecute(const uint8_t* cmd_buffer, size_t cmd_by
     decode_epoch_++;
     const uint64_t draws_before = state_.draws_decoded;
 
-    Pm4Walker walker(reinterpret_cast<const uint32_t*>(cmd_buffer), cmd_bytes / 4);
+    const uint32_t* words = reinterpret_cast<const uint32_t*>(cmd_buffer);
+    const size_t word_count = cmd_bytes / 4;
+    Pm4Walker walker(words, word_count);
     Pm4Packet packet;
     while (walker.next(packet)) {
         state_.packets_decoded++;
-        if (packet.type == Pm4Type::TYPE_3)
+        if (packet.type == Pm4Type::TYPE_3) {
+            /* shadPS4 video_core/amdgpu/liverpool.cpp:375-410: the guest attaches a trailing
+             * NOP (0xC0001000, zero payload) after its CB writes; the next dword is the logical
+             * colour-target extent (width low 16, height high 16).  In this title's stream the
+             * hint follows the CB_COLOR0_CMASK write (values 0x31F..0x322), while the base
+             * write packet is immediately followed by the next packet, so accept either. */
+            if (packet.opcode == Pm4Opcode::SET_CONTEXT_REG && packet.count >= 2) {
+                const size_t next = static_cast<size_t>(packet.offset) + 1u + packet.count;
+                CbExtentHint hint;
+                if (parseCbExtentHint(packet.payload[0], packet.count - 1u,
+                                      packet.payload + 1u, words, word_count, next,
+                                      readContextReg(static_cast<uint32_t>(RegAddr::CB_COLOR0_BASE)),
+                                      &hint)) {
+                    state_.cb_extents[hint.base] = {hint.width, hint.height};
+                }
+            }
             executePacket(packet, vk_cmd_buffer);
+        }
     }
     state_.packets_skipped += walker.skipped();
 
@@ -977,6 +1029,11 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
      * (libgnmdriver.c xform_scanout_of and the (dt) target routing measurement). */
     draw.target_gpu_addr =
         static_cast<uint64_t>(state_.pipeline.rt.base_address) << 8;
+    if (auto it = state_.cb_extents.find(state_.pipeline.rt.base_address);
+        it != state_.cb_extents.end()) {
+        draw.target_width = it->second.width;
+        draw.target_height = it->second.height;
+    }
     draw.blend_control = state_.pipeline.blend_control;
     /* The guest viewport (PA_CL_VPORT_XSCALE..YOFFSET, logical 1920x1080 pixels) is applied
      * only when all four registers were written with values that describe a real surface.  A

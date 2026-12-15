@@ -284,6 +284,11 @@ public:
         /* Guest CB_COLOR0_BASE (context 0x318) as the GPU byte address it names (value << 8).
          * Zero keeps the single headless/swapchain target of the bootstrap path. */
         uint64_t target_gpu_addr = 0;
+        /* Logical extent of the named target from the guest's CB setup NOP hint
+         * (0,0 keeps the swapchain extent).  Named targets are tile-padded in the
+         * CB pitch/slice registers, so their sampled T# extent is smaller. */
+        uint32_t target_width = 0;
+        uint32_t target_height = 0;
         /* Guest CB_BLEND0_CONTROL word (enable bit 30 plus factors/ops). */
         uint32_t blend_control = 0;
         /* Guest PA_CL_VPORT_* when the stream wrote a sane 1920x1080 viewport. */

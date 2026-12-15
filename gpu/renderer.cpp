@@ -1253,9 +1253,12 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
                 snprintf(err, err ? err_len : 0, "Target render pass creation failed");
                 return false;
             }
+            const uint32_t target_w = draw.target_width ? draw.target_width
+                                                        : config_.swapchain_extent.width;
+            const uint32_t target_h = draw.target_height ? draw.target_height
+                                                          : config_.swapchain_extent.height;
             RenderTarget created;
-            created.image = createImage(config_.swapchain_extent.width,
-                                        config_.swapchain_extent.height, config_.swapchain_format,
+            created.image = createImage(target_w, target_h, config_.swapchain_format,
                                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                             VK_IMAGE_USAGE_SAMPLED_BIT |
                                             VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
@@ -1271,8 +1274,8 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
             fb_info.renderPass = target_render_pass_;
             fb_info.attachmentCount = 1;
             fb_info.pAttachments = &created.image.view;
-            fb_info.width = config_.swapchain_extent.width;
-            fb_info.height = config_.swapchain_extent.height;
+            fb_info.width = target_w;
+            fb_info.height = target_h;
             fb_info.layers = 1;
             if (vkCreateFramebuffer(config_.device, &fb_info, nullptr, &created.framebuffer) !=
                 VK_SUCCESS) {
@@ -1355,6 +1358,8 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
     rp_info.framebuffer = framebuffer;
     rp_info.renderArea.extent = config_.swapchain_extent;
     if (named_target && rt) {
+        rp_info.renderArea.extent.width = rt->image.extent.width;
+        rp_info.renderArea.extent.height = rt->image.extent.height;
         /* A named target's content persists across draws: only its first use is cleared (to
          * transparent black); every later draw accumulates into it through a LOAD pass. */
         if (!rt->cleared) {
@@ -1436,6 +1441,10 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     VkRect2D scissor = {};
     scissor.extent = config_.swapchain_extent;
+    if (named_target && rt) {
+        scissor.extent.width = rt->image.extent.width;
+        scissor.extent.height = rt->image.extent.height;
+    }
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cached->second.pipeline);

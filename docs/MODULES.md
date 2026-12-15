@@ -4452,3 +4452,31 @@ guest reads scripted `lstick (0,128)` at 72 s (`:3119-3128`), then `lstick (255,
 B75 is closed as input-driven: `+0x118=0x9` is normal active StoryMode, and the white frame was
 `FadeScript` followed by `SayScript` waiting for input. New B77: the tutorial/aim frame has
 white/black bands and becomes mostly white with sparse glyphs after stick input (`flip-2460.png`).
+
+## (pg) logical colour-target extent from the CB NOP hint; PM4 inline-data framing
+
+`gpu/command_processor.cpp` adds `parseCbExtentHint()` (declared with `CbExtentHint` in
+`gpu/command_processor.hpp`): after a `CB_COLOR0_BASE` or `CB_COLOR0_CMASK` `SET_CONTEXT_REG`
+packet (`0x31F..0x322` in this stream), a zero-payload `0xC0001000` NOP is followed by a dword with
+width in the low 16 bits and height in the high 16 bits (shadPS4
+`video_core/amdgpu/liverpool.cpp:375-395` / `cb_db_extent.h`). The parser rejects missing base,
+zero/oversize dimensions and a header-shaped next dword. Extents are stored in
+`CommandProcessorState::cb_extents` and copied to `TranslatedDraw::target_width/height`; the guest
+names target `0x1f7568000` as 1215x1080 (CB pitch 1280 and slice 1088 are tile padding).
+
+`gpu/renderer.cpp` creates named targets at `draw.target_width/height` when set and uses
+`rt->image.extent` for the render area and scissor, so the 1215x1080 `T#` is no longer sampled into
+a 1920x1080 target (the source of the white/black tutorial bands).
+
+`gpu/command_processor.cpp` `Pm4Walker::next`: a `DRAW_INDEX_AUTO` word is inline data when the
+next dword is any valid type-3 header inside the buffer (not only a small register number); this
+recovers the `ACQUIRE_MEM` whose first payload is `0x82C40040` and the packets after it. Tests:
+`tests/test_pm4_walk.cpp` adds the ACQUIRE_MEM framing case and extent-hint accept/reject cases.
+
+Guest evidence (partial pass, not full B77 closure): `work/logs/pg_ok.log` exit 0, 2927 command
+buffers, 231,681 draws, 1463 flips, 8 refused qsorts, scripted stick at 72/76 s; 16 frames in
+`out/frames/pg_ok/` (not yet viewed). Earlier `work/logs/b77_cap1.log` frames viewed:
+`/tmp/b77cap/flip-1280,1360,1400.png` show the full board/tutorial scene with no bands, while
+`flip-1300,1320,1340,1380,1420.png` remain mostly white/sparse. Full `ctest` was not run for this
+partial pass; `test_pm4_walk` passes and the build is warning-clean. The 52 s intermittent stall is
+still open.

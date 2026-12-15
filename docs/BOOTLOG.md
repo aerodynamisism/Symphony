@@ -25149,3 +25149,75 @@ letter loss) and the real PSN catalog (needs a signed-in session, not faked) rem
 **Next measurement.** Work B77: identify why the tutorial/aim frame loses the board and emits only
 sparse glyphs (`work/logs/pf_ok.log`, `flip-1920,2160,2460.png`); locate the guest glyph/run-split
 entry for B63.
+
+## (pg)
+
+**What changed (partial pass).** Pass `pg` removes the tutorial white/black bands by fixing the
+logical colour-target extent, and fixes PM4 inline-data framing. It is recorded as a partial pass:
+the alternating mostly-white frames and an intermittent 52 s guest stall remain open. No probes
+remain in the tree.
+
+- `gpu/command_processor.hpp` adds `CbExtentHint` / `parseCbExtentHint` and stores target extents in
+  `CommandProcessorState::cb_extents`. `gpu/command_processor.cpp` decodes the shadPS4-style hint
+  (`0xC0001000` NOP followed by width low16 / height high16) after a `CB_COLOR0_BASE` or
+  `CB_COLOR0_CMASK` write. In this stream the hint follows the cmask write (`0x31F..0x322`), because
+  the base write is immediately followed by the next packet. The guest names target `0x1f7568000`
+  as **1215x1080** (CB pitch 1280, slice 1088 are tile padding).
+- `gpu/renderer.cpp` / `gpu/renderer.hpp`: named targets are created at the translated draw's
+  `target_width` / `target_height` (1215x1080 instead of 1920x1080), and render area/scissor use the
+  target image's own extent. The sampled `T#` is 1215x1080, so the old 1920x1080 target squeezed the
+  scene and left white/black bands.
+- `gpu/command_processor.cpp`: the PM4 walker treats a `DRAW_INDEX_AUTO` word as inline data when
+  the next word is any valid type-3 header inside the buffer, not only a small register write. This
+  recovers an `ACQUIRE_MEM` whose first payload is `0x82C40040`; the old guard lost it and the
+  packets behind it. `tests/test_pm4_walk.cpp` adds the ACQUIRE_MEM framing test and two
+  `parseCbExtentHint` tests (valid 1215x1080 cmask hint; bare NOP followed by ACQUIRE_MEM rejected).
+
+**Guest evidence.** Clean run `work/logs/pg_ok.log` (no temporary probes, timeout 120 s) exits 0:
+2927 command buffers, 231,681 draws, 1463 flips presented from the translated target, 8 refused
+guest qsort calls, scripted Cross sequence reaches the Singleplayer world map and tutorial, and the
+guest reads scripted `lstick (0,128)` at 72 s and `(255,128)` at 76 s. The 16 captured frames
+(`flip-1160..1460` every 20 flips) are saved in `out/frames/pg_ok/`; they are **not yet viewed**.
+
+Earlier capture `work/logs/b77_cap1.log` (same fix, temporary probes still present) exits 0 with 8
+qsort refusals and 1420 flips. Viewed frames `/tmp/b77cap/flip-1280.png` (full tutorial board
+background/panels, no bands), `flip-1360.png` and `flip-1400.png` (full tutorial/aim scene with
+board, pegs, HUD 10/x1, side panels and prompt, no white/black bands). Still alternating with these
+are mostly-white/sparse frames `flip-1300.png` (grey L marks at peg positions), `flip-1320.png`
+(pale-yellow text blocks), `flip-1340.png` / `flip-1380.png` (pure white) and `flip-1420.png`
+(pale-yellow text blocks and orange icon). The same pattern is present in the `pg_ok` frame colour
+counts (pure white at flips 1300, 1380, 1400 and 1460; rich frames at 1320-1360 and 1420-1440).
+Its cause is not found; B77 stays open for that alternation.
+
+**Intermittent stall.** Some runs stop polling the pad after the 52 s Cross and time out at the
+world-map/tutorial load; stalled runs had 0 refused qsort calls, while the passing runs including
+`pg_ok.log` had 8. The 24-float qsort input at `0x407476d0` is already sorted ascending, and the
+stall was not reproduced with a deterministic trigger. It is not fixed.
+
+**Build and tests.** `cmake --build build -j$(nproc)` exits 0, warning-clean. `tests/test_pm4_walk`
+passes (includes the new extent-hint tests). Full `ctest` was **not** run for this partial pass.
+
+**Reference sweep.** `python3 tools/ref_search.py 'CB_COLOR0_CMASK cb_db_extent'
+'CB_COLOR0_BASE width height NOP hint'` reports NOT COVERED for both phrases by all 21 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). The hint layout follows shadPS4
+`src/video_core/amdgpu/liverpool.cpp:375-395` / `cb_db_extent.h`; no upstream code was copied.
+Recorded in `docs/BLOCKER-REFERENCES.md` (pg).
+
+**Reference comparison.** `out/frames/current` was restored to the 8 title frames in
+`out/frames/oy_final` (it had 38 mixed capture frames). `python3 tools/frame_compare.py
+out/frames/current --against out/frames/reference` reads A 8 frames, 8 coloured, best 1,301,
+median 1,285 colours, 100.0 % lit; B 240 frames, 233 coloured, best 1,457, median 1,362 colours,
+100.0 % lit; colour ratio 0.943. New tutorial frames are in `out/frames/pg_ok/`.
+frame diff: port out/frames/current 8 frames median 1,285 colours (best 1,301) 100.0 % lit against out/frames/reference 240 frames median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.943.
+
+**What differs from the previous entry.** (pf) reached the tutorial for the first time and left B77
+as bands plus a sparse overlay. (pg) fixes the target extent and removes the white/black bands:
+full tutorial/aim frames now show the board, pegs, HUD and panels. Remaining open: alternating
+mostly-white/sparse frames (cause not found), intermittent 52 s stall (not fixed), B63 leading
+letter loss, and the real PSN catalog (needs a signed-in session, not faked). Gate 3 NOT MET.
+
+**Next measurement.** View `out/frames/pg_ok/` and capture consecutive flips around the full/white
+alternation to identify whether it is page/present alternation or a guest overlay; then diagnose the
+52 s stall and B63.

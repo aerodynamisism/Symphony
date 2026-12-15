@@ -5706,7 +5706,26 @@ No upstream code was copied.
 | B75: Singleplayer transition stays white / `+0x118=0x9` | unchanged: after the menu Cross with D-pad Up the second press enters `state(0x220)=3 ... +0x48=2` and starts `21SingleplayerModeState` load (`+0x118=0x9`), then stays white | `21SingleplayerModeState` loader, B63 | open; unchanged (pe) | `work/logs/pc26.log:3009`, `work/logs/pc27.log` |
 | B63: every text run loses its first letter | guest text layout emits no quad for the first capital of each uppercase run | the guest's own glyph/run-split emit | open; unchanged (pe) | `work/logs/pc29.log`, `/tmp/pc29post/frame-0003.png` |
 | B75: Singleplayer stays white / `+0x118=0x9` | **closed as input-driven (pf)**: `+0x118=9` is SingleplayerModeState's normal active StoryMode state; the white frame is the 500 ms FadeScript and then SayScript waits for input. The old script stopped after the activation Cross; continuing Cross at 43/52/60/68 s completes AreaProgressionState -> StageProgressionState -> Level and reaches the world map and tutorial level | scripted pad input (now with optional stick axes) | **closed/reclassified (pf)** | `work/logs/pf_ok.log:3119-3128,3158`; `out/frames/pf_ok/flip-1800.png` (world map), `flip-2160.png` (tutorial AIM WITH THE LEFT STICK); earlier `work/logs/pc26.log:3009` was the fade window |
-| B77: tutorial/aim rendering white/black bands and sparse overlay | after the tutorial AIM prompt, the rendered frame has solid white/black bands and after stick input becomes mostly white with sparse glyphs (`flip-2460.png`, 7 colours); root cause not yet found | GPU textured/quad composition for the tutorial/aim screen | open (pf), next blocker | `work/logs/pf_ok.log`; `out/frames/pf_ok/flip-1920,2160.png`; `tools/frame_compare.py /tmp/b75final` (12 frames, 6 coloured, median 2 colours) |
-| B63: every text run loses its first letter | guest text layout emits no quad for the first capital of each uppercase run | the guest's own glyph/run-split emit | open; unchanged (pf) | `work/logs/pc29.log`, `/tmp/pc29post/frame-0003.png` |
+| B77: tutorial/aim rendering white/black bands and sparse overlay | **bands fixed (pg)**: target `0x1f7568000` is logically 1215x1080 (guest NOP extent hint after `CB_COLOR0_CMASK` at `0x31F..0x322`), but the renderer created every named target at 1920x1080 while the sampled `T#` is 1215x1080, squeezing the scene and leaving white/black bands. Remaining: alternating pure-white/sparse frames (cause not found) and an intermittent 52 s stall | GPU colour-target extent (`parseCbExtentHint`, `cb_extents`, renderer target size/renderArea/scissor); page/present or overlay for the remaining alternation | **partially fixed (pg)**: full tutorial board/pegs/HUD frames without bands at `b77_cap1` flips 1280/1360/1400; alternating white frames remain; B77 still open | `work/logs/pg_ok.log` (exit 0, 1463 flips, stick inputs at 72/76 s); `out/frames/pg_ok/flip-*.png`; earlier viewed `/tmp/b77cap/flip-1280,1360,1400.png` (full scene) vs `1300,1320,1340,1380,1420.png` (mostly white/sparse); unit test `test_pm4_walk` passes |
+| B63: every text run loses its first letter | guest text layout emits no quad for the first capital of each uppercase run | the guest's own glyph/run-split emit | open; unchanged (pg) | `work/logs/pc29.log`, `/tmp/pc29post/frame-0003.png` |
+
+## (pg) partial pass — logical colour-target extent from the CB NOP hint
+
+**Reference files.** `shadPS4/src/video_core/amdgpu/liverpool.cpp:375-395` and
+`src/video_core/amdgpu/cb_db_extent.h` (zero-payload `0xC0001000` NOP after a CB write, next dword
+width low16 / height high16).
+
+**Reference sweep.** `python3 tools/ref_search.py 'CB_COLOR0_CMASK cb_db_extent'
+'CB_COLOR0_BASE width height NOP hint'` reports NOT COVERED for both phrases by all 21 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). No upstream code was copied.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| B77 (bands part): tutorial white/black bands; target `0x1f7568000` rendered at wrong extent | Named targets were all created at 1920x1080, but the guest target is logically 1215x1080 (CB pitch 1280 / slice 1088 are padding) and its sampled `T#` is 1215x1080 | guest NOP extent hint after `CB_COLOR0_CMASK` (`0x31F..0x322`) | **bands fixed (pg)**; alternating white/sparse frames remain open | `parseCbExtentHint` + `cb_extents` + renderer target extent; viewed `/tmp/b77cap/flip-1280,1360,1400.png` full board/tutorial no bands; clean `work/logs/pg_ok.log` exit 0, `out/frames/pg_ok/`; `tests/test_pm4_walk` passes |
+| B77 (remaining): alternating pure-white/sparse frames on the tutorial screen | Each sampled 20 flips alternates between full scene and mostly-white/sparse frames; page/present or overlay cause not yet found | page/present or guest overlay path | open (pg) | `/tmp/b77cap/flip-1300,1320,1340,1380,1420.png`; `out/frames/pg_ok/` colour counts (pure white at 1300,1380,1400,1460; rich at 1320-1360,1420-1440) |
+| Guest flow: intermittent stall after the 52 s Cross | Some runs stop polling the pad at the world-map/tutorial load; passing runs had 8 refused qsort calls, stalled runs 0. The 24-float qsort input at `0x407476d0` is already sorted ascending; trigger not found | guest call lock/qsort timing | open (pg) | `work/logs/pg_ok.log` passes with 8 refusals; earlier `b77_verify1/nodump95/stage` stalled with 0 |
+
 
 

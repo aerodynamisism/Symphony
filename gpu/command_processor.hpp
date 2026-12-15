@@ -265,11 +265,36 @@ struct CommandProcessorState {
     // Event/writeback tracking
     std::vector<std::pair<uint64_t, uint64_t>> pending_events; // (addr, value)
 
+    /* Actual colour-target extents the guest states in the NOP hint that follows a
+     * CB_COLOR0_BASE write (shadPS4 video_core/amdgpu/liverpool.cpp:375-395,
+     * cb_db_extent.h: width in the low 16 bits, height in the high 16 bits).  The
+     * CB pitch/slice registers are tile-padded (1280x1088 for a 1215x1080 target),
+     * so this is the only place the logical render-target size is named. */
+    struct CbExtent {
+        uint32_t width = 0;
+        uint32_t height = 0;
+    };
+    std::unordered_map<uint32_t, CbExtent> cb_extents;
+
     // Statistics
     uint64_t packets_decoded = 0;
     uint64_t draws_decoded = 0;
     uint64_t packets_skipped = 0;
 };
+
+struct CbExtentHint {
+    uint32_t base = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+};
+
+/* Decodes the shadPS4-style logical colour-target extent hint that follows a CB_COLOR0_BASE or
+ * CB_COLOR0_CMASK SET_CONTEXT_REG packet: a zero-payload 0xC0001000 NOP followed by a dword
+ * holding width in the low 16 bits and height in the high 16 bits. `regs` points at the packet's
+ * first value (the register number is `first`). */
+bool parseCbExtentHint(uint32_t first, uint32_t values, const uint32_t* regs,
+                       const uint32_t* words, size_t word_count, size_t next,
+                       uint32_t current_base, CbExtentHint* out);
 
 class CommandProcessor {
 public:
