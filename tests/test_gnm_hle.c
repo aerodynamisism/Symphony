@@ -1090,6 +1090,38 @@ int main(void)
                         ok = 0;
                     }
                 }
+                /* Target A read by key (what the presenter does at a flip): its extent, its
+                 * pixels, and the refusal of an unknown key or a too-small buffer. */
+                unsigned tw = 0, th = 0;
+                static unsigned char ta[320u * 200u * 4u];
+                if (!p2_gnm_gpu_target_extent(gpu_at(OFF_TGT_A), &tw, &th) || tw != W ||
+                    th != H) {
+                    printf("FAIL [%s]: target A extent %ux%u, expected %ux%u\n", labels[step],
+                           tw, th, W, H);
+                    ok = 0;
+                } else if (!p2_gnm_gpu_read_target(gpu_at(OFF_TGT_A), ta, sizeof ta, &tw,
+                                                   &th)) {
+                    printf("FAIL [%s]: readback of target A by key failed\n", labels[step]);
+                    ok = 0;
+                } else {
+                    const unsigned char *q = ta + ((size_t)100 * W + 160) * 4u;
+                    if (!near(q[0], q[1], q[2], 0, 255, 0, 14) || abs((int)q[3] - 255) > 14) {
+                        printf("FAIL [%s]: target A readback at centre read B%d G%d R%d A%d, "
+                               "expected green\n", labels[step], q[0], q[1], q[2], q[3]);
+                        ok = 0;
+                    }
+                }
+                if (p2_gnm_gpu_read_target(gpu_at(OFF_TGT_A) ^ 0x10000000u, ta, sizeof ta, &tw,
+                                           &th)) {
+                    printf("FAIL [%s]: readback of an unknown target succeeded\n",
+                           labels[step]);
+                    ok = 0;
+                }
+                if (p2_gnm_gpu_read_target(gpu_at(OFF_TGT_A), ta, 16u, &tw, &th)) {
+                    printf("FAIL [%s]: readback into a 16-byte buffer succeeded\n",
+                           labels[step]);
+                    ok = 0;
+                }
             } else if (step == 6) {
                 const struct named_probe probes[] = {
                     {160, 100, 0, 255, 0, 255, 14, "B samples rendered target A (green)"},

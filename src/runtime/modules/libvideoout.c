@@ -81,6 +81,10 @@ static double g_first_flip_ms;
 /* Flips presented on every port since start: the driver's late-window instrument needs
  * to know when the guest has finished loading, and that is measured in presented frames. */
 static unsigned long g_flips_total;
+/* The flip at which the presenter last filled the buffer from the translated Vulkan target,
+ * and how many flips it filled that way in total (reported at shutdown). */
+static unsigned long g_translated_present_flip;
+static unsigned long g_translated_presents;
 /* A flip-dump sample that landed on an empty buffer is retried on the next flip
  * (`P2_FLIP_EVERY`), so `flip-NNNN.png` never holds a cleared surface. */
 static int g_flip_retry_empty;
@@ -105,6 +109,11 @@ static unsigned g_recent_n, g_recent_next;
 unsigned long p2_vo_flips(void)
 {
     return g_flips_total;
+}
+
+unsigned long p2_vo_translated_presents(void)
+{
+    return g_translated_presents;
 }
 
 double p2_vo_longest_flip_gap_ms(unsigned long *at_flip)
@@ -434,29 +443,112 @@ long p2_vo_dump_composition(int index, const uint8_t *source, uint32_t sw, uint3
     return -1;
 }
 
-/* P2_GPU_PRESENT_CAPTURE=<png> + P2_GPU_PRESENT_CAPTURE_AT=<flip>: the translated backend's
- * final target at that flip, before any host composition. Read-only evidence for the present
- * source: it does not write the flip buffer. */
-static int capture_gpu_present(const char *path)
+/* The key the translated backend names a guest surface by: the guest's CB_COLOR0_BASE
+ * register holds (address >> 8) in its low 32 bits, and the backend keys its target by that
+ * value << 8 (gpu/renderer.cpp, pass (ov)). Measured: guest flip buffer 0x6001fc768000 is
+ * target 0x1fc768000. */
+static uint64_t translated_target_key(uint64_t guest_addr)
 {
-    const size_t bytes = 1920u * 1080u * 4u;
+    return ((guest_addr >> 8) & 0xFFFFFFFFull) << 8;
+}
+
+/* The translated Vulkan path at a flip: when the backend has a named target for the surface
+ * this flip presents and its extent equals the registered surface, copy the target's pixels
+ * into the flip buffer. The target is B8G8R8A8 and the guest scanout bytes are R,G,B,A
+ * (write_png reads bytes 0..2 as RGB), so the copy swaps red and blue per pixel. Returns 1
+ * when the buffer was filled. No scaling: an extent mismatch leaves the buffer untouched.
+ * P2_GPU_PRESENT=0 disables it. */
+static int present_translated_target(p2_vo_port *p, uint32_t buffer_index)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("P2_GPU_PRESENT");
+        on = !(v && v[0] == '0');
+    }
+    if (!on || !p->width || !p->height || !p->buffers[buffer_index])
+        return 0;
+    const uint64_t key = translated_target_key(p->buffers[buffer_index]);
+    unsigned tw = 0, th = 0;
+    if (!p2_gnm_gpu_target_extent(key, &tw, &th))
+        return 0;
+    if (tw != p->width || th != p->height) {
+        static int noted;
+        if (!noted) {
+            noted = 1;
+            fprintf(stderr,
+                    "[hle] flip #%lu: translated target 0x%llx is %ux%u, registered surface is "
+                    "%ux%u; not copied (set P2_GPU_BACKEND_WIDTH/HEIGHT to the surface size)\n",
+                    g_flips_total, (unsigned long long)key, tw, th, p->width, p->height);
+        }
+        return 0;
+    }
+    static uint8_t *px;
+    static size_t cap;
+    const size_t need = (size_t)tw * th * 4u;
+    if (cap < need) {
+        uint8_t *grown = (uint8_t *)realloc(px, need);
+        if (!grown)
+            return 0;
+        px = grown;
+        cap = need;
+    }
+    if (!p2_gnm_gpu_read_target(key, px, cap, &tw, &th))
+        return 0;
+    /* Re-check the extent the readback reports: the copy below uses it as its row stride. */
+    if (tw != p->width || th != p->height)
+        return 0;
+    const uint32_t pitch = p->pitch ? p->pitch : p->width * 4u;
+    uint8_t *dst = (uint8_t *)(uintptr_t)p->buffers[buffer_index];
+    for (uint32_t y = 0; y < p->height; y++) {
+        const uint8_t *srow = px + (size_t)y * (size_t)tw * 4u;
+        uint8_t *drow = dst + (size_t)y * pitch;
+        for (uint32_t x = 0; x < tw; x++) {
+            const uint8_t b = srow[(size_t)x * 4u];
+            drow[(size_t)x * 4u] = srow[(size_t)x * 4u + 2u];
+            drow[(size_t)x * 4u + 1u] = srow[(size_t)x * 4u + 1u];
+            drow[(size_t)x * 4u + 2u] = b;
+            drow[(size_t)x * 4u + 3u] = srow[(size_t)x * 4u + 3u];
+        }
+    }
+    /* The buffer now holds the target's bytes, so the composition's alias record no longer
+     * describes it and this flip counts as a presented frame. */
+    p2_gnm_present_alias_clear(buffer_index);
+    g_translated_present_flip = g_flips_total;
+    g_translated_presents++;
+    static unsigned long presented;
+    if (presented++ == 0)
+        fprintf(stderr,
+                "[hle] flip #%lu: presented the translated target 0x%llx (%ux%u) instead of "
+                "the software page\n", g_flips_total, (unsigned long long)key, tw, th);
+    return 1;
+}
+
+/* P2_GPU_PRESENT_CAPTURE=<png> + P2_GPU_PRESENT_CAPTURE_AT=<flip>: the translated backend's
+ * named target for the presented flip buffer, before any host composition. Read-only
+ * evidence for the present source: it does not write the flip buffer. */
+static int capture_gpu_present(const char *path, uint64_t target_key)
+{
+    unsigned w = 0, h = 0;
+    if (!target_key || !p2_gnm_gpu_target_extent(target_key, &w, &h) || !w || !h)
+        return 0;
+    const size_t bytes = (size_t)w * h * 4u;
     uint8_t *px = (uint8_t *)malloc(bytes);
     if (!px)
         return 0;
-    unsigned w = 0, h = 0;
     int content = 0;
-    if (p2_gnm_gpu_read_frame(px, bytes, &w, &h)) {
-        for (size_t i = 0; i < (size_t)w * h * 4u && !content; i += 4u) {
+    if (p2_gnm_gpu_read_target(target_key, px, bytes, &w, &h)) {
+        const size_t pixels = (size_t)w * h * 4u;
+        for (size_t i = 0; i < pixels && !content; i += 4u) {
             const int zero = !px[i] && !px[i + 1u] && !px[i + 2u];
             const int clear = px[i] >= 74u && px[i] <= 79u && px[i + 1u] >= 49u &&
                               px[i + 1u] <= 53u && px[i + 2u] >= 23u && px[i + 2u] <= 28u;
             if (!zero && !clear)
                 content = 1;
         }
-        /* p2_gnm_gpu_read_frame returns BGRA (the headless target is B8G8R8A8); write_png
-         * copies bytes 0..2 as RGB, so swap red and blue before writing the PNG. */
+        /* p2_gnm_gpu_read_target returns BGRA (B8G8R8A8); write_png copies bytes 0..2 as
+         * RGB, so swap red and blue before writing the PNG. */
         if (content) {
-            for (size_t i = 0; i < (size_t)w * h * 4u; i += 4u) {
+            for (size_t i = 0; i < pixels; i += 4u) {
                 const uint8_t b = px[i];
                 px[i] = px[i + 2u];
                 px[i + 2u] = b;
@@ -500,7 +592,8 @@ static long dump_frame(const p2_vo_port *p, uint32_t index)
          * The sequence guard is only meaningful once a composition has recorded a presented
          * buffer; without one it would refuse every flip (present buffer -1). */
         static unsigned long dumped_seq;
-        if (!(all && all[0] && all[0] != '0') && p2_gpu_present_composed()) {
+        if (!(all && all[0] && all[0] != '0') && p2_gpu_present_composed() &&
+            g_translated_present_flip != g_flips_total) {
             if (p2_gpu_present_seq() == dumped_seq || p2_gpu_present_buffer() != (int)index)
                 return 0;
             dumped_seq = p2_gpu_present_seq();
@@ -4280,6 +4373,10 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
                         g_flips_total, (unsigned)buffer_index);
         }
     }
+    /* The translated Vulkan path: when the backend rendered a named target for the surface
+     * this flip presents, fill the registered flip buffer from that target. It replaces the
+     * software composed page for this flip; P2_GPU_PRESENT=0 keeps the old behaviour. */
+    present_translated_target(p, buffer_index);
     /* Diagnostic: the translated backend's own final target for this flip. Disabled unless a
      * path is set; it changes no presented byte. */
     {
@@ -4289,7 +4386,8 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
             const char *at_env = getenv("P2_GPU_PRESENT_CAPTURE_AT");
             const unsigned long at = at_env && at_env[0] ? strtoul(at_env, NULL, 0) : 1ul;
             if (g_flips_total >= at)
-                captured = capture_gpu_present(path);
+                captured = capture_gpu_present(path,
+                                               translated_target_key(p->buffers[buffer_index]));
         }
     }
     if (dump_frame(p, buffer_index) < 0)

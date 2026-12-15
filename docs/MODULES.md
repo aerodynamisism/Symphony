@@ -341,6 +341,25 @@ software composed page, then verify full 1920x1080 output.
 `P2_GPU_DRAW_TRACE=1` dumps the last 48 translated draw summaries at readback.
 `P2_GPU_PRESENT_CAPTURE` swaps the BGRA readback to RGB before writing its PNG.
 
+**Presenter reads the translated flip target, as of (ow).** `sceVideoOutSubmitFlip` maps the
+presented buffer address to the backend target key (`(addr >> 8) << 8`,
+`src/runtime/modules/libvideoout.c:443-450`) and copies that named target 1:1 into the registered
+scanout buffer when its extent equals the registered surface, swapping B8G8R8A8 to the guest's
+R,G,B,A bytes and clearing the composition's alias record
+(`present_translated_target`, `:454-517`, called at `:4368`; `p2_gnm_present_alias_clear`,
+`libgnmdriver.c:4997-5001`). A missing target or an extent mismatch leaves the buffer untouched;
+`P2_GPU_PRESENT=0` disables the copy. Readback by key uses `Renderer::renderTargetInfo()`
+(`gpu/renderer.cpp:1724-1741`) and `p2_gpu_target_extent`/`p2_gpu_read_target`
+(`gpu/p2gpu.cpp:319-365`, C API `:1045-1060`); `src/runtime/modules/libgnmdriver.c:16355-16378`
+defaults the headless canvas to the registered scanout surface (1920x1080) instead of 320x200.
+`tests/test_gnm_hle.c:1090-1125` checks target-A extent and readback by key plus the unknown-key
+and 16-byte-buffer refusals. Final-binary guest run at 1920x1080 (exit 0, 548 flips, 8 frames
+at flips 450-457): `[hle] flip #1: presented the translated target 0x1fb160000 (1920x1080)
+instead of the software page`; `tools/frame_compare.py` against the reference gives 7 title
+frames of 8, median 1,340 colours, 100.0 % lit, colour_ratio 0.984; the title phase runs at
+8.64 flips/s (last 16 flips median 115.8 ms), not 60 fps yet. B63 (the leading text cell is
+never submitted) and unsupported tiling modes/formats and GCN encodings remain open.
+
 **Measured, as of (bs).** The per-flip interval is now split into wall time and this thread's own CPU time, and
 the gap is the host's. It showed one 1920x1080 full-target textured quad sampling a 4096x4096 surface at 83-89 ms
 per flip: the largest item in the port. `quad_ft_hash()` records that draw's per-pixel texel index and

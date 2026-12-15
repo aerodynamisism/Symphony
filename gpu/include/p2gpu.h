@@ -71,6 +71,17 @@ size_t p2_gpu_shader_spirv(int stage, uint32_t *out, size_t capacity);
  * width*height*4. Returns 0 on success. */
 int p2_gpu_read_pixels(p2_gpu *gpu, void *out, size_t bytes);
 
+/* Headless only: whether the translated backend has a named render target for `gpu_addr`
+ * (the key is CB_COLOR0_BASE << 8), and its extent. Returns 0 when it exists, -1 otherwise. */
+int p2_gpu_target_extent(p2_gpu *gpu, uint64_t gpu_addr, unsigned *w, unsigned *h);
+
+/* Headless only: copies one named render target back to the host, top row first, in the
+ * render target's own byte order (B8G8R8A8: blue first). `bytes` must be at least
+ * width*height*4; `w` and `h` receive the target's extent. Returns 0 on success, -1 when
+ * no such target exists or the buffer is too small. */
+int p2_gpu_read_target(p2_gpu *gpu, uint64_t gpu_addr, void *out, size_t bytes,
+                       unsigned *w, unsigned *h);
+
 /* Why the last call failed, or "" if it did not. */
 const char *p2_gpu_last_error(p2_gpu *gpu);
 

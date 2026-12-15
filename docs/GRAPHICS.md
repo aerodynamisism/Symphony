@@ -170,6 +170,26 @@ target to SHADER_READ_ONLY. The presenter still reads the software composed page
 translated draw summaries at readback. `P2_GPU_PRESENT_CAPTURE` now swaps the backend's BGRA
 bytes to RGB before writing its PNG (`src/runtime/modules/libvideoout.c:456-465`).
 
+Since `(ow)` the presenter reads the translated Vulkan target instead of the software composed
+page. `sceVideoOutSubmitFlip` derives the target key from the presented buffer address
+(`(addr >> 8) << 8`, `src/runtime/modules/libvideoout.c:443-450`) and calls
+`present_translated_target()` (`:454-517`, called at `:4368`): when the named target exists and
+its extent equals the registered surface it reads the target (B8G8R8A8), copies it 1:1 into the
+guest's scanout buffer with red and blue swapped, clears the composition's alias record
+(`p2_gnm_present_alias_clear`, `libgnmdriver.c:4997-5001`) and lets the frame dump pass
+(`:585`). A missing target or an extent mismatch leaves the buffer untouched (fail-closed, no
+scaling); `P2_GPU_PRESENT=0` disables the copy. Readback is by key:
+`Renderer::renderTargetInfo()` (`gpu/renderer.cpp:1724-1741`) and
+`p2_gpu_target_extent`/`p2_gpu_read_target` (`gpu/p2gpu.cpp:319-365`, `:392`, C API
+`:1045-1060`). The backend's headless canvas defaults to the registered surface
+(`p2_vo_surface()`, 1920x1080 here) and falls back to 320x200 when none is registered
+(`src/runtime/modules/libgnmdriver.c:16355-16378`). In the guest run at 1920x1080 the log says
+`[gnm] Vulkan backend ready: 1920x1080 headless` and
+`[hle] flip #1: presented the translated target 0x1fb160000 (1920x1080) instead of the software
+page`; 8 flipped frames at flips 450-457 are 1920x1080 and 7 of them carry the Vulkan title
+(median 1,340 quantised colours at a common 1280x720 grid, 100.0 % lit, colour ratio 0.984
+against the reference; one white flash frame, as the reference also has).
+
 Run over those four vertices, the guest's own program (four `S_BUFFER_LOAD_DWORDX4` into `s0`, `s4`, `s12`, `s8`,
 then `V_MUL_F32` x4 and `V_MAC_F32` x12, then three `EXP`) produces
 

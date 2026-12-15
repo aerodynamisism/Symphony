@@ -24305,3 +24305,108 @@ target at flip 450 is the title and the draw trace confirms the chain page -> fl
 wire the translated flip target `0x1fc768000` at the title into `sceVideoOutSubmitFlip` so the
 presenter reads the Vulkan-rendered target instead of the software composed page, then verify
 full 1920x1080 output; B63 (the leading cell is never submitted) is unchanged.
+
+## (ow) the presenter reads the translated Vulkan flip target at 1920x1080
+
+**Measured problem.** (ov) proved the translated draws render the title into the guest's own
+named targets (page `0x1f9bf8000`, flip buffer `0x1fc768000`), but `p2_vo_present_flip` still
+filled the registered flip buffer from the software composed page, so the Vulkan title never
+reached a presented frame. The headless backend also stayed at its 320x200 default, which cannot
+match the guest's registered 1920x1080 scanout surface.
+
+**The fix.**
+- `gpu/include/p2gpu.h:72-84`: `p2_gpu_target_extent(gpu, gpu_addr, w, h)` and
+  `p2_gpu_read_target(gpu, gpu_addr, out, bytes, w, h)` read one named translated target by key
+  (`CB_COLOR0_BASE << 8`), in the target's own B8G8R8A8 bytes.
+- `gpu/renderer.hpp:230`, `gpu/renderer.cpp:1724-1741`: `Renderer::renderTargetInfo(gpu_addr,
+  out)` looks up any named target; `lastRenderTarget()` now calls it.
+- `gpu/p2gpu.cpp:319-365`, `:392`: `readTargetPixels` / `targetExtent` and the shared
+  `readImageLocked` readback (size check, layout move to TRANSFER_SRC_OPTIMAL, top-row-first);
+  C API at `:1045-1060`.
+- `src/runtime/modules/libgnmdriver.c:16355-16378`: the backend canvas defaults to the guest's
+  registered scanout surface (`p2_vo_surface()`; 1920x1080 here) when
+  `P2_GPU_BACKEND_WIDTH/HEIGHT` are unset, falling back to 320x200 when none is registered (so
+  `test_gnm_hle` keeps its 320x200 canvas). `p2_gnm_gpu_target_extent` /
+  `p2_gnm_gpu_read_target` (`:16428-16443`) wrap the two C API calls;
+  `p2_gnm_present_alias_clear` (`:4997-5001`) drops the composition's alias record when the
+  presenter writes the buffer itself.
+- `src/runtime/modules/libvideoout.c:443-450`: `translated_target_key` maps a guest buffer
+  address to the backend key: `((guest_addr >> 8) & 0xFFFFFFFF) << 8` (guest flip buffers
+  `0x6001fc768000` / `0x6001fb160000` -> targets `0x1fc768000` / `0x1fb160000`).
+- `src/runtime/modules/libvideoout.c:454-517`: `present_translated_target` runs at the top of
+  `p2_vo_present_flip` (`:4368`). It asks for the target of the presented buffer; if the target
+  exists and its extent equals the registered surface (1:1, no scaling) it reads it, swaps red
+  and blue per pixel (target B8G8R8A8 -> guest scanout R,G,B,A read by `write_png`), clears the
+  alias record, marks the flip as a translated present so the dump gate does not skip it
+  (`:585`) and logs once. A missing target or an extent mismatch leaves the buffer untouched.
+  `P2_GPU_PRESENT=0` disables the copy.
+- `src/runtime/modules/libvideoout.c:488-493`: the copy re-checks the extent the readback
+  reports before using it as its row stride; `:85-87`, `:107-110`, `:506-508` count the
+  translated presents and `src/runtime/modules.h:305-307` / `src/boot/boot.c:4693-4706` report
+  them at shutdown in the `video out:` line.
+- `src/runtime/modules/libvideoout.c:518`: `capture_gpu_present(path, target_key)` now reads
+  the presented buffer's own target by key (was the last read-back target).
+- `tests/test_gnm_hle.c:1090-1125`: step 5 adds target-A extent and readback-by-key checks (the
+  centre is green) and fail-closed checks for an unknown key and a 16-byte buffer.
+
+**Tests.** `cmake --build build` is warning-clean (BUILD_EXIT=0); `./build/tests/test_gnm_hle`
+passes with `ok: named targets, target sampling, guest viewport and blend passed` /
+`PASS: gnm_hle`; `ctest --test-dir build -E pass_commit` is 39/39 and the full
+`ctest --test-dir build` is 40/40 after the commit.
+
+**Real guest run (final binary).**
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_FRAME_AFTER=450 P2_FRAME_DUMP=8 P2_FRAME_DIR=out/frames/ow_final ./build/src/p2boot Game/CUSA00743 --timeout 90`,
+exit 0 (log `/tmp/ow_final.log`): 548 flips presented, 8 frames written at flips 450-457,
+6.9 flips/s over the presenting span, last 16 flips median 115.8 ms (8.64 flips/s) in the title
+phase. Log:
+
+```
+[gnm] Vulkan backend ready: 1920x1080 headless
+[gpu] first named target 0x1f9bf8000: viewport guest 960/960 -540/540, blend 0, primitive 6
+[gpu] first blended draw: target 0x1f7cd8000
+[gpu] first target-sampled draw: target 0x1fc768000 samples 0x1f9bf8000
+[hle] flip #1: presented the translated target 0x1fb160000 (1920x1080) instead of the software page
+```
+
+`out/frames/current` holds those 8 1920x1080 frames. A 25 s probe (`--timeout 25`,
+`/tmp/ow_probe25.log`) logs the same backend size and presenter line and measures 8.8 flips/s,
+title phase median 103.1 ms (9.70 flips/s).
+
+**Default path and shutdown count (final binary).** With `P2_GPU_COMPOSE` at its default (on),
+`P2_GPU_BACKEND=1 P2_FRAME_AFTER=280 P2_FRAME_DUMP=2 P2_FRAME_DIR=out/frames/ow_default4 ./build/src/p2boot Game/CUSA00743 --timeout 90`
+(exit 0, `/tmp/ow_default4.log`) presents 310 flips, all 310 from the translated target, and
+writes 2 frames (flips 280-281), so the alias clear and the dump-gate bypass run and dump in the
+default path; a second default run (`/tmp/ow_default.log`, `P2_FRAME_AFTER=450`, exit 0) presents
+329 flips, all 329 from the translated target. The shutdown line now names the count:
+`video out: 310 flip(s) presented (310 from the translated target), 2 frame(s) written out`.
+The default path is slower while both presenters run (title phase ~0.97-1.03 flips/s); the
+translated-only path above is 8.64 flips/s. An earlier 90 s run at the same presenter code
+(`/tmp/ow_run90.log`, `P2_FRAME_AFTER=440`) presented 583 flips, 8 frames (7.3 flips/s; title
+phase median 108.3 ms, 9.23 flips/s); its frames are in `out/frames/oldframes/ow-pre`, and
+the earlier 450-frame capture (`/tmp/ow_run80_450.log`) is in `out/frames/oldframes/ow450`.
+
+The flipped frames are the real Vulkan title: 7 of 8 carry the title image (blue "Peggle",
+orange "2", rainbow disc, pink clouds, blue LAY button with B63's leading cell still missing,
+"2014 LECTRONIC RTS NC."), the 8th is a full white flash frame. The reference has 4 white frames
+of its own (`frame-0033..0035`, `0240`), so a white flip is real guest content, not a host
+clear. `/tmp/ow_frame0_960.png` is the resized title frame viewed during the pass.
+
+**Reference sweep.** `python3 tools/ref_search.py 'present flip target Vulkan target readback presenter' 'sceVideoOutSubmitFlip present named render target'` reports both queries `NOT COVERED` by all 21 checkouts (ChonkyStation4 .. vulkan-ps4). No checkout connects a Vulkan target to `sceVideoOutSubmitFlip` or reads a named render target back for presentation; the presenter copy is this port's own and no upstream code was copied. Recorded in `docs/BLOCKER-REFERENCES.md` (ow) and `gpu/VENDOR.txt` (ow).
+
+**Reference comparison.** `scripts/reference_probe.sh` was not rerun: the reference capture in `out/frames/reference` (240 frames, 1280x720, emulator) is unchanged and is what `tools/frame_compare.py` compares against. `python3 tools/frame_compare.py out/frames/current --against out/frames/reference` (resampled both to 1280x720): A 8 frames, 7 coloured, best 1,371, median 1,340, 100.0% lit; reference 240 frames, 233 coloured, best 1,457, median 1,362, 100.0% lit; colour_ratio 0.984. Per frame at 1280x720: 1371, 1342, 1292, 1304, 1320, 1 (white flash), 1340, 1356 colours, each 100.0% lit. Resampled frame-0000 vs reference frame-0120 differs by mean max-channel 35.5 (median 25): the cloud animation phase differs between the captures while the logo and button hues match. The previous software presenter measured colour_ratio 0.780 in (ov); the Vulkan presenter now reads 0.984.
+
+frame diff: Vulkan-presented 8 frames at 1920x1080 vs reference at a common 1280x720 grid (tools/frame_compare.py): median_colours 1340 vs 1362, best 1371 vs 1457, median_lit 100.0% vs 100.0%, colour_ratio 0.984; 7 of 8 frames carry the title (one white flash, as the reference has); resampled frame-0000 vs reference frame-0120 mean max-channel difference 35.5 (median 25).
+
+**What differs from previous entry.** (ov)'s translated draws rendered the title chain into named
+targets, but the presenter still copied the software composed page and the backend canvas was
+320x200. (ow) makes the backend canvas follow the registered 1920x1080 scanout surface and makes
+`sceVideoOutSubmitFlip` copy the presented buffer's Vulkan target 1:1 into the registered
+buffer, so the presented frame is the Vulkan-rendered title at 1920x1080: 7 of 8 title frames,
+median 1,340 colours, colour_ratio 0.984 (software in (ov): 1,063 / 0.780).
+
+**Remaining.** The title phase takes 115.8 ms per flip (8.64 flips/s) at 1920x1080 against the
+60 fps target; the translated path still submits and waits per draw, which is the next thing to
+measure and remove. B63 (the leading text cell is never submitted by the guest) is unchanged.
+Unsupported tiling modes/formats and wider GCN encodings still fail closed in translated draws,
+and only the title path has been rendered. Next: measure the per-draw submit/fence wait so the
+translated title reaches 60 fps, and keep the presenter evidence.

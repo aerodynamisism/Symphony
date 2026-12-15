@@ -155,4 +155,17 @@ Local fixes recorded
   target itself was already correct.  The reference sweep for (ov) (docs/BLOCKER-REFERENCES.md
   (ov)) found no checkout covering a target cache keyed by CB_COLOR0_BASE, target sampling, or the
   SrcAlpha blend state; these are local implementations and no upstream code was copied.
+- 2026-12-15 (ow): gpu/renderer.cpp adds Renderer::renderTargetInfo(gpu_addr) (any named target
+  by key); gpu/p2gpu.cpp adds targetExtent/readTargetPixels and the shared readImageLocked,
+  plus the C API p2_gpu_target_extent / p2_gpu_read_target.  src/runtime/modules/libgnmdriver.c
+  defaults the headless canvas to the registered scanout surface (p2_vo_surface(), 1920x1080;
+  320x200 fallback), wraps the target readback and adds p2_gnm_present_alias_clear.
+  src/runtime/modules/libvideoout.c adds translated_target_key and present_translated_target:
+  sceVideoOutSubmitFlip copies the presented buffer's named Vulkan target 1:1 into the registered
+  scanout buffer when the extent matches, swapping B8G8R8A8 to R,G,B,A, with P2_GPU_PRESENT=0
+  disabling it; P2_GPU_PRESENT_CAPTURE reads the presented buffer's target by key.  tests/
+  test_gnm_hle.c checks target-A extent and readback by key, and the unknown-key and
+  small-buffer refusals.  The reference sweep for (ow) (docs/BLOCKER-REFERENCES.md (ow)) found
+  no checkout connecting a Vulkan target to sceVideoOutSubmitFlip or reading a named target back
+  for presentation; the presenter copy is local and no upstream code was copied.
 

@@ -4691,6 +4691,7 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
             unsigned long eq_waits = 0, eq_wakes = 0, vo_flips = 0, vo_dumps = 0;
             p2_equeue_stats(&eq_waits, &eq_wakes);
             p2_vo_stats(&vo_flips, &vo_dumps);
+            const unsigned long vo_translated = p2_vo_translated_presents();
             unsigned long dcb_done = 0, dcb_packets = 0, dcb_draws = 0, dcb_missed = 0;
             p2_gnm_stats(&dcb_done, &dcb_packets, &dcb_draws, &dcb_missed);
             p2_dump_tables();
@@ -4709,11 +4710,11 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
             char eq_line[420];
             snprintf(eq_line, sizeof(eq_line),
                      "       event queues: %lu wait(s), %lu woken by a completion; video out: "
-                     "%lu flip(s) presented, %lu frame(s) written out\n"
+                     "%lu flip(s) presented (%lu from the translated target), %lu frame(s) written out\n"
                      "       gnm: %lu command buffer(s) decoded (%lu packet(s), %lu draw(s)), "
                      "%lu not resolvable to guest memory\n"
                      "       flips: %.1f/s over the presenting span\n",
-                     eq_waits, eq_wakes, vo_flips, vo_dumps, dcb_done, dcb_packets, dcb_draws,
+                     eq_waits, eq_wakes, vo_flips, vo_translated, vo_dumps, dcb_done, dcb_packets, dcb_draws,
                      dcb_missed,
                      (vo_flips && last > first_flip) ? (double)vo_flips / ((last - first_flip) / 1000.0)
                                                      : 0.0);

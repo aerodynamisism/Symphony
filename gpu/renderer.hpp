@@ -226,6 +226,8 @@ public:
         VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
         uint64_t gpu_addr = 0;
     };
+    /* Extent and image of the named target at `gpu_addr` (key CB_COLOR0_BASE << 8). */
+    bool renderTargetInfo(uint64_t gpu_addr, RenderTargetInfo& out) const;
     /* Copies the last named target a translated draw rendered into. */
     bool lastRenderTarget(RenderTargetInfo& out) const;
     void setRenderTargetLayout(uint64_t gpu_addr, VkImageLayout layout);

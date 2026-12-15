@@ -4992,6 +4992,14 @@ const void *p2_gnm_present_alias(unsigned buffer, uint32_t *w, uint32_t *h)
     return g_present_alias[buffer];
 }
 
+/* The presenter wrote the flip buffer from the translated Vulkan target: the composition's
+ * alias record no longer describes its bytes, so the flip reads the buffer itself. */
+void p2_gnm_present_alias_clear(unsigned buffer)
+{
+    if (buffer < 8u)
+        g_present_alias[buffer] = NULL;
+}
+
 static void compose_copy_trace_flush(unsigned long flips)
 {
     if (g_copy_flip_count && g_copy_printed < 40u) {
@@ -16311,8 +16319,9 @@ static double thread_cpu_ms(void)
  * array of vertices. Addresses inside the stream (V# base at SH 0x54, T# base in SET_RESOURCES)
  * go through gnm_gpu_resolve(), which is the same pool/heap resolution the rest of this file
  * uses. Enabled with P2_GPU_BACKEND=1 so a normal guest run (which retires about 50
- * submissions/s) keeps its measured timing; the headless target defaults to 320x200 and can be
- * set with P2_GPU_BACKEND_WIDTH/HEIGHT. */
+ * submissions/s) keeps its measured timing; the headless canvas follows the registered scanout
+ * surface (1920x1080 for this title) so the presenter can copy the flip target 1:1, falls back
+ * to 320x200 when nothing is registered, and can be set with P2_GPU_BACKEND_WIDTH/HEIGHT. */
 #ifdef P2_HAVE_GPU
 static p2_gpu *g_gnm_gpu;
 static pthread_mutex_t g_gnm_gpu_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -16345,8 +16354,23 @@ static p2_gpu *gnm_gpu_backend(void)
         p2_gpu_config cfg;
         memset(&cfg, 0, sizeof cfg);
         cfg.app_name = "Symphony libSceGnmDriver";
-        cfg.width = gnm_gpu_dim("P2_GPU_BACKEND_WIDTH", 320u);
-        cfg.height = gnm_gpu_dim("P2_GPU_BACKEND_HEIGHT", 200u);
+        unsigned bw = gnm_gpu_dim("P2_GPU_BACKEND_WIDTH", 0u);
+        unsigned bh = gnm_gpu_dim("P2_GPU_BACKEND_HEIGHT", 0u);
+        if (!bw || !bh) {
+            uint32_t sw = 0, sh = 0, sp = 0;
+            if (p2_vo_surface(&sw, &sh, &sp) == 0 && sw && sh) {
+                if (!bw)
+                    bw = sw;
+                if (!bh)
+                    bh = sh;
+            }
+            if (!bw)
+                bw = 320u;
+            if (!bh)
+                bh = 200u;
+        }
+        cfg.width = bw;
+        cfg.height = bh;
         cfg.headless = 1;
         char err[256] = {0};
         g_gnm_gpu = p2_gpu_create(&cfg, err, sizeof err);
@@ -16398,24 +16422,23 @@ void *p2_gnm_gpu_context(void)
     return g_gnm_gpu;
 }
 
-/* Read the translated frame the backend has drawn so far, BGRA top-down. The caller
- * supplies the configured extent; 0 means no backend or no frame. */
-int p2_gnm_gpu_read_frame(void *dst, size_t bytes, unsigned *w, unsigned *h)
+/* One named translated target (key CB_COLOR0_BASE << 8): whether it exists and its extent,
+ * and its pixels copied to the host (BGRA top-down). The presenter reads a flip buffer's
+ * target through these; 0 means no such target or no backend. */
+int p2_gnm_gpu_target_extent(uint64_t gpu_addr, unsigned *w, unsigned *h)
 {
     p2_gpu *gpu = g_gnm_gpu;
-    if (!gpu || !dst)
+    if (!gpu || !gpu_addr)
         return 0;
-    const unsigned width = gnm_gpu_dim("P2_GPU_BACKEND_WIDTH", 320u);
-    const unsigned height = gnm_gpu_dim("P2_GPU_BACKEND_HEIGHT", 200u);
-    if (bytes < (size_t)width * height * 4u)
+    return p2_gpu_target_extent(gpu, gpu_addr, w, h) == 0;
+}
+
+int p2_gnm_gpu_read_target(uint64_t gpu_addr, void *dst, size_t bytes, unsigned *w, unsigned *h)
+{
+    p2_gpu *gpu = g_gnm_gpu;
+    if (!gpu || !gpu_addr || !dst)
         return 0;
-    if (p2_gpu_read_pixels(gpu, dst, (size_t)width * height * 4u) != 0)
-        return 0;
-    if (w)
-        *w = width;
-    if (h)
-        *h = height;
-    return 1;
+    return p2_gpu_read_target(gpu, gpu_addr, dst, bytes, w, h) == 0;
 }
 
 void p2_gnm_gpu_shutdown(void)
@@ -16438,9 +16461,14 @@ void *p2_gnm_gpu_context(void)
 {
     return NULL;
 }
-int p2_gnm_gpu_read_frame(void *dst, size_t bytes, unsigned *w, unsigned *h)
+int p2_gnm_gpu_target_extent(uint64_t gpu_addr, unsigned *w, unsigned *h)
 {
-    (void)dst; (void)bytes; (void)w; (void)h;
+    (void)gpu_addr; (void)w; (void)h;
+    return 0;
+}
+int p2_gnm_gpu_read_target(uint64_t gpu_addr, void *dst, size_t bytes, unsigned *w, unsigned *h)
+{
+    (void)gpu_addr; (void)dst; (void)bytes; (void)w; (void)h;
     return 0;
 }
 void p2_gnm_gpu_shutdown(void) {}

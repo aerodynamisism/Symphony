@@ -1721,10 +1721,10 @@ bool Renderer::bindTargetTexture(uint64_t gpu_addr, const GuestSamplerDescriptor
     return true;
 }
 
-bool Renderer::lastRenderTarget(RenderTargetInfo& out) const {
-    if (!last_target_addr_)
+bool Renderer::renderTargetInfo(uint64_t gpu_addr, RenderTargetInfo& out) const {
+    if (!gpu_addr)
         return false;
-    auto it = render_targets_.find(last_target_addr_);
+    auto it = render_targets_.find(gpu_addr);
     if (it == render_targets_.end() || !it->second.image.image)
         return false;
     out.image = it->second.image.image;
@@ -1732,8 +1732,12 @@ bool Renderer::lastRenderTarget(RenderTargetInfo& out) const {
     out.width = it->second.image.extent.width;
     out.height = it->second.image.extent.height;
     out.layout = it->second.image.layout;
-    out.gpu_addr = last_target_addr_;
+    out.gpu_addr = gpu_addr;
     return true;
+}
+
+bool Renderer::lastRenderTarget(RenderTargetInfo& out) const {
+    return renderTargetInfo(last_target_addr_, out);
 }
 
 void Renderer::setRenderTargetLayout(uint64_t gpu_addr, VkImageLayout layout) {

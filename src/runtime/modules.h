@@ -205,7 +205,13 @@ int p2_vo_surface(uint32_t *width, uint32_t *height, uint32_t *pitch);
 /* 1 once the graphics stage has composed a frame into a registered scanout buffer, so the
  * frame dump only reports flips that follow a composition. */
 int p2_gpu_present_composed(void);
-int p2_gnm_gpu_read_frame(void *dst, size_t bytes, unsigned *w, unsigned *h);
+/* The translated backend's named render target (key CB_COLOR0_BASE << 8): whether it exists
+ * and its extent, and its pixels copied to the host (BGRA, top-down). The presenter uses
+ * these to fill a registered flip buffer from the target the guest's translated draws
+ * rendered. Return 1 on success, 0 when no such target or backend exists. */
+int p2_gnm_gpu_target_extent(uint64_t gpu_addr, unsigned *w, unsigned *h);
+int p2_gnm_gpu_read_target(uint64_t gpu_addr, void *dst, size_t bytes, unsigned *w,
+                           unsigned *h);
 unsigned long p2_gpu_present_seq(void);
 int p2_gpu_present_buffer(void);
 long p2_vo_dump_composition(int index, const uint8_t *source, uint32_t sw, uint32_t sh,
@@ -261,6 +267,8 @@ const void *p2_gnm_present_source(unsigned buffer, uint32_t *w, uint32_t *h);
 /* The surface a presented buffer's bytes came from when the copy into it was skipped, or NULL: the flip
  * reads that surface instead of the buffer. Cleared by any other write into the buffer. */
 const void *p2_gnm_present_alias(unsigned buffer, uint32_t *w, uint32_t *h);
+/* The presenter wrote the buffer itself (from the translated Vulkan target): drop the alias. */
+void p2_gnm_present_alias_clear(unsigned buffer);
 /* `P2_SURFACE_DUMP`: a guest surface's bytes as the GPU layer resolved them, for a flip-time dump. */
 const void *p2_gnm_surface(uint32_t cb, uint64_t bytes);
 /* `P2_GPU_COVER_MAP`: analyse the flip's map against the surface as that flip left it (2026-12-12 (ie)). */
@@ -294,6 +302,8 @@ void p2_vo_stats(unsigned long *flips, unsigned long *dumps);
 void p2_kernel_sync_report(void);
 void p2_kernel_thread_report(void);
 unsigned long p2_vo_flips(void);
+/* Flips whose buffer the presenter filled from the translated Vulkan target. */
+unsigned long p2_vo_translated_presents(void);
 /* The longest interval between two presented flips, and the flip that ended it: the frame path's
  * own stall, measured at the present rather than from the composition's accounting. */
 double p2_vo_longest_flip_gap_ms(unsigned long *at_flip);

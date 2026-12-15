@@ -313,6 +313,47 @@ struct P2GpuContext {
                 head_image.extent.width, head_image.extent.height);
     }
 
+    /* Copies one named render target (key = CB_COLOR0_BASE << 8) to host bytes. Called by the
+     * presenter: when the guest flips a surface the translated path rendered into, the
+     * registered buffer is filled from this target instead of the software composed page. */
+    bool readTargetPixels(uint64_t gpu_addr, void* out, size_t bytes, unsigned* w, unsigned* h) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!initialized || !renderer || !headless_target) {
+            snprintf(last_error, sizeof(last_error), "No headless target to read");
+            return false;
+        }
+        Renderer::RenderTargetInfo info;
+        if (!renderer->renderTargetInfo(gpu_addr, info)) {
+            snprintf(last_error, sizeof(last_error), "No translated target at 0x%llx",
+                     (unsigned long long)gpu_addr);
+            return false;
+        }
+        if (!readImageLocked(info.image, info.layout, info.width, info.height, info.gpu_addr,
+                             out, bytes))
+            return false;
+        if (w)
+            *w = info.width;
+        if (h)
+            *h = info.height;
+        return true;
+    }
+
+    /* Whether a named render target exists and its extent; no readback, so the presenter can
+     * decide before allocating or copying. */
+    bool targetExtent(uint64_t gpu_addr, unsigned* w, unsigned* h) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!initialized || !renderer)
+            return false;
+        Renderer::RenderTargetInfo info;
+        if (!renderer->renderTargetInfo(gpu_addr, info))
+            return false;
+        if (w)
+            *w = info.width;
+        if (h)
+            *h = info.height;
+        return true;
+    }
+
     /* Caller holds mutex.  The guest-texture observer runs inside decodeAndExecute,
      * which already holds it, so the copy cannot take the lock a second time. */
     bool readPixelsLocked(void* out, size_t bytes) {
@@ -324,17 +365,11 @@ struct P2GpuContext {
          * when that draw was not a named target, the headless target is the frame. */
         Renderer::RenderTargetInfo named_target;
         const bool have_named = renderer->lastRenderTarget(named_target);
-        VkImage src_image = have_named ? named_target.image : head_image.image;
+        const VkImage src_image = have_named ? named_target.image : head_image.image;
         const VkImageLayout src_layout = have_named ? named_target.layout
                                                     : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         const uint32_t src_width = have_named ? named_target.width : head_image.extent.width;
         const uint32_t src_height = have_named ? named_target.height : head_image.extent.height;
-        const VkDeviceSize need = (VkDeviceSize)src_width * src_height * 4u;
-        if (!out || bytes < need) {
-            snprintf(last_error, sizeof(last_error), "Readback buffer is %zu bytes, need %llu",
-                     bytes, (unsigned long long)need);
-            return false;
-        }
         if (have_named) {
             const RendererStats& rs = renderer->getStats();
             fprintf(stderr,
@@ -346,6 +381,21 @@ struct P2GpuContext {
                     (unsigned long long)rs.blended_draws);
             if (getenv("P2_GPU_DRAW_TRACE"))
                 renderer->dumpRecentDraws();
+        }
+        return readImageLocked(src_image, src_layout, src_width, src_height,
+                               have_named ? named_target.gpu_addr : 0, out, bytes);
+    }
+
+    /* Copies `src_image` (in `src_layout`, width x height) to host memory, top row first,
+     * B8G8R8A8. A named target's recorded layout moves to TRANSFER_SRC_OPTIMAL so the next
+     * translated draw transitions it back to a colour attachment. */
+    bool readImageLocked(VkImage src_image, VkImageLayout src_layout, uint32_t width,
+                         uint32_t height, uint64_t layout_addr, void* out, size_t bytes) {
+        const VkDeviceSize need = (VkDeviceSize)width * height * 4u;
+        if (!out || bytes < need) {
+            snprintf(last_error, sizeof(last_error), "Readback buffer is %zu bytes, need %llu",
+                     bytes, (unsigned long long)need);
+            return false;
         }
 
         VkBuffer buffer = VK_NULL_HANDLE;
@@ -412,12 +462,12 @@ struct P2GpuContext {
         VkBufferImageCopy region = {};
         region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         region.imageSubresource.layerCount = 1;
-        region.imageExtent = {src_width, src_height, 1};
+        region.imageExtent = {width, height, 1};
         vkCmdCopyImageToBuffer(cmd, src_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                buffer, 1, &region);
         const VkResult result = endOneTime(cmd);
-        if (result == VK_SUCCESS && have_named)
-            renderer->setRenderTargetLayout(named_target.gpu_addr,
+        if (result == VK_SUCCESS && layout_addr)
+            renderer->setRenderTargetLayout(layout_addr,
                                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 
         if (result == VK_SUCCESS && mapped)
@@ -990,6 +1040,21 @@ int p2_gpu_read_pixels(p2_gpu* gpu, void* out, size_t bytes) {
 
     auto* ctx = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
     return ctx->readPixels(out, bytes) ? 0 : -1;
+}
+
+int p2_gpu_target_extent(p2_gpu* gpu, uint64_t gpu_addr, unsigned* w, unsigned* h) {
+    if (!gpu) return -1;
+
+    auto* ctx = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
+    return ctx->targetExtent(gpu_addr, w, h) ? 0 : -1;
+}
+
+int p2_gpu_read_target(p2_gpu* gpu, uint64_t gpu_addr, void* out, size_t bytes,
+                       unsigned* w, unsigned* h) {
+    if (!gpu) return -1;
+
+    auto* ctx = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
+    return ctx->readTargetPixels(gpu_addr, out, bytes, w, h) ? 0 : -1;
 }
 
 const char* p2_gpu_last_error(p2_gpu* gpu) {

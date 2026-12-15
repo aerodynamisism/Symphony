@@ -10,7 +10,17 @@ State legend: **done**, **in progress**, **queued**.
 
 ## Current state
 
-- Current stop (ov): **Gate 3 is NOT MET; the translated Vulkan path renders the title chain.**
+- Current stop (ow): **Gate 3 is NOT MET; the presenter now presents the translated Vulkan flip
+  target at 1920x1080.** The headless backend canvas follows the registered scanout surface
+  (`p2_vo_surface()`, 1920x1080; fallback 320x200), and `sceVideoOutSubmitFlip` copies the
+  presented buffer's named Vulkan target 1:1 into the registered buffer (R/B swap, alias cleared,
+  fail-closed on missing target or extent mismatch, `P2_GPU_PRESENT=0` disables). Final-binary
+  guest run at flip 450: 548 flips, 8 frames, 7 of 8 title frames at 1920x1080, median 1,340
+  quantised colours at 1280x720, 100.0 % lit, colour_ratio 0.984 against the reference (software
+  presenter in (ov): 0.780); one white flash frame, as the reference has. The title phase runs
+  at 8.64 flips/s (median 115.8 ms), not 60 fps; B63 (leading text cell) and unsupported
+  tiling/format/GCN paths remain open.
+- Previous stop (ov): **Gate 3 is NOT MET; the translated Vulkan path renders the title chain.**
   `CB_COLOR0_BASE` named targets (persistent images, first-use clear, LOAD), target sampling via
   T# base match, SrcAlpha/OneMinusSrcAlpha blend from `CB_BLEND0_CONTROL` bit 30 and the guest
   viewport now run in the translated path; `VGT_PRIMITIVE_TYPE` moved to `writeUConfigReg`.
