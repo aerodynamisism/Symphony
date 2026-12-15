@@ -117,3 +117,17 @@ Local fixes recorded
   frontend/translate/scalar_memory.cpp:51-92. Downloader/CP changes are local; PM4 walk parity
   rules are transcribed from this repository's src/runtime/modules/libgnmdriver.c:15478-15573.
   The real-profile GCN test blob and SPIR-V dump are local.
+- 2026-12-15 (ot): shader_translator.hpp/cpp, command_processor.cpp and renderer.hpp/cpp move
+  pixel-stage user data out of the SPIR-V.  A fragment SGPR read of s0..s15 now lazily loads
+  member N of a 16-float uniform block at set 0, binding 2, with Offset = N*4; the command
+  processor fills it from SH 0x0c..0x1b per draw, and renderer.cpp updates the fragment UBO
+  before the draw.  A cached module whose ps_constant_dword_mask is non-zero is refused by
+  stage, SGPR, SH register and supplied-dword count when the draw has no block.  Reference:
+  shadPS4 frontend/translate/translate.cpp:91-95 (user-data prologue),
+  frontend/translate/scalar_memory.cpp:63-85 and
+  backend/spirv/spirv_emit_context.cpp:1298-1322 (ReadConstBuffer/read_const),
+  video_core/renderer_vulkan/vk_rasterizer.cpp:803-807 (per-draw flattened_ud_buf).  Same
+  GPL-2.0-or-later reference basis as (os); UBO declaration/emission and the cache guard are
+  this port's own.  The VS S_BUFFER_LOAD window at sbase other than 4 is already refused by
+  name in shader_translator.cpp:1069-1087; gpu/ has no driver-constant or
+  VGT_SHADER_STAGES-style constant input.

@@ -647,6 +647,8 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
     VkVertexInputAttributeDescription attributes[4]{};
     Renderer::TranslatedVertexStream streams[4]{};
     GcnVertexLayout layout;
+    layout.ps_constants.assign(state_.pipeline.ps_user_data,
+                               state_.pipeline.ps_user_data + 16);
     uint32_t binding_count = 0;
     uint32_t first_vertex = 0;
     const bool real_trampoline = vs_code.size() > 1u && ((vs_code[0] >> 23) & 0x1FFu) == 0x17Du &&
@@ -868,6 +870,10 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
         std::min<size_t>(layout.constants.size(), draw.constants.size()));
     if (draw.constant_count)
         memcpy(draw.constants.data(), layout.constants.data(), draw.constant_count * 4u);
+    draw.ps_constant_count = static_cast<uint32_t>(
+        std::min<size_t>(layout.ps_constants.size(), draw.ps_constants.size()));
+    if (draw.ps_constant_count)
+        memcpy(draw.ps_constants.data(), layout.ps_constants.data(), draw.ps_constant_count * 4u);
     draw.binding_count = binding_count;
     draw.attribute_count = binding_count;
     draw.stream_count = binding_count;

@@ -20,7 +20,7 @@ bool Renderer::initialize(const RendererConfig& config, char*, size_t) {
 
     // Create descriptor set layout: binding 0 is the vertex user-constant UBO, binding 1 the
     // fragment shader's texture sampler.
-    VkDescriptorSetLayoutBinding bindings[2] = {};
+    VkDescriptorSetLayoutBinding bindings[3] = {};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     bindings[0].descriptorCount = 1;
@@ -29,10 +29,14 @@ bool Renderer::initialize(const RendererConfig& config, char*, size_t) {
     bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[1].descriptorCount = 1;
     bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[2].binding = 2;
+    bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    bindings[2].descriptorCount = 1;
+    bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo layout_info = {};
     layout_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    layout_info.bindingCount = 2;
+    layout_info.bindingCount = 3;
     layout_info.pBindings = bindings;
 
     VkResult result = vkCreateDescriptorSetLayout(config_.device, &layout_info, nullptr,
@@ -44,7 +48,7 @@ bool Renderer::initialize(const RendererConfig& config, char*, size_t) {
     // Create descriptor pool
     VkDescriptorPoolSize pool_sizes[2] = {};
     pool_sizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    pool_sizes[0].descriptorCount = config_.max_frames_in_flight;
+    pool_sizes[0].descriptorCount = config_.max_frames_in_flight * 2u;
     pool_sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     pool_sizes[1].descriptorCount = config_.max_frames_in_flight;
 
@@ -78,7 +82,11 @@ bool Renderer::initialize(const RendererConfig& config, char*, size_t) {
     translated_ubo_ = createBuffer(64u, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (!translated_ubo_.buffer || !translated_ubo_.mapped)
+    translated_ps_ubo_ = createBuffer(64u, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (!translated_ubo_.buffer || !translated_ubo_.mapped ||
+        !translated_ps_ubo_.buffer || !translated_ps_ubo_.mapped)
         return false;
     writeConstantBinding();
 
@@ -145,6 +153,7 @@ void Renderer::shutdown() {
         destroyBuffer(buffer);
     destroyBuffer(translated_ibuf_);
     destroyBuffer(translated_ubo_);
+    destroyBuffer(translated_ps_ubo_);
 
     // Destroy resources
     for (auto& buffer : buffers_) {
@@ -1050,11 +1059,13 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
 
     /* The previous draw has completed (fence above), so one host-visible UBO can carry this
      * draw's guest constants.  The module is unchanged; only these 64 bytes differ. */
-    if (!translated_ubo_.buffer || !translated_ubo_.mapped) {
+    if (!translated_ubo_.buffer || !translated_ubo_.mapped ||
+        !translated_ps_ubo_.buffer || !translated_ps_ubo_.mapped) {
         snprintf(err, err ? err_len : 0, "User-constant buffer missing");
         return false;
     }
     updateBuffer(translated_ubo_, draw.constants.data(), 64u);
+    updateBuffer(translated_ps_ubo_, draw.ps_constants.data(), 64u);
     vkResetCommandBuffer(cmd, 0);
 
     VkCommandBufferBeginInfo begin_info = {};
@@ -1280,21 +1291,31 @@ void Renderer::writeTextureBinding(VkImageView view, VkSampler sampler) {
 }
 
 void Renderer::writeConstantBinding() {
-    if (!translated_ubo_.buffer)
+    if (!translated_ubo_.buffer || !translated_ps_ubo_.buffer)
         return;
-    VkDescriptorBufferInfo info = {};
-    info.buffer = translated_ubo_.buffer;
-    info.offset = 0;
-    info.range = 64u;
+    VkDescriptorBufferInfo vs_info = {};
+    vs_info.buffer = translated_ubo_.buffer;
+    vs_info.offset = 0;
+    vs_info.range = 64u;
+    VkDescriptorBufferInfo ps_info = {};
+    ps_info.buffer = translated_ps_ubo_.buffer;
+    ps_info.offset = 0;
+    ps_info.range = 64u;
     for (VkDescriptorSet set : desc_sets_) {
-        VkWriteDescriptorSet write = {};
-        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet = set;
-        write.dstBinding = 0;
-        write.descriptorCount = 1;
-        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        write.pBufferInfo = &info;
-        vkUpdateDescriptorSets(config_.device, 1, &write, 0, nullptr);
+        VkWriteDescriptorSet writes[2] = {};
+        writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[0].dstSet = set;
+        writes[0].dstBinding = 0;
+        writes[0].descriptorCount = 1;
+        writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        writes[0].pBufferInfo = &vs_info;
+        writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[1].dstSet = set;
+        writes[1].dstBinding = 2;
+        writes[1].descriptorCount = 1;
+        writes[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        writes[1].pBufferInfo = &ps_info;
+        vkUpdateDescriptorSets(config_.device, 2, writes, 0, nullptr);
     }
 }
 

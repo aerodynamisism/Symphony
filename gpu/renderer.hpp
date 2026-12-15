@@ -224,6 +224,9 @@ public:
          * vertex module reads it; values do not select a module. */
         std::array<uint32_t, 16> constants{};
         uint32_t constant_count = 0;
+        /* Pixel user data s0..s15 (SH 0x0c..0x1b), set 0 binding 2. */
+        std::array<uint32_t, 16> ps_constants{};
+        uint32_t ps_constant_count = 0;
         const uint16_t* indices = nullptr;
         uint32_t index_count = 0;
     };
@@ -313,6 +316,7 @@ private:
     std::array<VulkanBuffer, 4> translated_vbufs_{};
     VulkanBuffer translated_ibuf_;
     VulkanBuffer translated_ubo_;
+    VulkanBuffer translated_ps_ubo_;
 
     void writeTextureBinding(VkImageView view, VkSampler sampler);
     void writeConstantBinding();

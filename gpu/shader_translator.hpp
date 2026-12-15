@@ -34,6 +34,10 @@ struct GcnVertexLayout {
      * it is NOT part of a module's cache key and never enters the SPIR-V. */
     std::vector<uint32_t> vs_body;
     std::vector<uint32_t> constants;
+    /* Pixel user data s0..s15 = SH 0x0c..0x1b.  Like `constants`, these are per-draw data
+     * and are not part of the module cache key.  Empty means the draw supplied none, which
+     * a pixel program that reads an SGPR must refuse by name. */
+    std::vector<uint32_t> ps_constants;
 };
 
 /* The guest user-constant block the vertex transform loads.  GCN S_BUFFER_LOAD_DWORDX4 names
@@ -56,8 +60,9 @@ struct GcnTranslation {
     uint32_t instructions = 0;
     uint32_t max_vgpr = 0;
     uint32_t max_sgpr = 0;
-    /* Dword offsets of the user-constant block this module reads (bit n = dword n). */
+    /* Dword offsets of the user-constant blocks this module reads (bit n = dword n). */
     uint32_t constant_dword_mask = 0;
+    uint32_t ps_constant_dword_mask = 0;
 };
 
 /* Translates a GCN program body (the dwords after the 8-byte 0xBEEB03FF

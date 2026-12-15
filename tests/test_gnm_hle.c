@@ -43,6 +43,7 @@
 #define OFF_CONST 0x4900u
 #define OFF_VS_REAL 0x4A00u
 #define OFF_PS_REAL 0x4C00u
+#define OFF_PS_SGPR 0x4D00u
 
 #define OP_SET_SH_REG 0x76u
 #define OP_SET_RESOURCES 0xA0u
@@ -710,6 +711,66 @@ int main(void)
             ok = check_readback(px, half_probes, sizeof half_probes / sizeof half_probes[0],
                                 4000u, "real-profile half constants") && ok;
         }
+    }
+
+    /* ---- Pixel user data through the cached module ----------------------------------
+     * A pixel program that reads SGPR s0 (SH 0x0c) and exports it as a constant red
+     * colour.  Two draws use the same VS/PS addresses and layout and differ only in
+     * the SH 0x0c value: the module must come from the cache and the red channel must
+     * change from 1.0 (255) to 0.25 (64). */
+    {
+        uint32_t *ps = (uint32_t *)(g_block + OFF_PS_SGPR);
+        uint32_t *q = ps + 2;
+        *q++ = vop1_mov(0, 0);                    /* v0 = s0 (pixel user data) */
+        q = exp_export(q, 0, 0xF, 0, 1, 2, 3);    /* exp mrt0 = (s0, 0, 0, 0) */
+        q = sopp_endpgm(q);
+        ps[0] = 0xBEEB03FFu;
+        ps[1] = 0x00000020u;
+        const uint32_t values[2] = {0x3F800000u, 0x3E800000u}; /* 1.0, 0.25 */
+        const unsigned wanted[2] = {255u, 64u};
+        uint64_t translated_first = 0, hits_first = 0;
+        for (int run = 0; run < 2; run++) {
+            uint32_t *p = (uint32_t *)(g_block + OFF_CMDS);
+            p = emit_program_bind(p, 0x48u, gpu_at(OFF_VS));
+            p = emit_program_bind(p, 0x08u, gpu_at(OFF_PS_SGPR));
+            p = emit_vertex_buffer_at(p, 0, gpu_at(OFF_POS), 8u, 6u, 11u, 7u);
+            p = emit_vertex_buffer_at(p, 1, gpu_at(OFF_COL), 16u, 6u, 14u, 7u);
+            p = emit_vertex_buffer_at(p, 2, gpu_at(OFF_UV), 8u, 6u, 11u, 7u);
+            const uint32_t user[2] = {0x0Cu, values[run]};
+            p = emit(p, OP_SET_SH_REG, user, 2u);
+            p = emit_draw_index_auto(p, 6u);
+            const uint32_t bytes = (uint32_t)((unsigned char *)p - (g_block + OFF_CMDS));
+            int have_pixels = 0;
+            if (!submit_and_read(submit, bytes, px, &have_pixels)) {
+                ok = 0;
+                break;
+            }
+            if (run == 0) {
+                translated_first = p2_gpu_translated_shader_count();
+                hits_first = p2_gpu_translated_shader_cache_hits();
+            } else if (p2_gpu_translated_shader_count() != translated_first) {
+                printf("FAIL: pixel constant change translated a new module (%llu -> %llu)\n",
+                       (unsigned long long)translated_first,
+                       (unsigned long long)p2_gpu_translated_shader_count());
+                ok = 0;
+            } else if (p2_gpu_translated_shader_cache_hits() <= hits_first) {
+                printf("FAIL: the second pixel-constant draw did not reuse the cache\n");
+                ok = 0;
+            }
+            const struct probe probes[] = {
+                {42, 27, 0, 0, (int)wanted[run], 12, "TL pixel user data red"},
+                {160, 100, 0, 0, (int)wanted[run], 12, "centre pixel user data red"},
+                {5, 5, 76, 51, 25, 3, "corner clear (pixel user data)"},
+            };
+            ok = check_readback(px, probes, sizeof probes / sizeof probes[0], 36000u,
+                                run == 0 ? "pixel user data 1.0" : "pixel user data 0.25") && ok;
+            (void)have_pixels;
+        }
+        if (ok)
+            printf("ok: pixel user data changed red 255 -> 64 with %llu module(s), "
+                   "%llu cache hit(s)\n",
+                   (unsigned long long)p2_gpu_translated_shader_count(),
+                   (unsigned long long)p2_gpu_translated_shader_cache_hits());
     }
 
     free(px);

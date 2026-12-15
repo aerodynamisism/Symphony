@@ -1,7 +1,7 @@
 {
  "title": "Symphony boot progress",
  "subtitle": "Peggle 2 for PS4, CUSA00743",
- "updated": "2026-12-14",
+ "updated": "2026-12-15",
  "overall": {
   "label": "layer coverage",
   "note": "unweighted mean of the layers below; this is not a playability figure",
@@ -54,10 +54,10 @@
    "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
    "GPU: 100 % - the title page is the guest's own composite, 10 of 10 dumped frames at 100.0 % lit and median 1,293 colours against the reference's 1,362. The sampler now filters as the guest asks (bilinear, measured on 68,578 sampled draws), so the cloud layer is smooth; the remaining fidelity defect is that every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.), which the guest never submits (B63).",
    "Audio/input/save/profile: the pad is polled for the whole run and save reads, dialogs and ATRAC9 work. A Cross press sets OrbisProfileData+0xb0 bit 1 at 0x403b154a and the App pump 0x40014030 runs; the switch then cycles 0 -> 1 -> 2 -> 5 -> 2, and the screen install (state 4) needs the profile job's phase 3, which is never written.",
-   "Next: use static modules for the pixel user data and any remaining VS constant windows, then widen GCN coverage and decide on the composer presenter."
+   "Next: widen pixel scalar coverage and the remaining GCN encodings, then decide whether the composer presenter can use the guest-sampled draws."
   ]
  },
- "stop": "(os) one VS module serves every constant set: the transform reads a 16-float UBO filled from the draw's SH 0x54 V#, so a real run compiles 3 modules (was 11,996) with 23,991 cache hits, 0 malformed/T# refusals and 3/3 spirv-val; the 320x200 readback still has 32,000 drawn and 32,000 clear pixels and matches its source (Y-flipped mean diff 4.85, previous target within 7 of this one).",
+ "stop": "(ot) both stages read guest constants from per-draw UBOs (VS binding 0, PS binding 2), and the cache key is limited to program bytes through s_endpgm, stage, vertex components and fetch body. A real run still compiles 3 genuinely different modules (24,311 hits, 3/3 spirv-val); the PS two-draw test uses one module and renders red 255 then 64, and the 32,000-pixel readback is byte-identical to (or) (Y-flipped mean diff 3.70).",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,8 +104,8 @@
   {
    "name": "GPU (software composition)",
    "value": 100,
-   "detail": "(os) static VS module + per-draw UBO: S_BUFFER_LOAD_DWORDX4 reads member N at Offset N*4, cache key excludes values (3 modules, 23,991 hits, 0 malformed refusals, spirv-val ok).",
-   "gap": "pixel user data, wider GCN, presenter (B71)"
+   "detail": "(ot) both stages use per-draw UBOs: VS S_BUFFER_LOAD_DWORDX4 reads binding 0 member N at Offset N*4; a PS s0..s15 read reads binding 2 member N; the cache key excludes both blocks (3 genuinely different modules, 24,311 hits, 0 unsupported, spirv-val ok).",
+   "gap": "wider GCN, PS constants above s15, presenter (B71)"
   },
   {
    "name": "Audio, input, save, profile",
@@ -114,11 +114,11 @@
    "gap": "no guest thread is parked in a completable HLE call; the profile's arm 0x403af0e0 and the pump 0x40014030 stay at 0 hits because the title's app layer never starts."
   }
  ],
- "next_measurement": "Bind VS constants as a UBO instead of baking them per pipeline, and decide whether the composer presenter can use the guest-sampled draws; the tiled T#/S# path is now guest-verified.",
+ "next_measurement": "Widen the pixel-stage scalar/GCN coverage and decide whether the composer presenter can use the guest-sampled draws; both constant stages are now per-draw UBOs with the values outside the cache key.",
  "verified": [
-  "(ol) build clean, ctest 37/37; gnm_hle submits only via sceGnmSubmitCommandBuffers and reads a textured quad - host-only.",
   "(om) ctest 37/37; gnm_hle translates guest-shaped GCN shaders via the HLE export, spirv-val ok, TL R252/63/0, 36000 px - host-only.",
-  "(os) ctest 40/40; 3 modules, 23,991 cache hits; 3/3 spirv-val; readback 32,000/32,000, diff 4.85 - guest-verified."
+  "(os) ctest 40/40; 3 modules, 23,991 cache hits; 3/3 spirv-val; readback 32,000/32,000, diff 4.85 - guest-verified.",
+  "(ot) ctest 40/40; PS block binding 2, 3 modules, 24,311 hits; two PS draws red 255/64 through one module; readback 32,000, diff 3.70 - guest-verified."
  ],
  "phases": [
   {

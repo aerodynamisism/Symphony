@@ -300,6 +300,19 @@ real guest this reduced 11,996 translated programs to 3 (one VS and two genuinel
 PS) with 23,991 cache hits; `tests/test_shader_cache.cpp` and the two-draw case in
 `tests/test_gnm_hle.c` pin the identity and the pixel change.
 
+**Pixel user data, as of (ot).** A fragment SGPR read of s0..s15 (SH 0x0c..0x1b) no longer
+returns a literal zero. It lazily reads member N of a second 16-float uniform block at set 0,
+binding 2, with `Offset = N*4`; each draw fills those 64 bytes from the pixel user-data
+registers, and `Renderer` updates a separate fragment UBO before the draw. The module cache
+still keys only on program bytes through `s_endpgm`, stage, vertex components and fetch body;
+`GcnVertexLayout::ps_constants` is not part of it. A missing block or a cache hit with no block
+fails closed by stage, SGPR, SH register and supplied count. The real run stayed at 3 modules
+(one VS, two genuinely different PS) with 24,311 cache hits, and `tests/test_shader_cache.cpp`
+plus the new two-draw case in `tests/test_gnm_hle.c` assert one module, binding 2, offsets 0..60,
+identical SPIR-V for 1.0/0.5, and red 255 then 64. The VS sbase-4 path is unchanged; every
+other S_BUFFER sbase and every other SMRD form is still refused by name, and `gpu/` has no
+driver-constant or `VGT_SHADER_STAGES`-style constant input to bake.
+
 **Measured, as of (bs).** The per-flip interval is now split into wall time and this thread's own CPU time, and
 the gap is the host's. It showed one 1920x1080 full-target textured quad sampling a 4096x4096 surface at 83-89 ms
 per flip: the largest item in the port. `quad_ft_hash()` records that draw's per-pixel texel index and

@@ -444,7 +444,8 @@ static void decode(const uint32_t* code, size_t count, size_t at, Inst& inst, st
 
 class Module {
 public:
-    explicit Module(GcnStage stage) : stage_(stage) {}
+    explicit Module(GcnStage stage, uint32_t user_binding)
+        : stage_(stage), user_binding_(user_binding) {}
 
     uint32_t id() { return next_++; }
 
@@ -534,7 +535,7 @@ public:
         const uint32_t block_type = typeUserConstants();
         if (!user_constants_var_) {
             user_constants_var_ = variable(typePtr(2, block_type), 2); // Uniform
-            binding(user_constants_var_, 0, 0);
+            binding(user_constants_var_, 0, user_binding_);
         }
         if (!user_constants_value_)
             user_constants_value_ = load(block_type, user_constants_var_);
@@ -655,6 +656,7 @@ private:
     }
 
     GcnStage stage_;
+    uint32_t user_binding_ = 0;
     uint32_t next_ = 1;
     uint32_t entry_id_ = 0;
     uint32_t function_ = 0;
@@ -681,7 +683,20 @@ public:
 private:
     uint32_t sreg(uint32_t reg) {
         auto it = sgprs_.find(reg);
-        return it == sgprs_.end() ? zero() : it->second;
+        if (it != sgprs_.end()) return it->second;
+        if (stage_ == GcnStage::Fragment && reg < kUserConstantDwords) {
+            if (layout_.ps_constants.size() < kUserConstantDwords) {
+                missing_ps_sreg_ = static_cast<int>(reg);
+                return zero();
+            }
+            const uint32_t id = m_.userConstant(reg);
+            sgprs_[reg] = id;
+            out_max_sgpr_ = std::max(out_max_sgpr_, reg);
+            ps_constant_mask_ |= 1u << reg;
+            return id;
+        }
+        /* s[102:103] is the GCN null pair; other unwritten SGPRs keep the old zero rule. */
+        return zero();
     }
     uint32_t vreg(uint32_t reg) {
         auto it = vgprs_.find(reg);
@@ -722,6 +737,8 @@ private:
     uint32_t out_max_sgpr_ = 0;
     uint32_t out_max_vgpr_ = 0;
     bool uses_texture_ = false;
+    uint32_t ps_constant_mask_ = 0;
+    int missing_ps_sreg_ = -1;
     const Inst* cur_ = nullptr;
 };
 
@@ -1133,6 +1150,18 @@ bool Lowering::run(const std::vector<Inst>& insts, GcnTranslation& out) {
         }
     }
 
+    if (missing_ps_sreg_ >= 0) {
+        out.error = "pixel user data SGPR s" + std::to_string(missing_ps_sreg_) +
+                    " (SH 0x" + [&] {
+                        char b[8];
+                        snprintf(b, sizeof b, "%02x", 0x0cu + missing_ps_sreg_);
+                        return std::string(b);
+                    }() +
+                    ") has no supplied constant block (fragment stage, dword " +
+                    std::to_string(cur_ ? cur_->offset : 0u) + ")";
+        return false;
+    }
+    out.ps_constant_dword_mask = ps_constant_mask_;
     m_.end_function();
     m_.entry(stage_ == GcnStage::Vertex ? 0u : 4u);
     out.uses_texture = uses_texture_;
@@ -1182,10 +1211,27 @@ GcnTranslation translateGcnProgram(const uint32_t* code, size_t dword_count, Gcn
     if (cached != g_modules.end()) {
         if (cached->second.constant_dword_mask != 0u &&
             layout.constants.size() < kUserConstantDwords) {
-            out.error = "cached vertex module reads the " +
-                        std::to_string(kUserConstantDwords) +
+            uint32_t first = 0;
+            while (first < kUserConstantDwords &&
+                   !(cached->second.constant_dword_mask & (1u << first)))
+                ++first;
+            out.error = "cached vertex module reads dword " + std::to_string(first) +
+                        " of the " + std::to_string(kUserConstantDwords) +
                         "-dword guest user-constant block from SH 0x54..0x57, but the draw "
                         "supplied " + std::to_string(layout.constants.size()) + " dword(s)";
+            return out;
+        }
+        if (cached->second.ps_constant_dword_mask != 0u &&
+            layout.ps_constants.size() < kUserConstantDwords) {
+            uint32_t first = 0;
+            while (first < kUserConstantDwords &&
+                   !(cached->second.ps_constant_dword_mask & (1u << first)))
+                ++first;
+            char sh[8];
+            snprintf(sh, sizeof sh, "%02x", 0x0cu + first);
+            out.error = "cached pixel module reads SGPR s" + std::to_string(first) +
+                        " (SH 0x" + sh + ") from pixel user data, but the draw supplied " +
+                        std::to_string(layout.ps_constants.size()) + " dword(s)";
             return out;
         }
         out = cached->second;
@@ -1248,7 +1294,7 @@ GcnTranslation translateGcnProgram(const uint32_t* code, size_t dword_count, Gcn
     }
     out.instructions = static_cast<uint32_t>(insts.size());
 
-    Module mod(stage);
+    Module mod(stage, stage == GcnStage::Fragment ? 2u : 0u);
     mod.capability(1); // Shader
     mod.memory_model();
     Lowering lowering(mod, stage, layout);

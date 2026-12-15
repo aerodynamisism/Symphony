@@ -24057,3 +24057,81 @@ three guest-origin modules. `scripts/reference_probe.sh` was not run for the sam
 **Next step.** Use the same static-module pattern for the pixel user data and any remaining
 VS constant windows, then widen GCN coverage; separately, decide whether the composer presenter
 can use these guest-sampled draws instead of the software path.
+
+## (ot) pixel user data: a second per-draw UBO, and the remaining constant paths
+
+**What was left.** `(os)` removed the only VS constant literal, the four
+`S_BUFFER_LOAD_DWORDX4` at sbase 4. The remaining guest-constant reader was the pixel stage's
+direct SGPR file: `Lowering::sreg()` returned `zero()` for any SGPR the module had not written
+(`gpu/shader_translator.cpp:684-685` before this pass), so a PS read of s0..s15 (SH
+0x0c..0x1b) silently became a literal zero instead of the guest's user data. The VS window
+outside sbase 4 was already not a bake: `gpu/shader_translator.cpp:1069-1087` accepts only
+sbase 4 and refuses every other sbase with the opcode, sbase and dword in the message.
+`Enc::Smrd` in any other form, including a PS scalar constant load, fails with the SMRD
+opcode and dword (`:1106-1109`); it never reaches the module as a value. `Enc::Mubuf` only
+lowers the fetched-attribute V#s (`:1114-1136`), whose contents are guest vertex memory, not
+shader constants. There is no driver-constant or `VGT_SHADER_STAGES`-style constant input in
+`gpu/`; a search for both names finds none, so there is no path to bake there. The cache key
+(`gpu/shader_translator.cpp:1175-1198`) contains the stage, the vertex component counts, the
+fetch body and the program words through `s_endpgm` only; `GcnVertexLayout::constants` and
+the new `ps_constants` are absent by design.
+
+**The fix.** `Module` now takes the user-constant binding (VS 0, PS 2;
+`gpu/shader_translator.cpp:447-448`, `:1253`). `Lowering::sreg()` lazily loads a fragment
+SGPR s0..s15 from member `reg` of the 16-float UBO and records `ps_constant_mask_`
+(`:684-700`). The layout carries `ps_constants` and the translation reports
+`ps_constant_dword_mask` (`gpu/shader_translator.hpp:40`, `:65`). A missing block is a named
+refusal: `pixel user data SGPR sN (SH 0x0c+N) has no supplied constant block (fragment stage,
+dword D)` (`gpu/shader_translator.cpp:1154-1163`); a cache hit with a non-zero mask and no
+block is refused by the first mask bit, SGPR, SH register and supplied count (`:1220-1236`).
+No zero fill and no widened bound.
+
+**Per draw.** `gpu/command_processor.cpp:650-651` fills `layout.ps_constants` from
+`state_.pipeline.ps_user_data` (SH 0x0c..0x1b) and `:873-876` copies it into
+`Renderer::TranslatedDraw::ps_constants`. `gpu/renderer.cpp:23-51` adds binding 2 (fragment
+uniform), `:78-88` creates a second 64-byte host-visible buffer, `:1068` updates it before the
+draw, `:1282-1318` writes both descriptor bindings, and the shutdown path destroys it. The VS
+path, Y-flip/projection math, member offsets and member indices are unchanged; the two stages
+use separate 64-byte UBOs so a VS write cannot alias a PS read.
+
+**Before/after.** Real guest run before this pass (`(os)`): 3 translated modules, 23,991
+cache hits. After (`ot`): 3 modules, 24,311 hits, 0 unsupported events. The count does not
+scale with constant values: the one VS and two PS modules are the three genuinely different
+programs `0x6001fcffff00`, `0x6001fcfffd00` and `0x6001fcfffe00`; the two PS modules are two
+different programs, not one program with different constants. The synthetic pixel test is the
+proof for PS values: two draws through `ps-sgpr` differ only in SH 0x0c (1.0 then 0.25), use
+one module, and render red 255 then 64. `spirv-val --target-env vulkan1.0` accepts all three
+real modules.
+
+**Readback.** `/tmp/guest_ot_final.ppm` is 320x200: 32,000 drawn and 32,000 clear pixels.
+Against its 1920x1080 source with the guest Y flip, mean max-channel difference is 3.70 and
+31,305/32,000 drawn pixels are within 8 levels. The target and source bytes are identical to
+the `(or)` run (mean 0.0, max 0), so the PS decoupling changed no rendered byte.
+
+**Tests.** `tests/test_shader_cache.cpp` extends the constant tests: a PS program reading s0
+translates with `ps_constant_dword_mask == 1`, no VS mask, `OpMemberDecorate` offsets
+0,4,...,60, and binding 2; a second translation with 0.5 returns identical SPIR-V and does not
+compile; a distinct uncached PS program with no block is refused naming SGPR s0 and SH 0x0c.
+`tests/test_gnm_hle.c` adds a two-draw pixel case: same VS/PS addresses, SH 0x0c 1.0 then
+0.25, module count unchanged, cache hits increase, red 255 then 64, 36,000 drawn. The existing
+`(os)` VS two-draw case, `gpu_frame`, `gpu_stream`, `pm4_walk` and `guest_texture` are
+unchanged. Full `ctest`: 40/40.
+
+**Reference sweep.** `python3 tools/ref_search.py 'pixel user data SGPR constant buffer per draw
+uniform buffer'`: shadPS4's `frontend/translate/translate.cpp:91-95` initializes the user-data
+SGPRs, `frontend/translate/scalar_memory.cpp:63-85` reads them through `ReadConstBuffer`,
+`backend/spirv/spirv_emit_context.cpp:1298-1322` implements `read_const`, and
+`video_core/renderer_vulkan/vk_rasterizer.cpp:803-807` copies each stage's `flattened_ud_buf`
+per draw. KytyPlus and BBPort do not carry this GCN PS user-data path. The local difference,
+recorded in `gpu/VENDOR.txt` (ot), is a 16-float UBO at binding 2 instead of a flat storage
+buffer, because this port's pixel window is fixed at 16 dwords.
+
+**Reference comparison.** `tools/frame_compare.py` was not run: the presenter is unchanged and
+there is no new output frame. The comparison is the headless readback against its detiled
+source above, plus `spirv-val` on the three guest-origin modules and the byte-identity check
+against the `(or)` target/source. `scripts/reference_probe.sh` was not run for the same reason.
+
+**Remaining.** PS constant reads at SGPR >= 16, S_BUFFER/S_LOAD constant windows, and driver
+constants remain refused by name rather than implemented. Other GCN encodings and tile
+modes/formats outside the existing set still fail closed. The composer presenter still does
+not use these guest-sampled draws. Next: widen PS scalar coverage and then the presenter.

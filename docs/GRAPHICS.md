@@ -134,6 +134,14 @@ Since `(os)` those 16 dwords are per-draw data, not module literals. The transla
 V# base. Four `S_BUFFER_LOAD_DWORDX4` at offsets 0/4/8/12 read members 0-15, so the transform's
 pixel-to-clip math is unchanged; the same SPIR-V serves every constant set.
 
+Since `(ot)` the pixel stage's direct user data is per-draw too. A fragment SGPR read of
+s0..s15 (SH 0x0c..0x1b) loads member N of a separate 16-float uniform block at set 0,
+binding 2 (`Offset = N*4`); `command_processor.cpp` fills it from the draw's pixel user-data
+registers and `renderer.cpp` updates the fragment UBO before the draw. A missing block, and a
+cache hit whose module has pixel constant reads but no block, fail closed by SGPR, SH register
+and count. The module key still contains only program bytes through `s_endpgm`, stage, vertex
+components and fetch body, so no constant value can compile or split a module.
+
 Run over those four vertices, the guest's own program (four `S_BUFFER_LOAD_DWORDX4` into `s0`, `s4`, `s12`, `s8`,
 then `V_MUL_F32` x4 and `V_MAC_F32` x12, then three `EXP`) produces
 
