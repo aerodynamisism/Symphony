@@ -668,6 +668,48 @@ int main(void)
             ok = check_readback(px, probes, sizeof probes / sizeof probes[0], 36000u,
                                 "real-profile") && ok;
         }
+
+        /* Same VS/PS addresses and layout, different user constants: the module must come
+         * from the cache and the quad must shrink to the 0.5 scale (80x50 = 4,000 px).
+         * The transform reads dword 0 (x scale) and dword 5 (y scale), so an offset error
+         * would move or resize the quad instead of just recolouring it. */
+        const uint64_t translated_first = p2_gpu_translated_shader_count();
+        const uint64_t hits_first = p2_gpu_translated_shader_cache_hits();
+        const float half[16] = {0.5f, 0, 0, 0, 0, 0.5f, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        memcpy(g_block + OFF_CONST, half, sizeof half);
+        p = (uint32_t *)(g_block + OFF_CMDS);
+        p = emit_program_bind(p, 0x48u, gpu_at(OFF_VS_REAL));
+        p = emit_program_bind(p, 0x08u, gpu_at(OFF_PS_REAL));
+        p = emit(p, OP_SET_SH_REG, shptr, 5u);
+        p = emit(p, OP_SET_SH_REG, constv, 5u);
+        p = emit_draw_index_auto(p, 6u);
+        if (!submit_and_read(submit, (uint32_t)((unsigned char *)p - (g_block + OFF_CMDS)),
+                             px, &have_pixels)) {
+            ok = 0;
+        } else {
+            if (p2_gpu_translated_shader_count() != translated_first) {
+                printf("FAIL: constant change translated a new module (%llu -> %llu)\n",
+                       (unsigned long long)translated_first,
+                       (unsigned long long)p2_gpu_translated_shader_count());
+                ok = 0;
+            } else if (p2_gpu_translated_shader_cache_hits() <= hits_first) {
+                printf("FAIL: the second draw did not reuse the cached modules\n");
+                ok = 0;
+            } else {
+                printf("ok: constants 0x0/0x5 changed the geometry with %llu module(s), "
+                       "%llu cache hit(s)\n",
+                       (unsigned long long)p2_gpu_translated_shader_count(),
+                       (unsigned long long)p2_gpu_translated_shader_cache_hits());
+            }
+            const struct probe half_probes[] = {
+                {125, 80, 20, 8, 245, 40, "red-dominant top-left of the half-scale quad"},
+                {160, 100, 128, 0, 127, 12, "centre on the red-blue diagonal (half scale)"},
+                {42, 27, 76, 51, 25, 3, "old 1.5x TL is now clear"},
+                {5, 5, 76, 51, 25, 3, "corner clear (half scale)"},
+            };
+            ok = check_readback(px, half_probes, sizeof half_probes / sizeof half_probes[0],
+                                4000u, "real-profile half constants") && ok;
+        }
     }
 
     free(px);

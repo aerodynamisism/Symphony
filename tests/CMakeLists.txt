@@ -277,6 +277,16 @@ if(TARGET p2gpu)
   set_target_properties(test_pm4_walk PROPERTIES LINKER_LANGUAGE CXX)
   p2_warnings(test_pm4_walk)
   add_test(NAME pm4_walk COMMAND test_pm4_walk)
+
+  # Vertex user constants are a per-draw UBO: two translations with different
+  # values return the same module, and an offset past the 16-dword block fails
+  # by name instead of reading zero.
+  add_executable(test_shader_cache test_shader_cache.cpp)
+  target_include_directories(test_shader_cache PRIVATE ${CMAKE_SOURCE_DIR}/gpu)
+  target_link_libraries(test_shader_cache PRIVATE p2gpu)
+  set_target_properties(test_shader_cache PROPERTIES LINKER_LANGUAGE CXX)
+  p2_warnings(test_shader_cache)
+  add_test(NAME shader_cache COMMAND test_shader_cache)
 endif()
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)

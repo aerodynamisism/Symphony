@@ -290,6 +290,16 @@ sampled source (`docs/BOOTLOG.md` (or)). One `Pm4Walker` now owns PM4 framing: t
 draw. Other tile modes and formats remain refused with the tiling/format named. This path is
 separate from the composer above and does not present yet.
 
+**Vertex user constants, as of (os).** The vertex transform's four `S_BUFFER_LOAD_DWORDX4`
+from sbase 4 no longer become `OpConstant` values. The module declares one 16-float uniform
+block at set 0, binding 0, with `Offset = dword*4` on each member; each draw fills those 64
+bytes from the V# at `SH 0x54..0x57`. The module cache key is the VS trampoline, fetch body,
+PS bytes, stage and vertex component counts, so a constant change does not compile a module.
+A load past dword 15 fails with the sbase, offset and 16-dword bound in the message. On the
+real guest this reduced 11,996 translated programs to 3 (one VS and two genuinely different
+PS) with 23,991 cache hits; `tests/test_shader_cache.cpp` and the two-draw case in
+`tests/test_gnm_hle.c` pin the identity and the pixel change.
+
 **Measured, as of (bs).** The per-flip interval is now split into wall time and this thread's own CPU time, and
 the gap is the host's. It showed one 1920x1080 full-target textured quad sampling a 4096x4096 surface at 83-89 ms
 per flip: the largest item in the port. `quad_ft_hash()` records that draw's per-pixel texel index and

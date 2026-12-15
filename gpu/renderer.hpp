@@ -220,6 +220,10 @@ public:
         uint32_t attribute_count = 0;
         std::array<TranslatedVertexStream, 4> streams{};
         uint32_t stream_count = 0;
+        /* The guest user-constant block for this draw (set 0, binding 0).  The cached
+         * vertex module reads it; values do not select a module. */
+        std::array<uint32_t, 16> constants{};
+        uint32_t constant_count = 0;
         const uint16_t* indices = nullptr;
         uint32_t index_count = 0;
     };
@@ -308,8 +312,10 @@ private:
     std::unordered_map<uint64_t, VulkanPipeline> translated_pipelines_;
     std::array<VulkanBuffer, 4> translated_vbufs_{};
     VulkanBuffer translated_ibuf_;
+    VulkanBuffer translated_ubo_;
 
     void writeTextureBinding(VkImageView view, VkSampler sampler);
+    void writeConstantBinding();
 
     // Vulkan helpers
     VkShaderModule createShaderModule(const std::vector<uint32_t>& spirv);

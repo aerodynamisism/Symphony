@@ -77,6 +77,9 @@ const char *p2_gpu_last_error(p2_gpu *gpu);
 /* Translation counters for a run: guest programs that became SPIR-V modules, and
  * instructions refused because their opcode/encoding is outside the supported set. */
 uint64_t p2_gpu_translated_shader_count(void);
+/* Modules reused from the cache: same program bytes, stage and layout shape, regardless of
+ * the draw's constant values. */
+uint64_t p2_gpu_translated_shader_cache_hits(void);
 uint64_t p2_gpu_unsupported_opcode_count(void);
 /* Copies the last translated module for a stage (0 = vertex, 1 = fragment), for spirv-val. */
 size_t p2_gpu_last_translated_spirv(int stage, uint32_t *out, size_t capacity);

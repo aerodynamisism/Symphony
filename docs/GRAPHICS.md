@@ -129,6 +129,11 @@ were never misplaced.
 | vertex stream | the pointer at s2:s3 leads to three 16-byte records; their bases (offsets `0x00`, `0x10`, `0x18` of one buffer) resolve to records of 32 bytes whose `+12` word is `1.0` for every vertex - that is the position attribute: `float4` position, packed colour `0xff000000`, three unused floats |
 | vertices | `(0,0,0,1)`, `(1920,0,0,1)`, `(0,1080,0,1)`, `(1920,1080,0,1)` |
 
+Since `(os)` those 16 dwords are per-draw data, not module literals. The translated VS declares a
+16-float uniform block (set 0, binding 0) with `Offset = dword*4`, and the draw fills it from the
+V# base. Four `S_BUFFER_LOAD_DWORDX4` at offsets 0/4/8/12 read members 0-15, so the transform's
+pixel-to-clip math is unchanged; the same SPIR-V serves every constant set.
+
 Run over those four vertices, the guest's own program (four `S_BUFFER_LOAD_DWORDX4` into `s0`, `s4`, `s12`, `s8`,
 then `V_MUL_F32` x4 and `V_MAC_F32` x12, then three `EXP`) produces
 

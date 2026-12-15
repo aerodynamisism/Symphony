@@ -971,6 +971,10 @@ uint64_t p2_gpu_translated_shader_count(void) {
     return p2gpu::translatedShaderCount();
 }
 
+uint64_t p2_gpu_translated_shader_cache_hits(void) {
+    return p2gpu::translatedShaderCacheHits();
+}
+
 uint64_t p2_gpu_unsupported_opcode_count(void) {
     return p2gpu::unsupportedOpcodeCount();
 }

@@ -812,8 +812,9 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
                 (unsigned long long)vs_addr, vs.error.c_str());
         return false;
     }
-    fprintf(stderr, "[shader] VS 0x%llx: %u instructions -> %zu SPIR-V words\n",
-            (unsigned long long)vs_addr, vs.instructions, vs.spirv.size());
+    fprintf(stderr, "[shader] VS 0x%llx: %u instructions -> %zu SPIR-V words, user constants 0x%04x\n",
+            (unsigned long long)vs_addr, vs.instructions, vs.spirv.size(),
+            vs.constant_dword_mask);
     GcnTranslation ps = translateGcnProgram(ps_code.data(), ps_code.size(), GcnStage::Fragment, layout);
     if (!ps.ok) {
         fprintf(stderr, "[draw] guest-program draw refused: pixel shader 0x%llx: %s\n",
@@ -845,8 +846,10 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
     }
     g_sh_trace.init();
     if (g_sh_trace.enabled)
-        fprintf(stderr, "[shader] translated guest programs=%llu unsupported events=%llu\n",
+        fprintf(stderr,
+                "[shader] translated guest programs=%llu cache hits=%llu unsupported events=%llu\n",
                 (unsigned long long)translatedShaderCount(),
+                (unsigned long long)translatedShaderCacheHits(),
                 (unsigned long long)unsupportedOpcodeCount());
 
     /* The descriptors come from the SGPR windows the program's own IMAGE_SAMPLE
@@ -861,6 +864,10 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
     Renderer::TranslatedDraw draw;
     draw.vs = &vs.spirv;
     draw.ps = &ps.spirv;
+    draw.constant_count = static_cast<uint32_t>(
+        std::min<size_t>(layout.constants.size(), draw.constants.size()));
+    if (draw.constant_count)
+        memcpy(draw.constants.data(), layout.constants.data(), draw.constant_count * 4u);
     draw.binding_count = binding_count;
     draw.attribute_count = binding_count;
     draw.stream_count = binding_count;

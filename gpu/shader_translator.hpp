@@ -28,12 +28,18 @@ struct GcnVertexLayout {
     /* Real Peggle 2 vertex programs are a trampoline (S_SWAPPC_B64 s[0:1] to the bound fetch
      * shader body) followed by the transform and exports.  `vs_body` holds that body's raw
      * dwords when the caller resolved it from the guest's user-data pointer (SH 0x4c/0x4d);
-     * `constants` holds the dwords of the V# buffer the transform loads with
+     * `constants` holds the 16 dwords of the V# buffer the transform loads with
      * S_BUFFER_LOAD_DWORDX4, resolved from the guest's user-data V# (SH 0x54..0x57, s8..s11).
-     * Both are empty for the flat guest-shaped test programs. */
+     * Both are empty for the flat guest-shaped test programs.  `constants` is per-draw data:
+     * it is NOT part of a module's cache key and never enters the SPIR-V. */
     std::vector<uint32_t> vs_body;
     std::vector<uint32_t> constants;
 };
+
+/* The guest user-constant block the vertex transform loads.  GCN S_BUFFER_LOAD_DWORDX4 names
+ * a dword offset in this block; the translated module reads the same member of a 16-float
+ * uniform block, and the caller fills that block from the draw's V# buffer. */
+constexpr uint32_t kUserConstantDwords = 16u;
 
 struct GcnTranslation {
     bool ok = false;
@@ -50,6 +56,8 @@ struct GcnTranslation {
     uint32_t instructions = 0;
     uint32_t max_vgpr = 0;
     uint32_t max_sgpr = 0;
+    /* Dword offsets of the user-constant block this module reads (bit n = dword n). */
+    uint32_t constant_dword_mask = 0;
 };
 
 /* Translates a GCN program body (the dwords after the 8-byte 0xBEEB03FF
@@ -58,9 +66,11 @@ struct GcnTranslation {
 GcnTranslation translateGcnProgram(const uint32_t* code, size_t dword_count, GcnStage stage,
                                    const GcnVertexLayout& layout);
 
-/* Process-wide counters for pass reporting: programs translated and
- * instructions refused. */
+/* Process-wide counters for pass reporting: modules compiled, cache hits, and
+ * instructions refused.  A cache key contains the program bytes, stage and
+ * vertex layout shape, but NOT the constant values. */
 uint64_t translatedShaderCount();
+uint64_t translatedShaderCacheHits();
 uint64_t unsupportedOpcodeCount();
 
 /* The most recent module translated for a stage (empty if none), for spirv-val checks. */

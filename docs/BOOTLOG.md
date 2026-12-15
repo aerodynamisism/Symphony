@@ -23964,3 +23964,96 @@ max-channel difference 3.70) plus `spirv-val` on the three guest-origin modules.
 **Next step.** Move VS constants to a uniform buffer, then widen GCN coverage; separately,
 decide whether the composer presenter can use these guest-sampled draws instead of the
 software path.
+
+## (os) the vertex transform reads its guest constants from a per-draw UBO, so one module serves every constant set
+
+**State.** Gate 3 is still NOT MET. The vertex path no longer recompiles per draw. A fresh
+`P2_GPU_BACKEND=1` run reports **3 translated modules** (was **11,996** in the `(or)` run)
+and **23,991 cache hits**, with **0** `attribute V#`, **0** `DRAW_INDEX_AUTO`,
+**0** linear-RGBA8 and **0** `tiling_index` refusals. The headless readback still has
+**32,000 drawn** and **32,000 clear** pixels and matches its source at the same tolerance.
+
+**Where the constants entered.** The guest VS tail does four `S_BUFFER_LOAD_DWORDX4` from
+sbase 4 (`SH 0x54..0x57`, the V# of the 16-dword constant buffer). The `(or)` translator
+resolved that V#'s base to guest bytes per draw and emitted `OpConstant` floats from those
+values (`gpu/shader_translator.cpp:1018-1038` before this pass). Because the SPIR-V contained
+the values, every draw with a different constant set had to translate again. The draw itself
+already copies the guest V# buffer to `GcnVertexLayout::constants` (`gpu/command_processor.cpp:745-746`),
+and the renderer pipeline cache keys on the resulting SPIR-V hash (`gpu/renderer.cpp:996-1023`),
+so equal modules were never reused across draws.
+
+**What shipped.**
+- `gpu/shader_translator.hpp:42` names the 16-dword `kUserConstantDwords` block and records
+  `constant_dword_mask` in `GcnTranslation`.
+- `gpu/shader_translator.cpp:518-544` adds the uniform block: 16 float members, `Block` on the
+  struct, `Offset = dword*4` on every member, one `OpLoad` of the block and an
+  `OpCompositeExtract` per constant. It binds at set 0, binding 0.
+- `gpu/shader_translator.cpp:1066-1078` lowers `S_BUFFER_LOAD_DWORDX4` to those members. An
+  offset past dword 15 fails with `S_BUFFER_LOAD_DWORDX4 sbase 4 offset N reads past the
+  16-dword guest user-constant block`; it does not read zero or widen the bound.
+- `gpu/shader_translator.cpp:1136-1175` caches one module by program bytes (through `s_endpgm`),
+  stage, vertex components and fetch body. The constant values are not in the key.
+  `translatedShaderCacheHits()` is exposed through `p2_gpu_translated_shader_cache_hits()`
+  (`gpu/p2gpu.cpp:974-976`).
+- `gpu/renderer.cpp:23-72` adds the UBO descriptor and pool entry; `:78-83` creates the
+  64-byte host-visible buffer; `:1057` writes the draw's 16 dwords before the draw.
+- `gpu/command_processor.cpp:867-870` copies the guest constant block into
+  `Renderer::TranslatedDraw::constants`; `tests/test_shader_cache.cpp` and the two-draw case in
+  `tests/test_gnm_hle.c:676-712` exercise it.
+
+**Why the cache is safe.** The key contains the exact VS trampoline, the fetch body, the PS
+bytes and the vertex component counts; those are the only inputs that change the emitted
+instructions. The guest V# base, records and constant values stay per draw. `S_BUFFER_LOAD`
+offsets are fixed instruction fields, not values, so the module's member indices are fixed too.
+
+**Real guest run** (`P2_GPU_BACKEND=1 P2_GPU_SH_TRACE=1 P2_GPU_SPIRV_DIR=/tmp/spirv_os2
+P2_GPU_GUEST_READBACK=/tmp/guest_os2.ppm ./build/src/p2boot Game/CUSA00743 --timeout 45`,
+exit 0):
+
+```
+[shader] VS 0x6001fcffff00: 35 instructions -> 550 SPIR-V words, user constants 0xffff
+[shader] PS 0x6001fcfffd00: 13 instructions -> 149 SPIR-V words
+[shader] PS 0x6001fcfffe00: 26 instructions -> 258 SPIR-V words
+[shader] translated guest programs=3 cache hits=23991 unsupported events=0
+[guest-readback] first textured guest draw -> /tmp/guest_os2.ppm (320x200)
+```
+
+The residual two PS modules are the two genuinely different pixel programs
+`0x6001fcfffd00` and `0x6001fcfffe00`; the VS is one module. `spirv-val --target-env
+vulkan1.0` accepts all three modules. The 320x200 target has 32,000 drawn and 32,000 clear
+pixels. Against the 1920x1080 source with the guest's Y flip, the mean max-channel difference
+is 4.85 and 30,535/32,000 drawn pixels are within 8 levels. The run-to-run target differs from
+the `(or)` target by mean 0.96 / max 7, while its source differs by mean 1.70 / max 7, so the
+rendered result moved only with the guest's own frame bytes.
+
+**Tests.** `tests/test_shader_cache.cpp` translates the same trampoline twice with constant
+0 = 1.5 and then 0.5 and asserts identical SPIR-V, one compile, one cache hit, and
+`constant_dword_mask == 0xFFFF`; it parses the module's `OpMemberDecorate` list and asserts
+members 0..15 have `Offset` 0,4,...,60; it also asserts dword offset 16 and a draw that
+supplies no constant block are refused by name.
+`tests/test_gnm_hle.c:676-712` submits two real-profile draws with the same VS/PS addresses and
+different constants: both use the cached modules, the quad shrinks from 240x150 (36,000 px) to
+80x50 (4,000 px), and the old top-left pixel becomes clear. `gpu_frame`, `gpu_stream`,
+`pm4_walk`, `guest_texture` and the existing translated-draw assertions are unchanged.
+
+**Remaining.** The composer presenter is unchanged. Wider GCN encodings and tile modes/formats
+outside linear 8/31, Display2DThin 10 RGBA8 and Thin1DThin 13 BC3 still fail closed with the
+name. The module cache is process-wide and unshrunk; the game's module count is small (3 here).
+
+**Reference sweep.** `python3 tools/ref_search.py 'shader user data constant buffer
+S_BUFFER_LOAD_DWORDX4 module cache'`: shadPS4 keeps user data in a per-draw flat buffer and
+reads it through `ReadConstBuffer` (`frontend/translate/scalar_memory.cpp:63-85`,
+`backend/spirv/spirv_emit_context.cpp:1298-1322`), fills it per draw in
+`video_core/renderer_vulkan/vk_rasterizer.cpp:803-807`, and builds the push-constant block with
+explicit member offsets (`spirv_emit_context.cpp:787-806`). KytyPlus and BBPort do not carry
+this GCN VS user-constant path. The local UBO layout and the module cache key are recorded in
+`gpu/VENDOR.txt`; the sweep section is `docs/BLOCKER-REFERENCES.md` (os).
+
+**Reference comparison.** `tools/frame_compare.py` was not run: the composer presenter is
+unchanged, so there is no new output frame to diff. The comparison is the headless readback
+against the detiled source above plus the `(or)` target and its source, and `spirv-val` on the
+three guest-origin modules. `scripts/reference_probe.sh` was not run for the same reason.
+
+**Next step.** Use the same static-module pattern for the pixel user data and any remaining
+VS constant windows, then widen GCN coverage; separately, decide whether the composer presenter
+can use these guest-sampled draws instead of the software path.

@@ -45,9 +45,14 @@ namespace p2gpu {
 namespace {
 
 uint64_t g_translated = 0;
+uint64_t g_cache_hits = 0;
 uint64_t g_unsupported = 0;
 std::vector<uint32_t> g_last_vs;
 std::vector<uint32_t> g_last_ps;
+
+/* One compiled module per (program bytes, stage, layout shape).  Constant VALUES are
+ * deliberately absent: they are per-draw uniform data, not shader-visible variation. */
+std::unordered_map<std::string, GcnTranslation> g_modules;
 
 /* ------------------------------------------------------------------ decode */
 
@@ -507,6 +512,35 @@ public:
         return t;
     }
 
+    /* The 16-dword guest user-constant block.  One float member per GCN dword, with
+     * Offset = dword*4, so a GCN S_BUFFER_LOAD_DWORDX4 at dword offset N reads members
+     * N..N+3 and the byte offsets stay exact (Vulkan std140 scalar layout). */
+    uint32_t typeUserConstants() {
+        if (!user_constants_) {
+            user_constants_ = id();
+            std::vector<uint32_t> ops = {user_constants_};
+            for (uint32_t i = 0; i < kUserConstantDwords; i++)
+                ops.push_back(typeFloat());
+            put(types_, 30, ops); // OpTypeStruct
+            put(annot_, 71, {user_constants_, 2}); // OpDecorate Block
+            for (uint32_t i = 0; i < kUserConstantDwords; i++)
+                put(annot_, 72, {user_constants_, i, 35, i * 4u}); // MemberDecorate Offset
+        }
+        return user_constants_;
+    }
+
+    /* Loads one member of the user-constant block the caller filled for this draw. */
+    uint32_t userConstant(uint32_t index) {
+        const uint32_t block_type = typeUserConstants();
+        if (!user_constants_var_) {
+            user_constants_var_ = variable(typePtr(2, block_type), 2); // Uniform
+            binding(user_constants_var_, 0, 0);
+        }
+        if (!user_constants_value_)
+            user_constants_value_ = load(block_type, user_constants_var_);
+        return extract(typeFloat(), user_constants_value_, index);
+    }
+
     uint32_t constFloat(float f) {
         uint32_t u;
         memcpy(&u, &f, 4);
@@ -626,6 +660,7 @@ private:
     uint32_t function_ = 0;
     uint32_t label_ = 0;
     uint32_t void_ = 0, float_ = 0, bool_ = 0, uint_ = 0, image_ = 0, sampled_ = 0;
+    uint32_t user_constants_ = 0, user_constants_var_ = 0, user_constants_value_ = 0;
     std::unordered_map<uint64_t, uint32_t> vecs_;
     std::unordered_map<uint64_t, uint32_t> ptrs_;
     std::unordered_map<uint32_t, uint32_t> consts_;
@@ -1016,8 +1051,12 @@ bool Lowering::run(const std::vector<Inst>& insts, GcnTranslation& out) {
                 }
                 if (in.opcode == 10 && stage_ == GcnStage::Vertex && !layout_.vs_body.empty()) {
                     /* S_BUFFER_LOAD_DWORDX4 sbase=4 (s8..s11 = SH 0x54..0x57, the V# of the
-                     * constant buffer): load the dwords the caller resolved from that V#'s
-                     * base (shadPS4 frontend/translate/scalar_memory.cpp:51-92). */
+                     * constant buffer): read the same dwords from the caller-filled uniform
+                     * block.  The values never enter the module, so one module serves every
+                     * draw with this program.  shadPS4 keeps user data in a per-draw flat
+                     * buffer and reads it through the shader (scalar_memory.cpp:51-92,
+                     * backend/spirv/spirv_emit_context.cpp:230-236,1298-1322); this port uses
+                     * a UBO because the transform is a fixed 16-dword window. */
                     const uint32_t sbase = in.src[0].code;
                     if (sbase != 4u) {
                         out.error = std::string(smrd_name(in.opcode)) + " sbase " +
@@ -1025,18 +1064,29 @@ bool Lowering::run(const std::vector<Inst>& insts, GcnTranslation& out) {
                                     " (SMRD opcode 10 at dword " + std::to_string(in.offset) + ")";
                         return false;
                     }
-                    const uint32_t off = in.smrd_offset;
-                    if (in.sdst < 0 || off + 4u > layout_.constants.size()) {
-                        out.error = "S_BUFFER_LOAD_DWORDX4 reads past the resolved constant buffer"
-                                    " (SMRD opcode 10 at dword " + std::to_string(in.offset) + ")";
+                    if (layout_.constants.size() < kUserConstantDwords) {
+                        out.error = "S_BUFFER_LOAD_DWORDX4 sbase 4 needs the " +
+                                    std::to_string(kUserConstantDwords) +
+                                    "-dword guest user-constant block from SH 0x54..0x57, but the "
+                                    "draw supplied " +
+                                    std::to_string(layout_.constants.size()) +
+                                    " dword(s) (SMRD opcode 10 at dword " +
+                                    std::to_string(in.offset) + ")";
                         return false;
                     }
-                    for (uint32_t k = 0; k < 4u; k++) {
-                        uint32_t u = layout_.constants[off + k];
-                        float f;
-                        memcpy(&f, &u, 4);
-                        set_s(static_cast<uint32_t>(in.sdst) + k, m_.constFloat(f));
+                    const uint32_t off = in.smrd_offset;
+                    if (in.sdst < 0 || off + 4u > kUserConstantDwords) {
+                        out.error = "S_BUFFER_LOAD_DWORDX4 sbase 4 offset " +
+                                    std::to_string(off) + " reads past the " +
+                                    std::to_string(kUserConstantDwords) +
+                                    "-dword guest user-constant block (SMRD opcode 10 at dword " +
+                                    std::to_string(in.offset) + ")";
+                        return false;
                     }
+                    for (uint32_t k = 0; k < 4u; k++)
+                        set_s(static_cast<uint32_t>(in.sdst) + k,
+                              m_.userConstant(off + k));
+                    out.constant_dword_mask |= 0xFu << off;
                     break;
                 }
                 out.error = std::string(smrd_name(in.opcode)) + " is not supported (SMRD opcode " +
@@ -1093,11 +1143,54 @@ bool Lowering::run(const std::vector<Inst>& insts, GcnTranslation& out) {
 
 } // namespace
 
+static std::string moduleKey(const uint32_t* code, size_t dword_count, GcnStage stage,
+                             const GcnVertexLayout& layout) {
+    std::string key;
+    auto put32 = [&key](uint32_t v) { key.append(reinterpret_cast<const char*>(&v), 4); };
+    auto put_words = [&key, &put32](const uint32_t* w, size_t n) {
+        put32(static_cast<uint32_t>(n));
+        if (n != 0)
+            key.append(reinterpret_cast<const char*>(w), n * 4u);
+    };
+    put32(stage == GcnStage::Vertex ? 1u : 2u);
+    put32(static_cast<uint32_t>(layout.components.size()));
+    for (uint32_t c : layout.components)
+        put32(c);
+    put_words(layout.vs_body.data(), layout.vs_body.size());
+    /* Stop at s_endpgm: bytes after the program are not shader-visible, and counting them
+     * would make a module recompile when unrelated guest data moved. */
+    size_t used = dword_count;
+    for (size_t i = 0; i < dword_count; i++) {
+        if ((code[i] & 0xFFFF0000u) == 0xBF810000u) {
+            used = i + 1u;
+            break;
+        }
+    }
+    put_words(code, used);
+    return key;
+}
+
 GcnTranslation translateGcnProgram(const uint32_t* code, size_t dword_count, GcnStage stage,
                                    const GcnVertexLayout& layout) {
     GcnTranslation out;
     if (!code || dword_count == 0) {
         out.error = "empty shader program";
+        return out;
+    }
+    const std::string key = moduleKey(code, dword_count, stage, layout);
+    auto cached = g_modules.find(key);
+    if (cached != g_modules.end()) {
+        if (cached->second.constant_dword_mask != 0u &&
+            layout.constants.size() < kUserConstantDwords) {
+            out.error = "cached vertex module reads the " +
+                        std::to_string(kUserConstantDwords) +
+                        "-dword guest user-constant block from SH 0x54..0x57, but the draw "
+                        "supplied " + std::to_string(layout.constants.size()) + " dword(s)";
+            return out;
+        }
+        out = cached->second;
+        g_cache_hits++;
+        (stage == GcnStage::Vertex ? g_last_vs : g_last_ps) = out.spirv;
         return out;
     }
     std::vector<Inst> insts;
@@ -1179,10 +1272,12 @@ GcnTranslation translateGcnProgram(const uint32_t* code, size_t dword_count, Gcn
     out.ok = true;
     g_translated++;
     (stage == GcnStage::Vertex ? g_last_vs : g_last_ps) = out.spirv;
+    g_modules.emplace(key, out);
     return out;
 }
 
 uint64_t translatedShaderCount() { return g_translated; }
+uint64_t translatedShaderCacheHits() { return g_cache_hits; }
 uint64_t unsupportedOpcodeCount() { return g_unsupported; }
 
 std::vector<uint32_t> lastTranslatedSpirv(GcnStage stage) {

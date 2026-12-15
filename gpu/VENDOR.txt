@@ -71,6 +71,18 @@ Local fixes recorded
   previous local stub translator was removed. command_processor.cpp resolves SH program
   addresses, decodes V#s at 0x54/0x58/0x5C into a Vulkan vertex layout, and refuses unsupported
   opcodes/descriptor formats. renderer.cpp adds drawTranslated() with translated pipelines.
+- 2026-12-15 (os): shader_translator.hpp/cpp moves the vertex transform's user constants out of
+  the SPIR-V. GCN S_BUFFER_LOAD_DWORDX4 at sbase 4 reads members of a 16-float uniform block
+  (set 0, binding 0, Offset = dword*4) filled from the draw's V# at SH 0x54..0x57. The module
+  cache key is the program bytes, stage, vertex components and fetch body; constant values are
+  not part of it. Reference: shadPS4 frontend/translate/translate.cpp:91-95 (user-data prologue),
+  frontend/translate/scalar_memory.cpp:63-85 (S_BUFFER_LOAD through ReadConstBuffer),
+  backend/spirv/spirv_emit_context.cpp:178-184 (flat-buffer load), :787-806 (push-constant
+  block with explicit member offsets), :1298-1322 (read_const), and
+  video_core/renderer_vulkan/vk_rasterizer.cpp:803-807 (per-draw flattened_ud_buf copied into a
+  buffer). Local difference: the transform's fixed 16-dword window is a UBO instead of a flat
+  storage buffer. shadPS4 is GPL-2.0-or-later; only its layout/approach is ported, the module
+  writer and UBO emission are this port's own.
 - 2026-12-14 (or): command_processor.hpp/cpp adds Pm4Walker, the single PM4/DCB framing
   authority. Type-0 base/count and type-3 count are read from shadPS4
   src/video_core/amdgpu/pm4_cmds.h:28-57; the DRAW_INDEX_AUTO body is index_count then
