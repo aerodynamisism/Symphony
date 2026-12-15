@@ -27,6 +27,7 @@ unsigned p2_input_parse(p2_input_script *s, const char *spec)
     if (!s)
         return 0;
     s->count = 0;
+    s->axis_enabled = 0;
     const char *v = spec;
     while (v && *v && s->count < 16u) {
         char *end = NULL;
@@ -37,8 +38,24 @@ unsigned p2_input_parse(p2_input_script *s, const char *spec)
             break;
         }
         const unsigned long mask = strtoul(end + 1, &end, 16);
-        s->steps[s->count].ms = (unsigned)ms;
-        s->steps[s->count].mask = (uint32_t)mask;
+        p2_input_step *st = &s->steps[s->count];
+        st->ms = (unsigned)ms;
+        st->mask = (uint32_t)mask;
+        st->lx = st->ly = st->rx = st->ry = 128u;
+        /* Optional stick axes, each field decimal 0..255, clamped: `lx:ly` or `lx:ly:rx:ry`. */
+        if (*end == ':') {
+            uint8_t *dst[4] = {&st->lx, &st->ly, &st->rx, &st->ry};
+            s->axis_enabled = 1;
+            for (unsigned i = 0; i < 4u && *end == ':'; i++) {
+                end++;
+                char *field_end = NULL;
+                const unsigned long a = strtoul(end, &field_end, 10);
+                if (field_end == end)
+                    break;
+                *dst[i] = (uint8_t)(a > 255ul ? 255ul : a);
+                end = field_end;
+            }
+        }
         s->count++;
         v = end;
         if (v && *v == ',')
@@ -76,6 +93,27 @@ uint32_t p2_input_time_mask(const p2_input_script *s, uint64_t now_us)
         if (elapsed >= s->steps[i].ms)
             mask = s->steps[i].mask;
     return mask;
+}
+
+/* The step's stick state at `now_us` (latest step at or before that time). Returns 0 when the
+ * script carries no axes, so a run without them leaves keyboard/gamepad axes untouched. */
+int p2_input_time_axes(const p2_input_script *s, uint64_t now_us, uint8_t out[4])
+{
+    if (!out)
+        return 0;
+    out[0] = out[1] = out[2] = out[3] = 128u;
+    if (!s || !s->count || !s->axis_enabled)
+        return 0;
+    const unsigned long long elapsed = p2_input_elapsed_ms(s, now_us);
+    for (unsigned i = 0; i < s->count; i++) {
+        if (elapsed >= s->steps[i].ms) {
+            out[0] = s->steps[i].lx;
+            out[1] = s->steps[i].ly;
+            out[2] = s->steps[i].rx;
+            out[3] = s->steps[i].ry;
+        }
+    }
+    return 1;
 }
 
 /* The overlay for `now_us`. `holding` reports the step index being held for the guest, or -1. */

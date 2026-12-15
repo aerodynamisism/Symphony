@@ -516,6 +516,8 @@ typedef int (*p2_rtti_read)(void *ctx, uint64_t guest_addr, void *dst, size_t n)
 typedef struct {
     unsigned ms;
     uint32_t mask;
+    /* Optional stick state for this step (`ms:mask:lx:ly[:rx:ry]`); 128 is centered. */
+    uint8_t lx, ly, rx, ry;
 } p2_input_step;
 typedef struct {
     p2_input_step steps[16];
@@ -524,11 +526,13 @@ typedef struct {
     uint32_t applied; /* the last mask handed out; 0xFFFFFFFF before the first */
     unsigned seen;    /* bit i: a guest read reported step i's mask */
     int held;         /* the step whose press is held for the guest, or -1 */
+    unsigned axis_enabled; /* a step carried stick axes, so the pad overlays them */
 } p2_input_script;
 unsigned p2_input_parse(p2_input_script *s, const char *spec);
 void p2_input_begin(p2_input_script *s, uint64_t t0_us);
 unsigned long long p2_input_elapsed_ms(const p2_input_script *s, uint64_t now_us);
 uint32_t p2_input_time_mask(const p2_input_script *s, uint64_t now_us);
+int p2_input_time_axes(const p2_input_script *s, uint64_t now_us, uint8_t out[4]);
 uint32_t p2_input_mask(p2_input_script *s, uint64_t now_us, int *holding);
 int p2_input_changed(p2_input_script *s, uint32_t mask);
 void p2_input_report(p2_input_script *s, uint32_t mask);

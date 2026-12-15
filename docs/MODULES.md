@@ -4433,3 +4433,22 @@ snapshots `p2_msgdialog_is_running()` before taking the pad lock (`:827`), filte
 opening press consumed `:2973`, `accepted (pad Cross (OK))` `:3004`, GetResult/Terminate
 `:3007-3008`, menu back at flip 1426, 1,603 flips, still running at 60 s) and
 `out/frames/pe_ok/frame-0020,0025,0026,0060.png`.
+
+## (pf) scripted pad analog stick axes; Singleplayer B75 reclassified
+
+`src/runtime/modules.h:514-535` extends `p2_input_step` with `lx, ly, rx, ry` (128 centered) and
+`p2_input_script` with `axis_enabled`; `p2_input_time_axes()` returns the latest step's axes only
+when the script carries axes. `src/runtime/modules/p2input.c:45-66` parses the optional suffix of
+`P2_PAD_SCRIPT` steps (`ms:mask:lx:ly[:rx:ry]`, decimal 0..255 clamped), and `p2input.c:100-119`
+selects the step at or before `now_us`. `src/runtime/modules/libpad.c:413-420` overlays the axes on
+`P2_PAD_OFF_LSTICK`/`P2_PAD_OFF_RSTICK` in `p2_pad_build_data`; `libpad.c:375-385` logs axis changes
+and `libpad.c:903-912` logs off-center sticks in guest read lines. Button-only scripts are unchanged.
+Tests: `tests/test_input_script.c:49-75` (parsing, clamping, time selection, button-only no-op).
+
+Guest evidence: `work/logs/pf_ok.log` exit 0, scripted Cross sequence at 18/31/33/43/52/60/68 s
+(plus releases) reaches the world map (flip 1800) and tutorial AIM prompt (flip 2160), and the
+guest reads scripted `lstick (0,128)` at 72 s (`:3119-3128`), then `lstick (255,128)` at 76 s
+(`:3158`). Proof frames: `out/frames/pf_ok/flip-1800.png`, `flip-1920.png`, `flip-2160.png`.
+B75 is closed as input-driven: `+0x118=0x9` is normal active StoryMode, and the white frame was
+`FadeScript` followed by `SayScript` waiting for input. New B77: the tutorial/aim frame has
+white/black bands and becomes mostly white with sparse glyphs after stick input (`flip-2460.png`).

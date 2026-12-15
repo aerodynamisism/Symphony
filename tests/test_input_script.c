@@ -46,6 +46,32 @@ int main(void)
     CHECK(p2_input_parse(&bad, "100:1,nonsense") == 1, "a malformed field ends the parse");
     CHECK(p2_input_parse(&bad, "") == 0, "an empty spec has no steps");
 
+    /* Optional stick axes: `ms:mask:lx:ly[:rx:ry]`, decimal 0..255 clamped, 128 centered. */
+    p2_input_script axes;
+    memset(&axes, 0, sizeof(axes));
+    CHECK(p2_input_parse(&axes, "1000:4000:0:128,2000:0:128:64:300:0") == 2,
+          "two steps with axes parse");
+    CHECK(axes.axis_enabled == 1u, "axis-enabled spec is flagged");
+    CHECK(axes.steps[0].lx == 0u && axes.steps[0].ly == 128u && axes.steps[0].rx == 128u &&
+              axes.steps[0].ry == 128u,
+          "left stick step stores lx/ly and centers right stick");
+    CHECK(axes.steps[1].lx == 128u && axes.steps[1].ly == 64u && axes.steps[1].rx == 255u &&
+              axes.steps[1].ry == 0u,
+          "second step stores both sticks and clamps 300 to 255");
+    CHECK(s.axis_enabled == 0u, "a button-only spec leaves axes untouched");
+    uint8_t ax[4] = {1, 2, 3, 4};
+    p2_input_begin(&axes, US(1000));
+    CHECK(p2_input_time_axes(&axes, US(1000 + 999), ax) == 1, "axes are enabled before the first step");
+    CHECK(ax[0] == 128u && ax[1] == 128u && ax[2] == 128u && ax[3] == 128u,
+          "centered before the first step");
+    CHECK(p2_input_time_axes(&axes, US(1000 + 1000), ax) == 1, "axes apply at the first step");
+    CHECK(ax[0] == 0u && ax[1] == 128u && ax[2] == 128u && ax[3] == 128u,
+          "left stick applies at 1000 ms");
+    CHECK(p2_input_time_axes(&axes, US(1000 + 2000), ax) == 1, "axes advance at the second step");
+    CHECK(ax[0] == 128u && ax[1] == 64u && ax[2] == 255u && ax[3] == 0u,
+          "second step axes apply at 2000 ms");
+    CHECK(p2_input_time_axes(&s, US(1000 + 7000), ax) == 0, "button-only spec reports no axes");
+
     p2_input_begin(&s, US(1000));
     CHECK(p2_input_elapsed_ms(&s, US(1000)) == 0, "elapsed is zero at the start");
     CHECK(p2_input_elapsed_ms(&s, US(500)) == 0, "an earlier clock does not go negative");

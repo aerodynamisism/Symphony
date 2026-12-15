@@ -372,6 +372,17 @@ void p2_pad_build_data(uint8_t *data, uint64_t now_us)
             if (p2_input_changed(&g_script_st, overlay))
                 fprintf(stderr, "[hle] libScePad: scripted input at %llu ms -> buttons 0x%04x\n",
                         elapsed_ms, overlay);
+            if (g_script_st.axis_enabled) {
+                uint8_t axes[4];
+                (void)p2_input_time_axes(&g_script_st, now_us, axes);
+                static uint8_t last_axes[4] = {128, 128, 128, 128};
+                if (memcmp(last_axes, axes, 4) != 0) {
+                    memcpy(last_axes, axes, 4);
+                    fprintf(stderr,
+                            "[hle] libScePad: scripted input at %llu ms -> lstick (%u,%u) rstick (%u,%u)\n",
+                            elapsed_ms, axes[0], axes[1], axes[2], axes[3]);
+                }
+            }
             (void)holding;
             /* A press whose whole window falls between two polls is not evidence about the guest:
              * measured 2026-12-13 (kk), a 400 ms Cross step at 12000 ms was never read, because the
@@ -396,6 +407,15 @@ void p2_pad_build_data(uint8_t *data, uint64_t now_us)
             data[P2_PAD_OFF_BUTTONS + 1] = (uint8_t)((b >> 8) & 0xffu);
             data[P2_PAD_OFF_BUTTONS + 2] = (uint8_t)((b >> 16) & 0xffu);
             data[P2_PAD_OFF_BUTTONS + 3] = (uint8_t)((b >> 24) & 0xffu);
+            /* Optional stick state `ms:mask:lx:ly[:rx:ry]`: 0 = up/left, 128 = center,
+             * 255 = down/right (the same byte order as the keyboard and SDL paths). */
+            uint8_t axes[4];
+            if (p2_input_time_axes(&g_script_st, now_us, axes)) {
+                data[P2_PAD_OFF_LSTICK + 0] = axes[0];
+                data[P2_PAD_OFF_LSTICK + 1] = axes[1];
+                data[P2_PAD_OFF_RSTICK + 0] = axes[2];
+                data[P2_PAD_OFF_RSTICK + 1] = axes[3];
+            }
         }
     }
     /* No motion source: orientation stays the at-rest identity quaternion
@@ -875,10 +895,20 @@ static uint64_t h_pad_read_state(uint64_t handle, uint64_t data, uint64_t c, uin
         /* Compared before `last_mask` is stored, not after: the old order stored the new mask and
          * then asked whether it differed from itself, so this line could never print a change and a
          * press appeared only in the run's summary count (measured 2026-12-13 (kk)). */
-        if (reads <= 3ul || (changed && shown < 12u)) {
+        const uint8_t *rd = (const uint8_t *)(uintptr_t)data;
+        const uint8_t lx = rd[P2_PAD_OFF_LSTICK + 0], ly = rd[P2_PAD_OFF_LSTICK + 1];
+        const uint8_t rx = rd[P2_PAD_OFF_RSTICK + 0], ry = rd[P2_PAD_OFF_RSTICK + 1];
+        const int stick_moved = lx != 128u || ly != 128u || rx != 128u || ry != 128u;
+        if (reads <= 3ul || ((changed || stick_moved) && shown < 24u)) {
             shown++;
-            fprintf(stderr, "[hle] libScePad: guest read #%lu, buttons 0x%04x, at %.3f s\n",
-                    reads, mask & 0xFFFFu, (double)now_us / 1e6);
+            if (stick_moved)
+                fprintf(stderr,
+                        "[hle] libScePad: guest read #%lu, buttons 0x%04x, lstick (%u,%u) "
+                        "rstick (%u,%u), at %.3f s\n",
+                        reads, mask & 0xFFFFu, lx, ly, rx, ry, (double)now_us / 1e6);
+            else
+                fprintf(stderr, "[hle] libScePad: guest read #%lu, buttons 0x%04x, at %.3f s\n",
+                        reads, mask & 0xFFFFu, (double)now_us / 1e6);
         }
     }
     return ok ? 0 : P2_PAD_ERROR_INVALID_HANDLE;

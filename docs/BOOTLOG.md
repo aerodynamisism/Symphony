@@ -25079,3 +25079,73 @@ loader/white transition) and the real online store catalog (needs a PSN session,
 remain open.
 
 **Next measurement.** Work B75: find why SingleplayerModeState stops loading at +0x118=0x9 and the transition stays white; locate the guest glyph/run-split entry for B63.
+
+## (pf)
+
+**What changed.** Pass `pf` closes the B75 diagnosis as input-driven and ships optional analog-stick
+support in the scripted pad, so the Singleplayer tutorial (which waits for the left stick) can be
+driven and verified. `P2_PAD_SCRIPT` steps now accept an optional suffix `:lx:ly` or `:lx:ly:rx:ry`
+(decimal 0..255, 128 centered, `0` = left/up, `255` = right/down); button-only specs are unchanged.
+
+**Root cause of B75.** `SingleplayerModeState+0x118=0x9` is the normal active StoryMode state, not a
+stall. After activation Cross at 33 s the embedded seven-command script runs `FadeScript`
+(vtable `0x40c36640`, 500 ms fade, the white frame the earlier pass sampled) and then `SayScript`
+(vtable `0x40c35d80`), whose `WaitForInputScript` subobject (`0x40c35ca0`) waits for player input.
+The old pad script stopped after the activation press, so the dialog was never dismissed. A Cross
+at 43 s completes AreaProgressionState's script (`script+0x80=1`, Area status 2->3, `+0xb8=1`);
+StageProgressionState (`0x40c36d40`) then runs its own script and a Cross at 52 s completes it
+(Stage status 2->3) and starts Level (`0x40c36c20`, `Level+0x348=1`, active=1). The game reaches
+the Singleplayer world map and the first tutorial level. Frames from the final run:
+`out/frames/pf_ok/flip-1800.png` (world map with horse), `flip-1920.png` (transition with known
+white/black band), `flip-2160.png` (tutorial board with score 10, pegs and "AIM WITH THE LEFT
+STICK").
+
+**Shipped fix.** `src/runtime/modules.h:514-535` adds per-step axes (`lx, ly, rx, ry`) and
+`axis_enabled` plus `p2_input_time_axes()`; `src/runtime/modules/p2input.c:45-66` parses
+`ms:mask:lx:ly[:rx:ry]` with clamping and `p2input.c:100-119` returns the latest step's axes only
+when the script carries axes; `src/runtime/modules/libpad.c:413-420` overlays the axes on
+`P2_PAD_OFF_LSTICK`/`RSTICK` in `p2_pad_build_data`, `libpad.c:375-385` logs scripted axis changes,
+and `libpad.c:903-912` includes stick values in guest read logs when they are off-center.
+Tests: `tests/test_input_script.c:49-75` parses two axis steps, checks clamping, defaults, time
+selection and that button-only specs stay untouched.
+
+**Build and tests.** `cmake --build build -j$(nproc)` exits 0, warning-clean. Full
+`ctest --test-dir build --output-on-failure` passes 43/43 (focused `pad` and `input_script` pass
+2/2).
+
+**Guest verification.** Fresh run, exit 0:
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_GATE_TERMS=1 P2_FLIP_EVERY=60 P2_FRAME_AFTER=1800
+P2_FRAME_DUMP=0 P2_FRAME_DIR=/tmp/b75final
+P2_PAD_SCRIPT="18000:4000,24000:0,31000:10,31400:0,33000:4000,36000:0,43000:4000,44000:0,52000:4000,54000:0,60000:4000,62000:0,68000:4000,70000:0,72000:0:0:128,76000:0:255:128"
+./build/src/p2boot Game/CUSA00743 --timeout 95 > work/logs/pf_ok.log 2>&1`.
+`work/logs/pf_ok.log:3119` logs scripted `lstick (0,128)` at 72004 ms, `:3120-3126` show guest
+reads #4296..4302 returning `lstick (0,128)` at 51929 s guest clock, and `:3158` logs the right-side
+step `lstick (255,128)` at 76022 ms. Frames dumped: 12 (`flip-1800..2460`), 6 coloured, median 2
+colours (white transition/overlay frames), best 5,831 colours; viewed `flip-1800` (world map),
+`flip-1920` (banded transition), `flip-2160` (tutorial AIM prompt). After the stick input the
+visible output is mostly white with sparse glyphs (`flip-2460.png`, 7 colours), a separate rendering
+defect recorded as B77 - not the old white transition stall. Temporary probes were removed;
+`tools/ghidra/DumpVT.java` was deleted.
+
+**Reference sweep.** `python3 tools/ref_search.py 'B75' 'SingleplayerModeState' 'WaitForInputScript'
+'P2_PAD_SCRIPT'` reports NOT COVERED for `SingleplayerModeState`, `WaitForInputScript` and
+`P2_PAD_SCRIPT` by all 21 checkouts; the `B75` matches are unrelated crc tables/register names.
+The scripted-input extension is local to Symphony; no upstream code was copied.
+
+**Reference comparison.** `out/frames/current` remains the 8 title frames from `out/frames/oy_final`
+(median 1,285 colours, 100.0 % lit).
+`python3 tools/frame_compare.py out/frames/current --against out/frames/reference`: A 8 frames,
+8 coloured, best 1,301, median 1,285 colours, 100.0 % lit; B 240 frames, 233 coloured, best 1,457,
+median 1,362 colours, 100.0 % lit; colour ratio 0.943. New Singleplayer proof frames are saved in
+`out/frames/pf_ok/`.
+frame diff: port out/frames/current 8 frames median 1,285 colours (best 1,301) 100.0 % lit against out/frames/reference 240 frames median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.943.
+
+**What differs from the previous entry.** (pe) closed the STORE system-dialog input path; (pf)
+reclassifies B75 from a loader stall to an input wait and reaches the Singleplayer world map and
+tutorial level for the first time. New blocker B77: the tutorial/aim rendering has white/black
+bands and decomposes to a mostly white frame with sparse glyphs after stick input. B63 (leading
+letter loss) and the real PSN catalog (needs a signed-in session, not faked) remain open.
+
+**Next measurement.** Work B77: identify why the tutorial/aim frame loses the board and emits only
+sparse glyphs (`work/logs/pf_ok.log`, `flip-1920,2160,2460.png`); locate the guest glyph/run-split
+entry for B63.
