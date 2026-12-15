@@ -38,7 +38,7 @@ bool PipelineKey::operator==(const PipelineKey& other) const {
            vertex_attribute_count == other.vertex_attribute_count &&
            dynamic_viewport == other.dynamic_viewport &&
            dynamic_scissor == other.dynamic_scissor &&
-           blend_enable == other.blend_enable &&
+           blend_control == other.blend_control &&
            memcmp(vertex_bindings.data(), other.vertex_bindings.data(),
                   sizeof(VertexBinding) * vertex_binding_count) == 0 &&
            memcmp(vertex_attributes.data(), other.vertex_attributes.data(),
@@ -54,7 +54,7 @@ size_t PipelineKeyHash::operator()(const PipelineKey& key) const {
     mix(static_cast<uint64_t>(key.rt_format));
     mix(key.rt_count);
     mix(static_cast<uint64_t>(key.topology));
-    mix(key.blend_enable ? 1u : 0u);
+    mix(key.blend_control);
     for (uint32_t i = 0; i < key.vertex_binding_count; i++) {
         mix(key.vertex_bindings[i].binding);
         mix(key.vertex_bindings[i].stride);
@@ -977,7 +977,7 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
      * (libgnmdriver.c xform_scanout_of and the (dt) target routing measurement). */
     draw.target_gpu_addr =
         static_cast<uint64_t>(state_.pipeline.rt.base_address) << 8;
-    draw.blend_enable = state_.pipeline.blend_enable;
+    draw.blend_control = state_.pipeline.blend_control;
     /* The guest viewport (PA_CL_VPORT_XSCALE..YOFFSET, logical 1920x1080 pixels) is applied
      * only when all four registers were written with values that describe a real surface.  A
      * zero or packet-shaped value keeps the diagnostic full-canvas NDC viewport the earlier

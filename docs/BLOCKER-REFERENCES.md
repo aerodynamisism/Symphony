@@ -5632,3 +5632,32 @@ plus ChonkyStation4, GPCS4, RyGT, Ryty and bbport. No upstream code was copied.
 `0x4033e6c0 <- 0x408072e8 <- 0x4033e915 <- 0x402fb3ce <- 0x40300fb7` after keydown returns.
 `work/logs/pc3.log` press order; `work/logs/pb2.log` single-press run state 2, `screen+0x48=0`,
 post-press frames in `/tmp/pb2post`.
+
+
+## (pc) full menu frame, CB_BLEND0_CONTROL factors/ops, and the post-menu white transition
+
+### `CB_BLEND0_CONTROL separate_alpha_blend SrcAlpha additive blend` / `DRAW_INDEX_AUTO index_count misaligned PM4 packet`
+
+`python3 tools/ref_search.py 'CB_BLEND0_CONTROL separate_alpha_blend SrcAlpha additive blend'
+'DRAW_INDEX_AUTO index_count misaligned PM4 packet'`: NOT COVERED by all 21 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). The blend-control layout is in shadPS4
+`src/video_core/amdgpu/regs_color.h:44-58`; its Vulkan mapping is in
+`src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp:304-316` and `liverpool_to_vk.cpp:189-260`
+(separate_alpha_blend clear reuses the color factors and op). No upstream file was copied.
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| B74: additive menu glows drawn source-over | `gpu/renderer.cpp:1079-1089` hardcoded SrcAlpha/OneMinusSrcAlpha/Add for every blended draw (bit 30) and ignored the guest's destination factor, op and alpha fields; `0x40000504` is source-over but `0x40000104` is additive SrcAlpha/One/Add. Fixed (pc): `gpu/blend_state.hpp:43-63` decodes the shadPS4 GCN layout, `gpu/renderer.cpp:15-53,1116-1129` maps factors/ops to Vulkan, and the pipeline key carries the whole word (`gpu/renderer.hpp:86-89`, `gpu/command_processor.cpp:41,57,980`). | shadPS4 `regs_color.h:44-58`, `vk_graphics_pipeline.cpp:304-316` | fixed (pc), `implemented`, `unit-tested`, `integration-tested`, `guest-verified` | `tests/test_blend_state.cpp:23-60` checks 0x40000504, 0x40000104, enable bit 30 and separate alpha; `tests/test_gnm_hle.c:1065-1073` pins the hardware alpha A191 (alpha reuses SrcAlpha/OneMinusSrcAlpha); fresh run `work/logs/pc29.log` / frame `/tmp/pc29post/frame-0003.png` shows the menu's additive glows. |
+| B63: every text run loses its first letter | guest text layout emits no quad for the first capital of each uppercase run; no port fetch, gate, packet decoder or bind drops it (the (lk)/(li) census remains conclusive) | the guest's own glyph/run-split emit | open (pc): confirmed on the settled menu (`INGLE LAYER`, `ULTIPLAYER`, `TORE`, `ACK`, `ELECT`, `EW!`) | `work/logs/pc29.log`, `/tmp/pc29post/frame-0003.png`; `/tmp/bk5.png`, `/tmp/sl5.png`; earlier `work/logs/lk3.log`, `li9.log` |
+| B75: after a menu Cross activation the transition stays white | with the selected item moved by D-pad Up, the second Cross enters `state(0x220)=3 ... +0x48=2` with `b0 vt=0x40c36800 "21SingleplayerModeState" b0+0x118=0x9` and target `name98 vt=0x40c36920 "20StoreStateController"`; every posted frame afterwards is white (1 distinct colour) while the Singleplayer loader stays at 0x9 | `SingleplayerModeState` load at `+0x118`; store controller activation | open (pc) | `work/logs/pc26.log:3009,3041`; `work/logs/pc27.log:2925`; the plain second Cross at the settled menu (`work/logs/pc30.log:3028`) only sets `StoreStateController+0x19=1` and leaves the switch at state 2. |
+
+**Menu draw timing.** The menu's full draw set is present once its entry animation settles: fresh
+`P2_PAD_SCRIPT="18000:4000,24000:0"` run `work/logs/pc29.log` exits 0 and frames at flips 1180-1183
+(`/tmp/pc29post/frame-0000..0003.png`) show the five items (SINGLE PLAYER, MULTIPLAYER, STORE, trophy,
+gear), profile `rylie`, two top-right badges, and the BACK and SELECT pills. The earlier `P2_FRAME_AFTER=1020`
+capture was the title/menu transition; 
+`work/logs/pc24.log` at flip 1180 still shows the menu mid-animation (no bottom pills), and
+`/tmp/pc29post` at flip 1183 shows the settled frame. No port draw is missing from the menu.
+

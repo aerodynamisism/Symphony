@@ -1062,11 +1062,13 @@ int main(void)
                     }
                 }
             } else if (step == 4) {
-                /* dst B centre (R32,G0,B128) blended with 50 % red: R~143, G0, B~64, A255;
-                 * top-left destination (R63,G187,B252) blended: R~159, G~94, B~126. */
+                /* dst B centre (R32,G0,B128) blended with 50 % red: R~143, G0, B~64;
+                 * top-left destination (R63,G187,B252) blended: R~159, G~94, B~126.
+                 * 0x40000504 has separate_alpha_blend clear, so alpha uses the color factors
+                 * (SrcAlpha, OneMinusSrcAlpha): 0.5*0.5 + 1*0.5 = 0.75 -> A191. */
                 const struct named_probe probes[] = {
-                    {160, 100, 64, 0, 143, 255, 16, "centre blended red over texture A"},
-                    {42, 27, 126, 94, 159, 255, 24, "top-left destination colour kept under the blend"},
+                    {160, 100, 64, 0, 143, 191, 16, "centre blended red over texture A"},
+                    {42, 27, 126, 94, 159, 191, 24, "top-left destination colour kept under the blend"},
                 };
                 for (size_t i = 0; i < sizeof probes / sizeof probes[0]; i++) {
                     const unsigned char *q = px + ((size_t)probes[i].y * W + probes[i].x) * 4u;

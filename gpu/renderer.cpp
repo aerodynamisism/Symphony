@@ -1,5 +1,6 @@
 /* Vulkan renderer implementation */
 #include "renderer.hpp"
+#include "blend_state.hpp"
 #include "bootstrap_shaders.hpp"
 #include "command_processor.hpp"
 #include "resources.hpp"
@@ -10,6 +11,42 @@
 #include <chrono>
 
 namespace p2gpu {
+
+static VkBlendFactor vkBlendFactor(BlendFactor f) {
+    switch (f) {
+    case BlendFactor::Zero: return VK_BLEND_FACTOR_ZERO;
+    case BlendFactor::One: return VK_BLEND_FACTOR_ONE;
+    case BlendFactor::SrcColor: return VK_BLEND_FACTOR_SRC_COLOR;
+    case BlendFactor::OneMinusSrcColor: return VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+    case BlendFactor::SrcAlpha: return VK_BLEND_FACTOR_SRC_ALPHA;
+    case BlendFactor::OneMinusSrcAlpha: return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    case BlendFactor::DstAlpha: return VK_BLEND_FACTOR_DST_ALPHA;
+    case BlendFactor::OneMinusDstAlpha: return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;
+    case BlendFactor::DstColor: return VK_BLEND_FACTOR_DST_COLOR;
+    case BlendFactor::OneMinusDstColor: return VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR;
+    case BlendFactor::SrcAlphaSaturate: return VK_BLEND_FACTOR_SRC_ALPHA_SATURATE;
+    case BlendFactor::ConstantColor: return VK_BLEND_FACTOR_CONSTANT_COLOR;
+    case BlendFactor::OneMinusConstantColor: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
+    case BlendFactor::Src1Color: return VK_BLEND_FACTOR_SRC1_COLOR;
+    case BlendFactor::InvSrc1Color: return VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
+    case BlendFactor::Src1Alpha: return VK_BLEND_FACTOR_SRC1_ALPHA;
+    case BlendFactor::InvSrc1Alpha: return VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
+    case BlendFactor::ConstantAlpha: return VK_BLEND_FACTOR_CONSTANT_ALPHA;
+    case BlendFactor::OneMinusConstantAlpha: return VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+    }
+    return VK_BLEND_FACTOR_ZERO;
+}
+
+static VkBlendOp vkBlendOp(BlendOp op) {
+    switch (op) {
+    case BlendOp::Add: return VK_BLEND_OP_ADD;
+    case BlendOp::Subtract: return VK_BLEND_OP_SUBTRACT;
+    case BlendOp::Min: return VK_BLEND_OP_MIN;
+    case BlendOp::Max: return VK_BLEND_OP_MAX;
+    case BlendOp::ReverseSubtract: return VK_BLEND_OP_REVERSE_SUBTRACT;
+    }
+    return VK_BLEND_OP_ADD;
+}
 
 static double draw_now_ms() {
     return std::chrono::duration<double, std::milli>(
@@ -1076,17 +1113,19 @@ VulkanPipeline Renderer::createGraphicsPipeline(const PipelineKey& key,
     VkPipelineColorBlendAttachmentState color_blend = {};
     color_blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                  VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    color_blend.blendEnable = key.blend_enable ? VK_TRUE : VK_FALSE;
-    if (key.blend_enable) {
-        /* CB_BLEND0_CONTROL word 0x40000504: color SrcAlpha/OneMinusSrcAlpha, ADD.  The
-         * software composer's blend_row (libgnmdriver.c) writes color*a + dst*(1-a) and
-         * alpha = a + dst_alpha*(1-a), so alpha uses One / OneMinusSrcAlpha. */
-        color_blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        color_blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        color_blend.colorBlendOp = VK_BLEND_OP_ADD;
-        color_blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-        color_blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        color_blend.alphaBlendOp = VK_BLEND_OP_ADD;
+    const BlendState blend = decodeBlendControl(key.blend_control);
+    color_blend.blendEnable = blend.enable ? VK_TRUE : VK_FALSE;
+    if (blend.enable) {
+        /* The guest's own factors and ops: 0x40000504 is SrcAlpha/OneMinusSrcAlpha
+         * ADD (source-over) and 0x40000104 is SrcAlpha/One ADD (additive glow).
+         * With separate_alpha_blend clear the alpha fields reuse the color ones
+         * (shadPS4 vk_graphics_pipeline.cpp:304-316). */
+        color_blend.srcColorBlendFactor = vkBlendFactor(blend.src_color);
+        color_blend.dstColorBlendFactor = vkBlendFactor(blend.dst_color);
+        color_blend.colorBlendOp = vkBlendOp(blend.color_op);
+        color_blend.srcAlphaBlendFactor = vkBlendFactor(blend.src_alpha);
+        color_blend.dstAlphaBlendFactor = vkBlendFactor(blend.dst_alpha);
+        color_blend.alphaBlendOp = vkBlendOp(blend.alpha_op);
     }
 
     VkPipelineColorBlendStateCreateInfo color_blend_state = {};
@@ -1174,7 +1213,7 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
     key.ps_hash = hashSpirv(*draw.ps);
     key.rt_format = config_.swapchain_format;
     key.rt_count = 1;
-    key.blend_enable = draw.blend_enable;
+    key.blend_control = draw.blend_control;
     key.vertex_binding_count = draw.binding_count;
     key.vertex_attribute_count = draw.attribute_count;
     for (uint32_t i = 0; i < draw.binding_count; i++) {
@@ -1476,7 +1515,7 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
                     (unsigned long long)draw.target_gpu_addr,
                     draw.guest_viewport ? "guest" : "legacy", draw.viewport_xscale,
                     draw.viewport_xoffset, draw.viewport_yscale, draw.viewport_yoffset,
-                    draw.blend_enable ? 1 : 0, draw.primitive_type);
+                    decodeBlendControl(draw.blend_control).enable ? 1 : 0, draw.primitive_type);
         stats_.named_target_draws++;
     }
     if (sampled_rt && sampled_new_layout != VK_IMAGE_LAYOUT_UNDEFINED)
@@ -1488,7 +1527,8 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
                     (unsigned long long)draw.sampled_target_addr);
         stats_.target_sampled_draws++;
     }
-    if (draw.blend_enable) {
+    const bool blend_enabled = decodeBlendControl(draw.blend_control).enable;
+    if (blend_enabled) {
         if (stats_.blended_draws == 0)
             fprintf(stderr, "[gpu] first blended draw: target 0x%llx\n",
                     (unsigned long long)draw.target_gpu_addr);
@@ -1500,7 +1540,7 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
         sum.sampled = draw.sampled_target_addr;
         sum.primitive = draw.primitive_type;
         sum.index_count = draw.index_count;
-        sum.blend = draw.blend_enable;
+        sum.blend = blend_enabled;
         sum.guest_viewport = draw.guest_viewport;
         recent_draws_[recent_draw_next_] = sum;
         recent_draw_next_ = (recent_draw_next_ + 1) % recent_draws_.size();

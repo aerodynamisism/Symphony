@@ -218,7 +218,7 @@ struct PipelineState {
     // Primitive type
     uint32_t primitive_type = 6; // Triangle strip
 
-    // Blend control (CB_BLEND0_CONTROL 0x1E0): bit 30 enables source-over alpha blend.
+    // Blend control (CB_BLEND0_CONTROL 0x1E0): GCN layout; bit 30 enables blend.
     uint32_t blend_control = 0;
     bool blend_enable = false;
 

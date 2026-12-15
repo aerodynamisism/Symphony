@@ -84,8 +84,8 @@ struct PipelineKey {
     bool dynamic_viewport = true;
     bool dynamic_scissor = true;
 
-    // Guest CB_BLEND0_CONTROL enable (bit 30): source-over alpha blend.
-    bool blend_enable = false;
+    // Guest CB_BLEND0_CONTROL word: enable and the color/alpha factors and ops.
+    uint32_t blend_control = 0;
 
     bool operator==(const PipelineKey& other) const;
     bool operator!=(const PipelineKey& other) const { return !(*this == other); }
@@ -284,8 +284,8 @@ public:
         /* Guest CB_COLOR0_BASE (context 0x318) as the GPU byte address it names (value << 8).
          * Zero keeps the single headless/swapchain target of the bootstrap path. */
         uint64_t target_gpu_addr = 0;
-        /* Guest CB_BLEND0_CONTROL enable bit (30): SrcAlpha / OneMinusSrcAlpha. */
-        bool blend_enable = false;
+        /* Guest CB_BLEND0_CONTROL word (enable bit 30 plus factors/ops). */
+        uint32_t blend_control = 0;
         /* Guest PA_CL_VPORT_* when the stream wrote a sane 1920x1080 viewport. */
         bool guest_viewport = false;
         float viewport_xscale = 0.0f;

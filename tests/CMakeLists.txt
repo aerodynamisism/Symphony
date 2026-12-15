@@ -241,6 +241,13 @@ add_test(NAME clip_rect COMMAND test_clip_rect)
 # The GPU module executes a frame and hands back its pixels: the offscreen target and the
 # readback are what every later Vulkan pass (draw, frame compare) is measured with.
 if(TARGET p2gpu)
+  # CB_BLEND0_CONTROL decode: source-over, additive, enable bit and separate alpha fields
+  # (the renderer previously hardcoded SrcAlpha/OneMinusSrcAlpha for every blended draw).
+  add_executable(test_blend_state test_blend_state.cpp)
+  target_include_directories(test_blend_state PRIVATE ${CMAKE_SOURCE_DIR}/gpu)
+  p2_warnings(test_blend_state)
+  add_test(NAME blend_state COMMAND test_blend_state)
+
   add_executable(test_gpu_frame test_gpu_frame.c)
   target_link_libraries(test_gpu_frame PRIVATE p2gpu)
   set_target_properties(test_gpu_frame PROPERTIES LINKER_LANGUAGE CXX)

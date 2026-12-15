@@ -838,6 +838,15 @@ second press sets the active item 3 flag, runs `0x402f7d80` and writes `screen+0
 state-2 wait model was corrected to accept results 1, 2, 3, 6, 7. A single press still cannot click the
 item it creates; Gate 3 remains not met.
 
+Measured (pc): the single title Cross press reaches the menu and the settled frame at flip 1183
+(`work/logs/pc29.log`, `/tmp/pc29post/frame-0003.png`) draws the full item/badge/pill set (B63 still
+drops each uppercase run's first letter). The renderer now decodes `CB_BLEND0_CONTROL` factors/ops
+(`gpu/blend_state.hpp:43-63`, `gpu/renderer.cpp:15-53,1116-1129`) so additive glows render correctly.
+With the selection moved by D-pad Up, a later Cross press enters switch state 3
+(`state(0x220)=3 ... +0x48=2`, `b0=21SingleplayerModeState`, `b0+0x118=0x9`, target
+`StoreStateController`) and then stays on a white transition while the Singleplayer loader waits
+(`work/logs/pc26.log:3009,3041`; `pc27.log:2925`); Gate 3 remains not met.
+
 Measured (kk): input cannot reach the title screen yet, and the reason is the guest, not the
 library. A scripted press is read 2 times while the game loads (`P2_PAD_SCRIPT="3000:4000,3400:0"`,
 216 reads) and not at all after the front end is up (6500/7500/9500/12000 ms steps: 0 button-mask

@@ -1397,6 +1397,17 @@ and `P2_PAD_SCRIPT` sources; both `ScePadData.connected`/`connectedCount` (`:389
 `unit-tested` by `tests/test_pad.c:40`, `:51`, `:172`; not separately guest-verified on this
 host because a keyboard reader is connected.
 
+Measured (pc): `CB_BLEND0_CONTROL` is now decoded with the shadPS4 GCN layout
+(`gpu/blend_state.hpp:43-63`; layout `third_party/refs/shadPS4/src/video_core/amdgpu/regs_color.h:44-58`)
+and mapped to Vulkan factors/ops in `gpu/renderer.cpp:15-53,1116-1129`. `0x40000504` is
+SrcAlpha/OneMinusSrcAlpha/Add and `0x40000104` is additive SrcAlpha/One/Add; with
+`separate_alpha_blend` clear the alpha factors reuse the color ones (A191 in `tests/test_gnm_hle.c:1065-1073`).
+The pipeline key carries the full word (`gpu/renderer.hpp:86-89`, `gpu/command_processor.cpp:41,57,980`).
+Status: `implemented`, `unit-tested` (`tests/test_blend_state.cpp:23-60`), `integration-tested`,
+`guest-verified` in the pc29 settled menu frame. B63 (first capital of each uppercase run never
+submitted by the guest layout) is unchanged; the settled menu frame `/tmp/pc29post/frame-0003.png`
+shows all five items, the BACK/SELECT pills and the profile/badges.
+
 **Keyboard map** (documented here because it is the port's input contract, and pinned
 by the test where it intersects the data layout): arrow keys = D-pad, `WASD` = left
 stick, `IJKL` = right stick, `Space` = Cross, `Enter` = Options, `Q` = Square,

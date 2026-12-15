@@ -24788,3 +24788,99 @@ frame diff: port out/frames/current 8 frames median 1,285 colours (best 1,301) 1
 **Next measurement.** Run the same single press on a host with no readable keyboard (or with a
 gamepad only) to guest-verify the connected flag; then trace the menu's own button draw/activation
 for the unselected items to see whether the post-press menu is meant to show only the Play label.
+
+## (pc) — the full menu is drawn once its entry animation settles; CB_BLEND0_CONTROL now honours additive glows; a later Cross press begins the Singleplayer mode load
+
+**Current state.** The title path is rendered and the single Cross press enters the menu. At flip 1183
+the guest's own composed frame (`work/logs/pc29.log`, `/tmp/pc29post/frame-0003.png`) shows the full
+settled menu, not only a Play label: SINGLE PLAYER, MULTIPLAYER, STORE (selected, yellow with its
+additive glow), the trophy and gear icon buttons, the profile name `rylie`, the two top-right badges,
+and the bottom BACK and SELECT pills. Gate 3 is still NOT MET: every text run still loses its first
+letter (B63: `INGLE LAYER`, `ULTIPLAYER`, `TORE`, `ACK`, `ELECT`, `EW!`), and after the menu activation
+the Singleplayer mode load stays on a white transition frame.
+
+**What the missing menu draws were.** There were no port-dropped menu draws. The menu enters through
+the title transition and animates its buttons and pills in over roughly 120 flips; the previous pass's
+`P2_FRAME_AFTER=1020` capture (`/tmp/pb2post`) was the title-to-menu transition (flip 1054 is state 2,
+the diagonal wipe finishes near 1076), and not the settled menu. `work/logs/pc24.log` (flip 1180) is
+still missing the bottom pills; `work/logs/pc29.log` at flips 1180-1183, with the new blend decoder,
+shows the complete menu. The rest of the apparent gap is B63, which is the guest's own layout: the
+guest submits no draw for the first capital of each uppercase run (the (lk) draw census and the
+(li) record view remain conclusive; no port fetch, gate, texture bind or packet decoder drops it).
+
+**Shipped fix — CB_BLEND0_CONTROL (`gpu/blend_state.hpp`, `gpu/command_processor.cpp:980`, `gpu/renderer.cpp:15-53,1116-1129,1216`, `gpu/renderer.hpp:86-89,287-289`).**
+The renderer hardcoded `SRC_ALPHA / ONE_MINUS_SRC_ALPHA / ADD` for every blended draw whenever
+bit 30 was set. The guest's actual blend word is decoded with the shadPS4 Liverpool layout
+(`third_party/refs/shadPS4/src/video_core/amdgpu/regs_color.h:44-58`):
+`gpu/blend_state.hpp:43-63` extracts the 5-bit color source factor, 3-bit color op, 5-bit color
+destination factor, the separate-alpha flag, the alpha fields and enable bit. When
+`separate_alpha_blend` is clear the alpha factors and op reuse the color ones (shadPS4
+`vk_graphics_pipeline.cpp:304-316`). `gpu/renderer.cpp:15-53` maps all GCN factors and ops to
+Vulkan, and `:1116-1129` builds the attachment state from the guest word. Consequently the UI's
+`0x40000504` is SrcAlpha/OneMinusSrcAlpha/Add, while the additive glow word `0x40000104` is
+SrcAlpha/One/Add instead of source-over. The pipeline key now includes the full `blend_control`
+word (`gpu/renderer.hpp:86-89`, `gpu/command_processor.cpp:41,57,980`) so source-over and additive
+draws do not share a pipeline. This is `implemented`, `unit-tested`, `integration-tested` and
+`guest-verified` in the pc29 menu frame (the selected STORE button and its glow render with additive
+blending).
+
+**New test.** `tests/test_blend_state.cpp:1-63` (added to `tests/CMakeLists.txt:243-249`) pins the
+decode of `0x40000504` (enable, SrcAlpha/OneMinusSrcAlpha/Add, alpha reuses color), `0x40000104`
+(enable, SrcAlpha/One/Add), the enable bit position (bit 30, not bit 0), and a separate-alpha word.
+`test_blend_state` passes; the focused GPU tests (`gpu_stream`, `pm4_walk`) still pass.
+`tests/test_gnm_hle.c:1065-1073` is updated to the hardware alpha for the clear-separate-alpha
+`0x40000504` word (A191 = 0.5*0.5 + 1*0.5 instead of the old hardcoded ONE/OneMinusSrcAlpha A255).
+
+**Second Cross press (guest-verified activation, new blocker after it).**
+`work/logs/pc26.log` with
+`P2_PAD_SCRIPT="18000:4000,24000:0,31000:10,31400:0,33000:4000,36000:0"` reaches
+`[frontmgr] screen switch ... state(0x220)=3 ... +0x48=2` at the 33 s Cross press
+(`pc26.log:3009`), with `b0 vt=0x40c36800 "21SingleplayerModeState" b0+0x118=0x9` and
+`name98 vt=0x40c36920 "20StoreStateController"`. `work/logs/pc27.log` (two Up presses before
+Cross) reproduces the same state 3 and target. A plain second Cross at the settled menu
+(`work/logs/pc30.log`, `P2_PAD_SCRIPT="18000:4000,24000:0,36000:4000,39000:0"`) only sets
+`StoreStateController+0x19=1` and leaves the switch at state 2 (`pc30.log:3028`), so the
+selection move is part of the activation path. After the state-3 entry the posted frames are
+white for the rest of the 90 s run (`pc26.log:3041` and `pc27`: 1 distinct colour, 2,073,600
+pixels) while the pending `21SingleplayerModeState` loader stays at `+0x118=0x9`; that white
+transition is the next blocker, not a regression from this pass.
+
+**Build and tests.** `cmake --build build -j$(nproc)` exits 0, warning-clean. The new
+`blend_state` test passes; `gpu_stream`, `pm4_walk` pass; `ctest --test-dir build -E pass_commit
+--output-on-failure` is **41/41** (42/42 with `pass_commit` after the commit). Fresh guest run
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_GATE_TERMS=1 P2_PAD_SCRIPT="18000:4000,24000:0"
+P2_FRAME_DIR=/tmp/pc29post P2_FRAME_DUMP=4 P2_FRAME_AFTER=1180 ./build/src/p2boot
+Game/CUSA00743 --timeout 78` exits 0 with 2,317 flips (23.57 flips/s last-16 median), switch
+state 2 at `pc29.log:4636`, and four PNGs at flips 1180-1183.
+
+**Reference sweep.** `python3 tools/ref_search.py 'CB_BLEND0_CONTROL separate_alpha_blend
+SrcAlpha additive blend' 'DRAW_INDEX_AUTO index_count misaligned PM4 packet'` reports NOT COVERED
+for both phrases by all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+PopCapFramework, RyGT, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm,
+opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4).
+The blend field layout itself is taken from shadPS4's
+`src/video_core/amdgpu/regs_color.h:44-58` and its Vulkan mapping from
+`src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp:304-316` and `liverpool_to_vk.cpp:189-260`;
+no new upstream file was copied. Recorded in `docs/BLOCKER-REFERENCES.md` (pc).
+
+**Reference comparison.** No reference menu capture exists (the reference set is the title only),
+so `scripts/reference_probe.sh` was not rerun. `out/frames/current` was restored from `out/frames/oy_final`
+(8 title frames) and `python3 tools/frame_compare.py out/frames/current --against out/frames/reference`
+reads A 8 frames, 8 coloured, best 1,301, median 1,285 colours, 100.0 % lit; B 240 frames, 233 coloured,
+best 1,457, median 1,362 colours, 100.0 % lit; colour ratio 0.943. The pc29 menu frame is compared by
+viewing only (`/tmp/pc29post/frame-0003.png`, 1,920x1,080, 4 saved PNGs, 2,073,591 non-black pixels), as
+the reference does not include the menu.
+frame diff: port out/frames/current 8 frames median 1,285 colours (best 1,301) 100.0 % lit against out/frames/reference 240 frames median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.943.
+
+**What differs from the previous entry.** (pb) reported post-press frames "show the menu screen" and
+left the menu's own button draws/activation open. (pc) measures the settled menu frame: all five
+menu items, the back/select pills, the profile badge and the top-right badges are drawn by the guest
+at flips 1180-1183; the missing leading letters are B63 (open, guest layout), not missing draws. The
+renderer's blend state now reads the guest's factors and ops instead of hardcoding source-over, with
+a unit test and a guest frame. A later Cross press after moving the selection enters switch state 3
+and starts `21SingleplayerModeState` loading (`+0x118=0x9`), then sits on a white transition frame;
+the loader and that white transition are the next Gate 3 blockers.
+
+**Next measurement.** Find why the pending `SingleplayerModeState` loader stops at `+0x118=0x9`
+(and why `StoreStateController` activation alone only sets `+0x19=1`), and locate the guest glyph
+entry that omits the first capital of each uppercase run (B63).
