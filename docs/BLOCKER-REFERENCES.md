@@ -5605,3 +5605,30 @@ fired by `0x402e3180` (`0x402e2fb0`); `work/logs/pb4.log` shows the press flag `
 the six ring flags; `work/logs/pa1.log` shows six jobs created (keys 0..4, -1) during the first press;
 `work/logs/pa2.log:2606..2616` shows the second press writing screen+0x48 4, 5, 0, 1 and starting
 `GetNetworkPrivlegesThread`; `work/logs/pb16.log:2604` hits `0x403b154a`.
+
+
+## (pb) first-press completion is synchronous guest code; new adapters built after keydown; pad connected flag fixed
+
+### `scePadGetControllerInformation connectedCount connected` / `pad reader keyboard connected flag race` / `NewButtonDevice key event screen switch same press`
+
+`python3 tools/ref_search.py 'scePadGetControllerInformation connectedCount connected'
+'pad reader keyboard connected flag race' 'NewButtonDevice key event screen switch same press'`:
+NOT COVERED by all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework,
+RyGT, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The second wording
+`scePadGetControllerInformation` / `scePadReadState` hits shadPS4 `src/core/libraries/pad/pad.h:287`,
+`src/core/libraries/pad/pad.cpp:135`, `pad.cpp:468` (connectedCount/connected from input state),
+plus ChonkyStation4, GPCS4, RyGT, Ryty and bbport. No upstream code was copied.
+
+### B73 — pad reports disconnected when only a gamepad or scripted input supplies buttons
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| B73: pad connection flag races / ignores scripted input | the evdev keyboard reader and the SDL3 gamepad reader wrote one `g_pad.connected` flag directly, and `P2_PAD_SCRIPT` never set it (`src/runtime/modules/libpad.c:470`, `:605`, `:389`) | none (input path) | **fixed (pb)**: `pad_connected_locked()` at `libpad.c:238` ORs keyboard, gamepad and scripted sources; builder `:389` and controller info `:812` use it | `tests/test_pad.c:40`, `:51`, `:172` pass; `ctest` 40/40 before commit; guest run `work/logs/pb2.log` exit 0 (keyboard present, so unchanged there) |
+
+**Local evidence.** `work/logs/pc4.log` stack at `0x402e3180`: `0x402e3180 <- 0x402e2fb0 <-
+0x402e4770 <- 0x40351485 <- 0x40806ada <- 0x4033e915 <- 0x403024f0 <- 0x405effc5 <- 0x405f1473
+<- 0x404b361d`; no HLE wait/queue/worker between keydown and flag store. `0x402f6990` stack:
+`0x4033e6c0 <- 0x408072e8 <- 0x4033e915 <- 0x402fb3ce <- 0x40300fb7` after keydown returns.
+`work/logs/pc3.log` press order; `work/logs/pb2.log` single-press run state 2, `screen+0x48=0`,
+post-press frames in `/tmp/pb2post`.

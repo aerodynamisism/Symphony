@@ -11,6 +11,7 @@
 #include "runtime/modules/libpad.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int failures;
@@ -32,17 +33,23 @@ static uint32_t buttons_of(const uint8_t *d)
 int main(void)
 {
     uint8_t data[P2_PAD_DATA_SIZE + 16];
+    /* A scripted run is a connected virtual pad even when no host keyboard or gamepad
+     * reader finds a device: the script carries real button reports, and both readers
+     * used to race on the single connected flag. Set before the first build, which is
+     * where the script is parsed. */
+    setenv("P2_PAD_SCRIPT", "18000:4000,24000:0", 1);
+    const uint64_t t0 = 0x1122334455667788ull;
 
     /* At rest: no keys, so no buttons, centred sticks, identity orientation. */
     memset(data, 0xAA, sizeof(data));
-    p2_pad_build_data(data, 0x1122334455667788ull);
+    p2_pad_build_data(data, t0);
     check(buttons_of(data) == 0, "no keys -> no buttons");
     check(data[P2_PAD_OFF_LSTICK + 0] == 128 && data[P2_PAD_OFF_LSTICK + 1] == 128,
           "left stick centred at rest");
     check(data[P2_PAD_OFF_RSTICK + 0] == 128 && data[P2_PAD_OFF_RSTICK + 1] == 128,
           "right stick centred at rest");
-    check(data[P2_PAD_OFF_CONNECTED] == 0, "pad reports no device before a reader exists");
-    check(data[P2_PAD_OFF_CONNECTEDCOUNT] == 0, "connected count 0 at rest");
+    check(data[P2_PAD_OFF_CONNECTED] == 1, "scripted input reports a connected pad without a reader");
+    check(data[P2_PAD_OFF_CONNECTEDCOUNT] == 1, "connected count 1 for scripted input");
     check(data[P2_PAD_OFF_TOUCHNUM] == 0, "no touch events on this port");
     static const unsigned char identity_w[4] = {0x00, 0x00, 0x80, 0x3f}; /* 1.0f little-endian */
     check(memcmp(data + P2_PAD_OFF_ORIENTATION + 12, identity_w, 4) == 0,
@@ -158,6 +165,13 @@ int main(void)
           "SDL3 sticks at rest read centre");
     check(data[P2_PAD_OFF_ANALOG + 0] == 0 && data[P2_PAD_OFF_ANALOG + 1] == 0,
           "released SDL3 triggers read 0");
+
+    /* Scripted press: the overlay sets the guest's Cross bit at 18000 ms, with the
+     * pad reported connected. */
+    p2_pad_build_data(data, t0 + 18001000ull);
+    check((buttons_of(data) & P2_PAD_BTN_CROSS) != 0, "scripted 18000 ms step raises Cross");
+    check(data[P2_PAD_OFF_CONNECTED] == 1, "scripted press keeps the pad connected");
+    unsetenv("P2_PAD_SCRIPT");
 
     if (failures) {
         printf("%d failure(s)\n", failures);

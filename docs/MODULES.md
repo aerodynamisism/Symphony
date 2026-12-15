@@ -1388,6 +1388,15 @@ layouts (shadPS4 pad.h, GPL-2.0; docs/REFERENCES.md), pinned by `tests/test_pad.
 Motion and touch have no source here: orientation stays the at-rest identity
 quaternion, acceleration and the touch count stay 0.
 
+Measured (pb): the evdev keyboard reader and the SDL3 gamepad reader used to write one
+`connected` flag directly, so a host with a gamepad but no readable keyboard could report
+disconnected, and a scripted run reported `connected=0` while carrying button bits.
+`pad_connected_locked()` (`src/runtime/modules/libpad.c:238`) now ORs the keyboard, gamepad
+and `P2_PAD_SCRIPT` sources; both `ScePadData.connected`/`connectedCount` (`:389`) and
+`ScePadControllerInformation` (`:812`) use it. Status: `done` for the input path;
+`unit-tested` by `tests/test_pad.c:40`, `:51`, `:172`; not separately guest-verified on this
+host because a keyboard reader is connected.
+
 **Keyboard map** (documented here because it is the port's input contract, and pinned
 by the test where it intersects the data layout): arrow keys = D-pad, `WASD` = left
 stick, `IJKL` = right stick, `Space` = Cross, `Enter` = Options, `Q` = Square,

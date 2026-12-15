@@ -825,6 +825,13 @@ gamepads, menus and one level playable end to end.
 Exit (not met): start a game from the menu, finish a level, with sound and a
 gamepad.
 
+Measured (pb): the single title/attract Cross press completes synchronously inside the guest's
+keydown stack (`0x403024f0 -> 0x402e4770 -> 0x402e4960 -> 0x402e3180 -> 0x403630d0`, no HLE wait
+or pump on that path), then the app installs the menu screen and `0x402f6990` builds its six
+adapters, so `screen+0x48` remains 0 until a second press. Post-press frames differ from the
+title (blue PLAY pill gone), so one press does advance the picture. The pad's connected flag
+now combines keyboard, gamepad and scripted sources (`libpad.c:238`). Gate 3 remains not met.
+
 Measured (pa): the title/attract Cross press enters the menu screen (switch state 0 -> 1 -> 2, six jobs
 built by `0x402f6990`, scene and profile valid); the ring's ready bytes are those jobs' click flags and a
 second press sets the active item 3 flag, runs `0x402f7d80` and writes `screen+0x48` 4, 5, 0, 1. The

@@ -88,6 +88,8 @@ static struct {
     volatile int reader_stop;
     unsigned char keys[P2_K_COUNT];
     int connected;
+    int keyboard_connected;
+    int gamepad_connected;
     int init_done;
     uint64_t handle_seq;
     unsigned char opened[4]; /* per handle slot: a handle the guest may use */
@@ -115,6 +117,8 @@ static struct {
 /* Called from the runner's exit paths beside p2_audio_out_shutdown(): the guest's read count and
  * the number of times the button mask changed are printed once, so a run either shows a guest that
  * polls the pad or one that does not. */
+static int pad_connected_locked(void);
+
 void p2_pad_summary(void)
 {
     pthread_mutex_lock(&g_pad.lock);
@@ -124,7 +128,7 @@ void p2_pad_summary(void)
     uint64_t first_us = g_pad.read_first_us;
     uint64_t last_us = g_pad.read_last_us;
     uint64_t max_gap_us = g_pad.read_max_gap_us;
-    int connected = g_pad.connected;
+    int connected = pad_connected_locked();
     int gamepad = g_pad.gamepad;
     char name[128];
     snprintf(name, sizeof name, "%s", g_pad.gamepad_name);
@@ -223,6 +227,21 @@ void p2_pad_test_set_gamepad(uint32_t buttons, int lx, int ly, int rx, int ry, i
 static int handle_is_open(uint64_t handle)
 {
     return handle >= 1 && handle <= sizeof(g_pad.opened) && g_pad.opened[handle - 1];
+}
+
+/* A pad is present when any source can supply it: the evdev keyboard reader, the SDL3
+ * gamepad reader, or a scripted overlay. The two reader threads used to write the one
+ * `connected` flag directly, so the SDL reader could open a gamepad and then the evdev
+ * reader (finding no keyboard) overwrote it with 0; on a host with no readable keyboard
+ * a scripted run likewise reported connected=0 while carrying buttons. Called with the
+ * lock held. */
+static int pad_connected_locked(void)
+{
+    const char *script = getenv("P2_PAD_SCRIPT");
+    int scripted = script && script[0];
+    if (g_pad.keyboard_connected || g_pad.gamepad_connected || scripted)
+        return 1;
+    return 0;
 }
 
 /* Builds the guest's OrbisPadData view from the current key state. Called with
@@ -366,9 +385,12 @@ void p2_pad_build_data(uint8_t *data, uint64_t now_us)
      * (0, 0, 0, 1) and acceleration / angular velocity stay zero. */
     float one = 1.0f;
     memcpy(data + P2_PAD_OFF_ORIENTATION + 12, &one, sizeof(one));
-    data[P2_PAD_OFF_CONNECTED] = g_pad.connected ? 1 : 0;
-    memcpy(data + P2_PAD_OFF_TIMESTAMP, &now_us, sizeof(now_us));
-    data[P2_PAD_OFF_CONNECTEDCOUNT] = g_pad.connected ? 1 : 0;
+    {
+        const int connected = pad_connected_locked();
+        data[P2_PAD_OFF_CONNECTED] = connected ? 1 : 0;
+        memcpy(data + P2_PAD_OFF_TIMESTAMP, &now_us, sizeof(now_us));
+        data[P2_PAD_OFF_CONNECTEDCOUNT] = connected ? 1 : 0;
+    }
 }
 
 static uint64_t pad_now_us(void)
@@ -445,7 +467,8 @@ static void *pad_reader(void *arg)
         }
     }
     pthread_mutex_lock(&g_pad.lock);
-    g_pad.connected = count > 0;
+    g_pad.keyboard_connected = count > 0;
+    g_pad.connected = pad_connected_locked();
     pthread_mutex_unlock(&g_pad.lock);
     if (!count) {
         fprintf(stderr, "[hle] libScePad: no keyboard under /dev/input/event* is readable; "
@@ -579,7 +602,8 @@ static void *pad_sdl_reader(void *arg)
                 g_pad.gp_rx = (p2_pad_axis){1, 0, -32768, 32767};
                 g_pad.gp_ry = (p2_pad_axis){1, 0, -32768, 32767};
                 pad_sdl_sample(pad);
-                g_pad.connected = 1;
+                g_pad.gamepad_connected = 1;
+                g_pad.connected = pad_connected_locked();
                 pthread_mutex_unlock(&g_pad.lock);
                 fprintf(stderr,
                         "[hle] libScePad: SDL3 opened \"%s\" (%04x:%04x), axes "
@@ -785,7 +809,7 @@ static uint64_t h_pad_controller_information(uint64_t handle, uint64_t info, uin
         return P2_PAD_ERROR_INVALID_ARG;
     pthread_mutex_lock(&g_pad.lock);
     int ok = handle_is_open(handle);
-    int connected = g_pad.connected;
+    int connected = pad_connected_locked();
     pthread_mutex_unlock(&g_pad.lock);
     if (!ok)
         return P2_PAD_ERROR_INVALID_HANDLE;

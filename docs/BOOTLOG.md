@@ -24708,3 +24708,83 @@ about that and are now fixed and unit-tested.
 sets `ctl+0x1c=1` in the screen switch state 1 (`0x402f0030` path) and why the screen's vt[0x58]
 `0x402f6990` only runs on the press; compare the frame shown before and after the press with the reference
 capture to see whether the menu screen is visually the same logo/PLAY page.
+
+
+## (pb) — the first press's completion is synchronous; the new menu adapters are built after the keydown, and the pad's connected flag is fixed
+
+**Question.** With `P2_PAD_SCRIPT="18000:4000,24000:0"` the completion runs for the title's
+button, then the six MainMenuStateController adapters are created, and `screen+0x48` stays 0.
+Does the completion for the new adapters come from an HLE button-device, event queue or pump
+that the port drops or stalls?
+
+**No HLE call is on that path.** `work/logs/pc4.log` runs the press with
+`P2_BREAK_GUEST=0x4033e6c0,0x402f6990,0x402e3180,0x402e2fb0,0x40351437`, `P2_BREAK_HIT_CAP=6`,
+`P2_BREAK_STACK=1` (exit 0, 1,181 flips). The frame chain at the completion (`0x402e3180`) is
+`0x402e3180 <- 0x402e2fb0 <- 0x402e4770 <- 0x40351485 <- 0x40806ada <- 0x4033e915 <- 0x403024f0
+<- 0x405effc5 <- 0x405f1473 <- 0x404b361d`: the guest's per-frame pad loop reads
+`scePadReadState` (HLE, returns the button mask), calls its key handler `0x40302470`, dispatches
+the type-0xe message to the UI listener, and the old adapter's `OnEvent` `0x402e4770` calls
+`0x402e4960` -> the NewButtonDevice task `0x402e2f20`/`0x402e2fb0` -> `0x402e3180` ->
+`0x403630d0` flag store, all on the main thread with no HLE wait, event queue or worker between
+them. `0x402f6990` (the new screen's activate) has a different stack
+(`0x4033e6c0 <- 0x408072e8 <- 0x4033e915 <- 0x402fb3ce <- 0x40300fb7 <- ...`): it runs after
+the keydown has returned, when the app's message pass installs the new screen. The new adapters
+therefore do not exist when the only keydown is delivered. `work/logs/pc3.log` confirms the
+order: `0x406240f0` keydown -> `0x402e4960` (one hit, old adapter) -> `0x402e2f20` ->
+`0x403630d0` -> `0x402f6990` -> `0x402f7130` messages 5,9,2,1,6,... with no type 0xe. Repeats
+while Cross is held call `0x406240f0` with `rdx=1` and are dropped by the guest's own check at
+`0x403024ae` (`test $1,%cl; cmp $3,%esi`), so a held Cross never re-clicks either. No HLE path
+drops a callback, uses a wrong adaptee, or stalls a pump on this press.
+
+**What the single press does visibly do.** A fresh run `work/logs/pb2.log` with
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_GATE_TERMS=1 P2_PAD_SCRIPT="18000:4000,24000:0"
+P2_FRAME_DIR=/tmp/pb2post P2_FRAME_DUMP=4 P2_FRAME_AFTER=1020 ./build/src/p2boot Game/CUSA00743
+--timeout 34` exits 0 with 1,464 pad reads, 2 button-mask changes, press at 18010 ms, release at
+24008 ms; the switch prints `state(0x220)=2 ... +0x1c=1 [0x90]+0x48=0` and the screen
+`vt=0x40c2f8f0 "23MainMenuStateController" +0x48=0`. The post-press capture (`/tmp/pb2post/
+frame-0000.png`, 1,920x1,080, flip >= 1020) shows a different screen from the title
+(`out/frames/oy_final/frame-0000.png`): the logo is smaller, the clouds moved, and the blue
+PLAY pill is gone; `work/logs/pb1.log` frame-0002 was viewed the same way. So the one press
+does advance past the title/attract screen to the menu controller and changes the picture; it
+cannot set `screen+0x48` because that field is the new menu controller's own state machine,
+which waits for a click on its own buttons (the second press). Making `screen+0x48` leave 0 on
+the first press would require forcing guest state, which this pass does not do.
+
+**Shipped fix (input path, real defect).** `src/runtime/modules/libpad.c:238-245` adds
+`pad_connected_locked()`: a pad is connected when the evdev keyboard reader, the SDL3 gamepad
+reader or a scripted overlay (`P2_PAD_SCRIPT`) supplies it. Before, the keyboard reader set
+`g_pad.connected = count > 0` at `:470`, and the SDL reader set `g_pad.connected = 1` at `:605`:
+the two threads raced, so a host with a gamepad but no readable keyboard could be reported as
+disconnected, and a scripted run with no device reported `connected = 0` while carrying button
+bits. `p2_pad_build_data` (`:389-391`) and `scePadGetControllerInformation` (`:812`) now use the
+same helper. `tests/test_pad.c:40`, `:51`, `:172` run the builder with
+`P2_PAD_SCRIPT="18000:4000,24000:0"`: without a reader it reports connected, connectedCount 1,
+and raises Cross at 18001 ms. This is `implemented`, `unit-tested`; it cannot be shown
+guest-verified on this host because a keyboard reader is present, and the guest run above shows
+the pad reads and the press unchanged.
+
+**Build and tests.** `cmake --build build -j$(nproc)` exits 0, warning-clean. `./build/tests/
+test_pad` prints `pad: all layout and mapping checks passed`. `ctest --test-dir build -E
+pass_commit --output-on-failure` is 40/40; the full `ctest --test-dir build
+--output-on-failure` is 41/41 after the commit.
+
+**Reference sweep.** `python3 tools/ref_search.py 'scePadGetControllerInformation connectedCount
+connected' 'pad reader keyboard connected flag race' 'NewButtonDevice key event screen switch
+same press'` returns NOT COVERED for all three patterns by all 21 checkouts. A second wording,
+`scePadGetControllerInformation` / `scePadReadState`, hits shadPS4 `src/core/libraries/pad/
+pad.h:287`, `pad.cpp:135`, `pad.cpp:468`, ChonkyStation4, GPCS4, RyGT, Ryty and bbport; shadPS4
+keeps connectionType LOCAL, connectedCount and connected from its input state, which this port
+now matches for scripted input too. No upstream code was copied. Recorded in
+`docs/BLOCKER-REFERENCES.md` (pb).
+
+**Reference comparison.** No rendering code changed; `scripts/reference_probe.sh` was not re-run.
+`python3 tools/frame_compare.py out/frames/current --against out/frames/reference` against the
+restored 8-frame title set (oy_final) reads A 8 frames, 8 coloured, best 1,301, median 1,285
+colours, 100.0 % lit; B 240 frames, 233 coloured, best 1,457, median 1,362, 100.0 % lit;
+colour ratio 0.943. The post-press frames are compared by eye and colour count only, not by
+frame_compare (the reference set is title only).
+frame diff: port out/frames/current 8 frames median 1,285 colours (best 1,301) 100.0 % lit against out/frames/reference 240 frames median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.943.
+
+**Next measurement.** Run the same single press on a host with no readable keyboard (or with a
+gamepad only) to guest-verify the connected flag; then trace the menu's own button draw/activation
+for the unselected items to see whether the post-press menu is meant to show only the Play label.
