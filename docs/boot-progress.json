@@ -13,7 +13,7 @@
   "of": 3,
   "list": [
    "entry runs the game's own code (met)",
-   "present path: the frame is the guest's own composite and it is painted edge to edge - 0.00 % pure black at 100.0 % lit, colour ratio 0.960 at flip 460 (measured (ai)); 0.967 at flip 460 (measured (lz)); 0.976 at flip 520 (measured (jh)); the presenter reads the translated Vulkan target at 1920x1080: colour ratio 0.984 over 8 frames at flip 450 (measured (ow)); 0.979 over 8 frames at flips 485-492 with persistent readback staging and bounded texture images (measured (ox))",
+   "present path: the frame is the guest's own composite and it is painted edge to edge - 0.00 % pure black at 100.0 % lit, colour ratio 0.960 at flip 460 (measured (ai)); 0.967 at flip 460 (measured (lz)); 0.976 at flip 520 (measured (jh)); the presenter reads the translated Vulkan target at 1920x1080: colour ratio 0.984 over 8 frames at flip 450 (measured (ow)); 0.979 over 8 frames at flips 485-492 with persistent readback staging and bounded texture images (measured (ox)); 0.943 over 8 title frames at flips 600-607 at 16.7 ms median (59.92 flips/s) with cached readable spans and content-hash texture caches (measured (oy))",
    "plays a level at 1:1 (not met)"
   ]
  },
@@ -49,15 +49,15 @@
  },
  "status": {
   "headline": "Not playable yet",
-  "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and draws the guest's own front-end draws. Since (ow) the presenter reads the translated Vulkan flip target: at 1920x1080 the flipped frames are the Vulkan-rendered title screen (7 of 8 frames, one white flash as the reference has), median 1,334 quantised colours at a common 1280x720 grid, 100.0 % lit, colour ratio 0.979 against the reference's 1,362. In (ox) readback staging became persistent and host-cached, translated draws run on two slots, and replaced guest texture images are destroyed: host readback copy 69-72 ms -> 0.54-0.60 ms, title-phase median 115.8 ms -> 81.0-84.1 ms (11.89-12.34 flips/s), and 682/695-flip runs completed with no amdgpu ENOMEM. Gate 3 is NOT MET. What is left is fidelity and rate: every text run loses its leading capital (LAY, LECTRONIC, RTS, NC.), which (lk) proved the guest never submits as a cell at all (B63); the translated title still runs at ~12 flips/s against 60 fps; and translated draws still fail closed on unsupported tiling modes/formats and wider GCN encodings outside the title path.",
+  "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and draws the guest's own front-end draws. Since (ow) the presenter reads the translated Vulkan flip target: at 1920x1080 the flipped frames are the Vulkan-rendered title screen (8 of 8 title frames at flips 600-607), median 1,285 quantised colours at a common 1280x720 grid, 100.0 % lit, colour ratio 0.943 against the reference's 1,362. In (ox) readback staging became persistent and host-cached, translated draws run on two slots, and replaced guest texture images are destroyed. In (oy) the readable-span table is cached, shader prints are gated behind P2_GPU_SH_TRACE, and BC3/linear textures and Vulkan images are cached by content hash: BC3 uploads 923 -> 2 and the title phase reaches a median 16.7 ms per flip (59.92 flips/s), with a 20 s headless probe at 59.1 flips/s. Gate 3 is NOT MET. What is left is fidelity and reach: every text run loses its leading capital (LAY, LECTRONIC, RTS, NC.), which (lk) proved the guest never submits as a cell at all (B63); the screen-install path is still open; and translated draws still fail closed on unsupported tiling modes/formats and wider GCN encodings outside the title path.",
   "points": [
    "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
-   "GPU: 100 % - the presenter presents the translated Vulkan flip target at 1920x1080: 8 flipped frames at flips 485-492, 7 of them the title, median 1,334 quantised colours at 1280x720, 100.0 % lit, colour ratio 0.979 against the reference. Persistent host-cached readback staging, a two-slot translated draw ring and releasing the previous bound texture image cut the title-phase median to 81.0-84.1 ms (11.89-12.34 flips/s; ow: 115.8 ms, 8.64 flips/s) and keep GPU memory bounded. B63 remains: every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.), which the guest never submits.",
+   "GPU: 100 % - the presenter presents the translated Vulkan flip target at 1920x1080: 8 flipped frames at flips 600-607, all title, median 1,285 quantised colours at 1280x720, 100.0 % lit, colour ratio 0.943 against the reference. Cached readable spans for front_mapped(), a content-hash decoded-texture/image cache (BC3 uploads 923 -> 2) and gated shader prints cut the title-phase median to 16.7 ms (59.92 flips/s; ox: 81.0-84.1 ms, 11.89-12.34 flips/s). B63 remains: every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.), which the guest never submits.",
    "Audio/input/save/profile: the pad is polled for the whole run and save reads, dialogs and ATRAC9 work. A Cross press sets OrbisProfileData+0xb0 bit 1 at 0x403b154a and the App pump 0x40014030 runs; the switch then cycles 0 -> 1 -> 2 -> 5 -> 2, and the screen install (state 4) needs the profile job's phase 3, which is never written.",
-   "Next: profile and cut the remaining ~80 ms title flip (record 23-26 ms plus guest work) toward 60 fps, and extend translated draws past the title (unsupported tiling modes/formats, wider GCN encodings)."
+   "Next: extend translated draws past the title (screen install / level path) and support the remaining tiling modes/formats and wider GCN encodings; the title path now runs at 60 fps."
   ]
  },
- "stop": "(ox) persistent HOST_CACHED readback staging, a two-slot draw ring and texture-image release cut host readback 69-72 ms -> 0.54-0.60 ms and title-phase median 115.8 -> 84.1 ms (11.89 flips/s); 682/695 flips ran with no amdgpu ENOMEM. 8 frames at flips 485-492: 7 of 8 are the Vulkan title (median 1,334 colours, 100.0 % lit, colour ratio 0.979 vs reference), plus one white flash as the reference has. Default compose presents the translated target at 1.16 flips/s.",
+ "stop": "(oy) cached readable spans (p2_mem_readable), content-hash texture/image caches (BC3 uploads 923 -> 2), gated shader prints and clamped vertex streams cut the title-phase median from 115.0 ms to 16.7 ms (59.92 flips/s; 2,078 flips in 45 s, 20 s headless probe 59.1 flips/s). 8 frames at flips 600-607: all 8 are the Vulkan title (median 1,285 colours, 100.0 % lit, colour ratio 0.943 vs reference). Gate 3 is still NOT MET: B63, the screen-install path and unsupported tiling/format/GCN paths remain open.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,8 +104,8 @@
   {
    "name": "GPU (software composition)",
    "value": 100,
-   "detail": "(ox) persistent HOST_CACHED readback, 2-slot draws, texture images released; 682/695 flips no OOM; title median 84.1 ms (11.89/s), 1,334 colours, ratio 0.979.",
-   "gap": "title ~12 flips/s vs 60 fps; B63 leading cell; tiling/format/GCN (B71); compose 1.16 flips/s"
+   "detail": "(oy) cached readable spans, content-hash BC3/linear/Vulkan texture caches, gated shader prints; title median 16.7 ms (59.92/s), 1,285 colours, ratio 0.943.",
+   "gap": "B63 leading cell; screen-install / level path; tiling/format/GCN (B71)"
   },
   {
    "name": "Audio, input, save, profile",
@@ -114,11 +114,11 @@
    "gap": "no guest thread is parked in a completable HLE call; the profile's arm 0x403af0e0 and the pump 0x40014030 stay at 0 hits because the title's app layer never starts."
   }
  ],
- "next_measurement": "Profile and cut the remaining ~80 ms title flip (record 23-26 ms plus guest work) toward 60 fps at 1920x1080, and extend translated draws past the title.",
+ "next_measurement": "Extend translated draws past the title: work the screen-install/level path, B63 (leading text cell) and the unsupported tiling/format/GCN paths.",
  "verified": [
+  "(oy) ctest 41/41; 2,078 flips; title median 16.7 ms (59.92/s); probe 59.1/s; ratio 0.943 - guest-verified.",
   "(ox) ctest 41/41; presenter_copy test; host readback 0.54 ms; title median 84.1 ms; ratio 0.979; 695 flips no OOM - guest-verified.",
-  "(ow) ctest 40/40; target-by-key test; presenter copies Vulkan target at 1920x1080 (ratio 0.984) - guest-verified.",
-  "(ou) ctest 40/40; four-index strip 36,000 and full target 64,000 px; real readback 64,000, mean 6.97, 3 modules - guest-verified."
+  "(ow) ctest 40/40; target-by-key test; presenter copies Vulkan target at 1920x1080 (ratio 0.984) - guest-verified."
  ],
  "phases": [
   {

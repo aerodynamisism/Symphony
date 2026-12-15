@@ -352,12 +352,23 @@ private:
     GuestTextureDrawObserver guest_observer_ = nullptr;
     void* guest_observer_ctx_ = nullptr;
     uint64_t textured_guest_draws_ = 0;
-    /* The guest's 4096x4096 BC3 atlas is immutable across the many consecutive draws that
-     * sample it.  Remember the exact T#/S# of the last successful BC3 bind so the 16 MiB
-     * detile/upload is not repeated for every sprite; any other bind clears this. */
-    uint32_t cached_bc3_t_[8] = {};
-    uint32_t cached_bc3_s_[4] = {};
-    bool cached_bc3_valid_ = false;
+    /* Decoded BC3 guest textures, keyed by the T#/S# descriptors and the source content hash.
+     * A descriptor's texels can be rewritten between submissions, so the content is re-hashed
+     * once per decode epoch (one submitted command buffer) and the blocks are detiled again
+     * only when the hash changes. The renderer keeps the matching Vulkan images in its own
+     * bounded cache, so switching back to a previously bound atlas is a descriptor latch, not
+     * a detile and upload (measured (oy): alternating target and atlas draws re-uploaded the
+     * 2048x2048 BC3 atlas 923 times in 45 s, 6.4 s of backend time). */
+    struct Bc3TextureEntry {
+        uint32_t t[8] = {};
+        uint32_t s[4] = {};
+        uint64_t source_hash = 0;
+        uint64_t key = 0;
+        uint64_t validated_epoch = 0;
+        std::vector<uint8_t> blocks;
+    };
+    std::vector<Bc3TextureEntry> bc3_cache_;
+    uint64_t decode_epoch_ = 0;
     bool guest_texture_source_nonblack_ = false;
 
     // Register access

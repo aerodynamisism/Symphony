@@ -16,6 +16,7 @@
 #include "resources.hpp"
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <cstring>
 #include <algorithm>
 #include <bit>
@@ -136,11 +137,81 @@ struct ShTrace {
     }
 };
 ShTrace g_sh_trace;
+
+/* P2_GPU_DRAW_COST=1: per-draw cost split of the translated path, printed at shutdown.
+ * `shader` covers program fetch + translation/cache lookup, `texture` the guest T#/S#
+ * decode and upload, `prepare` the descriptor/attribute setup and `draw` the renderer
+ * call. Used to attribute the per-flip cost (measured (oy)). */
+struct DrawCost {
+    bool enabled = false;
+    bool read_env = false;
+    double shader_ms = 0.0;
+    double texture_ms = 0.0;
+    double prepare_ms = 0.0;
+    double draw_ms = 0.0;
+    unsigned long draws = 0;
+    unsigned long bc3_uploads = 0;
+    unsigned long linear_uploads = 0;
+    unsigned long target_binds = 0;
+    double now_ms() const {
+        using namespace std::chrono;
+        return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+    }
+    void init() {
+        if (read_env) return;
+        read_env = true;
+        const char* v = getenv("P2_GPU_DRAW_COST");
+        enabled = v && v[0] && v[0] != '0';
+    }
+    void tick() {
+        if (!enabled || !draws || draws % 500ul) return;
+        fprintf(stderr,
+                "[draw-cost] %lu draw(s): shader %.1f ms, texture %.1f ms, prepare %.1f ms, "
+                "draw %.1f ms; bc3 uploads %lu, linear uploads %lu, target binds %lu\n",
+                draws, shader_ms, texture_ms, prepare_ms, draw_ms, bc3_uploads, linear_uploads,
+                target_binds);
+    }
+};
+DrawCost g_draw_cost;
+
+/* Fast 64-bit content hash of a guest texture surface (FNV-1a over 8-byte words). */
+static uint64_t guest_texture_hash(const uint8_t* p, size_t n) {
+    uint64_t h = 1469598103934665603ull;
+    size_t i = 0;
+    for (; i + 8u <= n; i += 8u) {
+        uint64_t v;
+        memcpy(&v, p + i, 8u);
+        h ^= v;
+        h *= 1099511628211ull;
+    }
+    for (; i < n; i++) {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+/* Cache key of a decoded guest texture: the descriptor words and the content hash. */
+static uint64_t guest_texture_key(const uint32_t* t, size_t tn, const uint32_t* s, size_t sn,
+                                  uint64_t hash) {
+    uint64_t k = 1469598103934665603ull;
+    auto mix = [&k](uint64_t v) {
+        k ^= v;
+        k *= 1099511628211ull;
+    };
+    for (size_t i = 0; i < tn; i++)
+        mix(t[i]);
+    for (size_t i = 0; i < sn; i++)
+        mix(s[i]);
+    mix(hash);
+    return k | 1ull;
+}
 } // namespace
 
 CommandProcessor::CommandProcessor() {
     resetFrame();
     g_sh_trace.init();
+    g_draw_cost.init();
 }
 
 CommandProcessor::~CommandProcessor() {
@@ -280,6 +351,7 @@ bool CommandProcessor::decodeAndExecute(const uint8_t* cmd_buffer, size_t cmd_by
     }
     resolve_ = resolve;
     resolve_ctx_ = resolve_ctx;
+    decode_epoch_++;
     const uint64_t draws_before = state_.draws_decoded;
 
     Pm4Walker walker(reinterpret_cast<const uint32_t*>(cmd_buffer), cmd_bytes / 4);
@@ -630,6 +702,8 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
         return true;
     };
 
+    g_draw_cost.init();
+    const double dc_t0 = g_draw_cost.now_ms();
     std::vector<uint32_t> vs_code, ps_code;
     if (!load_program(vs_addr, "VS", vs_code) || !load_program(ps_addr, "PS", ps_code))
         return false;
@@ -724,7 +798,11 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
                         index_count);
                 return false;
             }
-            const size_t bytes = static_cast<size_t>(v.stride) * v.records;
+            /* Only the indexed vertex range reaches the GPU; a V# record count is often
+             * far larger than the draw's window, and copying all of it dominated the
+             * per-draw record cost (measured (oy): full-record copies in updateBuffer). */
+            const uint32_t used_records = first_vertex + index_count;
+            const size_t bytes = static_cast<size_t>(v.stride) * used_records;
             const uint8_t* src = resolveGpuAddress(v.base, bytes);
             if (!src) {
                 fprintf(stderr, "[draw] guest-program draw: attribute V#%u window 0x%llx+%zu does "
@@ -792,7 +870,7 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
                         i, v.stride, v.records, index_count);
                 return false;
             }
-            const size_t bytes = static_cast<size_t>(v.stride) * v.records;
+            const size_t bytes = static_cast<size_t>(v.stride) * index_count;
             const uint8_t* src = resolveGpuAddress(v.base, bytes);
             if (!src) {
                 fprintf(stderr, "[draw] guest-program draw: V#%u window 0x%llx+%zu does not resolve\n", i,
@@ -817,17 +895,20 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
                 (unsigned long long)vs_addr, vs.error.c_str());
         return false;
     }
-    fprintf(stderr, "[shader] VS 0x%llx: %u instructions -> %zu SPIR-V words, user constants 0x%04x\n",
-            (unsigned long long)vs_addr, vs.instructions, vs.spirv.size(),
-            vs.constant_dword_mask);
     GcnTranslation ps = translateGcnProgram(ps_code.data(), ps_code.size(), GcnStage::Fragment, layout);
     if (!ps.ok) {
         fprintf(stderr, "[draw] guest-program draw refused: pixel shader 0x%llx: %s\n",
                 (unsigned long long)ps_addr, ps.error.c_str());
         return false;
     }
-    fprintf(stderr, "[shader] PS 0x%llx: %u instructions -> %zu SPIR-V words\n",
-            (unsigned long long)ps_addr, ps.instructions, ps.spirv.size());
+    /* One line per draw to stderr was ~1,800 lines/s (measured (oy): 90,744 lines in
+     * 50 s) and an unbuffered write per line; keep it behind the SH trace. */
+    if (g_sh_trace.enabled)
+        fprintf(stderr, "[shader] VS 0x%llx: %u instructions -> %zu SPIR-V words, user "
+                        "constants 0x%04x; PS 0x%llx: %u instructions -> %zu SPIR-V words\n",
+                (unsigned long long)vs_addr, vs.instructions, vs.spirv.size(),
+                vs.constant_dword_mask, (unsigned long long)ps_addr, ps.instructions,
+                ps.spirv.size());
     const char* spirv_dir = getenv("P2_GPU_SPIRV_DIR");
     if (spirv_dir && *spirv_dir) {
         mkdir(spirv_dir, 0777);
@@ -859,8 +940,12 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
 
     /* The descriptors come from the SGPR windows the program's own IMAGE_SAMPLE
      * srsrc/ssamp fields name, not from a fixed host binding. */
+    const double dc_t1 = g_draw_cost.now_ms();
+    g_draw_cost.shader_ms += dc_t1 - dc_t0;
     if (ps.uses_texture && !bindGuestTextureForDraw(ps.image_srsrc, ps.image_ssamp))
         return false;
+    const double dc_t2 = g_draw_cost.now_ms();
+    g_draw_cost.texture_ms += dc_t2 - dc_t1;
 
     std::vector<uint16_t> indices(index_count);
     for (uint32_t i = 0; i < index_count; i++)
@@ -921,11 +1006,16 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
     }
     draw.sampled_target_addr = ps.uses_texture ? renderer_->boundTargetTexture() : 0;
 
+    const double dc_t3 = g_draw_cost.now_ms();
+    g_draw_cost.prepare_ms += dc_t3 - dc_t2;
     char err[160] = {0};
     if (!renderer_->drawTranslated(draw, err, sizeof err)) {
         fprintf(stderr, "[draw] guest-program draw: %s\n", err[0] ? err : "failed");
         return false;
     }
+    g_draw_cost.draw_ms += g_draw_cost.now_ms() - dc_t3;
+    g_draw_cost.draws++;
+    g_draw_cost.tick();
     state_.pipeline.dirty = false;
     if (ps.uses_texture) {
         textured_guest_draws_++;
@@ -1142,7 +1232,6 @@ bool CommandProcessor::bindGuestTextureForDraw(uint32_t srsrc, uint32_t ssamp) {
      * samples that rendered image (the guest's own render-to-texture chain) instead of
      * detiling guest memory. */
     if (renderer_->hasRenderTarget(image.base)) {
-        cached_bc3_valid_ = false;
         char err[160] = {0};
         if (!renderer_->bindTargetTexture(image.base, &sampler, err, sizeof err)) {
             fprintf(stderr, "[resources] SH 0x%02x T#: render target 0x%llx: %s\n", tbase,
@@ -1151,14 +1240,11 @@ bool CommandProcessor::bindGuestTextureForDraw(uint32_t srsrc, uint32_t ssamp) {
         }
         guest_texture_source_nonblack_ = true;
         state_.pipeline.dirty = true;
+        g_draw_cost.target_binds++;
         return true;
     }
 
     if (guestImageIsThin1DBC3(image)) {
-        if (cached_bc3_valid_ && memcmp(cached_bc3_t_, td, sizeof td) == 0 &&
-            memcmp(cached_bc3_s_, sd, sizeof sd) == 0)
-            return true;
-        cached_bc3_valid_ = false;
         const size_t bc3_span = guestImageSpan(image);
         if (!bc3_span) {
             fprintf(stderr,
@@ -1172,25 +1258,59 @@ bool CommandProcessor::bindGuestTextureForDraw(uint32_t srsrc, uint32_t ssamp) {
                     tbase, (unsigned long long)image.base, bc3_span);
             return false;
         }
-        std::vector<uint8_t> blocks;
-        if (!detileGuestImageBC3(image, bc3_src, bc3_span, blocks, why)) {
-            fprintf(stderr, "[resources] SH 0x%02x T#: %s\n", tbase, why.c_str());
-            return false;
+        /* Find the cached decode for this descriptor pair. The content is re-hashed once per
+         * decode epoch so a guest rewrite under the same descriptors is still detected. */
+        size_t slot = bc3_cache_.size();
+        for (size_t i = 0; i < bc3_cache_.size(); i++) {
+            if (memcmp(bc3_cache_[i].t, td, sizeof td) == 0 &&
+                memcmp(bc3_cache_[i].s, sd, sizeof sd) == 0) {
+                slot = i;
+                break;
+            }
         }
+        if (slot < bc3_cache_.size() && bc3_cache_[slot].validated_epoch != decode_epoch_) {
+            const uint64_t hash = guest_texture_hash(bc3_src, bc3_span);
+            bc3_cache_[slot].validated_epoch = decode_epoch_;
+            if (hash != bc3_cache_[slot].source_hash) {
+                bc3_cache_[slot].source_hash = hash;
+                bc3_cache_[slot].key = guest_texture_key(td, 8u, sd, 4u, hash);
+                bc3_cache_[slot].blocks.clear(); /* content changed: re-detile below */
+            }
+        }
+        if (slot == bc3_cache_.size()) {
+            if (bc3_cache_.size() >= 8u)
+                bc3_cache_.erase(bc3_cache_.begin());
+            bc3_cache_.emplace_back();
+            slot = bc3_cache_.size() - 1u;
+            Bc3TextureEntry& e = bc3_cache_[slot];
+            memcpy(e.t, td, sizeof td);
+            memcpy(e.s, sd, sizeof sd);
+            e.source_hash = guest_texture_hash(bc3_src, bc3_span);
+            e.key = guest_texture_key(td, 8u, sd, 4u, e.source_hash);
+            e.validated_epoch = decode_epoch_;
+        }
+        if (bc3_cache_[slot].blocks.empty()) {
+            std::vector<uint8_t> blocks;
+            if (!detileGuestImageBC3(image, bc3_src, bc3_span, blocks, why)) {
+                fprintf(stderr, "[resources] SH 0x%02x T#: %s\n", tbase, why.c_str());
+                bc3_cache_.erase(bc3_cache_.begin() + (long)slot);
+                return false;
+            }
+            bc3_cache_[slot].blocks = std::move(blocks);
+            g_draw_cost.bc3_uploads++;
+        }
+        Bc3TextureEntry& e = bc3_cache_[slot];
         char err[160] = {0};
-        if (!renderer_->bindTextureFormat(blocks.data(), blocks.size(), image.width, image.height,
-                                          VK_FORMAT_BC3_UNORM_BLOCK, err, sizeof err, &sampler)) {
+        if (!renderer_->bindCachedTexture(e.key, e.blocks.data(), e.blocks.size(), image.width,
+                                          image.height, VK_FORMAT_BC3_UNORM_BLOCK, err,
+                                          sizeof err, &sampler)) {
             fprintf(stderr, "[resources] SH 0x%02x T#: BC3 upload: %s\n", tbase,
                     err[0] ? err : "bind failed");
             return false;
         }
-        memcpy(cached_bc3_t_, td, sizeof td);
-        memcpy(cached_bc3_s_, sd, sizeof sd);
-        cached_bc3_valid_ = true;
         state_.pipeline.dirty = true;
         return true;
     }
-    cached_bc3_valid_ = false;
 
     const bool linear_rgba8 = (image.tile == 8u || image.tile == 31u) &&
                               image.dfmt == 10u && image.nfmt == 0u && image.depth == 1u;
@@ -1255,14 +1375,21 @@ bool CommandProcessor::bindGuestTextureForDraw(uint32_t srsrc, uint32_t ssamp) {
     }
 
     char err[160] = {0};
-    if (!renderer_->bindTexture(rgba.data(), image.width, image.height, err, sizeof err,
-                                &sampler)) {
-        fprintf(stderr, "[resources] SH 0x%02x T#: %s\n", tbase,
-                err[0] ? err : "bind failed");
-        return false;
+    /* Linear RGBA8 surfaces use the same cache keyed by descriptors and content hash. */
+    {
+        const uint64_t hash = guest_texture_hash(src, span);
+        const uint64_t key = guest_texture_key(td, 8u, sd, 4u, hash);
+        if (!renderer_->bindCachedTexture(key, rgba.data(), rgba.size(), image.width,
+                                          image.height, VK_FORMAT_R8G8B8A8_UNORM, err,
+                                          sizeof err, &sampler)) {
+            fprintf(stderr, "[resources] SH 0x%02x T#: %s\n", tbase,
+                    err[0] ? err : "bind failed");
+            return false;
+        }
+        g_draw_cost.linear_uploads++;
+        state_.pipeline.dirty = true;
+        return true;
     }
-    state_.pipeline.dirty = true;
-    return true;
 }
 
 bool CommandProcessor::bindImageDescriptor(const uint32_t d[4], const char* what) {

@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <time.h>
 
 int p2_rtti_type_info(p2_rtti_read read, void *ctx, uint64_t vtable, uint64_t *type_info)
 {
@@ -131,18 +132,68 @@ int p2_map_regions(p2_map_region *out, int cap)
     return n;
 }
 
+#include <stdatomic.h>
+
+/* The readable-span table is cached: `p2_mem_readable()` is called several dozen times per flip by the
+ * front-end watches and by RTTI name reads, and parsing `/proc/self/maps` on every call cost ~55 ms per
+ * flip (measured 2026-12-15, pass (oy)). A hit consults the cached table. A miss rebuilds the table, at
+ * most once every 20 ms so a probe of an unmapped address cannot turn into a maps parse per call; a
+ * mapping that appears after the last rebuild is picked up by the next rebuild. */
+static p2_map_region g_seg_cache[P2_SEG_MAX];
+static int g_seg_cache_n;
+static double g_seg_cache_ms;
+static atomic_flag g_seg_cache_lock = ATOMIC_FLAG_INIT;
+
+static double p2_seg_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1.0e6;
+}
+
+static void p2_seg_lock(void)
+{
+    while (atomic_flag_test_and_set_explicit(&g_seg_cache_lock, memory_order_acquire))
+        ;
+}
+
+static void p2_seg_unlock(void)
+{
+    atomic_flag_clear_explicit(&g_seg_cache_lock, memory_order_release);
+}
+
+static int p2_seg_cached(uint64_t addr, uint64_t len)
+{
+    for (int i = 0; i < g_seg_cache_n && i < P2_SEG_MAX; i++)
+        if (addr >= g_seg_cache[i].lo && addr + len <= g_seg_cache[i].hi)
+            return 1;
+    return 0;
+}
+
 int p2_mem_readable(uint64_t addr, uint64_t len)
 {
     if (!addr || addr < 0x10000ull || len > UINT64_MAX - addr)
         return 0;
     if (!len)
         len = 1;
-    p2_map_region segs[P2_SEG_MAX];
-    int n = p2_map_regions(segs, P2_SEG_MAX);
-    for (int i = 0; i < n && i < P2_SEG_MAX; i++)
-        if (addr >= segs[i].lo && addr + len <= segs[i].hi)
-            return 1;
-    return 0;
+    p2_seg_lock();
+    if (p2_seg_cached(addr, len)) {
+        p2_seg_unlock();
+        return 1;
+    }
+    const double now = p2_seg_now_ms();
+    if (g_seg_cache_n > 0 && now - g_seg_cache_ms < 20.0) {
+        p2_seg_unlock();
+        return 0;
+    }
+    int n = p2_map_regions(g_seg_cache, P2_SEG_MAX);
+    if (n > P2_SEG_MAX)
+        n = P2_SEG_MAX;
+    g_seg_cache_n = n;
+    g_seg_cache_ms = now;
+    const int hit = p2_seg_cached(addr, len);
+    p2_seg_unlock();
+    return hit;
 }
 
 int p2_mem_read(uint64_t addr, void *dst, size_t n)

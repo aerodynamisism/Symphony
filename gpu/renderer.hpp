@@ -218,6 +218,13 @@ public:
     bool bindTextureFormat(const void* data, size_t bytes, uint32_t width, uint32_t height,
                            VkFormat format, char* err, size_t err_len,
                            const GuestSamplerDescriptor* sampler = nullptr);
+    /* Guest texture cache: binds an image the guest stream keyed by `key` (descriptors plus a
+     * content hash). A repeated key reuses the uploaded image and only re-latches the descriptor
+     * set, so alternating between a rendered target and a guest atlas no longer re-uploads the
+     * atlas on every draw. The cache is bounded; the least recently used entry is destroyed. */
+    bool bindCachedTexture(uint64_t key, const void* data, size_t bytes, uint32_t width,
+                           uint32_t height, VkFormat format, char* err, size_t err_len,
+                           const GuestSamplerDescriptor* sampler = nullptr);
 
     /* Named colour targets: a translated draw whose guest CB_COLOR0_BASE is non-zero renders
      * into a persistent image keyed by that address (value << 8) instead of the single
@@ -364,6 +371,13 @@ private:
     VulkanBuffer ibuf_;
     VulkanImage white_image_;
     VulkanImage bound_image_;
+    /* Bounded cache of guest texture images, keyed by descriptor + content hash. */
+    struct CachedTexture {
+        VulkanImage image;
+        uint64_t last_use = 0;
+    };
+    std::unordered_map<uint64_t, CachedTexture> cached_textures_;
+    uint64_t texture_use_clock_ = 0;
     /* Guest S# samplers created for the translated sampler path, cached by descriptor
      * fields so repeated binds do not create a sampler per draw. */
     std::unordered_map<uint64_t, VkSampler> guest_sampler_cache_;

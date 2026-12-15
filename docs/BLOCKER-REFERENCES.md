@@ -5523,3 +5523,49 @@ adjust `memory_allocated_bytes`. The diagnostic
 `/tmp/ox_finalrate.log`, `/tmp/ox_default.log`) reached 682 flips with no
 `Not enough memory for command submission`. No upstream code was copied; `gpu/VENDOR.txt`
 (ox) records the delta.
+
+## (oy) per-flip maps cache, bounded texture caches and gated shader prints
+
+### `CB_COLOR0_BASE`
+
+`python3 tools/ref_search.py 'CB_COLOR0_BASE'`: only register-name constants —
+`orbital-qemu/hw/ps4/liverpool/gca/gfx_7_2_d.h:40` (`#define mmCB_COLOR0_BASE 0xa318`) and
+`shadPS4/src/core/devtools/gcn/gcn_context_regs.cpp:48-49`. NOT COVERED by 18 checkouts
+(EmuFive, OrbisGL, PopCapFramework, Ryty, liborbis, obliteration, oosdk_libraries,
+opengnm-stack, peggle2recomp, resogun-recomp, uplift, vulkan-ps4 and others). No checkout
+implements the local target-keyed render-target cache.
+
+### `texture cache hash`
+
+`python3 tools/ref_search.py 'texture cache hash'`: NOT COVERED by all 21 checkouts
+(ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty, bbport, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). No checkout caches decoded textures or Vulkan
+images by a content hash re-validated once per decode epoch.
+
+### `/proc/self/maps`
+
+`python3 tools/ref_search.py '/proc/self/maps'`: hits `bbport/src/probe.c:290` (a probe) and
+`shadPS4/externals/mesa-kosmickrisp/externals/mesa/src/util/xmlconfig.c:828` (Mesa). NOT
+COVERED by 15 checkouts (ChonkyStation4, EmuFive, GPCS4, OrbisGL, PopCapFramework, fpPS4,
+liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, uplift, vulkan-ps4). No checkout caches the readable-span table for a
+per-flip mapping guard.
+
+### `gnm_submit_buffer`
+
+`python3 tools/ref_search.py 'gnm_submit_buffer'`: NOT COVERED by all 21 checkouts. No
+checkout provides a per-buffer timeline cost split (resolve / software decode / GPU backend)
+for the HLE submission path.
+
+**Local evidence.** `gpu/command_processor.cpp:178-206`, `:354`, `:1263-1304` add
+`guest_texture_hash`/`guest_texture_key`, a per-epoch validation with `decode_epoch_`, and an
+8-entry `bc3_cache_` (`gpu/command_processor.hpp:362-371`); `gpu/renderer.cpp:1846-1906` and
+`gpu/renderer.hpp:225`, `:375-379` add the 8-entry LRU `cached_textures_` behind
+`bindCachedTexture` with `destroyImage` on eviction and clear on shutdown;
+`src/runtime/modules/p2rtti.c:137-207` caches the readable-span table under an atomic lock with
+a 20 ms rebuild floor; `gpu/command_processor.cpp:141-176` and
+`src/runtime/modules/libgnmdriver.c:15345-15386`, `:18528-18553`, `:4780-4795` add the
+`P2_GPU_DRAW_COST` and `[gnm-cost]`/`[cost]` timing splits. Measured: BC3 uploads 923 -> 2,
+title-phase median 115.0 -> 16.7 ms (59.92 flips/s). No upstream code was copied; `gpu/VENDOR.txt`
+(oy) records the delta.

@@ -10,7 +10,18 @@ State legend: **done**, **in progress**, **queued**.
 
 ## Current state
 
-- Current stop (ox): **Gate 3 is NOT MET; the translated presenter has persistent cached
+- Current stop (oy): **Gate 3 is NOT MET; the title path now runs at 60 fps.** The readable-span
+  table in `p2_mem_readable()` is cached (a 20 ms rebuild floor, atomic lock), removing a
+  per-call `/proc/self/maps` parse from `front_mapped()` on the flip path
+  (`front_module_begin` 53.56-59.36 ms -> 0.01 ms). BC3/linear textures and Vulkan images are
+  cached by content hash (8-entry caches, validation once per decode epoch; BC3 uploads
+  923 -> 2), per-draw shader prints are gated behind `P2_GPU_SH_TRACE`, and vertex stream copies
+  are clamped. Final 45 s run: 2,078 flips, 59.7 flips/s over the presenting span, last 16 flips
+  median 16.7 ms (59.92 flips/s); 20 s headless probe 59.1 flips/s, exit 0. `out/frames/current`
+  (8 contiguous frames, flips 600-607 at 1920x1080): 8 of 8 title frames, median 1,285 quantised
+  colours, 100.0 % lit, colour ratio 0.943 against the reference. B63 (leading text cell), the
+  screen-install/level path and unsupported tiling/format/GCN paths remain open.
+- Previous stop (ox): **Gate 3 is NOT MET; the translated presenter has persistent cached
   readback, a two-slot draw ring and bounded texture-image lifetimes.** `[gpu-cost]` measured
   host readback 68.55-71.72 ms before -> 0.54-0.60 ms after (persistent `HOST_CACHED` staging);
   two-slot translated draws removed the per-draw fence wait; releasing the replaced 2048x2048

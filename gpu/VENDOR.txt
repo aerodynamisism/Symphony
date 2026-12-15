@@ -186,3 +186,17 @@ Local fixes recorded
   staging readback, the shared presenter copy helper, or texture-image destruction; these are
   local implementations and no upstream code was copied.
 
+- 2026-12-15 (oy): gpu/command_processor.cpp gates per-draw [shader] prints and the shutdown
+  shader print behind g_sh_trace.enabled (P2_GPU_SH_TRACE), clamps vertex stream copies to
+  the used range, adds content-hash keys (guest_texture_hash/guest_texture_key) validated once
+  per decode epoch (decode_epoch_) with a bounded 8-entry bc3_cache_ for BC3 detiling and
+  linear RGBA8 uploads; target/linear branches no longer invalidate the cache.  gpu/renderer.cpp
+  adds bindCachedTexture with a bounded 8-entry LRU cached_textures_ keyed by descriptor words
+  + content hash, destroying evicted images and clearing the map in shutdown.  Diagnostics:
+  P2_GPU_DRAW_COST ([draw-cost]) in command_processor.cpp and [gnm-cost] in libgnmdriver.c;
+  [cost] splits hle submit into start/begin/retire.  src/runtime/modules/p2rtti.c caches the
+  readable-span table in p2_mem_readable() (atomic lock, 20 ms rebuild floor), removing a
+  per-call /proc/self/maps parse from front_mapped() on the flip path.  The reference sweep
+  for (oy) (docs/BLOCKER-REFERENCES.md (oy)) found no checkout covering content-hash texture
+  caching, a cached readable-span table, or a per-buffer submission cost split; these are
+  local implementations and no upstream code was copied.

@@ -198,6 +198,9 @@ void Renderer::shutdown() {
         target_render_pass_ = VK_NULL_HANDLE;
     }
 
+    /* Cached guest textures are owned by images_; drop the map copies before the loop below
+     * destroys the images so no stale handle is reused after shutdown. */
+    cached_textures_.clear();
     for (auto& image : images_) {
         if (image.view) vkDestroyImageView(config_.device, image.view, nullptr);
         if (image.sampler) vkDestroySampler(config_.device, image.sampler, nullptr);
@@ -1836,6 +1839,69 @@ bool Renderer::bindTextureFormat(const void* data, size_t bytes, uint32_t width,
     bound_image_ = new_image;
     bound_target_addr_ = 0;
     queueTextureBinding(bound_image_.view, sampler ? guest_sampler : bound_image_.sampler);
+    stats_.descriptor_sets_updated++;
+    return true;
+}
+
+bool Renderer::bindCachedTexture(uint64_t key, const void* data, size_t bytes, uint32_t width,
+                                 uint32_t height, VkFormat format, char* err, size_t err_len,
+                                 const GuestSamplerDescriptor* sampler) {
+    if (!key || !width || !height) {
+        snprintf(err, err ? err_len : 0, "Invalid cached texture key or extent");
+        return false;
+    }
+    VkSampler guest_sampler = VK_NULL_HANDLE;
+    if (sampler) {
+        guest_sampler = getOrCreateGuestSampler(*sampler);
+        if (!guest_sampler) {
+            snprintf(err, err ? err_len : 0, "Guest sampler creation failed");
+            return false;
+        }
+    }
+    auto hit = cached_textures_.find(key);
+    if (hit != cached_textures_.end()) {
+        hit->second.last_use = ++texture_use_clock_;
+        bound_target_addr_ = 0;
+        queueTextureBinding(hit->second.image.view,
+                            sampler ? guest_sampler : hit->second.image.sampler);
+        stats_.descriptor_sets_updated++;
+        return true;
+    }
+    if (!data || bytes == 0) {
+        snprintf(err, err ? err_len : 0, "Empty texture");
+        return false;
+    }
+    VkFormatProperties props = {};
+    vkGetPhysicalDeviceFormatProperties(config_.physical_device, format, &props);
+    if (!(props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
+        snprintf(err, err ? err_len : 0,
+                 "Vulkan format %d is not sampleable with optimal tiling on this device", (int)format);
+        return false;
+    }
+    VulkanImage image = createImage(width, height, format,
+                                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (!image.image || !image.view || !image.sampler) {
+        destroyImage(image);
+        snprintf(err, err ? err_len : 0, "Texture image creation failed");
+        return false;
+    }
+    updateImageFromGuest(image, static_cast<const uint8_t*>(data), 0, bytes);
+    /* Bound the cache so repeatedly changing textures cannot exhaust VRAM. */
+    while (cached_textures_.size() >= 8u) {
+        auto oldest = cached_textures_.begin();
+        for (auto it = cached_textures_.begin(); it != cached_textures_.end(); ++it)
+            if (it->second.last_use < oldest->second.last_use)
+                oldest = it;
+        destroyImage(oldest->second.image);
+        cached_textures_.erase(oldest);
+    }
+    CachedTexture entry;
+    entry.image = image;
+    entry.last_use = ++texture_use_clock_;
+    cached_textures_.emplace(key, entry);
+    bound_target_addr_ = 0;
+    queueTextureBinding(image.view, sampler ? guest_sampler : image.sampler);
     stats_.descriptor_sets_updated++;
     return true;
 }

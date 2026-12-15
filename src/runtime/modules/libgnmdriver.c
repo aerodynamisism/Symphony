@@ -4678,6 +4678,7 @@ static double g_compose_ms_in_sec;
  * numbers that say whether the frame's composition cost is on the fast path. */
 static unsigned long g_quad_row_path;
 static unsigned long g_quad_loop_path;
+static double g_last_submit_hle_ms, g_last_front_ms, g_last_front2_ms, g_last_retire_ms;
 /* Draws whose own CB names a registered flip buffer: the frames the guest asks this port to put on
  * screen. Compared with the composed writes at the flip, this separates "the guest never asked"
  * from "the port refused" (measured (bm)). */
@@ -4785,9 +4786,11 @@ void p2_gnm_flip_cost_report(unsigned long flip)
     /* The flip's interval on the wall clock and on this thread's CPU clock, next to the composition: the
      * gap between them is time the host did not run this thread (measured (bs)). */
     fprintf(stderr,
-            "[cost] flip %lu: interval %.2f ms wall / %.2f ms on this thread (%.2f off it), composition "
-            "%.2f ms total (stages: before the decision %.2f, per-quad %.2f, blit %.2f, copies %.2f)\n",
-            flip, interval, busy, interval - busy, g_all_compose_ms, g_ct_pre_ms, g_ct_quad_ms,
+            "[cost] flip %lu: interval %.2f ms wall / %.2f ms on this thread (%.2f off it), hle submit "
+            "%.2f ms (start %.2f, begin %.2f, retire %.2f), composition %.2f ms total (stages: before "
+            "the decision %.2f, per-quad %.2f, blit %.2f, copies %.2f)\n",
+            flip, interval, busy, interval - busy, g_last_submit_hle_ms, g_last_front_ms,
+            g_last_front2_ms, g_last_retire_ms, g_all_compose_ms, g_ct_pre_ms, g_ct_quad_ms,
             g_ct_blit_ms, g_ct_copy_ms);
     g_all_compose_ms = 0.0;
     g_ct_pre_ms = g_ct_quad_ms = g_ct_blit_ms = g_ct_copy_ms = 0.0;
@@ -15339,6 +15342,8 @@ static void gnm_gpu_submit(uint32_t gpu_addr, const uint8_t *cb, uint32_t len);
 
 static void gnm_submit_buffer(uint32_t gpu_addr, uint32_t len, const char *label, int log_all)
 {
+    const int dbg_t0 = getenv("P2_GPU_DRAW_COST") != NULL;
+    const double res_t0 = dbg_t0 ? xform_now_ms() : 0.0;
     const uint8_t *cb = p2_direct_resolve(gpu_addr, len);
     const char *where = "a direct-memory pool";
     if (!cb) {
@@ -15359,11 +15364,25 @@ static void gnm_submit_buffer(uint32_t gpu_addr, uint32_t len, const char *label
     if (gnm_log() && log_all)
         fprintf(stderr, "[gnm] %s gpu 0x%08x, %u byte(s), reads from %s\n", label, gpu_addr, len,
                 where);
+    const double res_t1 = dbg_t0 ? xform_now_ms() : 0.0;
     gpu_dump_cb(cb, len, label);
+    const int dbg_cost = dbg_t0;
+    const double sw_t0 = dbg_cost ? xform_now_ms() : 0.0;
     gnm_decode_stream(cb, len, label, gnm_log() && log_all);
+    const double sw_t1 = dbg_cost ? xform_now_ms() : 0.0;
     /* The same bytes the guest wrote: the backend decodes them and records the draws (opt-in,
      * P2_GPU_BACKEND=1). */
     gnm_gpu_submit(gpu_addr, cb, len);
+    if (dbg_cost) {
+        static double res_ms, sw_ms, gpu_ms;
+        static unsigned long bufs;
+        res_ms += res_t1 - res_t0;
+        sw_ms += sw_t1 - sw_t0;
+        gpu_ms += xform_now_ms() - sw_t1;
+        if (++bufs % 200ul == 0ul)
+            fprintf(stderr, "[gnm-cost] %lu buffer(s): resolve %.1f ms, software decode %.1f ms, "
+                            "gpu backend %.1f ms\n", bufs, res_ms, sw_ms, gpu_ms);
+    }
 }
 
 /* Decodes one submitted buffer's PM4 stream.
@@ -18519,11 +18538,19 @@ static void front_manager_start(void)
 static uint64_t h_gnm_submit_and_flip(uint64_t count, uint64_t dcbs, uint64_t dcb_sizes,
                                       uint64_t ccbs, uint64_t ccb_sizes, uint64_t vo_handle)
 {
+    const double hle_t0 = xform_now_cpu_ms();
     front_manager_start();
+    const double hle_ta = xform_now_cpu_ms();
     front_module_begin();
+    const double hle_t1 = xform_now_cpu_ms();
+    g_last_front_ms = hle_ta - hle_t0;
+    g_last_front2_ms = hle_t1 - hle_ta;
     p2_guest_call_lock(1);
     const int retired_flip = gnm_retire(count, dcbs, dcb_sizes, ccbs, ccb_sizes);
     p2_guest_call_lock(0);
+    const double hle_t2 = xform_now_cpu_ms();
+    g_last_retire_ms = hle_t2 - hle_t1;
+    g_last_submit_hle_ms = hle_t2 - hle_t0;
     if (retired_flip < 0)
         return 0x80D11000ull;
     /* The guest stores the first two stack arguments with a 32-bit move

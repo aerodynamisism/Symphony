@@ -4331,3 +4331,30 @@ Measured guest run (`P2_GPU_BACKEND=1 ... --timeout 45`): 30,878 translations, 0
 events, `spirv-val` exit 0 on all three guest-origin modules; textured PS draws still refuse the
 tiled T# (tiling_index 10) and 20 malformed draw packets refuse with their index count. Rendering
 of these real draws is not guest-verified (headless target only); status `partial`.
+
+## (oy) readable-span cache, content-hash texture caches and gated shader prints
+
+`front_mapped()` in `src/runtime/modules/libgnmdriver.c` is called dozens of times per flip by
+`front_switch_watch()`, and it called `p2_mem_readable()`, which parsed `/proc/self/maps` on
+every call. Measured 2026-12-15 (oy): `front_module_begin` took 53.56-59.36 ms per flip of a
+62.74 ms flip. `src/runtime/modules/p2rtti.c:137-207` now caches the readable-span table
+(a 20 ms rebuild floor on a miss, atomic spinlock), reducing `front_module_begin` to 0.01 ms.
+
+`gpu/command_processor.cpp:178-206` adds `guest_texture_hash`/`guest_texture_key`; BC3 and
+linear RGBA8 texture paths validate the content hash once per `decodeAndExecute` epoch
+(`decode_epoch_`, `:354`) and keep a bounded 8-entry `bc3_cache_`
+(`gpu/command_processor.hpp:362-371`, `:1263-1304`). A hit calls `Renderer::bindCachedTexture`
+(`gpu/renderer.cpp:1846-1906`, `gpu/renderer.hpp:375-379`), which rebinds a bounded 8-entry LRU
+Vulkan image (`cached_textures_`) keyed by descriptor words + content hash, destroys evicted
+images and clears the map in `shutdown()` (`renderer.cpp:203`). Target/linear branches no
+longer invalidate the BC3 cache. Measured: BC3 uploads 923 -> 2 in 45 s.
+
+Per-draw `[shader]` prints and the shutdown shader histogram are gated behind
+`g_sh_trace.enabled` (`P2_GPU_SH_TRACE=1`), and vertex stream copies are clamped to the used
+range (`first_vertex + index_count` records, non-trampoline `index_count` records,
+`gpu/command_processor.cpp:795-843`), cutting draw record from ~27-31 ms to ~0.2-1.3 ms/flip.
+Diagnostics: `P2_GPU_DRAW_COST=1` prints `[draw-cost]` at shutdown (`command_processor.cpp:141-176`)
+and `[gnm-cost]` every 200 buffers (`libgnmdriver.c:15345-15386`; resolve / software decode /
+gpu backend); `[cost]` splits `hle submit` into start/begin/retire
+(`libgnmdriver.c:18528-18553`, `:4780-4795`). Guest-verified: 2,078 flips in 45 s, title-phase
+median 16.7 ms (59.92 flips/s), 20 s headless probe 59.1 flips/s. Status `done`.

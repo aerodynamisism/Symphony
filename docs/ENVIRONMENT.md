@@ -69,7 +69,8 @@ line lists the ones in effect.
 | `P2_GPU_ATLAS_THREAD` | 0/1 | done | decode a texture on a worker thread (default on), off the call the guest blocks on. The draw that samples a texture whose decode is still in flight is refused for those frames, never drawn from a half-decoded surface. Measured (bk): 171.4 ms for the 4096x4096 BC3 atlas, longest submission 180.7 ms; with `0` the decode is put back on the presenting thread (245.7 ms) |
 | `P2_GPU_ATLAS_SLICE_MS` | ms (default 2.0) | done | the frame-sliced fallback, used when `P2_GPU_ATLAS_THREAD=0` or the host refuses the thread: at most one slice per frame, and a slice stops when it has spent this many milliseconds. A large value restores the single-shot decode for a comparison (`1000` measures 154.0 ms inside one submission, (bk)) |
 | `P2_GPU_PRESENT_ALIAS` | 0/1 | done | 1 (default) lets a copy into a registered flip buffer be elided when it writes exactly the source bytes: the composition records the source surface and the flip reads it (`p2_gnm_present_alias()`), and any other write into the buffer clears the record. 0 runs the copy. Measured (bq): 500 of 500 present copies elided in a run, one 8.1 MB write per flip not done, the frame byte-identical |
-| `P2_GPU_FLIP_COST` | 0/1/2 | done | print one line per flip with the flip's interval on the wall clock and on this thread's own CPU clock (the gap is time the host took away), and that flip's composition time by stage. `2` prints every flip. With this set, `[gpu-cost]` also prints per sampling window (flips <16, 200, 440-560) the translated draw wait/record/submit/fence, readback alloc/record/submit+wait/host and presenter read/copy milliseconds. Measured (bs): 60/s flips at 1.4-1.6 ms of composition, and the full-target sample's 85 ms; measured (ox): baseline host readback copy 68.55-71.72 ms per flip -> 0.54-0.60 ms with persistent `HOST_CACHED` staging, title-phase median 115.8 -> 81.0-84.1 ms. |
+| `P2_GPU_FLIP_COST` | 0/1/2 | done | print one line per flip with the flip's interval on the wall clock and on this thread's own CPU clock (the gap is time the host took away), and that flip's composition time by stage; `[cost]` also splits `hle submit` into `start`, `begin` and `retire`. `2` prints every flip. With this set, `[gpu-cost]` also prints per sampling window (flips <16, 200, 440-560) the translated draw wait/record/submit/fence, readback alloc/record/submit+wait/host and presenter read/copy milliseconds. Measured (bs): 60/s flips at 1.4-1.6 ms of composition, and the full-target sample's 85 ms; measured (ox): baseline host readback copy 68.55-71.72 ms per flip -> 0.54-0.60 ms with persistent `HOST_CACHED` staging, title-phase median 115.8 -> 81.0-84.1 ms; measured (oy): title-phase median 16.7 ms (59.92 flips/s), `hle submit` 1.48-3.27 ms after the readable-span cache. |
+| `P2_GPU_DRAW_COST` | 0/1 | done | print `[draw-cost]` at shutdown with the translated draw split (shader, texture, prepare, draw, BC3/linear upload counts, target binds) and `[gnm-cost]` every 200 buffers with `resolve`, `software decode` and `gpu backend` milliseconds. Added (oy): measured 923 BC3 uploads before the cache and 2 after; the per-draw shader print itself is gated by `P2_GPU_SH_TRACE` so this flag does not spam stderr. |
 | `P2_GPU_COPY_TRACE` | 0/1 | done | print, when a flip moves on, every full-target copy of that flip folded by (source, target, path) with the byte count and the last draw; also print every copy and every per-quad draw that costs 2 ms or more, with its time. Measured (bp): 2 copies per flip, 8100 KB each, 3.1 ms each. |
 | `P2_GPU_COPY_NT` | 0/1 | done | 1 (default) uses non-temporal stores for a full-target copy; 0 uses `memcpy`. Measured (bp): no difference on this host, both 47-48 flips/s. |
 | `P2_GPU_ROW_SCAN` | 0/1 | done | 1 (default) takes a row of fully opaque texels as a row copy and a row of clear texels as a no-op in the blended full-target copy; 0 runs the float blend on every row. The bytes are the same either way (checked by the flip #520 sha256). |
@@ -142,3 +143,18 @@ ENOMEM. `src/runtime/modules/libvideoout.c:468-570` shares the presenter read an
 R,G,B,A copy helper with capture; `vo_gpu_cost_report` (`:605-631`) prints `[gpu-cost]` under
 `P2_GPU_FLIP_COST`. `tests/test_presenter_copy.c` is ctest `presenter_copy`
 (`tests/CMakeLists.txt:229-232`); the suite has 41 tests.
+
+Translated GPU path, as of `(oy)`. `src/runtime/modules/p2rtti.c:137-207` caches the
+readable-span table in `p2_mem_readable()` (atomic lock, 20 ms rebuild floor), removing a
+per-call `/proc/self/maps` parse from `front_mapped()` on the flip path (front-module begin
+53.56-59.36 ms -> 0.01 ms). `gpu/command_processor.cpp:178-206`, `:354`, `:1263-1304` hash
+the guest texture span (`guest_texture_hash`) and validate once per `decodeAndExecute` epoch
+(`decode_epoch_`), with a bounded 8-entry `bc3_cache_` (`gpu/command_processor.hpp:362-371`);
+BC3 detiling and linear RGBA8 uploads that hit the cache call `Renderer::bindCachedTexture`.
+`gpu/renderer.cpp:1846-1906`, `gpu/renderer.hpp:375-379` keep a bounded 8-entry LRU
+`cached_textures_` keyed by descriptor words + content hash, destroying evicted images and
+clearing the map in `shutdown()` (`renderer.cpp:203`). Per-draw `[shader]` prints and the
+shutdown shader print are gated behind `g_sh_trace.enabled` (`P2_GPU_SH_TRACE=1`), and vertex
+stream copies are clamped to the used range (`first_vertex + index_count` records,
+non-trampoline `index_count` records). Measured (`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0`): 2,078
+flips in 45 s, title median 16.7 ms (59.92 flips/s), 923 -> 2 BC3 uploads.
