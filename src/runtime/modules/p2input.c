@@ -63,6 +63,21 @@ unsigned long long p2_input_elapsed_ms(const p2_input_script *s, uint64_t now_us
     return (now_us - s->t0_us) / 1000ull;
 }
 
+/* The script's own value at `now_us`: the latest step at or before that time, with no
+ * held-pulse rule and no state change. Used by the modal dialog's read-only pad view so
+ * a release clears it exactly as the scripted clock says even when no guest read ran. */
+uint32_t p2_input_time_mask(const p2_input_script *s, uint64_t now_us)
+{
+    if (!s || !s->count)
+        return 0;
+    const unsigned long long elapsed = p2_input_elapsed_ms(s, now_us);
+    uint32_t mask = 0;
+    for (unsigned i = 0; i < s->count; i++)
+        if (elapsed >= s->steps[i].ms)
+            mask = s->steps[i].mask;
+    return mask;
+}
+
 /* The overlay for `now_us`. `holding` reports the step index being held for the guest, or -1. */
 uint32_t p2_input_mask(p2_input_script *s, uint64_t now_us, int *holding)
 {
@@ -71,10 +86,7 @@ uint32_t p2_input_mask(p2_input_script *s, uint64_t now_us, int *holding)
     if (!s || !s->count)
         return 0;
     const unsigned long long elapsed = p2_input_elapsed_ms(s, now_us);
-    uint32_t overlay = 0;
-    for (unsigned i = 0; i < s->count; i++)
-        if (elapsed >= s->steps[i].ms)
-            overlay = s->steps[i].mask;
+    uint32_t overlay = p2_input_time_mask(s, now_us);
     if (s->held < 0) {
         for (unsigned i = 0; i < s->count; i++)
             if (s->steps[i].mask && elapsed >= s->steps[i].ms && !(s->seen & (1u << i))) {

@@ -10,6 +10,7 @@
  */
 #include "runtime/modules.h"
 #include "runtime/modules/libcommondialog.h"
+#include "runtime/modules/libpad.h"
 #include "dialog_test_hooks.h"
 
 #include <stdint.h>
@@ -198,6 +199,36 @@ int main(void)
     CHECK(p2_msgdialog_overlay_text(text, sizeof(text)) == 0); /* finished: no longer drawn */
     CHECK(m_term(0, 0, 0, 0, 0, 0) == 0);
     CHECK((uint32_t)m_update(0, 0, 0, 0, 0, 0) == 0);
+
+    /* ---- MsgDialog: pad Cross (OK) / Circle (close) accepts the running modal ---- */
+    p2_pad_test_set_gamepad(0, 0, 0, 0, 0, 0, 0);
+    CHECK(m_init(0, 0, 0, 0, 0, 0) == 0);
+    /* A Cross already held when the dialog opens must not dismiss it at once. */
+    p2_pad_test_set_gamepad(P2_PAD_BTN_CROSS, 0, 0, 0, 0, 0, 0);
+    CHECK(m_open((uint64_t)(uintptr_t)g_msg_param, 0, 0, 0, 0, 0) == 0);
+    CHECK((uint32_t)m_update(0, 0, 0, 0, 0, 0) == 2);
+    p2_pad_test_set_gamepad(0, 0, 0, 0, 0, 0, 0);
+    CHECK((uint32_t)m_update(0, 0, 0, 0, 0, 0) == 2);
+    p2_pad_test_set_gamepad(P2_PAD_BTN_CROSS, 0, 0, 0, 0, 0, 0);
+    CHECK((uint32_t)m_update(0, 0, 0, 0, 0, 0) == 3); /* fresh Cross = OK */
+    CHECK(p2_msgdialog_overlay_text(text, sizeof(text)) == 0); /* modal gone */
+    CHECK(m_get((uint64_t)(uintptr_t)g_dialog_result, 0, 0, 0, 0, 0) == 0);
+    CHECK(m_term(0, 0, 0, 0, 0, 0) == 0);
+    p2_pad_test_set_gamepad(0, 0, 0, 0, 0, 0, 0);
+    CHECK(m_init(0, 0, 0, 0, 0, 0) == 0);
+    CHECK(m_open((uint64_t)(uintptr_t)g_msg_param, 0, 0, 0, 0, 0) == 0);
+    CHECK((uint32_t)m_update(0, 0, 0, 0, 0, 0) == 2);
+    p2_pad_test_set_gamepad(P2_PAD_BTN_CIRCLE, 0, 0, 0, 0, 0, 0);
+    CHECK((uint32_t)m_update(0, 0, 0, 0, 0, 0) == 3); /* fresh Circle = close */
+    CHECK(m_term(0, 0, 0, 0, 0, 0) == 0);
+    p2_pad_test_set_gamepad(0, 0, 0, 0, 0, 0, 0);
+
+    /* A running system dialog consumes pad buttons for the guest, and a consumed
+     * press stays hidden until it is released. */
+    CHECK(p2_pad_modal_filter_buttons(P2_PAD_BTN_CROSS, 1) == 0);   /* consumed by modal */
+    CHECK(p2_pad_modal_filter_buttons(P2_PAD_BTN_CROSS, 0) == 0);   /* still held: hidden */
+    CHECK(p2_pad_modal_filter_buttons(0, 0) == 0);                  /* release clears the latch */
+    CHECK(p2_pad_modal_filter_buttons(P2_PAD_BTN_OPTIONS, 0) == P2_PAD_BTN_OPTIONS);
 
     /* ---- NpCommerce: dialog lifecycle and store icon show/hide ---- */
     CHECK(c_init(0, 0, 0, 0, 0, 0) == 0);

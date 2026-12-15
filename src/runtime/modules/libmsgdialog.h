@@ -13,4 +13,7 @@ int p2_msgdialog_draw_rgba(uint8_t *pixels, uint32_t width, uint32_t height, uin
  * dialog is running, 0 otherwise. */
 int p2_msgdialog_overlay_text(char *out, size_t size);
 
+/* 1 while a modal dialog is running on screen (the system layer owns pad input). */
+int p2_msgdialog_is_running(void);
+
 #endif

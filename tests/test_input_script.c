@@ -50,6 +50,15 @@ int main(void)
     CHECK(p2_input_elapsed_ms(&s, US(1000)) == 0, "elapsed is zero at the start");
     CHECK(p2_input_elapsed_ms(&s, US(500)) == 0, "an earlier clock does not go negative");
 
+    /* Read-only time view for the system dialog's pad poll: the latest step at or before the
+     * time, and a release clears it without any guest read. */
+    CHECK(p2_input_time_mask(&s, US(1000 + 6999)) == 0, "time view is empty before the first step");
+    CHECK(p2_input_time_mask(&s, US(1000 + 7006)) == 0x4000u, "time view holds the press");
+    CHECK(p2_input_time_mask(&s, US(1000 + 7405)) == 0, "time view clears on the release step");
+    CHECK(s.held == -1 && s.seen == 0, "the time view changes no script state");
+    CHECK(p2_input_time_mask(&s, US(1000 + 12313)) == 0x4000u, "time view holds the second press");
+    CHECK(p2_input_time_mask(&s, US(1000 + 12401)) == 0, "time view clears on the second release");
+
     int holding = 0;
     /* Before the first step: nothing, and nothing held yet. */
     uint32_t m = p2_input_mask(&s, US(1000 + 6999), &holding);

@@ -51,6 +51,16 @@
  * Exposed for tests/test_pad.c, which drives the key table directly. */
 void p2_pad_build_data(uint8_t *data, uint64_t now_us);
 
+/* The current button mask from every input source (keyboard, gamepad, scripted
+ * overlay), without consuming a guest read. The system dialog polls this so a
+ * pad OK/close reaches a modal even when the guest stops polling the pad while
+ * the dialog is up. */
+uint32_t p2_pad_current_buttons(void);
+
+/* Filters the guest-visible button mask while a modal system dialog runs (it owns
+ * the pad) and until a button it consumed is released. */
+uint32_t p2_pad_modal_filter_buttons(uint32_t raw, int modal_running);
+
 /* Prints, once, from the runner's exit path: how many pad reads the guest made,
  * how often the button mask changed, the last mask, and which host device is
  * behind it. The read count is what separates a guest that polls the pad from

@@ -22,6 +22,7 @@
  */
 #include "runtime/modules.h"
 #include "runtime/modules/libpad.h"
+#include "runtime/modules/libmsgdialog.h"
 
 #include <SDL3/SDL.h>
 
@@ -118,6 +119,7 @@ static struct {
  * the number of times the button mask changed are printed once, so a run either shows a guest that
  * polls the pad or one that does not. */
 static int pad_connected_locked(void);
+static uint64_t pad_now_us(void);
 
 void p2_pad_summary(void)
 {
@@ -260,6 +262,20 @@ static void p2_pad_script_seen(uint32_t mask)
     p2_input_report(&g_script_st, mask);
 }
 
+/* Parse P2_PAD_SCRIPT once, anchored at the first call's clock. Caller holds the lock. */
+static void p2_pad_script_ensure(void)
+{
+    if (g_script_parsed)
+        return;
+    g_script_parsed = 1;
+    const char *v = getenv("P2_PAD_SCRIPT");
+    const unsigned n = p2_input_parse(&g_script_st, v);
+    p2_input_begin(&g_script_st, pad_now_us());
+    if (n)
+        fprintf(stderr, "[hle] libScePad: scripted input %u step(s), first at %u ms\n", n,
+                g_script_st.steps[0].ms);
+}
+
 /* `P2_PAD_TEST_PRESS=<hex mask>` holds the given buttons down for the whole run. It exists so a run
  * can answer one question the platform cannot ask from a script: does the guest react to a press at
  * all? It is a test input, not a controller; a run that uses it says so in docs/BOOTLOG.md. */
@@ -348,6 +364,7 @@ void p2_pad_build_data(uint8_t *data, uint64_t now_us)
                 fprintf(stderr, "[hle] libScePad: scripted input %u step(s), first at %u ms\n", n,
                         g_script_st.steps[0].ms);
         }
+        (void)p2_pad_script_ensure; /* keeps the shared helper referenced */
         if (g_script_st.count) {
             const unsigned long long elapsed_ms = p2_input_elapsed_ms(&g_script_st, now_us);
             int holding = -1;
@@ -398,6 +415,59 @@ static uint64_t pad_now_us(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+}
+
+/* Read-only view of the current buttons for the system dialog: same sources as
+ * p2_pad_build_data(), but it does not advance the scripted-input hold state or
+ * need a guest scePadReadState. */
+uint32_t p2_pad_current_buttons(void)
+{
+    const uint64_t now_us = pad_now_us();
+    uint32_t buttons = 0;
+    pthread_mutex_lock(&g_pad.lock);
+    const unsigned char *k = g_pad.keys;
+    for (size_t i = 0; i < sizeof(kKeyButtons) / sizeof(kKeyButtons[0]); i++)
+        if (kKeyButtons[i].button && k[kKeyButtons[i].slot])
+            buttons |= kKeyButtons[i].button;
+    buttons |= p2_pad_test_mask();
+    if (g_pad.gamepad) {
+        buttons |= g_pad.gp_buttons;
+        if (g_pad.gp_lt >= P2_PAD_TRIGGER_CLICK)
+            buttons |= P2_PAD_BTN_L2;
+        if (g_pad.gp_rt >= P2_PAD_TRIGGER_CLICK)
+            buttons |= P2_PAD_BTN_R2;
+    }
+    if (!g_script_parsed) {
+        g_script_parsed = 1;
+        const char *v = getenv("P2_PAD_SCRIPT");
+        const unsigned n = p2_input_parse(&g_script_st, v);
+        p2_input_begin(&g_script_st, now_us);
+        if (n)
+            fprintf(stderr, "[hle] libScePad: scripted input %u step(s), first at %u ms\n", n,
+                    g_script_st.steps[0].ms);
+    }
+    if (g_script_st.count)
+        buttons |= p2_input_time_mask(&g_script_st, now_us);
+    pthread_mutex_unlock(&g_pad.lock);
+    return buttons;
+}
+
+/* The system dialog layer owns the pad while a modal is on screen: the guest's
+ * scePadReadState must not also act on the press that accepted the dialog, and a
+ * button consumed that way stays hidden until it is released. */
+static uint32_t g_pad_modal_swallow;
+
+uint32_t p2_pad_modal_filter_buttons(uint32_t raw, int modal_running)
+{
+    if (modal_running) {
+        g_pad_modal_swallow |= raw;
+        return 0;
+    }
+    if (g_pad_modal_swallow) {
+        g_pad_modal_swallow &= raw;
+        raw &= ~g_pad_modal_swallow;
+    }
+    return raw;
 }
 
 /* ---- the Linux keyboard reader --------------------------------------------- */
@@ -753,10 +823,28 @@ static uint64_t h_pad_read_state(uint64_t handle, uint64_t data, uint64_t c, uin
     (void)c; (void)d; (void)e; (void)f;
     if (!data || !p2_hle_guest_writable(data, P2_PAD_DATA_SIZE))
         return P2_PAD_ERROR_INVALID_ARG;
+    const int modal_running = p2_msgdialog_is_running();
     pthread_mutex_lock(&g_pad.lock);
     int ok = handle_is_open(handle);
-    if (ok)
-        p2_pad_build_data((uint8_t *)(uintptr_t)data, pad_now_us());
+    uint32_t raw_mask = 0;
+    if (ok) {
+        uint8_t *buf = (uint8_t *)(uintptr_t)data;
+        p2_pad_build_data(buf, pad_now_us());
+        memcpy(&raw_mask, buf, sizeof(raw_mask));
+        const uint32_t guest_mask = p2_pad_modal_filter_buttons(raw_mask, modal_running);
+        if (guest_mask != raw_mask) {
+            memcpy(buf, &guest_mask, sizeof(guest_mask));
+            static uint32_t last_consumed;
+            const uint32_t consumed = raw_mask & ~guest_mask;
+            if (consumed != last_consumed) {
+                last_consumed = consumed;
+                fprintf(stderr, "[hle] libScePad: modal dialog consumes buttons 0x%04x "
+                                "(guest sees 0x%04x)\n",
+                        consumed, guest_mask & 0xFFFFu);
+            }
+        }
+        p2_pad_script_seen(raw_mask);
+    }
     pthread_mutex_unlock(&g_pad.lock);
     /* What the guest itself asks for and sees: the first reads and every change of the button
      * mask after them. A run whose guest never polls the pad is told apart from one that polls
@@ -783,7 +871,6 @@ static uint64_t h_pad_read_state(uint64_t handle, uint64_t data, uint64_t c, uin
                 g_pad.read_max_gap_us = gap;
         }
         g_pad.read_last_us = now_us;
-        p2_pad_script_seen(mask);
         pthread_mutex_unlock(&g_pad.lock);
         /* Compared before `last_mask` is stored, not after: the old order stored the new mask and
          * then asked whether it differed from itself, so this line could never print a change and a

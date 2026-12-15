@@ -4411,3 +4411,25 @@ machine with an honest offline/cancel result and store-icon show/hide state. Reg
 `src/runtime/modules.c:20` and declared in `src/runtime/modules.h:101-109`; `src/CMakeLists.txt`
 lists the three new sources. Tests: ctest `npwebapi` (`tests/test_npwebapi.c`) covers all three
 modules; 42/42 ctest (43/43 with `pass_commit`).
+
+## (pe) system MsgDialog pad accept/close and modal input consumption
+
+`src/runtime/modules/libmsgdialog.c:212` `msgdialog_poll_pad_locked()` accepts a running dialog on
+a fresh pad Cross (OK) or Circle (close) edge; `g_pad_prev` is recorded at Open (`:201`) so a
+button held when the dialog opens does not accept it. The poll runs from `msgdialog_poll_locked`
+(`:226-246`, the `sceMsgDialogUpdateStatus` path) and from the start of `p2_msgdialog_draw_rgba`
+(`:483`, the flip path, so the modal still closes when the guest stops polling).
+`p2_msgdialog_is_running()` (`:345`) exposes the modal state.
+
+`src/runtime/modules/libpad.c:423` `p2_pad_current_buttons()` is the read-only pad view (keyboard,
+gamepad, test mask and scripted overlay; it does not change script state). Its scripted source is
+`p2_input_time_mask()` (`src/runtime/modules/p2input.c:69`, declared `modules.h:531`), the latest
+step at or before the time, shared with `p2_input_mask` (`p2input.c:89`) so releases clear it.
+`src/runtime/modules/libpad.c:460` `p2_pad_modal_filter_buttons()` consumes guest-visible buttons
+while a system modal runs and keeps a consumed press hidden until release; `h_pad_read_state`
+snapshots `p2_msgdialog_is_running()` before taking the pad lock (`:827`), filters the guest mask
+(`:834`) and logs consumption (`:841`). Tests: `tests/test_npwebapi.c:203-231` and
+`tests/test_input_script.c:52-60`. Guest evidence: `work/logs/pe_ok4.log` (dialog open `:2970`,
+opening press consumed `:2973`, `accepted (pad Cross (OK))` `:3004`, GetResult/Terminate
+`:3007-3008`, menu back at flip 1426, 1,603 flips, still running at 60 s) and
+`out/frames/pe_ok/frame-0020,0025,0026,0060.png`.

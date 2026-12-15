@@ -32,6 +32,7 @@
 #include "runtime/modules.h"
 #include "runtime/modules/libmsgdialog.h"
 #include "runtime/modules/libcommondialog.h"
+#include "runtime/modules/libpad.h"
 
 #include <pthread.h>
 #include <stdint.h>
@@ -68,6 +69,8 @@ static char g_text[P2_MSGDIAG_TEXT_MAX];
 static uint64_t g_opened_us;
 static uint64_t g_advance_us; /* test hook: simulated time since Open */
 static int g_drawn_logged;
+static uint32_t g_pad_prev; /* pad buttons at the previous poll, for the OK/close edge */
+static int g_result_logged;
 
 /* Test hooks (tests/dialog_test_hooks.h). */
 void p2_msgdialog_reset(void);
@@ -192,6 +195,10 @@ static uint64_t h_msgdialog_open(uint64_t param, uint64_t b, uint64_t c, uint64_
     g_opened_us = msgdialog_now_us();
     g_advance_us = 0;
     g_drawn_logged = 0;
+    g_result_logged = 0;
+    /* The press that opened the dialog is still held: record it so only a fresh
+     * Cross/Circle press accepts the dialog. */
+    g_pad_prev = p2_pad_current_buttons();
     g_status = P2_MSGDIAG_RUNNING;
     pthread_mutex_unlock(&g_msgdialog_lock);
     fprintf(stderr, "[hle] sceMsgDialogOpen: mode %u%s \"%s\" (shown for %u ms)\n", mode,
@@ -202,8 +209,25 @@ static uint64_t h_msgdialog_open(uint64_t param, uint64_t b, uint64_t c, uint64_
 /* If the dialog is running and its display time elapsed, accept it with OK, the
  * same result a player pressing the focused OK button produces. Caller holds the
  * lock. */
+static void msgdialog_poll_pad_locked(void)
+{
+    if (g_status != P2_MSGDIAG_RUNNING)
+        return;
+    const uint32_t mask = p2_pad_current_buttons();
+    const uint32_t accept = P2_PAD_BTN_CROSS | P2_PAD_BTN_CIRCLE;
+    if ((mask & accept) && !(g_pad_prev & accept)) {
+        g_status = P2_MSGDIAG_FINISHED;
+        fprintf(stderr, "[hle] sceMsgDialog: \"%s\" accepted (pad %s)\n", g_text,
+                (mask & P2_PAD_BTN_CROSS) ? "Cross (OK)" : "Circle (close)");
+    }
+    g_pad_prev = mask;
+}
+
 static void msgdialog_poll_locked(void)
 {
+    if (g_status != P2_MSGDIAG_RUNNING)
+        return;
+    msgdialog_poll_pad_locked();
     if (g_status != P2_MSGDIAG_RUNNING)
         return;
     uint64_t elapsed_ms = (msgdialog_now_us() - g_opened_us) / 1000ull + g_advance_us / 1000ull;
@@ -218,8 +242,11 @@ static uint64_t h_msgdialog_update_status(uint64_t a, uint64_t b, uint64_t c, ui
 {
     (void)a; (void)b; (void)c; (void)d; (void)e; (void)f;
     pthread_mutex_lock(&g_msgdialog_lock);
+    int before = g_status;
     msgdialog_poll_locked();
     int st = g_status;
+    if (before != st && st == P2_MSGDIAG_FINISHED)
+        fprintf(stderr, "[hle] sceMsgDialogUpdateStatus: FINISHED (guest poll)\n");
     pthread_mutex_unlock(&g_msgdialog_lock);
     return (uint64_t)st;
 }
@@ -234,9 +261,13 @@ static uint64_t h_msgdialog_get_result(uint64_t out, uint64_t b, uint64_t c, uin
         return P2_MSGDIAG_NOT_FINISHED;
     }
     uint32_t mode = g_mode;
+    int log_now = !g_result_logged;
+    g_result_logged = 1;
     pthread_mutex_unlock(&g_msgdialog_lock);
     if (!out || !p2_hle_guest_writable(out, 44))
         return P2_MSGDIAG_ARG_NULL;
+    if (log_now)
+        fprintf(stderr, "[hle] sceMsgDialogGetResult: mode %u result 0 button 1 (OK)\n", mode);
     uint8_t result[44];
     memset(result, 0, sizeof(result));
     uint32_t r0 = 0, button = 1; /* Result::OK, ButtonId::OK */
@@ -260,6 +291,7 @@ static uint64_t h_msgdialog_terminate(uint64_t a, uint64_t b, uint64_t c, uint64
         g_status = P2_MSGDIAG_FINISHED;
     g_status = P2_MSGDIAG_NONE;
     g_text[0] = '\0';
+    fprintf(stderr, "[hle] sceMsgDialogTerminate: dialog closed\n");
     pthread_mutex_unlock(&g_msgdialog_lock);
     return 0;
 }
@@ -298,6 +330,8 @@ void p2_msgdialog_reset(void)
     g_opened_us = 0;
     g_advance_us = 0;
     g_drawn_logged = 0;
+    g_pad_prev = 0;
+    g_result_logged = 0;
     pthread_mutex_unlock(&g_msgdialog_lock);
 }
 
@@ -306,6 +340,14 @@ void p2_msgdialog_advance_ms(unsigned ms)
     pthread_mutex_lock(&g_msgdialog_lock);
     g_advance_us += (uint64_t)ms * 1000ull;
     pthread_mutex_unlock(&g_msgdialog_lock);
+}
+
+int p2_msgdialog_is_running(void)
+{
+    pthread_mutex_lock(&g_msgdialog_lock);
+    int running = g_status == P2_MSGDIAG_RUNNING;
+    pthread_mutex_unlock(&g_msgdialog_lock);
+    return running;
 }
 
 int p2_msgdialog_overlay_text(char *out, size_t size)
@@ -434,6 +476,12 @@ int p2_msgdialog_draw_rgba(uint8_t *pixels, uint32_t width, uint32_t height, uin
 {
     if (!pixels || width < 320 || height < 180 || pitch < width * 4u)
         return 0;
+    /* Poll the pad here too: the guest can stop polling scePadReadState while a
+     * modal system dialog is up, but the frames keep flipping, so the dialog's
+     * own poll still sees Cross (OK) / Circle (close). */
+    pthread_mutex_lock(&g_msgdialog_lock);
+    msgdialog_poll_pad_locked();
+    pthread_mutex_unlock(&g_msgdialog_lock);
     char text[P2_MSGDIAG_TEXT_MAX];
     int running = p2_msgdialog_overlay_text(text, sizeof(text));
     if (!running)

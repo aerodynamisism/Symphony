@@ -528,6 +528,7 @@ typedef struct {
 unsigned p2_input_parse(p2_input_script *s, const char *spec);
 void p2_input_begin(p2_input_script *s, uint64_t t0_us);
 unsigned long long p2_input_elapsed_ms(const p2_input_script *s, uint64_t now_us);
+uint32_t p2_input_time_mask(const p2_input_script *s, uint64_t now_us);
 uint32_t p2_input_mask(p2_input_script *s, uint64_t now_us, int *holding);
 int p2_input_changed(p2_input_script *s, uint32_t mask);
 void p2_input_report(p2_input_script *s, uint32_t mask);

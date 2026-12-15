@@ -24990,3 +24990,92 @@ session; not faked) remain open.
 
 **Next measurement.** Poll/accept the system dialog from pad input so OK closes the modal and the
 store returns cleanly, then continue to Singleplayer mode load (B75) and the B63 glyph entry.
+
+## (pe) — pad Cross/Circle accepts the running system MsgDialog and the store returns cleanly to the menu
+
+**Current state.** Gate 3 is NOT MET. A fresh 60 s guest run with `P2_PAD_SCRIPT="18000:4000,
+24000:0,33000:4000,34000:0,34500:4000,35000:0"` opens the same `TRC_EMPTY_STORE` modal
+(`work/logs/pe_ok4.log:2970`), consumes the opening press (`:2973`), then accepts the running
+dialog on the fresh pad Cross at 34.5 s: `sceMsgDialog: "No product available in the store."
+accepted (pad Cross (OK))` (`:3004`), followed by `GetResult: mode 3 result 0 button 1 (OK)`
+(`:3007`) and `Terminate: dialog closed` (`:3008`). The 6 s display timer never runs out
+(`sceMsgDialogOpen ... shown for 6000 ms` at `:2970`, accept while still pressed). Only the original
+STORE request is created (`:2968`, request `0x1000100000003`; the startup request is `:1661`, id
+`...2`), so the OK press does not re-trigger the menu. The captured frames
+(`/tmp/ok_pe_final/frame-00xx.png`, flips 1400-1489, 90 frames) show the dialog over the store
+overlay (`frame-0020.png`, flip 1420: 20,799 distinct colours, 2,073,600 non-black), the dialog
+still over the menu at flip 1425 (`frame-0025.png`: 172,704 colours), and the clean main menu
+with STORE highlighted and no dialog at flip 1426 (`frame-0026.png`: 509,788 colours,
+2,073,591 non-black) and flip 1460 (`frame-0060.png`: 551,824 colours, 2,073,591 non-black).
+The run exits 0 with 1,603 flips presented (all from the translated target), 31.8 flips/s over
+the presenting span, and last-16-flips median 41.8 ms (23.94 flips/s); the harness stopped it
+because `[boot] still running after 60 s` (`:3420`), not because the game stalled. Isolated
+single-colour frames still interleave in the presentation stream (existing defect, not new);
+the menu returns and keeps flipping. The same path also closed the modal in the earlier 60 s
+run `work/logs/pe_ok2.log` only when the guest polled the 6 s timer, because of the script-view
+bug below; `pe_ok4.log` is the run with the pad accept itself.
+
+**Root cause.** (1) `libSceMsgDialog` had no pad input path: its state machine only finished on
+the 6 s display timer when the guest polled `UpdateStatus`, and the guest's next `scePadReadState`
+still carried the Cross press into the menu, which re-ran the STORE activation (in `work/logs/pe_ok.log:3147`
+the OK press created a second request `0x1000100000004` and state 5). The earlier 45 s (pd) run's
+"still showing dialog" was also partly a timeout: the script clock starts at the first guest pad
+read about 10 s after process start, so a 45 s timeout ends at script ~35.4 s. (2) The first
+draft of the read-only scripted view ORed every step at or before the current time instead of
+using the latest one, so a release step `0x0000` never cleared the press: `p2_pad_current_buttons`
+returned Cross forever after the STORE press, leaving no rising edge for the dialog accept.
+
+**Shipped fix — real pad path for the system dialog and modal button consumption.**
+- `src/runtime/modules/libmsgdialog.c:212` `msgdialog_poll_pad_locked()` accepts a running dialog
+  on a fresh `Cross` (OK) or `Circle` (close) edge; `g_pad_prev` records the pad at `Open`
+  (`:201`), so a button held when the dialog opens does not dismiss it. It is called on every
+  `UpdateStatus` poll (`msgdialog_poll_locked`, `:226-246`) and at the start of
+  `p2_msgdialog_draw_rgba` (`:483`) so frames flipping while the guest stops polling still close
+  the dialog. `p2_msgdialog_is_running()` (`:345`) exposes the modal state.
+- `src/runtime/modules/libpad.c:423` `p2_pad_current_buttons()` is a read-only view of keyboard,
+  gamepad, test and scripted sources for the dialog (no script state change); it uses the shared
+  `p2_input_time_mask()` (`src/runtime/modules/p2input.c:69`, declared `modules.h:531`), which
+  returns the latest step at or before the time so releases clear correctly. `p2_input_mask`
+  now uses the same helper (`p2input.c:89`).
+- `src/runtime/modules/libpad.c:460` `p2_pad_modal_filter_buttons()` makes the guest see no
+  buttons while a modal runs and keeps a consumed press hidden until its release; `h_pad_read_state`
+  snapshots `p2_msgdialog_is_running()` before the pad lock (`:827`), filters the guest mask
+  (`:834`) and logs the consumption (`:841`). Raw buttons still reach the scripted-input tracker.
+- `src/runtime/modules/libmsgdialog.h` / `libpad.h`: new helper declarations.
+- Tests: `tests/test_npwebapi.c:203-231` adds held-Cross ignored, fresh-Cross accepts, Circle
+  closes, and modal-filter latch checks; `tests/test_input_script.c:52-60` adds the read-only
+  time-view checks (press, release clears, second press/release, no state change).
+
+**Build and tests.** `cmake --build build -j$(nproc)` exits 0, warning-clean. Focused
+`ctest -R "input_script|npwebapi"` passes 2/2. Fresh guest run (exit 0):
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_PAD_SCRIPT="18000:4000,24000:0,33000:4000,34000:0,34500:4000,35000:0"
+P2_FRAME_DIR=/tmp/ok_pe_final P2_FRAME_DUMP=90 P2_FRAME_AFTER=1400 ./build/src/p2boot
+Game/CUSA00743 --timeout 60 > work/logs/pe_ok4.log 2>&1`.
+
+**Reference sweep.** `python3 tools/ref_search.py 'sceMsgDialogUpdateStatus pad accept Cross
+Circle' 'MsgDialog GetResult Terminate buttonId OK modal input'` reports NOT COVERED for both
+phrases by all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework,
+RyGT, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4); the search is
+phrase-based, and the dialog/input shape was read from shadPS4's `system/msgdialog.cpp`,
+`system/msgdialog_ui.cpp:177` and `pad/pad.cpp`. No upstream code was copied. Recorded in
+`docs/BLOCKER-REFERENCES.md` (pe).
+
+**Reference comparison.** No reference menu/store capture exists (the reference set is the title
+only), so `scripts/reference_probe.sh` was not rerun. `out/frames/current` was restored from
+`out/frames/oy_final` (8 title frames) after this run; `python3 tools/frame_compare.py
+out/frames/current --against out/frames/reference` reads A 8 frames, 8 coloured, best 1,301,
+median 1,285 colours, 100.0 % lit; B 240 frames, 233 coloured, best 1,457, median 1,362 colours,
+100.0 % lit; colour ratio 0.943. The pad-OK frames are compared by viewing only
+(`out/frames/pe_ok/`: dialog at flips 1420/1425, menu at flips 1426/1460, all 1,920x1,080, 100.0 %
+non-black).
+frame diff: port out/frames/current 8 frames median 1,285 colours (best 1,301) 100.0 % lit against out/frames/reference 240 frames median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.943.
+
+**What differs from the previous entry.** (pd) drew the empty-store system dialog from the 6 s
+polled timer only and had no pad path. This pass adds a fresh-press pad OK/close path, suppresses
+the consumed press from the guest so the menu cannot re-trigger STORE, and fixes the read-only
+scripted view's release handling. B63 (leading text cell), B75 (Singleplayer `+0x118=0x9`
+loader/white transition) and the real online store catalog (needs a PSN session, not faked)
+remain open.
+
+**Next measurement.** Work B75: find why SingleplayerModeState stops loading at +0x118=0x9 and the transition stays white; locate the guest glyph/run-split entry for B63.
