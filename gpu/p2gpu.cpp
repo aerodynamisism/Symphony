@@ -138,6 +138,14 @@ struct P2GpuContext {
             fprintf(stderr, "[guest-texture] %llu translated draw(s) sampled a guest T#/S#\n",
                     (unsigned long long)cmd_processor->texturedGuestDrawCount());
         if (renderer) {
+            const RendererStats& rs = renderer->getStats();
+            if (rs.named_target_draws || rs.target_sampled_draws || rs.blended_draws)
+                fprintf(stderr,
+                        "[gpu] translated draws: %llu named-target, %llu sampling a rendered "
+                        "target, %llu blended\n",
+                        (unsigned long long)rs.named_target_draws,
+                        (unsigned long long)rs.target_sampled_draws,
+                        (unsigned long long)rs.blended_draws);
             renderer->shutdown();
             renderer.reset();
         }
@@ -253,7 +261,8 @@ struct P2GpuContext {
         return true;
     }
 
-    /* Headless only: the last presented frame, top row first, B8G8R8A8. */
+    /* Headless only: the target of the last translated draw (the named target if that draw
+     * rendered into one, else the headless target), top row first, B8G8R8A8. */
     bool readPixels(void* out, size_t bytes) {
         std::lock_guard<std::mutex> lock(mutex);
         return readPixelsLocked(out, bytes);
@@ -311,12 +320,32 @@ struct P2GpuContext {
             snprintf(last_error, sizeof(last_error), "No headless target to read");
             return false;
         }
-        const VkDeviceSize need = (VkDeviceSize)head_image.extent.width *
-                                  (VkDeviceSize)head_image.extent.height * 4u;
+        /* The last translated draw's target is the picture the guest's own chain last wrote;
+         * when that draw was not a named target, the headless target is the frame. */
+        Renderer::RenderTargetInfo named_target;
+        const bool have_named = renderer->lastRenderTarget(named_target);
+        VkImage src_image = have_named ? named_target.image : head_image.image;
+        const VkImageLayout src_layout = have_named ? named_target.layout
+                                                    : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        const uint32_t src_width = have_named ? named_target.width : head_image.extent.width;
+        const uint32_t src_height = have_named ? named_target.height : head_image.extent.height;
+        const VkDeviceSize need = (VkDeviceSize)src_width * src_height * 4u;
         if (!out || bytes < need) {
             snprintf(last_error, sizeof(last_error), "Readback buffer is %zu bytes, need %llu",
                      bytes, (unsigned long long)need);
             return false;
+        }
+        if (have_named) {
+            const RendererStats& rs = renderer->getStats();
+            fprintf(stderr,
+                    "[gpu] readback reads named target 0x%llx: %llu named-target draw(s), "
+                    "%llu sampling a rendered target, %llu blended\n",
+                    (unsigned long long)named_target.gpu_addr,
+                    (unsigned long long)rs.named_target_draws,
+                    (unsigned long long)rs.target_sampled_draws,
+                    (unsigned long long)rs.blended_draws);
+            if (getenv("P2_GPU_DRAW_TRACE"))
+                renderer->dumpRecentDraws();
         }
 
         VkBuffer buffer = VK_NULL_HANDLE;
@@ -367,26 +396,29 @@ struct P2GpuContext {
         VkCommandBuffer cmd = beginOneTime();
         VkImageMemoryBarrier barrier = {};
         barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        barrier.oldLayout = src_layout;
         barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        barrier.image = head_image.image;
-        barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        barrier.image = src_image;
+        barrier.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
         barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         barrier.subresourceRange.levelCount = 1;
         barrier.subresourceRange.layerCount = 1;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barrier);
 
         VkBufferImageCopy region = {};
         region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         region.imageSubresource.layerCount = 1;
-        region.imageExtent = {head_image.extent.width, head_image.extent.height, 1};
-        vkCmdCopyImageToBuffer(cmd, head_image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        region.imageExtent = {src_width, src_height, 1};
+        vkCmdCopyImageToBuffer(cmd, src_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                buffer, 1, &region);
         const VkResult result = endOneTime(cmd);
+        if (result == VK_SUCCESS && have_named)
+            renderer->setRenderTargetLayout(named_target.gpu_addr,
+                                            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 
         if (result == VK_SUCCESS && mapped)
             memcpy(out, mapped, (size_t)need);

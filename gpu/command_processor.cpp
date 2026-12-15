@@ -19,6 +19,7 @@
 #include <cstring>
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <map>
 #include <vector>
 #include <sys/stat.h>
@@ -36,6 +37,7 @@ bool PipelineKey::operator==(const PipelineKey& other) const {
            vertex_attribute_count == other.vertex_attribute_count &&
            dynamic_viewport == other.dynamic_viewport &&
            dynamic_scissor == other.dynamic_scissor &&
+           blend_enable == other.blend_enable &&
            memcmp(vertex_bindings.data(), other.vertex_bindings.data(),
                   sizeof(VertexBinding) * vertex_binding_count) == 0 &&
            memcmp(vertex_attributes.data(), other.vertex_attributes.data(),
@@ -51,6 +53,7 @@ size_t PipelineKeyHash::operator()(const PipelineKey& key) const {
     mix(static_cast<uint64_t>(key.rt_format));
     mix(key.rt_count);
     mix(static_cast<uint64_t>(key.topology));
+    mix(key.blend_enable ? 1u : 0u);
     for (uint32_t i = 0; i < key.vertex_binding_count; i++) {
         mix(key.vertex_bindings[i].binding);
         mix(key.vertex_bindings[i].stride);
@@ -885,6 +888,38 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
     draw.indices = indices.data();
     draw.index_count = index_count;
     draw.primitive_type = state_.pipeline.primitive_type;
+    /* CB_COLOR0_BASE holds the target in 256-byte units: the GPU byte address is value << 8
+     * (libgnmdriver.c xform_scanout_of and the (dt) target routing measurement). */
+    draw.target_gpu_addr =
+        static_cast<uint64_t>(state_.pipeline.rt.base_address) << 8;
+    draw.blend_enable = state_.pipeline.blend_enable;
+    /* The guest viewport (PA_CL_VPORT_XSCALE..YOFFSET, logical 1920x1080 pixels) is applied
+     * only when all four registers were written with values that describe a real surface.  A
+     * zero or packet-shaped value keeps the diagnostic full-canvas NDC viewport the earlier
+     * tests were written against. */
+    {
+        const bool vp_written =
+            state_.context_regs.count(static_cast<uint32_t>(RegAddr::PA_CL_VPORT_XSCALE)) &&
+            state_.context_regs.count(static_cast<uint32_t>(RegAddr::PA_CL_VPORT_XOFFSET)) &&
+            state_.context_regs.count(static_cast<uint32_t>(RegAddr::PA_CL_VPORT_YSCALE)) &&
+            state_.context_regs.count(static_cast<uint32_t>(RegAddr::PA_CL_VPORT_YOFFSET));
+        const float xs = state_.pipeline.viewport_xscale;
+        const float xo = state_.pipeline.viewport_xoffset;
+        const float ys = state_.pipeline.viewport_yscale;
+        const float yo = state_.pipeline.viewport_yoffset;
+        const bool sane = std::isfinite(xs) && std::isfinite(xo) && std::isfinite(ys) &&
+                          std::isfinite(yo) && xs != 0.0f && ys != 0.0f &&
+                          std::fabs(xs) <= 8192.0f && std::fabs(xo) <= 16384.0f &&
+                          std::fabs(ys) <= 8192.0f && std::fabs(yo) <= 16384.0f;
+        if (vp_written && sane) {
+            draw.guest_viewport = true;
+            draw.viewport_xscale = xs;
+            draw.viewport_xoffset = xo;
+            draw.viewport_yscale = ys;
+            draw.viewport_yoffset = yo;
+        }
+    }
+    draw.sampled_target_addr = ps.uses_texture ? renderer_->boundTargetTexture() : 0;
 
     char err[160] = {0};
     if (!renderer_->drawTranslated(draw, err, sizeof err)) {
@@ -1103,6 +1138,22 @@ bool CommandProcessor::bindGuestTextureForDraw(uint32_t srsrc, uint32_t ssamp) {
         return false;
     }
 
+    /* A T# whose base names a colour target the translated path has already rendered into
+     * samples that rendered image (the guest's own render-to-texture chain) instead of
+     * detiling guest memory. */
+    if (renderer_->hasRenderTarget(image.base)) {
+        cached_bc3_valid_ = false;
+        char err[160] = {0};
+        if (!renderer_->bindTargetTexture(image.base, &sampler, err, sizeof err)) {
+            fprintf(stderr, "[resources] SH 0x%02x T#: render target 0x%llx: %s\n", tbase,
+                    (unsigned long long)image.base, err[0] ? err : "bind failed");
+            return false;
+        }
+        guest_texture_source_nonblack_ = true;
+        state_.pipeline.dirty = true;
+        return true;
+    }
+
     if (guestImageIsThin1DBC3(image)) {
         if (cached_bc3_valid_ && memcmp(cached_bc3_t_, td, sizeof td) == 0 &&
             memcmp(cached_bc3_s_, sd, sizeof sd) == 0)
@@ -1310,14 +1361,16 @@ void CommandProcessor::writeContextReg(uint32_t reg, uint32_t value) {
         case static_cast<uint32_t>(RegAddr::PA_CL_VPORT_YOFFSET):
             state_.pipeline.viewport_yoffset = std::bit_cast<float>(value);
             break;
+        case static_cast<uint32_t>(RegAddr::CB_BLEND0_CONTROL):
+            state_.pipeline.blend_control = value;
+            state_.pipeline.blend_enable = ((value >> 30) & 1u) != 0u;
+            state_.pipeline.dirty = true;
+            break;
         case static_cast<uint32_t>(RegAddr::PA_CL_VPORT_ZSCALE):
             state_.pipeline.viewport_zscale = std::bit_cast<float>(value);
             break;
         case static_cast<uint32_t>(RegAddr::PA_CL_VPORT_ZOFFSET):
             state_.pipeline.viewport_zoffset = std::bit_cast<float>(value);
-            break;
-        case static_cast<uint32_t>(RegAddr::VGT_PRIMITIVE_TYPE):
-            state_.pipeline.primitive_type = value;
             break;
     }
 }
@@ -1328,6 +1381,13 @@ void CommandProcessor::writeConfigReg(uint32_t reg, uint32_t value) {
 
 void CommandProcessor::writeUConfigReg(uint32_t reg, uint32_t value) {
     state_.uconfig_regs[reg] = value;
+    /* VGT_PRIMITIVE_TYPE lives in the uconfig file at 0x242 and the guest writes it with
+     * SET_UCONFIG_REG.  Reading it only in writeContextReg (which SET_UCONFIG_REG never
+     * calls) left every translated draw on the default 6 = triangle strip: a six-index
+     * triangle list assembled as a strip drew its shared triangle twice, which shows as a
+     * double-blended half on any blended quad. */
+    if (reg == static_cast<uint32_t>(RegAddr::VGT_PRIMITIVE_TYPE))
+        state_.pipeline.primitive_type = value;
 }
 
 uint32_t CommandProcessor::readShReg(uint32_t reg) const {

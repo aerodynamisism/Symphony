@@ -52,12 +52,12 @@
   "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and composes the guest's own front-end draws; the presented frame is the guest's composite and its own image is the title screen at colour ratio 0.949 over 10 dumped frames, every one of them 100.0 % lit. Gate 3 is NOT MET. The software sampler now obeys the filter the guest's own sampler descriptor asks for - both S# words this title binds read bilinear - so the cloud layer is smooth where the point sample left 4x4 blocks. What is left is fidelity and rate: every text run loses its leading capital (LAY, LECTRONIC, RTS, NC.), which (lk) proved the guest never submits as a cell at all (B63), and the title phase runs at 7.8 flips/s because its blended full-target fades go through the per-pixel loop.",
   "points": [
    "SELF/ELF, container, relocations, entry, HLE runtime, syscall: all at or above 99 %",
-   "GPU: 100 % - the title page is the guest's own composite, 10 of 10 dumped frames at 100.0 % lit and median 1,293 colours against the reference's 1,362. The sampler now filters as the guest asks (bilinear, measured on 68,578 sampled draws), so the cloud layer is smooth; the remaining fidelity defect is that every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.), which the guest never submits (B63).",
+   "GPU: 100 % - the title page is the guest's own composite, 10 of 10 dumped frames at 100.0 % lit and median 1,293 colours against the reference's 1,362. The sampler now filters as the guest asks (bilinear, measured on 68,578 sampled draws), so the cloud layer is smooth; the remaining fidelity defect is that every text run loses its leading cell (LAY, LECTRONIC, RTS, NC.), which the guest never submits (B63). The translated Vulkan path now renders the same title chain into the guest's named targets; at flip 450 its 320x200 capture is the title (543 quantised colours, 100.0 % lit), but the presenter still reads the software page.",
    "Audio/input/save/profile: the pad is polled for the whole run and save reads, dialogs and ATRAC9 work. A Cross press sets OrbisProfileData+0xb0 bit 1 at 0x403b154a and the App pump 0x40014030 runs; the switch then cycles 0 -> 1 -> 2 -> 5 -> 2, and the screen install (state 4) needs the profile job's phase 3, which is never written.",
-   "Next: make the translated path cover the whole title scene, then use its target as the present source; the flip still reads the software composed page."
+   "Next: wire the translated flip target (0x1fc768000 at the title) into sceVideoOutSubmitFlip so the presenter reads the Vulkan-rendered target instead of the software composed page, then verify full 1920x1080 output."
   ]
  },
- "stop": "(ou) translated draws now use the guest's primitive topology: a four-index triangle strip is a quad, not one triangle, so the 320x200 readback covers all 64,000 pixels (it was 32,000, half the target) and matches the source at mean 6.97. The presenter still reads the software composed page; at flip 200 the translated target is one white colour, so it is not the title.",
+ "stop": "(ov) translated draws now render the title chain: named CB_COLOR0_BASE targets (persistent, first-use clear, LOAD), target sampling by T# base match, SrcAlpha/OneMinusSrcAlpha blend from CB_BLEND0_CONTROL bit 30 and the guest viewport. At flip 450 the readback reads the flip target 0x1fc768000 (22,676 named-target draws, 554 target-sampling, 21,703 blended) and the 320x200 capture is the title screen (blue Peggle, orange 2; 31,154 raw / 543 quantised colours, 100.0 % lit). The presenter still reads the software composed page.",
  "layers": [
   {
    "name": "SELF / ELF loading",
@@ -104,8 +104,8 @@
   {
    "name": "GPU (software composition)",
    "value": 100,
-   "detail": "(ou) translated draws use the guest's VGT_PRIMITIVE_TYPE (4 list, 6 strip; other values refused), so four-index strips cover their full quad. Real 320x200 readback: 64,000 drawn (was 32,000, half the target), mean 6.97 against the source, 3 modules / 24,227 hits.",
-   "gap": "translated coverage of the whole title scene; presenter still software; wider GCN (B71)"
+   "detail": "(ov) named CB_COLOR0_BASE targets, target sampling, blend and guest viewport run in translated draws; flip-450 target is the title (543 colours, 100.0 % lit).",
+   "gap": "presenter still reads software page; B63 leading cell; wider GCN (B71)"
   },
   {
    "name": "Audio, input, save, profile",
@@ -114,11 +114,11 @@
    "gap": "no guest thread is parked in a completable HLE call; the profile's arm 0x403af0e0 and the pump 0x40014030 stay at 0 hits because the title's app layer never starts."
   }
  ],
- "next_measurement": "Make the translated path draw the whole title scene, then use its target as the present source; the flip still reads the software composed page.",
+ "next_measurement": "Wire the translated flip target (0x1fc768000 at the title) into sceVideoOutSubmitFlip so the presenter reads the Vulkan-rendered target instead of the software composed page, then verify full 1920x1080 output.",
  "verified": [
-  "(om) ctest 37/37; gnm_hle translates guest-shaped GCN shaders via the HLE export, spirv-val ok, TL R252/63/0, 36000 px - host-only.",
   "(ot) ctest 40/40; PS block binding 2, 3 modules, 24,311 hits; two PS draws red 255/64 through one module - guest-verified.",
-  "(ou) ctest 40/40; four-index strip 36,000 and full target 64,000 px; real readback 64,000, mean 6.97, 3 modules - guest-verified."
+  "(ou) ctest 40/40; four-index strip 36,000 and full target 64,000 px; real readback 64,000, mean 6.97, 3 modules - guest-verified.",
+  "(ov) ctest 40/40; named-target/blend/viewport test; flip-450 target is the title (543 colours, 100.0 % lit) - guest-verified."
  ],
  "phases": [
   {

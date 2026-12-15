@@ -10,6 +10,16 @@ State legend: **done**, **in progress**, **queued**.
 
 ## Current state
 
+- Current stop (ov): **Gate 3 is NOT MET; the translated Vulkan path renders the title chain.**
+  `CB_COLOR0_BASE` named targets (persistent images, first-use clear, LOAD), target sampling via
+  T# base match, SrcAlpha/OneMinusSrcAlpha blend from `CB_BLEND0_CONTROL` bit 30 and the guest
+  viewport now run in the translated path; `VGT_PRIMITIVE_TYPE` moved to `writeUConfigReg`.
+  Real run at flip 450: readback reads flip target `0x1fc768000` with 22,676 named-target draws,
+  554 target-sampling and 21,703 blended draws; the captured 320x200 target is the title (543
+  quantised colours, 100.0 % lit). The presenter still reads the software composed page. Next:
+  wire the translated flip target `0x1fc768000` at the title into `sceVideoOutSubmitFlip` so the
+  presenter reads the Vulkan-rendered target instead of the software composed page, then verify
+  full 1920x1080 output.
 - Current stop (od): **Gate 3 is NOT MET; the presented title now filters as the guest asks.** The
   software sampler read every draw at the nearest texel while the draw's own sampler descriptor asks for
   bilinear: both S# words this title binds read `xy_mag_filter` 1 / `xy_min_filter` 1 over 68,578 sampled

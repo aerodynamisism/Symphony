@@ -135,8 +135,24 @@ Local fixes recorded
   VGT_PRIMITIVE_TYPE into TranslatedDraw and the pipeline key.  Value 4 maps to
   VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST and 6 to TRIANGLE_STRIP; any other value is refused by
   number.  Before this, translated draws always used a triangle list, so a four-index guest strip
-  drew one triangle and half its quad.  The mapping is local: the reference sweep (docs/
+  drew one triangle and half its quad.  The mapping   is local: the reference sweep (docs/
   BLOCKER-REFERENCES.md (ou)) found the register and its PRIM_TYPE field, but no checkout maps
   the values to Vulkan topologies.  src/runtime/modules/libvideoout.c and libgnmdriver.c add the
   read-only P2_GPU_PRESENT_CAPTURE probe (the backend target at a flip); it writes no presented
   byte.
+- 2026-12-15 (ov): renderer.hpp/cpp and command_processor.hpp/cpp add the translated target chain:
+  persistent Vulkan images/framebuffers keyed by CB_COLOR0_BASE (value << 8), first-use clear to
+  transparent black, a LOAD target render pass, layout barriers, sampling of a rendered target
+  when a T# base matches a target (self-sampling refused), SrcAlpha/OneMinusSrcAlpha blending from
+  CB_BLEND0_CONTROL bit 30, the guest PA_CL_VPORT_* viewport (0x10F..0x112), and a guest-sampler
+  cache.  The sampled-target barrier is applied for every destination, including the headless
+  target.  VGT_PRIMITIVE_TYPE (uconfig 0x242) is now written by writeUConfigReg, not
+  writeContextReg, so translated draws use the guest topology.  p2gpu.cpp reads back the target of
+  the last translated draw (the named target when that draw rendered into one, else the headless
+  target) and dumps its draw counters; P2_GPU_DRAW_TRACE prints the last 48 translated draw
+  summaries.  src/runtime/modules/libvideoout.c fixes the P2_GPU_PRESENT_CAPTURE probe's BGRA ->
+  RGB channel swap before write_png (the (ou) probe wrote B8G8R8A8 bytes as RGB); the rendered
+  target itself was already correct.  The reference sweep for (ov) (docs/BLOCKER-REFERENCES.md
+  (ov)) found no checkout covering a target cache keyed by CB_COLOR0_BASE, target sampling, or the
+  SrcAlpha blend state; these are local implementations and no upstream code was copied.
+

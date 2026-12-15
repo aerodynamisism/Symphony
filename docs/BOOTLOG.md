@@ -24210,3 +24210,98 @@ the guest's last white overlay, not the title. Closing that needs translated cov
 whole title draw list, not a present-source copy. B63 is unchanged: the leading cell is never
 submitted. Next: make the translated path draw the full title scene, then use its target as the
 present source.
+
+## (ov) translated draws render the title chain: named colour targets, target sampling, blend and the guest viewport
+
+**What changed.** A translated draw now routes to the guest's own colour target and samples the
+guest's render-to-texture chain instead of drawing everything into one headless target.
+
+- `gpu/command_processor.cpp:891-922`: `CB_COLOR0_BASE` (context 0x318, 256-byte units) becomes
+  `TranslatedDraw::target_gpu_addr` (`value << 8`); `CB_BLEND0_CONTROL` (0x1E0) bit 30 becomes
+  `blend_enable` (`gpu/command_processor.cpp:1364-1368`, `gpu/command_processor.hpp:97`); the four
+  `PA_CL_VPORT_*` registers (0x10F..0x112, `gpu/command_processor.hpp:90-93`) become the guest
+  viewport when all four were written with finite, non-zero values inside the sanity bounds.
+- `gpu/command_processor.cpp:1141-1155`: a T# whose base names an already rendered target binds
+  that rendered image (`bindTargetTexture`) instead of detiling guest memory. The draw records
+  which target it sampled as `sampled_target_addr`.
+- `gpu/renderer.cpp:1153-1211`: persistent images/framebuffers per target address, created on
+  first use with colour-attachment/sampled/transfer usage; the target render pass loads the
+  existing content (`createTargetRenderPass`, `gpu/renderer.cpp:716-757`), a first use is cleared
+  to transparent black and later draws transition layouts with `recordImageBarrier`
+  (`gpu/renderer.cpp:759-782`, `:1253-1285`), sampled targets move to SHADER_READ_ONLY and a
+  draw that samples its own target is refused. The sampled-target barrier is applied for every
+  draw, including a draw whose destination is the headless target (`CB_COLOR0_BASE` 0).
+  `gpu/renderer.cpp:1288-1315` maps the guest
+  viewport to the configured canvas (x = (xo - xs) * W/1920, y = (yo - ys) * H/1080, negative
+  Y height), and `gpu/renderer.cpp:1028-1037` selects SrcAlpha / OneMinusSrcAlpha (colour) with
+  One / OneMinusSrcAlpha (alpha), ADD, when the guest enables blending. Guest samples use a
+  cached Vulkan sampler per S#.
+- **Register-file bug fixed:** `VGT_PRIMITIVE_TYPE` is a uconfig register written by
+  `SET_UCONFIG_REG` at 0x242, but it was only handled in `writeContextReg`. Every translated draw
+  stayed on the default 6 (triangle strip), so a six-index list quad drew its shared triangle
+  twice and the second half of a blended quad was blended twice. `writeUConfigReg` now updates
+  `primitive_type` (`gpu/command_processor.cpp:1384-1391`).
+- `gpu/p2gpu.cpp:321-355`: the headless readback reads the target of the last translated draw
+  (the named target when it had one, else the headless target), checks the buffer against that
+  target's extent, moves a named target's layout to TRANSFER_SRC_OPTIMAL and logs its draw
+  counts. Diagnostics:
+  `[gpu] first named target`, `[gpu] first blended draw`, `[gpu] first target-sampled draw`,
+  `[gpu] readback reads named target ...`, and `P2_GPU_DRAW_TRACE` prints the last 48 translated
+  draw summaries (`gpu/renderer.cpp:1741-1753`).
+- `src/runtime/modules/libvideoout.c:456-465`: the (ou) `P2_GPU_PRESENT_CAPTURE` probe wrote the
+  backend's B8G8R8A8 readback straight through `write_png`, which treats bytes 0..2 as RGB, so
+  the first title capture appeared red/blue swapped. The probe now swaps R and B before writing;
+  the rendered pixels were correct.
+
+**Tests.** `tests/test_gnm_hle.c:900-1141` adds an eight-step sequence through the real
+`sceGnmSubmitCommandBuffers` export: target A first draw, a LOAD draw inside A, a separate target
+B, A retained, a 50% red blended draw into B, A repainted green, B sampling rendered A (its
+transparent border samples the rendered target, not guest memory), and the headless target
+(`CB_COLOR0_BASE` 0) sampling rendered A (asserting the sampled-target barrier on a non-named
+destination and the readback fallback to the headless target). The probes assert canvas pixels,
+LOAD retention, blend result and target sampling; the run prints
+`[gpu] translated draws: 7 named-target, 2 sampling a rendered target, 1 blended` and
+`ok: named targets, target sampling, guest viewport and blend passed`. Build warning-clean; full
+`ctest --test-dir build` is 40/40.
+
+**Real guest run.** `P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_GPU_PRESENT_CAPTURE=/tmp/ov_gpu450c.png
+P2_GPU_PRESENT_CAPTURE_AT=450 ./build/src/p2boot Game/CUSA00743 --timeout 38`, exit 0: 545 flips
+presented (19.5/s over the presenting span; last 16 flips median 98.2 ms = 10.18 flips/s in the
+title phase). Log:
+
+```
+[gpu] first named target 0x1f9bf8000: viewport guest 960/960 -540/540, blend 0, primitive 6
+[gpu] first blended draw: target 0x1f7cd8000
+[gpu] first target-sampled draw: target 0x1fc768000 samples 0x1f9bf8000
+[gpu] readback reads named target 0x1fc768000: 22676 named-target draw(s), 554 sampling a rendered target, 21703 blended
+[hle] translated present target -> /tmp/ov_gpu450c.png (320x200)
+```
+
+`/tmp/ov_gpu450c.png` is the guest's title screen at 320x200: blue "Peggle", orange "2", the
+rainbow disc, pink cloud backdrop and blue PLAY button, 31,154 raw colours (samples: logo
+B222 G186 R82, "2" B36 G81 R239, button B228 G164 R31). A 32 s capture at flip 400 in one run
+landed on the title's white fade-in frame (one colour, 64,000 pixels), because the fade starts
+near flip 400 in faster runs; at flip 450 the title has settled. A companion run with
+`P2_GPU_DRAW_TRACE=1` (32 s, capture at flip 400) logged 17,784 named-target draws, 544 sampling
+a rendered target and 16,896 blended; its last 48 draws are 45 blended page draws into
+`0x1f9bf8000` (all `viewport guest`) followed by the present copy into `0x1fc768000` sampling
+`0x1f9bf8000` (`viewport guest`, blend 0, primitive 6, 4 indices).
+
+**Reference sweep.** `python3 tools/ref_search.py 'render target cache CB_COLOR0_BASE framebuffer key' 'blend state SrcAlpha OneMinusSrcAlpha pipeline'` reports both queries `NOT COVERED` by all 21 checkouts (ChonkyStation4 .. vulkan-ps4). No checkout maps a target cache / target-sampling key or the SrcAlpha blend state to a Vulkan pipeline; (ou)'s sweep already recorded that no checkout maps the VGT_PRIMITIVE_TYPE values to Vulkan topologies. The target cache, barriers, viewport mapping and blend state are this port's own; no upstream code was copied. Recorded in `docs/BLOCKER-REFERENCES.md` (ov) and `gpu/VENDOR.txt` (ov).
+
+**Reference comparison.** `scripts/headless_probe.sh --seconds 40 --name ov_soft_frames --frames 8 --min-flips 1` ran the unchanged software path (exit 0, flips 17.2/s, 1,019 buffers, 21,278 draws, 8 frames) and `python3 tools/frame_compare.py out/frames/current --against out/frames/reference` measured the software-presented 8-frame title capture at 1,063 median colours (best 1,343, 100.0% lit) against the 240-frame reference's 1,362 (best 1,457, 100.0% lit), colour_ratio 0.780. `scripts/reference_probe.sh` was not rerun: the presenter is unchanged and `out/frames/reference` already holds the emulator capture (240 frames) that `tools/frame_compare.py` compares against. The translated target capture is 320x200 (the backend's configured extent), so `tools/frame_compare.py` reports the shape difference and measures it at its own grid: 543 quantised colours at 100.0% lit against the reference's 1,362 at 100.0% lit (ratio 0.399). Resampled to 320x200 for a direct pixel check, `/tmp/ov_gpu450c.png` differs from reference frame-0120 by mean max-channel 31.4 (median 23; logo box mean 26.7, median 10) and from the software frame-0007 by mean 33.9 (median 26; logo box mean 18.1, median 7); the cloud animation phase differs between the captures, while the logo and button hues match the reference.
+
+frame diff: software-presented 8 frames vs reference at a common 1280x720 grid (tools/frame_compare.py): median_colours 1063 vs 1362, best 1343 vs 1457, median_lit 100.0% vs 100.0%, colour_ratio 0.780; translated target capture at 320x200 vs reference measured at own sizes: 543 colours at 100.0% lit vs 1362 at 100.0% lit; resampled translated-vs-reference frame-0120 mean max-channel difference 31.4 (median 23).
+
+**What differs from previous entry.** (ou) drew into the single headless target and its flip-200
+readback was one white colour; (ov) routes translated draws to the guest's own named targets
+(page `0x1f9bf8000`, flip buffer `0x1fc768000`), samples and blends the rendered chain, and the
+flip-450 readback of `0x1fc768000` is the title screen. The presenter still reads the software
+composed page; the BGRA/RGB swap in the (ou) capture probe is also fixed.
+
+**Remaining.** The presenter is unchanged: `p2_vo_present_flip` still reads the software
+composed page, not the translated target, so B71's presenter half stays open. The translated
+target at flip 450 is the title and the draw trace confirms the chain page -> flip target. Next:
+wire the translated flip target `0x1fc768000` at the title into `sceVideoOutSubmitFlip` so the
+presenter reads the Vulkan-rendered target instead of the software composed page, then verify
+full 1920x1080 output; B63 (the leading cell is never submitted) is unchanged.

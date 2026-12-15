@@ -162,6 +162,17 @@ void Renderer::shutdown() {
     }
     buffers_.clear();
 
+    /* Named render targets own a framebuffer over an image in images_; clear the map before
+     * the image loop destroys the images themselves. */
+    for (auto& [addr, target] : render_targets_) {
+        if (target.framebuffer) vkDestroyFramebuffer(config_.device, target.framebuffer, nullptr);
+    }
+    render_targets_.clear();
+    if (target_render_pass_) {
+        vkDestroyRenderPass(config_.device, target_render_pass_, nullptr);
+        target_render_pass_ = VK_NULL_HANDLE;
+    }
+
     for (auto& image : images_) {
         if (image.image) vkDestroyImage(config_.device, image.image, nullptr);
         if (image.memory) vkFreeMemory(config_.device, image.memory, nullptr);
@@ -169,9 +180,9 @@ void Renderer::shutdown() {
         if (image.sampler) vkDestroySampler(config_.device, image.sampler, nullptr);
     }
     images_.clear();
-    for (VkSampler sampler : guest_samplers_)
+    for (auto& [key, sampler] : guest_sampler_cache_)
         if (sampler) vkDestroySampler(config_.device, sampler, nullptr);
-    guest_samplers_.clear();
+    guest_sampler_cache_.clear();
 
     // Destroy shader modules
     for (auto& [hash, module] : shader_cache_) {
@@ -699,6 +710,73 @@ VkRenderPass Renderer::createRenderPass(VkFormat format) {
     return render_pass;
 }
 
+/* A LOAD pass for persistent named targets: the image already holds the previous draw's
+ * pixels, so only the attachment format, sample count and subpass layout matter for pipeline
+ * compatibility with the CLEAR pass the pipelines were created against. */
+VkRenderPass Renderer::createTargetRenderPass(VkFormat format) {
+    VkAttachmentDescription color_attachment = {};
+    color_attachment.format = format;
+    color_attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    color_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    color_attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    color_attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    color_attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    color_attachment.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    color_attachment.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+    VkAttachmentReference color_ref = {};
+    color_ref.attachment = 0;
+    color_ref.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
+    VkSubpassDescription subpass = {};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &color_ref;
+
+    VkSubpassDependency dependency = {};
+    dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+    dependency.dstSubpass = 0;
+    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.srcAccessMask = 0;
+    dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
+    VkRenderPassCreateInfo render_pass_info = {};
+    render_pass_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    render_pass_info.attachmentCount = 1;
+    render_pass_info.pAttachments = &color_attachment;
+    render_pass_info.subpassCount = 1;
+    render_pass_info.pSubpasses = &subpass;
+    render_pass_info.dependencyCount = 1;
+    render_pass_info.pDependencies = &dependency;
+
+    VkRenderPass render_pass = VK_NULL_HANDLE;
+    if (vkCreateRenderPass(config_.device, &render_pass_info, nullptr, &render_pass) != VK_SUCCESS)
+        return VK_NULL_HANDLE;
+    return render_pass;
+}
+
+void Renderer::recordImageBarrier(VkCommandBuffer cmd, VkImage image,
+                                  VkImageLayout old_layout, VkImageLayout new_layout) {
+    VkImageMemoryBarrier barrier = {};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.oldLayout = old_layout;
+    barrier.newLayout = new_layout;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image;
+    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    barrier.subresourceRange.baseMipLevel = 0;
+    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.baseArrayLayer = 0;
+    barrier.subresourceRange.layerCount = 1;
+    barrier.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                         &barrier);
+}
+
 VkFramebuffer Renderer::createFramebuffer(VkImageView view, VkExtent2D extent) {
     VkFramebufferCreateInfo fb_info = {};
     fb_info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
@@ -924,7 +1002,6 @@ VulkanPipeline Renderer::createGraphicsPipeline(const PipelineKey& key,
     viewport_state.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
     viewport_state.viewportCount = 1;
     viewport_state.scissorCount = 1;
-
     // Rasterizer
     VkPipelineRasterizationStateCreateInfo rasterizer = {};
     rasterizer.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
@@ -946,7 +1023,18 @@ VulkanPipeline Renderer::createGraphicsPipeline(const PipelineKey& key,
     VkPipelineColorBlendAttachmentState color_blend = {};
     color_blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                  VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    color_blend.blendEnable = VK_FALSE;
+    color_blend.blendEnable = key.blend_enable ? VK_TRUE : VK_FALSE;
+    if (key.blend_enable) {
+        /* CB_BLEND0_CONTROL word 0x40000504: color SrcAlpha/OneMinusSrcAlpha, ADD.  The
+         * software composer's blend_row (libgnmdriver.c) writes color*a + dst*(1-a) and
+         * alpha = a + dst_alpha*(1-a), so alpha uses One / OneMinusSrcAlpha. */
+        color_blend.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        color_blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        color_blend.colorBlendOp = VK_BLEND_OP_ADD;
+        color_blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        color_blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        color_blend.alphaBlendOp = VK_BLEND_OP_ADD;
+    }
 
     VkPipelineColorBlendStateCreateInfo color_blend_state = {};
     color_blend_state.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
@@ -1005,10 +1093,7 @@ static uint64_t hashSpirv(const std::vector<uint32_t>& words) {
 }
 
 bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_len) {
-    const VkFramebuffer framebuffer = target_fb_ ? target_fb_ :
-        (config_.swapchain_framebuffers.empty() ? VK_NULL_HANDLE :
-         config_.swapchain_framebuffers[config_.current_frame % config_.swapchain_framebuffers.size()]);
-    if (!config_.device || !framebuffer) {
+    if (!config_.device) {
         snprintf(err, err ? err_len : 0, "No render target");
         return false;
     }
@@ -1036,6 +1121,7 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
     key.ps_hash = hashSpirv(*draw.ps);
     key.rt_format = config_.swapchain_format;
     key.rt_count = 1;
+    key.blend_enable = draw.blend_enable;
     key.vertex_binding_count = draw.binding_count;
     key.vertex_attribute_count = draw.attribute_count;
     for (uint32_t i = 0; i < draw.binding_count; i++) {
@@ -1060,6 +1146,67 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
             return false;
         }
         cached = translated_pipelines_.emplace(hash, created).first;
+    }
+
+    const bool named_target = draw.target_gpu_addr != 0;
+    VkFramebuffer framebuffer = VK_NULL_HANDLE;
+    VkRenderPass render_pass = config_.render_pass;
+    RenderTarget* rt = nullptr;
+    if (named_target) {
+        auto it = render_targets_.find(draw.target_gpu_addr);
+        if (it == render_targets_.end()) {
+            if (!target_render_pass_)
+                target_render_pass_ = createTargetRenderPass(config_.swapchain_format);
+            if (!target_render_pass_) {
+                snprintf(err, err ? err_len : 0, "Target render pass creation failed");
+                return false;
+            }
+            RenderTarget created;
+            created.image = createImage(config_.swapchain_extent.width,
+                                        config_.swapchain_extent.height, config_.swapchain_format,
+                                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                            VK_IMAGE_USAGE_SAMPLED_BIT |
+                                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                            VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (!created.image.image || !created.image.view) {
+                snprintf(err, err ? err_len : 0, "Render target 0x%llx image creation failed",
+                         (unsigned long long)draw.target_gpu_addr);
+                return false;
+            }
+            VkFramebufferCreateInfo fb_info = {};
+            fb_info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+            fb_info.renderPass = target_render_pass_;
+            fb_info.attachmentCount = 1;
+            fb_info.pAttachments = &created.image.view;
+            fb_info.width = config_.swapchain_extent.width;
+            fb_info.height = config_.swapchain_extent.height;
+            fb_info.layers = 1;
+            if (vkCreateFramebuffer(config_.device, &fb_info, nullptr, &created.framebuffer) !=
+                VK_SUCCESS) {
+                snprintf(err, err ? err_len : 0, "Render target 0x%llx framebuffer creation failed",
+                         (unsigned long long)draw.target_gpu_addr);
+                return false;
+            }
+            it = render_targets_.emplace(draw.target_gpu_addr, created).first;
+        }
+        rt = &it->second;
+        framebuffer = rt->framebuffer;
+        render_pass = target_render_pass_;
+        if (draw.sampled_target_addr == draw.target_gpu_addr) {
+            snprintf(err, err ? err_len : 0, "translated draw: target 0x%llx samples itself",
+                     (unsigned long long)draw.target_gpu_addr);
+            return false;
+        }
+    } else {
+        framebuffer = target_fb_ ? target_fb_ :
+            (config_.swapchain_framebuffers.empty() ? VK_NULL_HANDLE :
+             config_.swapchain_framebuffers[config_.current_frame %
+                                            config_.swapchain_framebuffers.size()]);
+    }
+    if (!framebuffer) {
+        snprintf(err, err ? err_len : 0, "No render target");
+        return false;
     }
 
     const size_t frame = config_.current_frame;
@@ -1087,6 +1234,8 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
         return false;
     }
 
+    RenderTarget* sampled_rt = nullptr;
+    VkImageLayout sampled_new_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkClearValue clear = {};
     clear.color.float32[0] = 0.1f;
     clear.color.float32[1] = 0.2f;
@@ -1094,16 +1243,67 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
     clear.color.float32[3] = 1.0f;
     VkRenderPassBeginInfo rp_info = {};
     rp_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    rp_info.renderPass = config_.render_pass;
+    rp_info.renderPass = render_pass;
     rp_info.framebuffer = framebuffer;
     rp_info.renderArea.extent = config_.swapchain_extent;
-    rp_info.clearValueCount = 1;
-    rp_info.pClearValues = &clear;
+    if (named_target && rt) {
+        /* A named target's content persists across draws: only its first use is cleared (to
+         * transparent black); every later draw accumulates into it through a LOAD pass. */
+        if (!rt->cleared) {
+            recordImageBarrier(cmd, rt->image.image, VK_IMAGE_LAYOUT_UNDEFINED,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            VkClearColorValue zero = {};
+            VkImageSubresourceRange range = {};
+            range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            range.levelCount = 1;
+            range.layerCount = 1;
+            vkCmdClearColorImage(cmd, rt->image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 &zero, 1, &range);
+            recordImageBarrier(cmd, rt->image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        } else if (rt->image.layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+            recordImageBarrier(cmd, rt->image.image, rt->image.layout,
+                               VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        }
+        rp_info.clearValueCount = 0;
+        rp_info.pClearValues = nullptr;
+    } else {
+        rp_info.clearValueCount = 1;
+        rp_info.pClearValues = &clear;
+    }
+    /* A draw bound to a named target samples that target through its sampled-target branch;
+     * a draw bound to the headless/swapchain target can still sample a rendered named target.
+     * The sampled image's barrier belongs to the draw, not to the destination, so move it to
+     * SHADER_READ_ONLY regardless of which framebuffer this draw uses. */
+    if (draw.sampled_target_addr != 0) {
+        auto sit = render_targets_.find(draw.sampled_target_addr);
+        if (sit != render_targets_.end()) {
+            sampled_rt = &sit->second;
+            if (sampled_rt->image.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+                recordImageBarrier(cmd, sampled_rt->image.image, sampled_rt->image.layout,
+                                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                sampled_new_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            }
+        }
+    }
     vkCmdBeginRenderPass(cmd, &rp_info, VK_SUBPASS_CONTENTS_INLINE);
 
     VkViewport viewport = {};
-    viewport.width = (float)config_.swapchain_extent.width;
-    viewport.height = (float)config_.swapchain_extent.height;
+    if (draw.guest_viewport &&
+        (draw.viewport_xscale != 0.0f || draw.viewport_xoffset != 0.0f)) {
+        /* GCN viewport: x = ndc*xscale + xoffset in 1920x1080 pixels (top-left origin),
+         * mapped onto the diagnostic canvas.  The guest's Y scale is negative, which is a
+         * negative Vulkan viewport height. */
+        const float cx = (float)config_.swapchain_extent.width / 1920.0f;
+        const float cy = (float)config_.swapchain_extent.height / 1080.0f;
+        viewport.x = (draw.viewport_xoffset - draw.viewport_xscale) * cx;
+        viewport.y = (draw.viewport_yoffset - draw.viewport_yscale) * cy;
+        viewport.width = 2.0f * draw.viewport_xscale * cx;
+        viewport.height = 2.0f * draw.viewport_yscale * cy;
+    } else {
+        viewport.width = (float)config_.swapchain_extent.width;
+        viewport.height = (float)config_.swapchain_extent.height;
+    }
     viewport.maxDepth = 1.0f;
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     VkRect2D scissor = {};
@@ -1162,6 +1362,48 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
     if (vkWaitForFences(config_.device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
         snprintf(err, err ? err_len : 0, "Translated draw fence wait failed");
         return false;
+    }
+    last_target_addr_ = draw.target_gpu_addr;
+    if (named_target && rt) {
+        rt->image.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        rt->cleared = true;
+        if (stats_.named_target_draws == 0)
+            fprintf(stderr,
+                    "[gpu] first named target 0x%llx: viewport %s %g/%g %g/%g, blend %d, "
+                    "primitive %u\n",
+                    (unsigned long long)draw.target_gpu_addr,
+                    draw.guest_viewport ? "guest" : "legacy", draw.viewport_xscale,
+                    draw.viewport_xoffset, draw.viewport_yscale, draw.viewport_yoffset,
+                    draw.blend_enable ? 1 : 0, draw.primitive_type);
+        stats_.named_target_draws++;
+    }
+    if (sampled_rt && sampled_new_layout != VK_IMAGE_LAYOUT_UNDEFINED)
+        sampled_rt->image.layout = sampled_new_layout;
+    if (draw.sampled_target_addr != 0) {
+        if (stats_.target_sampled_draws == 0 && sampled_rt)
+            fprintf(stderr, "[gpu] first target-sampled draw: target 0x%llx samples 0x%llx\n",
+                    (unsigned long long)draw.target_gpu_addr,
+                    (unsigned long long)draw.sampled_target_addr);
+        stats_.target_sampled_draws++;
+    }
+    if (draw.blend_enable) {
+        if (stats_.blended_draws == 0)
+            fprintf(stderr, "[gpu] first blended draw: target 0x%llx\n",
+                    (unsigned long long)draw.target_gpu_addr);
+        stats_.blended_draws++;
+    }
+    {
+        DrawSummary sum;
+        sum.target = draw.target_gpu_addr;
+        sum.sampled = draw.sampled_target_addr;
+        sum.primitive = draw.primitive_type;
+        sum.index_count = draw.index_count;
+        sum.blend = draw.blend_enable;
+        sum.guest_viewport = draw.guest_viewport;
+        recent_draws_[recent_draw_next_] = sum;
+        recent_draw_next_ = (recent_draw_next_ + 1) % recent_draws_.size();
+        if (recent_draw_count_ < recent_draws_.size())
+            recent_draw_count_++;
     }
     config_.current_frame = (config_.current_frame + 1) % config_.max_frames_in_flight;
     stats_.draws_submitted++;
@@ -1409,17 +1651,109 @@ bool Renderer::bindTextureFormat(const void* data, size_t bytes, uint32_t width,
     }
     VkSampler guest_sampler = VK_NULL_HANDLE;
     if (sampler) {
-        guest_sampler = createGuestSampler(config_.device, *sampler);
+        guest_sampler = getOrCreateGuestSampler(*sampler);
         if (!guest_sampler) {
             snprintf(err, err ? err_len : 0, "Guest sampler creation failed");
             return false;
         }
-        guest_samplers_.push_back(guest_sampler);
     }
     updateImageFromGuest(bound_image_, static_cast<const uint8_t*>(data), 0, bytes);
+    bound_target_addr_ = 0;
     writeTextureBinding(bound_image_.view, sampler ? guest_sampler : bound_image_.sampler);
     stats_.descriptor_sets_updated++;
     return true;
+}
+
+VkSampler Renderer::getOrCreateGuestSampler(const GuestSamplerDescriptor& s) {
+    uint64_t key = 1469598103934665603ull;
+    auto mix = [&key](uint64_t v) {
+        key ^= v;
+        key *= 1099511628211ull;
+    };
+    for (uint32_t i = 0; i < 4u; i++)
+        mix(s.raw[i]);
+    mix(s.clamp_x);
+    mix(s.clamp_y);
+    mix(s.clamp_z);
+    mix(s.max_aniso);
+    mix(s.mag_filter);
+    mix(s.min_filter);
+    mix(s.mip_filter);
+    mix(s.min_lod);
+    mix(s.max_lod);
+    mix(s.border_color);
+    auto it = guest_sampler_cache_.find(key);
+    if (it != guest_sampler_cache_.end())
+        return it->second;
+    VkSampler sampler = createGuestSampler(config_.device, s);
+    if (sampler)
+        guest_sampler_cache_.emplace(key, sampler);
+    return sampler;
+}
+
+bool Renderer::hasRenderTarget(uint64_t gpu_addr) const {
+    if (!gpu_addr)
+        return false;
+    auto it = render_targets_.find(gpu_addr);
+    return it != render_targets_.end() && it->second.image.image != VK_NULL_HANDLE;
+}
+
+bool Renderer::bindTargetTexture(uint64_t gpu_addr, const GuestSamplerDescriptor* sampler,
+                                 char* err, size_t err_len) {
+    auto it = render_targets_.find(gpu_addr);
+    if (it == render_targets_.end() || !it->second.image.view) {
+        snprintf(err, err ? err_len : 0, "no rendered target at 0x%llx",
+                 (unsigned long long)gpu_addr);
+        return false;
+    }
+    VkSampler guest_sampler = VK_NULL_HANDLE;
+    if (sampler) {
+        guest_sampler = getOrCreateGuestSampler(*sampler);
+        if (!guest_sampler) {
+            snprintf(err, err ? err_len : 0, "Guest sampler creation failed");
+            return false;
+        }
+    }
+    bound_target_addr_ = gpu_addr;
+    writeTextureBinding(it->second.image.view,
+                        sampler ? guest_sampler : it->second.image.sampler);
+    stats_.descriptor_sets_updated++;
+    return true;
+}
+
+bool Renderer::lastRenderTarget(RenderTargetInfo& out) const {
+    if (!last_target_addr_)
+        return false;
+    auto it = render_targets_.find(last_target_addr_);
+    if (it == render_targets_.end() || !it->second.image.image)
+        return false;
+    out.image = it->second.image.image;
+    out.format = it->second.image.format;
+    out.width = it->second.image.extent.width;
+    out.height = it->second.image.extent.height;
+    out.layout = it->second.image.layout;
+    out.gpu_addr = last_target_addr_;
+    return true;
+}
+
+void Renderer::setRenderTargetLayout(uint64_t gpu_addr, VkImageLayout layout) {
+    auto it = render_targets_.find(gpu_addr);
+    if (it != render_targets_.end())
+        it->second.image.layout = layout;
+}
+
+void Renderer::dumpRecentDraws() const {
+    fprintf(stderr, "[gpu] last %zu translated draw(s):\n", recent_draw_count_);
+    const size_t n = recent_draws_.size();
+    size_t at = (recent_draw_next_ + n - recent_draw_count_) % n;
+    for (size_t i = 0; i < recent_draw_count_; i++) {
+        const DrawSummary& d = recent_draws_[at];
+        fprintf(stderr,
+                "[gpu]   draw target 0x%llx sample 0x%llx blend %d prim %u indices %u viewport %s\n",
+                (unsigned long long)d.target, (unsigned long long)d.sampled, d.blend ? 1 : 0,
+                d.primitive, d.index_count, d.guest_viewport ? "guest" : "legacy");
+        at = (at + 1) % n;
+    }
 }
 
 // Upload a guest-surface's bytes into an image through a host-visible staging

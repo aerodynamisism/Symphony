@@ -84,6 +84,9 @@ struct PipelineKey {
     bool dynamic_viewport = true;
     bool dynamic_scissor = true;
 
+    // Guest CB_BLEND0_CONTROL enable (bit 30): source-over alpha blend.
+    bool blend_enable = false;
+
     bool operator==(const PipelineKey& other) const;
     bool operator!=(const PipelineKey& other) const { return !(*this == other); }
 };
@@ -145,6 +148,9 @@ struct RendererStats {
     uint64_t pipelines_created = 0;
     uint64_t descriptor_sets_updated = 0;
     uint64_t memory_allocated_bytes = 0;
+    uint64_t named_target_draws = 0;
+    uint64_t target_sampled_draws = 0;
+    uint64_t blended_draws = 0;
     double gpu_time_ms = 0.0;
 };
 
@@ -203,6 +209,29 @@ public:
                            VkFormat format, char* err, size_t err_len,
                            const GuestSamplerDescriptor* sampler = nullptr);
 
+    /* Named colour targets: a translated draw whose guest CB_COLOR0_BASE is non-zero renders
+     * into a persistent image keyed by that address (value << 8) instead of the single
+     * headless target.  A T# whose base names one of these targets samples the rendered
+     * image rather than detiling guest memory. */
+    bool hasRenderTarget(uint64_t gpu_addr) const;
+    bool bindTargetTexture(uint64_t gpu_addr, const GuestSamplerDescriptor* sampler,
+                           char* err, size_t err_len);
+    uint64_t boundTargetTexture() const { return bound_target_addr_; }
+
+    struct RenderTargetInfo {
+        VkImage image = VK_NULL_HANDLE;
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        uint64_t gpu_addr = 0;
+    };
+    /* Copies the last named target a translated draw rendered into. */
+    bool lastRenderTarget(RenderTargetInfo& out) const;
+    void setRenderTargetLayout(uint64_t gpu_addr, VkImageLayout layout);
+    /* Diagnostic: print the last translated draws (target, sampled target, blend, primitive). */
+    void dumpRecentDraws() const;
+
     /* A draw driven by translated guest shader programs.  The vertex layout is decoded from
      * the V# descriptors in the submitted stream; the vertex streams are the guest's own
      * bytes.  The pipeline is built from the two SPIR-V modules (already validated by the
@@ -233,6 +262,20 @@ public:
          * guest's topology: a four-index triangle strip on a triangle-list pipeline draws
          * only its first triangle. */
         uint32_t primitive_type = 6;
+        /* Guest CB_COLOR0_BASE (context 0x318) as the GPU byte address it names (value << 8).
+         * Zero keeps the single headless/swapchain target of the bootstrap path. */
+        uint64_t target_gpu_addr = 0;
+        /* Guest CB_BLEND0_CONTROL enable bit (30): SrcAlpha / OneMinusSrcAlpha. */
+        bool blend_enable = false;
+        /* Guest PA_CL_VPORT_* when the stream wrote a sane 1920x1080 viewport. */
+        bool guest_viewport = false;
+        float viewport_xscale = 0.0f;
+        float viewport_xoffset = 0.0f;
+        float viewport_yscale = 0.0f;
+        float viewport_yoffset = 0.0f;
+        /* Named target the pixel stage samples this draw (0 if none): its layout moves to
+         * SHADER_READ_ONLY; a draw that samples its own target is refused. */
+        uint64_t sampled_target_addr = 0;
     };
     bool drawTranslated(const TranslatedDraw& draw, char* err, size_t err_len);
 
@@ -309,10 +352,33 @@ private:
     VulkanBuffer ibuf_;
     VulkanImage white_image_;
     VulkanImage bound_image_;
-    /* Guest S# samplers created for the translated sampler path.  They are
-     * separate from VulkanImage::sampler so the default image sampler stays
-     * valid for the bootstrap path. */
-    std::vector<VkSampler> guest_samplers_;
+    /* Guest S# samplers created for the translated sampler path, cached by descriptor
+     * fields so repeated binds do not create a sampler per draw. */
+    std::unordered_map<uint64_t, VkSampler> guest_sampler_cache_;
+    VkSampler getOrCreateGuestSampler(const GuestSamplerDescriptor& s);
+
+    /* Persistent colour targets routed by guest CB_COLOR0_BASE.  Images are owned by
+     * images_ (createImage tracks them); the map owns only the framebuffer copy. */
+    struct RenderTarget {
+        VulkanImage image;
+        VkFramebuffer framebuffer = VK_NULL_HANDLE;
+        bool cleared = false;
+    };
+    std::unordered_map<uint64_t, RenderTarget> render_targets_;
+    struct DrawSummary {
+        uint64_t target = 0;
+        uint64_t sampled = 0;
+        uint32_t primitive = 0;
+        uint32_t index_count = 0;
+        bool blend = false;
+        bool guest_viewport = false;
+    };
+    std::array<DrawSummary, 48> recent_draws_{};
+    size_t recent_draw_count_ = 0;
+    size_t recent_draw_next_ = 0;
+    uint64_t last_target_addr_ = 0;
+    uint64_t bound_target_addr_ = 0;
+    VkRenderPass target_render_pass_ = VK_NULL_HANDLE;
 
     /* Translated-shader draws: one cached pipeline per shader/layout key and one host vertex
      * buffer per active binding. */
@@ -333,7 +399,10 @@ private:
     VkDescriptorSet allocateDescriptorSet(VkDescriptorPool pool,
                                           VkDescriptorSetLayout layout);
     VkRenderPass createRenderPass(VkFormat format);
+    VkRenderPass createTargetRenderPass(VkFormat format);
     VkFramebuffer createFramebuffer(VkImageView view, VkExtent2D extent);
+    void recordImageBarrier(VkCommandBuffer cmd, VkImage image, VkImageLayout old_layout,
+                            VkImageLayout new_layout);
     VkCommandBuffer beginSingleTimeCommands();
     void endSingleTimeCommands(VkCommandBuffer cmd);
     void transitionImageLayout(VkImage image, VkFormat format,

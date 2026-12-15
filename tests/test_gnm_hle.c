@@ -137,6 +137,41 @@ static uint32_t *emit_sampler_sh(uint32_t *p)
     return emit(p, OP_SET_SH_REG, payload, 5u);
 }
 
+/* SET_CONTEXT_REG: reg then n values.  CB_COLOR0_BASE is 0x318 (256-byte units),
+ * CB_BLEND0_CONTROL 0x1E0 (bit 30 enables source-over blend), and PA_CL_VPORT_XSCALE..
+ * YOFFSET 0x10F..0x112 are the guest viewport floats. */
+static uint32_t *emit_context_reg(uint32_t *p, uint32_t reg, const uint32_t *values, uint32_t n)
+{
+    uint32_t payload[6];
+    if (n > 5u)
+        n = 5u;
+    payload[0] = reg;
+    for (uint32_t i = 0; i < n; i++)
+        payload[i + 1u] = values[i];
+    return emit(p, 0x69u, payload, n + 1u);
+}
+
+static uint32_t *emit_target_base(uint32_t *p, uint32_t target_gpu)
+{
+    const uint32_t v = target_gpu >> 8;
+    return emit_context_reg(p, 0x318u, &v, 1u);
+}
+
+static uint32_t *emit_blend_control(uint32_t *p, uint32_t word)
+{
+    return emit_context_reg(p, 0x1E0u, &word, 1u);
+}
+
+static uint32_t *emit_viewport(uint32_t *p, float xs, float xo, float ys, float yo)
+{
+    uint32_t v[4];
+    memcpy(&v[0], &xs, 4u);
+    memcpy(&v[1], &xo, 4u);
+    memcpy(&v[2], &ys, 4u);
+    memcpy(&v[3], &yo, 4u);
+    return emit_context_reg(p, 0x10Fu, v, 4u);
+}
+
 /* VGT_PRIMITIVE_TYPE lives in the uconfig file at 0x242; 4 is a triangle list and 6 a
  * triangle strip.  The six-index test draws are lists. */
 static uint32_t *emit_primitive_type(uint32_t *p, uint32_t type)
@@ -860,6 +895,249 @@ int main(void)
                    "%llu cache hit(s)\n",
                    (unsigned long long)p2_gpu_translated_shader_count(),
                    (unsigned long long)p2_gpu_translated_shader_cache_hits());
+    }
+
+    /* ---- Named render targets, target sampling, guest viewport and blend ---------------
+     * The title's draw list names its colour targets through CB_COLOR0_BASE (context 0x318,
+     * 256-byte units), samples them through a T# whose base is the same surface, and blends
+     * with CB_BLEND0_CONTROL bit 30.  Two offscreen targets in the guest block stand in for
+     * the guest's surfaces.  The guest viewport 960/960/-540/540 maps NDC to a 1920x1080
+     * surface; on the 320x200 canvas the quad spans x 40..280, y 25..175 with the guest's Y
+     * direction (NDC +y is the top of the canvas). */
+    {
+        const uint32_t OFF_TGT_A = 0x6000u;
+        const uint32_t OFF_TGT_B = 0x7000u;
+        const float positions[6][2] = {{-0.5f, -0.5f}, {0.5f, -0.5f}, {0.5f, 0.5f},
+                                       {-0.5f, -0.5f}, {0.5f, 0.5f}, {-0.5f, 0.5f}};
+        const float colours[6][4] = {{1.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f, 1.0f},
+                                     {0.0f, 0.0f, 1.0f, 1.0f}, {1.0f, 0.0f, 0.0f, 1.0f},
+                                     {0.0f, 0.0f, 1.0f, 1.0f}, {1.0f, 1.0f, 1.0f, 1.0f}};
+        const float uvs[6][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 0}, {1, 1}, {0, 1}};
+        memcpy(g_block + OFF_POS, positions, sizeof positions);
+        memcpy(g_block + OFF_COL, colours, sizeof colours);
+        memcpy(g_block + OFF_UV, uvs, sizeof uvs);
+
+        struct named_probe { unsigned x, y; int b, g, r, a, tol; const char *what; };
+        for (int step = 0; step < 8; step++) {
+            uint32_t *p = (uint32_t *)(g_block + OFF_CMDS);
+            const int target_a = step == 0 || step == 1 || step == 3 || step == 5;
+            /* Step 7 draws into the headless target while sampling rendered target A. */
+            const uint32_t target = step == 7 ? 0u :
+                                    gpu_at(target_a ? OFF_TGT_A : OFF_TGT_B);
+            p = emit_target_base(p, target);
+            p = emit_viewport(p, 960.0f, 960.0f, -540.0f, 540.0f);
+            p = emit_blend_control(p, 0u);
+            if (step == 1) {
+                /* A smaller quad inside target A's drawn region. */
+                const float small[6][2] = {{-0.25f, -0.25f}, {0.25f, -0.25f}, {0.25f, 0.25f},
+                                           {-0.25f, -0.25f}, {0.25f, 0.25f}, {-0.25f, 0.25f}};
+                memcpy(g_block + OFF_POS, small, sizeof small);
+            }
+            if (step == 3) {
+                /* A small quad in target A's bottom-right corner. */
+                const float corner[6][2] = {{0.4f, -0.6f}, {0.6f, -0.6f}, {0.6f, -0.4f},
+                                            {0.4f, -0.6f}, {0.6f, -0.4f}, {0.4f, -0.4f}};
+                memcpy(g_block + OFF_POS, corner, sizeof corner);
+            }
+            if (step == 4) {
+                /* Uniform 50 % red vertex colour for the blend. */
+                const float red_half[6][4] = {{1.0f, 0.0f, 0.0f, 0.5f}, {1.0f, 0.0f, 0.0f, 0.5f},
+                                              {1.0f, 0.0f, 0.0f, 0.5f}, {1.0f, 0.0f, 0.0f, 0.5f},
+                                              {1.0f, 0.0f, 0.0f, 0.5f}, {1.0f, 0.0f, 0.0f, 0.5f}};
+                memcpy(g_block + OFF_COL, red_half, sizeof red_half);
+                p = emit_blend_control(p, 0x40000504u);
+            }
+            if (step >= 5) {
+                /* White vertex colour; step 5 paints A green, step 6 samples A into B,
+                 * step 7 samples A into the headless target. */
+                const float white[6][4] = {{1.0f, 1.0f, 1.0f, 1.0f}, {1.0f, 1.0f, 1.0f, 1.0f},
+                                           {1.0f, 1.0f, 1.0f, 1.0f}, {1.0f, 1.0f, 1.0f, 1.0f},
+                                           {1.0f, 1.0f, 1.0f, 1.0f}, {1.0f, 1.0f, 1.0f, 1.0f}};
+                memcpy(g_block + OFF_COL, white, sizeof white);
+            }
+            p = emit_program_bind(p, 0x48u, gpu_at(OFF_VS));
+            p = emit_program_bind(p, 0x08u, gpu_at(OFF_PS));
+            p = emit_vertex_buffer_at(p, 0, gpu_at(OFF_POS), 8u, 6u, 11u, 7u);
+            p = emit_vertex_buffer_at(p, 1, gpu_at(OFF_COL), 16u, 6u, 14u, 7u);
+            p = emit_vertex_buffer_at(p, 2, gpu_at(OFF_UV), 8u, 6u, 11u, 7u);
+            const uint32_t tex_gpu = step == 0 ? gpu_at(OFF_TEX_C) :
+                                     step == 1 ? gpu_at(OFF_TEX_B) :
+                                     step == 2 ? gpu_at(OFF_TEX_A) :
+                                     step == 3 ? gpu_at(OFF_TEX_C) :
+                                     step == 4 ? gpu_at(OFF_TEX_C) :
+                                     step == 5 ? gpu_at(OFF_TEX_B) :
+                                                 gpu_at(OFF_TGT_A);
+            p = emit_texture_sh(p, tex_gpu, TEX_W, TEX_H);
+            p = emit_sampler_sh(p);
+            p = emit_primitive_type(p, 4u);
+            p = emit_draw_index_auto(p, 6u);
+            const uint32_t bytes = (uint32_t)((unsigned char *)p - (g_block + OFF_CMDS));
+            int have_pixels = 0;
+            if (!submit_and_read(submit, bytes, px, &have_pixels)) {
+                ok = 0;
+                break;
+            }
+            const char *labels[8] = {
+                "target A first draw", "target A second draw (LOAD)",
+                "separate target B", "target A retained while B drawn",
+                "blended source-over into B", "target A painted green",
+                "target B samples rendered target A",
+                "headless target samples rendered target A"};
+            if (step == 0) {
+                const struct named_probe probes[] = {
+                    {160, 100, 129, 0, 127, 255, 12, "centre diagonal"},
+                    {42, 172, 10, 10, 245, 255, 25, "bottom-left red vertex"},
+                    {5, 5, 0, 0, 0, 0, 2, "outside quad transparent"},
+                };
+                for (size_t i = 0; i < sizeof probes / sizeof probes[0]; i++) {
+                    const unsigned char *q = px + ((size_t)probes[i].y * W + probes[i].x) * 4u;
+                    if (!near(q[0], q[1], q[2], probes[i].b, probes[i].g, probes[i].r,
+                              probes[i].tol) || abs((int)q[3] - probes[i].a) > probes[i].tol) {
+                        printf("FAIL [%s]: %s at (%u,%u) read B%d G%d R%d A%d\n", labels[step],
+                               probes[i].what, probes[i].x, probes[i].y, q[0], q[1], q[2], q[3]);
+                        ok = 0;
+                    }
+                }
+                size_t opaque = 0;
+                for (size_t i = 0; i < W * H; i++)
+                    if (px[i * 4u + 3u] > 128)
+                        opaque++;
+                if (opaque < 34000 || opaque > 38000) {
+                    printf("FAIL [%s]: %zu opaque pixels, expected about 36000\n", labels[step],
+                           opaque);
+                    ok = 0;
+                }
+            } else if (step == 1) {
+                const struct named_probe probes[] = {
+                    {160, 100, 0, 0, 0, 255, 6, "centre overwritten by green-textured small quad"},
+                    {42, 172, 10, 10, 245, 255, 25, "outer region kept first draw"},
+                    {5, 5, 0, 0, 0, 0, 2, "outside still transparent"},
+                };
+                for (size_t i = 0; i < sizeof probes / sizeof probes[0]; i++) {
+                    const unsigned char *q = px + ((size_t)probes[i].y * W + probes[i].x) * 4u;
+                    if (!near(q[0], q[1], q[2], probes[i].b, probes[i].g, probes[i].r,
+                              probes[i].tol) || abs((int)q[3] - probes[i].a) > probes[i].tol) {
+                        printf("FAIL [%s]: %s at (%u,%u) read B%d G%d R%d A%d\n", labels[step],
+                               probes[i].what, probes[i].x, probes[i].y, q[0], q[1], q[2], q[3]);
+                        ok = 0;
+                    }
+                }
+                size_t opaque = 0;
+                for (size_t i = 0; i < W * H; i++)
+                    if (px[i * 4u + 3u] > 128)
+                        opaque++;
+                if (opaque < 34000 || opaque > 38000) {
+                    printf("FAIL [%s]: %zu opaque pixels, expected about 36000 (a clear between "
+                           "draws would leave about 4000)\n", labels[step], opaque);
+                    ok = 0;
+                }
+            } else if (step == 2) {
+                const struct named_probe probes[] = {
+                    {160, 100, 128, 0, 32, 255, 14, "B centre x texture A"},
+                    {42, 172, 0, 0, 64, 255, 20, "B bottom-left red x texture A"},
+                    {5, 5, 0, 0, 0, 0, 2, "B outside transparent"},
+                };
+                for (size_t i = 0; i < sizeof probes / sizeof probes[0]; i++) {
+                    const unsigned char *q = px + ((size_t)probes[i].y * W + probes[i].x) * 4u;
+                    if (!near(q[0], q[1], q[2], probes[i].b, probes[i].g, probes[i].r,
+                              probes[i].tol) || abs((int)q[3] - probes[i].a) > probes[i].tol) {
+                        printf("FAIL [%s]: %s at (%u,%u) read B%d G%d R%d A%d\n", labels[step],
+                               probes[i].what, probes[i].x, probes[i].y, q[0], q[1], q[2], q[3]);
+                        ok = 0;
+                    }
+                }
+            } else if (step == 3) {
+                const struct named_probe probes[] = {
+                    {42, 172, 10, 10, 245, 255, 25, "A kept its own draw while B was drawn"},
+                    {160, 100, 0, 0, 0, 255, 6, "A kept its second draw at centre"},
+                    {5, 5, 0, 0, 0, 0, 2, "A outside transparent"},
+                };
+                for (size_t i = 0; i < sizeof probes / sizeof probes[0]; i++) {
+                    const unsigned char *q = px + ((size_t)probes[i].y * W + probes[i].x) * 4u;
+                    if (!near(q[0], q[1], q[2], probes[i].b, probes[i].g, probes[i].r,
+                              probes[i].tol) || abs((int)q[3] - probes[i].a) > probes[i].tol) {
+                        printf("FAIL [%s]: %s at (%u,%u) read B%d G%d R%d A%d\n", labels[step],
+                               probes[i].what, probes[i].x, probes[i].y, q[0], q[1], q[2], q[3]);
+                        ok = 0;
+                    }
+                }
+            } else if (step == 4) {
+                /* dst B centre (R32,G0,B128) blended with 50 % red: R~143, G0, B~64, A255;
+                 * top-left destination (R63,G187,B252) blended: R~159, G~94, B~126. */
+                const struct named_probe probes[] = {
+                    {160, 100, 64, 0, 143, 255, 16, "centre blended red over texture A"},
+                    {42, 27, 126, 94, 159, 255, 24, "top-left destination colour kept under the blend"},
+                };
+                for (size_t i = 0; i < sizeof probes / sizeof probes[0]; i++) {
+                    const unsigned char *q = px + ((size_t)probes[i].y * W + probes[i].x) * 4u;
+                    if (!near(q[0], q[1], q[2], probes[i].b, probes[i].g, probes[i].r,
+                              probes[i].tol) || abs((int)q[3] - probes[i].a) > probes[i].tol) {
+                        printf("FAIL [%s]: %s at (%u,%u) read B%d G%d R%d A%d\n", labels[step],
+                               probes[i].what, probes[i].x, probes[i].y, q[0], q[1], q[2], q[3]);
+                        ok = 0;
+                    }
+                }
+            } else if (step == 5) {
+                const struct named_probe probes[] = {
+                    {160, 100, 0, 255, 0, 255, 14, "target A painted green"},
+                };
+                for (size_t i = 0; i < sizeof probes / sizeof probes[0]; i++) {
+                    const unsigned char *q = px + ((size_t)probes[i].y * W + probes[i].x) * 4u;
+                    if (!near(q[0], q[1], q[2], probes[i].b, probes[i].g, probes[i].r,
+                              probes[i].tol) || abs((int)q[3] - probes[i].a) > probes[i].tol) {
+                        printf("FAIL [%s]: %s at (%u,%u) read B%d G%d R%d A%d\n", labels[step],
+                               probes[i].what, probes[i].x, probes[i].y, q[0], q[1], q[2], q[3]);
+                        ok = 0;
+                    }
+                }
+            } else if (step == 6) {
+                const struct named_probe probes[] = {
+                    {160, 100, 0, 255, 0, 255, 14, "B samples rendered target A (green)"},
+                    {65, 155, 0, 0, 0, 0, 6, "A's transparent border sampled, not guest memory"},
+                };
+                for (size_t i = 0; i < sizeof probes / sizeof probes[0]; i++) {
+                    const unsigned char *q = px + ((size_t)probes[i].y * W + probes[i].x) * 4u;
+                    if (!near(q[0], q[1], q[2], probes[i].b, probes[i].g, probes[i].r,
+                              probes[i].tol) || abs((int)q[3] - probes[i].a) > probes[i].tol) {
+                        printf("FAIL [%s]: %s at (%u,%u) read B%d G%d R%d A%d\n", labels[step],
+                               probes[i].what, probes[i].x, probes[i].y, q[0], q[1], q[2], q[3]);
+                        ok = 0;
+                    }
+                }
+            } else if (step == 7) {
+                /* The destination is the headless target (CB_COLOR0_BASE 0) while the draw
+                 * samples rendered target A: the sampled image still needs its barrier, and
+                 * the readback must fall back to the headless target. */
+                const struct named_probe probes[] = {
+                    {160, 100, 0, 255, 0, 255, 14, "headless target samples rendered A (green)"},
+                    {5, 5, 76, 51, 25, 255, 3, "headless target clear outside the quad"},
+                };
+                for (size_t i = 0; i < sizeof probes / sizeof probes[0]; i++) {
+                    const unsigned char *q = px + ((size_t)probes[i].y * W + probes[i].x) * 4u;
+                    if (!near(q[0], q[1], q[2], probes[i].b, probes[i].g, probes[i].r,
+                              probes[i].tol) || abs((int)q[3] - probes[i].a) > probes[i].tol) {
+                        printf("FAIL [%s]: %s at (%u,%u) read B%d G%d R%d A%d\n", labels[step],
+                               probes[i].what, probes[i].x, probes[i].y, q[0], q[1], q[2], q[3]);
+                        ok = 0;
+                    }
+                }
+            }
+            if (step == 1 || step == 3) {
+                memcpy(g_block + OFF_POS, positions, sizeof positions);
+            }
+            if (step == 7 && ok)
+                printf("ok: named targets, target sampling, guest viewport and blend passed\n");
+            (void)have_pixels;
+        }
+        /* The context registers stay written for later draws, so restore the headless
+         * target and the identity blend before the test exits. */
+        uint32_t *p = (uint32_t *)(g_block + OFF_CMDS);
+        p = emit_target_base(p, 0u);
+        p = emit_blend_control(p, 0u);
+        p = emit_viewport(p, 0.0f, 0.0f, 0.0f, 0.0f);
+        const uint32_t bytes = (uint32_t)((unsigned char *)p - (g_block + OFF_CMDS));
+        int have_pixels = 0;
+        (void)submit_and_read(submit, bytes, px, &have_pixels);
     }
 
     free(px);

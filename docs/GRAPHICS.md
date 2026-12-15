@@ -149,6 +149,27 @@ four-index strip drew only one triangle: the 320x200 readback showed 32,000 pixe
 of the target's 64,000. The real readback now covers all 64,000 pixels. The flip still presents
 the software composed page (`p2_vo_present_flip`), not the translated target.
 
+Since `(ov)` the translated path routes draws to the guest's named colour targets and samples
+rendered targets. `CB_COLOR0_BASE << 8` keys a persistent image/framebuffer
+(`gpu/renderer.cpp:1153-1211`); the first use is cleared to transparent black, later draws load
+the existing content, and layout barriers move the target between colour-attachment, shader-read
+and transfer-src (`:1253-1285`). A T# whose base names a rendered target binds that image instead
+of detiling guest bytes (`gpu/command_processor.cpp:1141-1155`); a draw that samples its own
+target is refused. `CB_BLEND0_CONTROL` bit 30 selects SrcAlpha/OneMinusSrcAlpha colour,
+One/OneMinusSrcAlpha alpha, ADD (`:1028-1037`), and the guest viewport 0x10F..0x112 maps onto the
+configured canvas (`:1288-1315`). `VGT_PRIMITIVE_TYPE` is a uconfig register and now updates the
+pipeline topology in `writeUConfigReg`. In the real guest run the first named target is page
+`0x1f9bf8000` (viewport guest 960/960 -540/540), the first blended draw targets `0x1f7cd8000`,
+and the first target-sampling draw is flip buffer `0x1fc768000` sampling the page. At flip 400
+the last 48 draws are 45 blended page draws followed by the present copy into `0x1fc768000`
+sampling the page, and the captured 320x200 target is the title screen at flip 450 (543
+quantised colours, 100.0 % lit; 31,154 raw colours), matching the reference's blue `Peggle` and
+orange `2`. A draw whose destination is the headless target still transitions a sampled rendered
+target to SHADER_READ_ONLY. The presenter still reads the software composed page.
+`P2_GPU_DRAW_TRACE=1` prints the last 48
+translated draw summaries at readback. `P2_GPU_PRESENT_CAPTURE` now swaps the backend's BGRA
+bytes to RGB before writing its PNG (`src/runtime/modules/libvideoout.c:456-465`).
+
 Run over those four vertices, the guest's own program (four `S_BUFFER_LOAD_DWORDX4` into `s0`, `s4`, `s12`, `s8`,
 then `V_MUL_F32` x4 and `V_MAC_F32` x12, then three `EXP`) produces
 

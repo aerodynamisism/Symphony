@@ -321,6 +321,26 @@ now the full **64,000** pixels, not the earlier 32,000 (which were half the targ
 still reads the software composed page: at flip 200 the translated target is one white colour
 and is not substituted. `P2_GPU_PRESENT_CAPTURE` records that target for inspection only.
 
+**Translated title chain, as of (ov).** `TranslatedDraw` now carries the guest's named colour
+target (`CB_COLOR0_BASE << 8`), blend enable (`CB_BLEND0_CONTROL` bit 30), guest viewport
+(`PA_CL_VPORT_*`) and the sampled target address, and `Renderer` keeps one persistent
+image/framebuffer per named target (first use cleared to transparent black, later draws LOAD,
+barriers move layouts). A T# whose base matches a rendered target samples that image instead of
+detiling guest memory, and SrcAlpha/OneMinusSrcAlpha blend is selected by the guest register.
+`VGT_PRIMITIVE_TYPE` was moved to `writeUConfigReg` because the guest writes it as uconfig
+0x242 through `SET_UCONFIG_REG`; before that every translated draw kept default 6 (strip) and a
+six-index list quad double-blended its shared triangle. The 8-step HLE test asserts named-target
+routing, LOAD, blend, guest viewport and target sampling, including a headless destination
+sampling a rendered target. Real guest run at flip 450: the readback reads named target
+`0x1fc768000` (the guest's flip buffer) with 22,676 named-target draws, 554 target-sampling
+draws and 21,703 blended draws; the 320x200 capture is the title screen (blue `Peggle`, orange
+`2`, 31,154 raw / 543 quantised colours, 100.0 % lit). The presenter still reads the software
+composed page. Next: wire the translated flip target `0x1fc768000` at the title into
+`sceVideoOutSubmitFlip` so the presenter reads the Vulkan-rendered target instead of the
+software composed page, then verify full 1920x1080 output.
+`P2_GPU_DRAW_TRACE=1` dumps the last 48 translated draw summaries at readback.
+`P2_GPU_PRESENT_CAPTURE` swaps the BGRA readback to RGB before writing its PNG.
+
 **Measured, as of (bs).** The per-flip interval is now split into wall time and this thread's own CPU time, and
 the gap is the host's. It showed one 1920x1080 full-target textured quad sampling a 4096x4096 surface at 83-89 ms
 per flip: the largest item in the port. `quad_ft_hash()` records that draw's per-pixel texel index and

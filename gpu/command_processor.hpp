@@ -94,6 +94,8 @@ enum class RegAddr : uint32_t {
     PA_CL_VPORT_ZSCALE     = 0x113,
     PA_CL_VPORT_ZOFFSET    = 0x114,
 
+    CB_BLEND0_CONTROL      = 0x1E0,
+
     VGT_PRIMITIVE_TYPE     = 0x242,
     VGT_INSTANCE_STEP_RATE = 0x24A,
 
@@ -215,6 +217,10 @@ struct PipelineState {
 
     // Primitive type
     uint32_t primitive_type = 6; // Triangle strip
+
+    // Blend control (CB_BLEND0_CONTROL 0x1E0): bit 30 enables source-over alpha blend.
+    uint32_t blend_control = 0;
+    bool blend_enable = false;
 
     // Vertex buffer binding
     struct VertexBuffer {

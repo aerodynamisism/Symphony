@@ -453,6 +453,15 @@ static int capture_gpu_present(const char *path)
             if (!zero && !clear)
                 content = 1;
         }
+        /* p2_gnm_gpu_read_frame returns BGRA (the headless target is B8G8R8A8); write_png
+         * copies bytes 0..2 as RGB, so swap red and blue before writing the PNG. */
+        if (content) {
+            for (size_t i = 0; i < (size_t)w * h * 4u; i += 4u) {
+                const uint8_t b = px[i];
+                px[i] = px[i + 2u];
+                px[i + 2u] = b;
+            }
+        }
         if (content && write_png(path, w, h, px, w * 4u) == 0)
             fprintf(stderr, "[hle] translated present target -> %s (%ux%u)\n", path, w, h);
         else
