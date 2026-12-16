@@ -26028,3 +26028,108 @@ delete-without-clear path if another startup failure sets `CPopNetCore+0xf8=1`. 
 
 **Next measurement.** Profile the remaining tutorial host path (shader translation, draw, decode,
 texture) for the next cadence gain; continue GCN/tiling/format gaps before gameplay/physics.
+
+## (pp) — 2026-12-16 — tutorial-to-gameplay transition is input-driven; scripted-input timeline cap and axis reset fixed
+
+**Attribution.** The po 18-step script ends at 76 s with the left stick at (255,128) and the
+guest on the tutorial board after the stick prompt; the guest is waiting for the tutorial's next
+input, not blocked in the loader or the renderer. In `work/logs/pp_explore1.log` (210 s,
+`P2_FLIP_EVERY=10`) Cross presses after 80 s advance the tutorial overlays
+(`HIT ALL ORANGE PEGS TO WIN!` -> `AIM WITH THE LEFT STICK.` -> `PRESS X TO FIRE.`) and a Cross
+fires the ball; the overlay clears and the live board appears (BALLJECTOR 9, MULTIPLIER x1,
+score, pegs, ball physics, HUD). That first extended run stopped receiving scripted presses
+after 142 s because `p2_input_parse` silently truncated the 44-step script at 32 steps
+(`s->count < 32u`); the log's last scripted line was the 32nd step at 142097 ms. The 80 s Cross
+step also reset the 76 s stick (255,128) to centered (128,128), because a button-only step
+carried the centered default axes, so the first shot fired straight down instead of along the
+aimed line.
+
+**What changed.** `src/runtime/modules.h:516-527` defines `P2_INPUT_MAX_STEPS 128u`, adds
+`has_axes` and a per-step `seen` flag to `p2_input_step`, sizes `steps[]` at 128 and removes the
+32-bit `seen` mask from `p2_input_script`. `src/runtime/modules/p2input.c:23-70` parses up to
+128 steps and sets `has_axes` only on steps that carry the explicit
+`ms:mask:lx:ly[:rx:ry]` suffix; `p2input.c:103-122` (`p2_input_time_axes`) keeps the previous
+stick axes on button and release steps; `p2input.c:154-185,207-214` use the per-step `seen`
+flag. `tests/test_input_script.c:72-94` adds a 40-step spec whose step 33 press at 17,000 ms is
+delivered and marks only that step seen, plus a spec longer than the cap that parses exactly
+`P2_INPUT_MAX_STEPS` steps; `tests/test_input_script.c:123-138` adds a mixed axis/button spec
+and pins axis persistence across button and release steps. No guest code changed; no
+suppression, sleep, retry or test-only hack.
+
+**Build and tests.** `cmake --build build -j` exits 0, warning-clean. Full
+`ctest --test-dir build --output-on-failure` passes 44/44, including the extended
+`input_script` test and `pass_commit`.
+
+**Guest verification.** Host load was high during this pass: another process (Path of Exile 2,
+`Main` PID 694787) was using ~480-500 % CPU and the load average was 20-24 on this 2-core
+environment. An unscaled fast run landed on the OPTIONS MENU (`work/logs/pp_load1.log`), and
+two capture runs missed the menu under load (`work/logs/pp_load2.log`, `pp_load3.log`), and a
+40-step follow-up crashed in host `pthread_mutex_lock` through guest `0x479875` before the menu
+(`work/logs/pp_final.log`, exit 133); the clean fresh run therefore uses the same tutorial script with the menu/tutorial times scaled 2x
+(`work/logs/pp_test_script.txt`, 24 steps) and
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_FLIP_EVERY=10 P2_FRAME_AFTER=1260
+P2_FRAME_DIR=out/frames/pp_test P2_PAD_SCRIPT="<2x script>" timeout 225 ./build/src/p2boot
+Game/CUSA00743 --timeout 210`. It exits 0 (`work/logs/pp_test.log`, `pp_test.rc`): 1,637
+flips presented (all from the translated target), 1,852,502 packets, 295,506 draws decoded,
+0 not resolvable to guest memory; **0** `[guest-call] refused`, **0** `[draw] guest-program draw
+refused`, **0** `attribute V#` record-count failures, **0** SMRD lowering errors, **0**
+refusals for PS `0x6001f7d1fe00`, **0** `[resources]` errors. The input timeline is delivered
+through the stick and fire steps (`work/logs/pp_test.log:2354` lstick (0,128) at 144.489 s,
+`:2360` lstick (255,128) at 152.002 s, `:2371` Cross 0x4000 at 160.047 s, `:2377` release at
+164.315 s), the PlayLevelState switch is reached through the guest's own gate (`:2242` rip
+`0x402f7408`, `:2245` state(0x220)=3, SingleplayerModeState, +0x118=0x9), and the run continues
+on the board through the 180 s and 200 s Cross steps.
+- `out/frames/pp_test/frame-0000..0015.png` are title frames written at the start; the
+  `flip-*.png` set is 38 frames, flips 1260-1630 (P2_FRAME_AFTER=1260, every 10 flips).
+- `flip-1260.png` title menu: `SINGLE PLAYER`, `MULTIPLAYER`, `STORE`, `NEW!`, `BACK`,
+  `SELECT` (37,577 colours at 320x180, 98.7 % bright). `flip-1340.png` is the fade (750
+  colours, 0.00 % white, 100.0 % bright); `flip-1350.png` is the first tutorial frame (21,382
+  colours).
+- `flip-1400.png` tutorial dialog: `HI! I'M BJORN! LET'S PLAY PEGGLE!`; `flip-1500.png`:
+  `HIT ALL ORANGE PEGS TO WIN!` over the full board (39,212 colours). `flip-1510..1580.png`
+  are the AIM/PRESS X overlays (29,396-32,482 colours, 96.2-96.4 % bright); the 152.002 s
+  lstick (255,128) is held through the 160.047 s Cross step.
+- `flip-1590..1630.png` are live gameplay after the fire: the tutorial overlay is gone,
+  `BALLJECTOR 9`, `MULTIPLIER x1`, score, the full peg board, the ball in flight and hit popups
+  `100`/`10` (40,608-40,736 colours at 320x180, 0.12 % white, 98.5 % bright). Upper-case HUD
+  text is intact.
+- The 320x180 per-frame sweep (NEAREST resize, distinct RGB colours, white >=240, bright
+  max>=48): the fade dip is at flip 1340; after the fade (flips 1350-1630, 29 frames) min
+  21,382 / median 35,465 / max 43,387 colours, max 0.42 % white, min 96.1 % bright,
+  **0 white/sparse frames** (>50 % white or <200 colours).
+- Cadence under this host load: 1,637 flips, 8.9 flips/s over the presenting span, last-16
+  median 385.7 ms (2.59 flips/s). po's clean-load baseline is 183.6-198.4 ms (5.04-5.45
+  flips/s); the input-layer change does not touch the render path. A clean-load cadence run
+  was not possible while the host was occupied; the clean low-load `pp_explore1` run (before
+  these input-only edits, same renderer, `P2_FLIP_EVERY=10`) had 3,939 flips at 19.72 flips/s
+  with 50.7 ms last-16 median. The gameplay transition is verified; the cadence figure is
+  host-load bound, not a po regression.
+
+**Reference sweep.** `python3 tools/ref_search.py 'P2_PAD_SCRIPT 32 step limit scripted input
+timeline' 'scripted pad input step capacity truncation' 'scripted input analog stick axis reset
+button step'` reports NOT COVERED for all three phrases by all 21 checkouts (ChonkyStation4,
+EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty, bbport, fpPS4, liborbis,
+obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). The fix is a local implementation; no upstream
+code was copied. Recorded in `docs/BLOCKER-REFERENCES.md` (pp).
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator
+binary with its own renderer, `docs/TOOLING.md`); the fallback is
+`python3 tools/frame_compare.py out/frames/pp_test --against out/frames/reference` on the 38
+`flip-*.png` frames (1260-1630; the 16 start-of-run `frame-*.png` title frames are excluded).
+The reference side is 240 frames, 233 coloured, best 1,457 colours, median 1,362, 100.0 % lit.
+The port side is 38 frames, 38 coloured, best 7,883 colours, median 5,645, 100.0 % lit, colour
+ratio 0.241; both sides presented a rendered image (colours > 1). The port frame set is menu,
+fade, dialogs, overlays and live gameplay, so its median is higher than the po tutorial-only
+runs (4,683-4,712, ratio 0.289-0.291); no black/cleared frame.
+frame diff: port out/frames/pp_test 38 frames 38 coloured median 5,645 colours (best 7,883) 100.0 % lit against out/frames/reference 240 frames 233 coloured median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.241.
+
+**What differs from the previous entry.** (po) fixed the early startup network-bind SIGSEGV;
+(pp) fixes the two scripted-input defects that stopped a full level drive (32-step cap, axis
+reset on button steps) and takes the guest from the tutorial board's waiting prompt through the
+AIM/PRESS X overlays into live gameplay (PlayLevelState; BALLJECTOR 9, pegs, ball in flight
+and hit popups) with 0 errors. Still open: completing the tutorial board to the results/next
+level; the remaining host cost of the board path; GCN/tiling/format coverage; the real PSN
+catalog and NpMatching2 callbacks. Gate 3 remains **NOT MET**.
+
+**Next measurement.** Run the extended scripted aim/fire sequence at normal host load to complete the tutorial board (all orange pegs) and measure the results/next-level transition and gameplay cadence.

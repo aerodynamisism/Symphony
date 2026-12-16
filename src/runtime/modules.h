@@ -513,18 +513,21 @@ typedef int (*p2_rtti_read)(void *ctx, uint64_t guest_addr, void *dst, size_t n)
  * module hands it the clock and gets the overlay back, and a test drives it with a measured step
  * list. A press no guest read has reported is held rather than lost, and a reported press is not
  * applied twice. */
+#define P2_INPUT_MAX_STEPS 128u
 typedef struct {
     unsigned ms;
     uint32_t mask;
-    /* Optional stick state for this step (`ms:mask:lx:ly[:rx:ry]`); 128 is centered. */
+    /* Optional stick state for this step (`ms:mask:lx:ly[:rx:ry]`); 128 is centered. A step
+     * without the suffix keeps the previous step's axes instead of snapping to center. */
     uint8_t lx, ly, rx, ry;
+    unsigned char has_axes; /* this step carried an explicit stick suffix */
+    unsigned char seen;     /* a guest read reported this press step */
 } p2_input_step;
 typedef struct {
-    p2_input_step steps[32];
+    p2_input_step steps[P2_INPUT_MAX_STEPS];
     unsigned count;
     uint64_t t0_us;
     uint32_t applied; /* the last mask handed out; 0xFFFFFFFF before the first */
-    unsigned seen;    /* bit i: a guest read reported step i's press */
     int held;         /* the earliest press step still pending for the guest, or -1 */
     int last_step;    /* the step that produced the last p2_input_mask result, or -1 */
     uint32_t last_mask; /* the last p2_input_mask result; 0 after a release or before the first */

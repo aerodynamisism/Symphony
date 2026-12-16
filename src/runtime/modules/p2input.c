@@ -20,8 +20,9 @@
 
 #include <stdlib.h>
 
-/* "ms:mask,ms:mask,..." with up to 32 steps; each field is decimal milliseconds, then a hex mask.
- * A malformed field ends the parse, which is what the inline version did. Returns the count. */
+/* "ms:mask,ms:mask,..." with up to P2_INPUT_MAX_STEPS (128) steps; each field is decimal
+ * milliseconds, then a hex mask. A malformed field ends the parse, which is what the inline version
+ * did. Returns the count. */
 unsigned p2_input_parse(p2_input_script *s, const char *spec)
 {
     if (!s)
@@ -29,7 +30,7 @@ unsigned p2_input_parse(p2_input_script *s, const char *spec)
     s->count = 0;
     s->axis_enabled = 0;
     const char *v = spec;
-    while (v && *v && s->count < 32u) {
+    while (v && *v && s->count < P2_INPUT_MAX_STEPS) {
         char *end = NULL;
         const unsigned long ms = strtoul(v, &end, 10);
         if (!end || *end != ':') {
@@ -42,10 +43,13 @@ unsigned p2_input_parse(p2_input_script *s, const char *spec)
         st->ms = (unsigned)ms;
         st->mask = (uint32_t)mask;
         st->lx = st->ly = st->rx = st->ry = 128u;
+        st->has_axes = 0;
+        st->seen = 0;
         /* Optional stick axes, each field decimal 0..255, clamped: `lx:ly` or `lx:ly:rx:ry`. */
         if (*end == ':') {
             uint8_t *dst[4] = {&st->lx, &st->ly, &st->rx, &st->ry};
             s->axis_enabled = 1;
+            st->has_axes = 1;
             for (unsigned i = 0; i < 4u && *end == ':'; i++) {
                 end++;
                 char *field_end = NULL;
@@ -62,7 +66,6 @@ unsigned p2_input_parse(p2_input_script *s, const char *spec)
             v++;
     }
     s->applied = 0xFFFFFFFFu;
-    s->seen = 0;
     s->held = -1;
     s->last_step = -1;
     s->last_mask = 0;
@@ -98,7 +101,10 @@ uint32_t p2_input_time_mask(const p2_input_script *s, uint64_t now_us)
 }
 
 /* The step's stick state at `now_us` (latest step at or before that time). Returns 0 when the
- * script carries no axes, so a run without them leaves keyboard/gamepad axes untouched. */
+ * script carries no axes, so a run without them leaves keyboard/gamepad axes untouched. A step
+ * without an explicit suffix keeps the previous axes: a button press must not snap a held aim
+ * back to center (measured 2026-12-16: the 80 s Cross step reset the 76 s right stick to 128,128
+ * and the first tutorial shot fired straight down instead of along the aimed line). */
 int p2_input_time_axes(const p2_input_script *s, uint64_t now_us, uint8_t out[4])
 {
     if (!out)
@@ -108,7 +114,7 @@ int p2_input_time_axes(const p2_input_script *s, uint64_t now_us, uint8_t out[4]
         return 0;
     const unsigned long long elapsed = p2_input_elapsed_ms(s, now_us);
     for (unsigned i = 0; i < s->count; i++) {
-        if (elapsed >= s->steps[i].ms) {
+        if (elapsed >= s->steps[i].ms && s->steps[i].has_axes) {
             out[0] = s->steps[i].lx;
             out[1] = s->steps[i].ly;
             out[2] = s->steps[i].rx;
@@ -148,7 +154,7 @@ uint32_t p2_input_mask(p2_input_script *s, uint64_t now_us, int *holding)
      * Measured 2026-12-13 (gp). */
     int pending = -1;
     for (unsigned i = 0; i < s->count; i++)
-        if (s->steps[i].mask && elapsed >= s->steps[i].ms && !(s->seen & (1u << i))) {
+        if (s->steps[i].mask && elapsed >= s->steps[i].ms && !s->steps[i].seen) {
             pending = (int)i;
             break;
         }
@@ -176,7 +182,7 @@ uint32_t p2_input_mask(p2_input_script *s, uint64_t now_us, int *holding)
     if (pulse) {
         if (holding)
             *holding = pending;
-        s->seen |= 1u << pending;
+        s->steps[pending].seen = 1;
         s->held = -1;
     }
     s->last_step = candidate ? candidate_step : -1;
@@ -201,10 +207,10 @@ void p2_input_report(p2_input_script *s, uint32_t mask)
 {
     if (!s || !mask || s->last_step < 0 || s->last_step >= (int)s->count)
         return;
-    const p2_input_step *st = &s->steps[s->last_step];
+    p2_input_step *st = &s->steps[s->last_step];
     if (!st->mask || (mask & st->mask) != st->mask)
         return;
-    s->seen |= 1u << s->last_step;
+    st->seen = 1;
     if (s->held == s->last_step)
         s->held = -1;
 }

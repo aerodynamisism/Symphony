@@ -4521,3 +4521,37 @@ buffers, 231,681 draws, 1463 flips, 8 refused qsorts, scripted stick at 72/76 s;
 `flip-1300,1320,1340,1380,1420.png` remain mostly white/sparse. Full `ctest` was not run for this
 partial pass; `test_pm4_walk` passes and the build is warning-clean. The 52 s intermittent stall is
 still open.
+
+## (pp) scripted-input timeline: 128-step cap and persistent stick axes
+
+The scripted pad timeline (`P2_PAD_SCRIPT`, parsed by `p2_input_parse`) is a wall-clock list of
+`ms:mask[:lx:ly[:rx:ry]]` steps. Two defects stopped a full level drive in the first extended
+tutorial run: the parser capped the list at 32 steps, so steps after the 32nd (142 s) were
+silently dropped; and a button-only step carried the default centered axes, so a Cross/release
+step reset the held stick from the previous step (the 80 s Cross reset the 76 s right stick
+and the first shot fired straight down).
+
+`src/runtime/modules.h:516-527` now defines `P2_INPUT_MAX_STEPS 128u`, adds `has_axes` and a
+per-step `seen` flag to `p2_input_step`, sizes `steps[]` at `P2_INPUT_MAX_STEPS`, and removes
+the 32-bit `seen` mask from `p2_input_script`. `src/runtime/modules/p2input.c:23-70` parses up
+to 128 steps and marks `has_axes` only for a step with the explicit `ms:mask:lx:ly[:rx:ry]`
+suffix. `p2input.c:103-122` `p2_input_time_axes` scans only axis-carrying steps, so a button
+or release step keeps the previous axes. `p2input.c:154-185,207-214` use the per-step `seen`
+flag. `tests/test_input_script.c:72-94` adds a 40-step spec whose step 33 press at 17,000 ms is
+delivered and marks only that step seen, plus a spec longer than the cap that parses exactly
+`P2_INPUT_MAX_STEPS` steps; `tests/test_input_script.c:123-138` adds a mixed axis/button spec
+and pins axis persistence across button and release steps. The build is warning-clean and
+`ctest` passes 44/44.
+
+Guest evidence (`work/logs/pp_test.log`, exit 0, host load 20-24 from another process): the
+scripted timeline is delivered through lstick (0,128) at 144.489 s, lstick (255,128) at
+152.002 s, Cross 0x4000 at 160.047 s and release at 164.315 s; the gate write at rip
+`0x402f7408` reaches screen switch `state(0x220)=3` (`SingleplayerModeState`, `+0x118=0x9`);
+`out/frames/pp_test/flip-1260,1400,1500,1590..1630.png` show the title menu, the tutorial
+dialogs, the `HIT ALL ORANGE PEGS TO WIN!` board, then live gameplay with `BALLJECTOR 9`,
+`MULTIPLIER x1`, the peg board, the ball in flight and hit popups `100`/`10`; 0 refused calls,
+0 V# record-count failures, 0 SMRD lowering errors, 0 PS `0x6001f7d1fe00` refusals and 0
+`[resources]` errors; 0 white/sparse frames after the fade. The run's cadence (last-16 median
+385.7 ms) is host-load bound; the low-load `pp_explore1` run (same renderer before these
+input-only edits, `P2_FLIP_EVERY=10`) measured 50.7 ms at 19.72 flips/s. No guest code is
+changed by this module edit.

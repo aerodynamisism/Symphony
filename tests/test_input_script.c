@@ -58,6 +58,41 @@ int main(void)
         CHECK(long_spec.steps[17].lx == 255u && long_spec.steps[17].ly == 128u,
               "the final stick step survives past the old 16-step cap");
     }
+    {
+        /* A full tutorial/level timeline can exceed 32 steps; the old ceiling silently dropped the
+         * rest, so the guest stopped receiving presses after the 32nd step (measured 2026-12-16 in
+         * the first level-drive run, where the last scripted line was step 32 at 142 s). */
+        char spec[4096];
+        size_t len = 0;
+        for (unsigned i = 0; i < 40u; i++)
+            len += (size_t)snprintf(spec + len, sizeof(spec) - len, "%s%u:%s", i ? "," : "",
+                                    1000u + i * 500u, i == 32u ? "4000" : "0");
+        p2_input_script deep;
+        memset(&deep, 0, sizeof(deep));
+        CHECK(p2_input_parse(&deep, spec) == 40, "a 40-step spec parses in full");
+        CHECK(deep.steps[32].ms == 17000u && deep.steps[32].mask == 0x4000u,
+              "step 33 keeps its time and mask");
+        CHECK(deep.steps[39].ms == 20500u && deep.steps[39].mask == 0u,
+              "step 40 keeps its time and mask");
+        p2_input_begin(&deep, 0);
+        int deep_hold = 0;
+        /* Step index 32 (1-based 33) at 17,000 ms is now reached and delivered. */
+        uint32_t dm = p2_input_mask(&deep, US(19000), &deep_hold);
+        CHECK(dm == 0x4000u && deep_hold == 32, "a press past the old 32-step cap is delivered");
+        p2_input_report(&deep, dm);
+        CHECK(deep.steps[32].seen != 0 && deep.steps[0].seen == 0,
+              "only the reported late step is marked seen");
+        /* The cap is still finite and named. */
+        memset(spec, 0, sizeof(spec));
+        len = 0;
+        for (unsigned i = 0; i < P2_INPUT_MAX_STEPS + 4u; i++)
+            len += (size_t)snprintf(spec + len, sizeof(spec) - len, "%s%u:0", i ? "," : "",
+                                    i * 10u);
+        p2_input_script capped;
+        memset(&capped, 0, sizeof(capped));
+        CHECK(p2_input_parse(&capped, spec) == P2_INPUT_MAX_STEPS,
+              "a spec longer than the cap parses exactly P2_INPUT_MAX_STEPS steps");
+    }
 
     /* Optional stick axes: `ms:mask:lx:ly[:rx:ry]`, decimal 0..255 clamped, 128 centered. */
     p2_input_script axes;
@@ -85,6 +120,24 @@ int main(void)
           "second step axes apply at 2000 ms");
     CHECK(p2_input_time_axes(&s, US(1000 + 7000), ax) == 0, "button-only spec reports no axes");
 
+    /* A button-only step after an axis step keeps the previous stick state: pressing Cross while
+     * aiming must not snap the stick back to center. */
+    p2_input_script mixed;
+    memset(&mixed, 0, sizeof(mixed));
+    CHECK(p2_input_parse(&mixed, "1000:0:0:128,2000:4000,3000:0,4000:0:255:64") == 4,
+          "mixed axis/button spec parses");
+    CHECK(mixed.steps[1].has_axes == 0 && mixed.steps[0].has_axes == 1,
+          "only the steps with a suffix carry axes");
+    p2_input_begin(&mixed, 0);
+    CHECK(p2_input_time_axes(&mixed, US(1500), ax) == 1 && ax[0] == 0u && ax[1] == 128u,
+          "the first axis step applies");
+    CHECK(p2_input_time_axes(&mixed, US(2500), ax) == 1 && ax[0] == 0u && ax[1] == 128u,
+          "a button step keeps the previous left stick");
+    CHECK(p2_input_time_axes(&mixed, US(3500), ax) == 1 && ax[0] == 0u && ax[1] == 128u,
+          "a release step also keeps the previous axes");
+    CHECK(p2_input_time_axes(&mixed, US(4500), ax) == 1 && ax[0] == 255u && ax[1] == 64u,
+          "a later explicit axis step updates the stick");
+
     p2_input_begin(&s, US(1000));
     CHECK(p2_input_elapsed_ms(&s, US(1000)) == 0, "elapsed is zero at the start");
     CHECK(p2_input_elapsed_ms(&s, US(500)) == 0, "an earlier clock does not go negative");
@@ -94,7 +147,7 @@ int main(void)
     CHECK(p2_input_time_mask(&s, US(1000 + 6999)) == 0, "time view is empty before the first step");
     CHECK(p2_input_time_mask(&s, US(1000 + 7006)) == 0x4000u, "time view holds the press");
     CHECK(p2_input_time_mask(&s, US(1000 + 7405)) == 0, "time view clears on the release step");
-    CHECK(s.held == -1 && s.seen == 0, "the time view changes no script state");
+    CHECK(s.held == -1 && s.steps[0].seen == 0, "the time view changes no script state");
     CHECK(p2_input_time_mask(&s, US(1000 + 12313)) == 0x4000u, "time view holds the second press");
     CHECK(p2_input_time_mask(&s, US(1000 + 12401)) == 0, "time view clears on the second release");
 
@@ -112,7 +165,7 @@ int main(void)
 
     /* A read reports it: it stops being "held for the guest". */
     p2_input_report(&s, 0x4000u);
-    CHECK((s.seen & 1u) != 0, "the press step is marked reported");
+    CHECK(s.steps[0].seen != 0, "the press step is marked reported");
     CHECK(s.held == -1, "nothing is held once a read reported the press");
 
     /* The release at 7400 ms, as the run printed. */
@@ -170,8 +223,8 @@ int main(void)
     m = p2_input_mask(&taps, US(1000), &holding);
     CHECK(m == 0x10u && holding == -1, "the first Up tap applies at its time");
     p2_input_report(&taps, m);
-    CHECK((taps.seen & 1u) != 0, "the first Up tap is marked reported");
-    CHECK((taps.seen & 4u) == 0, "reporting the first tap does not mark the later tap");
+    CHECK(taps.steps[0].seen != 0, "the first Up tap is marked reported");
+    CHECK(taps.steps[2].seen == 0, "reporting the first tap does not mark the later tap");
     m = p2_input_mask(&taps, US(1300), &holding);
     CHECK(m == 0, "the release clears the first tap");
     m = p2_input_mask(&taps, US(2500), &holding);
