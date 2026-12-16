@@ -25688,3 +25688,115 @@ remains **NOT MET**.
 path (shader translation 10.72 s, draw 8.01 s, decode 26.65 s, texture 7.27 s and hash 6.47 s
 in diag4) for the next cadence gain; investigate the intermittent startup placeholder-VS
 burst, then continue GCN/tiling/format gaps before gameplay/physics.
+
+## (pm) — 2026-12-16 — B63 root cause fixed: `_Iswctype` takes Dinkumware class numbers, not the BSD bitmask, so the XML parser stops stripping capitals from localization text
+
+**Attribution.** The stripping function is **not** in the label-text-prep layer. The label
+WString is built from XML/localization text that is already stripped: the XML stream bytes are
+intact (`Complete every level in the Peggle Institute`), the parsed XML node text is already
+`omplete every level in the eggle nstitute`, the localization map values are stripped, and the
+label WString is `©2014 lectronic rts nc.` / `lay`. The guest's XML parser `FUN_005d9990`
+calls `_Iswctype(wc, 9)` at guest `0x405d9ca9`/`0x405d9eac` as a whitespace test (48 measured
+calls, all descriptor 9, first from guest `0x5d9eb1`); the localization loader is
+`FUN_00356a70` and the label setter is `FUN_0016fcb0`. The port's `h_iswctype` in
+`src/runtime/modules/libc.c` (old code at the same site, now `:2320-2364`) treated the
+descriptor as a BSD bitmask: `P2_CT_U=0x01`, `P2_CT_S=0x08`, so descriptor `9` was `_U|_S`
+and `g_ctype[wc+1] & 9` returned true for every uppercase letter. The parser therefore
+diverted capitals out of the text buffer into another buffer before any label WString was
+built; in title-case UI strings this removed the first capital of each uppercase run
+(`Single Player` -> `ingle layer`, `Play` -> `lay`, `Electronic Arts Inc.` -> `lectronic rts
+nc.`). The root cause is the `_Iswctype` class-number ABI, not glyph lookup, font data or the
+label draw path.
+
+**What changed.** `src/runtime/modules/libc.c:2320-2364` replaces the BSD
+`g_ctype`/`build_ctype_table`/`P2_CT_*` table with Dinkumware's class-number switch in
+`h_iswctype`: 1 alnum, 2 alpha, 3 cntrl, 4 digit, 5 graph, 6 lower, 7 print, 8 punct, 9 space,
+10 upper, 11 xdigit, 12 blank; ASCII only, `wc > 0xff` false, unknown descriptor false. The
+obsolete BSD table and its macros are removed. `tests/test_libc_exports.c:140-171` adds
+`test_iswctype_uses_dinkumware_class_numbers` (NID `0x0B25ECDA5FF590D0`), which checks
+descriptor 9 is false for `P`, `A`, `z`, `0` and `©`, true for space/tab/newline, and covers
+the other class numbers; `main` now prints 5 tests. Temporary diagnostics are gone:
+`src/boot/boot.c` is restored to shipping code and `tools/ghidra/DecompileCreate.java` is
+deleted.
+
+**Build and tests.** `cmake --build build -j"$(nproc)"` exits 0, warning-clean. Full
+`ctest --test-dir build --output-on-failure` passes **43/43**; focused `libc_exports` passes
+5 tests. No sleeps, frame-skips, timeouts, text suppression or reduced rendering were added.
+
+**Guest verification.** Three fresh clean 125 s runs use the committed binary and the 18-step
+script:
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_FLIP_EVERY=1 P2_FRAME_AFTER=1260
+P2_FRAME_DIR=<dir> P2_PAD_SCRIPT="18000:4000,24000:0,31000:10,31200:0,31600:10,31800:0,33000:4000,36000:0,43000:4000,44000:0,52000:4000,54000:0,60000:4000,62000:0,68000:4000,70000:0,72000:0:0:128,76000:0:255:128"
+timeout 140 ./build/src/p2boot Game/CUSA00743 --timeout 125`.
+- Run 1 (`work/logs/pm_run1.log`, `P2_FRAME_DIR=out/frames/pm_run1`, exit 0): 1,725 flips
+  presented (all from the translated target), 425,176 draws, 0 not resolvable; last-16 median
+  **194.6 ms (5.14 flips/s)**; all 19 scripted lines through `lstick (255,128)` at 76.150 s;
+  state 3 via `0x402f7408` at `:2105`/`:2108`; 0 `[guest-call] refused`, 0 SMRD errors, 0
+  `pixel shader 0x6001f7d1fe00` refusals, 0 `[draw] guest-program draw refused`, 0
+  `[resources]` errors.
+- Run 2 (`work/logs/pm_run2.log`, `P2_FRAME_DIR=out/frames/pm_run2`, exit 0): 1,726 flips,
+  426,931 draws, last-16 median **193.0 ms (5.18 flips/s)**; all 19 scripted lines through
+  `lstick (255,128)` at 76.001 s; state 3 via `0x402f7408` at `:2107`/`:2110`; 0 refused/SMRD/PS/
+  draw/resource errors.
+- Run 3 (`work/logs/pm_run3.log`, `P2_FRAME_DIR=out/frames/pm_run3`, exit 0): 1,723 flips,
+  423,211 draws, last-16 median **194.6 ms (5.14 flips/s)**; all 19 scripted lines through
+  `lstick (255,128)` at 76.130 s; state 3 via `0x402f7408` at `:2109`/`:2112`; 0 refused/SMRD/PS/
+  draw/resource errors.
+- An earlier run1 attempt hit the known intermittent startup placeholder-VS refusal burst
+  (2,642 refused placeholder VS `0x6001fcffff00` draws and 323,894 V# record-count failures
+  before the first presented flip; 0 guest-call/SMRD/PS errors) and was replaced by the clean
+  run above. The startup flake remains open.
+- Frames from all three runs show the capitals: `flip-1260.png` title reads `SINGLE PLAYER`,
+  `MULTIPLAYER`, `STORE`, `NEW!`, `BACK`, `SELECT`; `flip-1354.png` tutorial dialog reads
+  `HI! I'M BJORN! LET'S PLAY PEGGLE!`. Run 1/2/3 are pixel-identical in the title text region
+  (max channel difference 2-4) and tutorial dialog region (difference 0). Before/after against
+  `out/frames/pl_final`: title `flip-1260.png` changes from `iNGLE LAYER` (missing `S`/`P`) to
+  `SINGLE PLAYER`; the title text region `(900,80)-(1400,240)` differs in **11,131 pixels**
+  with max-channel difference >30. Tutorial `pl_final/flip-1358.png` reads `i! 'M JORN! ET'S
+  PLAY EGGLE!` (missing `H`/`I`/`B`/`L`/`P`), while `pm_run1/flip-1354.png` reads `HI! I'M
+  BJORN! LET'S PLAY PEGGLE!`; the dialog text region `(850,380)-(1250,520)` differs in
+  **13,044 pixels** with max-channel difference >30.
+
+**Reference sweep.** `python3 tools/ref_search.py 'iswctype wctype character class Dinkumware
+ctype' 'XML parser uppercase character text buffer iswctype'` reports NOT COVERED for both
+phrases by all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework,
+RyGT, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The Dinkumware
+class-number fix is a local implementation; no upstream code was copied. Recorded in
+`docs/BLOCKER-REFERENCES.md` (pm).
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator
+binary with its own renderer, `docs/TOOLING.md`); the fallback is
+`python3 tools/frame_compare.py out/frames/pm_run1 --against out/frames/reference` and against
+`out/frames/pk_final` (plus runs 2/3 against both). Against reference: A `pm_run1` 481 frames
+all coloured, best 7,505 colours, median 4,701, 100.0 % lit; B `reference` 240 frames, 233
+coloured, best 1,457, median 1,362, 100.0 % lit; colour ratio 0.290 (run 2 best 7,509, median
+4,699, ratio 0.290; run 3 best 7,501, median 4,682, ratio 0.291). Against `pk_final` (208
+frames): run 1 best 9,095 vs 9,083 colours, median 5,797 vs 8,142, lit 100.0 % vs 99.8 %,
+last colours 7,012 vs 4,672 (run 2 best 9,118, median 5,809; run 3 best 9,119, median 5,789;
+both 100.0 % lit). The whole-capture median is lower because the faster runs capture 464-467
+flip frames versus pk's 192 and include more quieter later tutorial overlays; best-frame
+richness and lit coverage do not regress. The 320x180 per-frame sweep (NEAREST resize,
+distinct RGB colours, white >=240, bright max>=48) finds the normal time-driven menu-to-
+tutorial fade at flips 1306-1308 (runs 2/3) and 1307 (run 1) with very few colours and no
+white flash; after the fade every tutorial-board frame has **0 white/sparse frames and 0
+outliers** (run 1 flips 1322-1725: min 28,999, median 32,276 colours, max 3.88 % white, min
+96.1 % bright; run 2 1322-1726: min 18,912, median 32,293, max 6.30 %, min 96.1 %; run 3
+1322-1723: min 18,912, median 32,266, max 6.30 %, min 96.1 %; pk flips 1260-1451 min 18,806,
+median 39,054, max 6.29 %, min 98.4 %). The lower min brightness is the tutorial's own dark
+bottom prompt overlay, not missing content; no frame-quality regression was seen.
+frame diff: port out/frames/pm_run1 481 frames median 4,701 colours (best 7,505) 100.0 % lit against out/frames/reference 240 frames median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.290.
+
+**What differs from the previous entry.** (pl) cut the tutorial last-16 median to 185.2-203.2 ms
+(4.92-5.40 flips/s). (pm) fixes B63 at the root: `_Iswctype` now uses Dinkumware class numbers,
+so the XML parser keeps every uppercase character and the title/tutorial labels render their
+first capitals (`SINGLE PLAYER`, `HI! I'M BJORN! LET'S PLAY PEGGLE!`) in three clean 125 s
+runs at 5.14-5.18 flips/s with 0 refused/SMRD/PS/draw/resource errors. Still open: the
+intermittent startup placeholder-VS refusal burst, remaining shader-translation/draw/decode
+cost, remaining GCN/tiling/format coverage, the real PSN catalog and NpMatching2 callbacks.
+Gate 3 remains **NOT MET**.
+
+**Next measurement.** Profile the remaining tutorial host path (shader translation 10.72 s,
+draw 8.01 s, decode 26.65 s, texture 7.27 s and hash 6.47 s in diag4) for the next cadence
+gain; investigate the intermittent startup placeholder-VS burst, then continue
+GCN/tiling/format gaps before gameplay/physics.

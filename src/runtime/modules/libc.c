@@ -1102,58 +1102,6 @@ static uint64_t h_getptolower(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4
     return (uint64_t)(uintptr_t)g_lower;
 }
 
-/* _Getpctype() returns the current locale's character-classification table: one
- * unsigned short per character, indexed by the byte value, with the entry at
- * index -1 reserved for EOF (callers pass a sign-extended byte), so the pointer
- * handed out points at element 1 of a 257-entry array. The guest stores this
- * pointer in a std::ctype facet and reads it later, so a 0 answer becomes a
- * wild read instead of a wrong classification.
- *
- * The bit values are the BSD ones (`_U 0x1, _L 0x2, _N 0x4, _S 0x8, _P 0x10,
- * _C 0x20, _X 0x40, _B 0x80`), which is what Sony's BSD-derived libc headers
- * define and what libstdc++ was compiled against. This runtime has not verified
- * each bit against guest code yet: docs/MODULES.md records _Getpctype as
- * partial for that reason. */
-#define P2_CT_U 0x01u
-#define P2_CT_L 0x02u
-#define P2_CT_N 0x04u
-#define P2_CT_S 0x08u
-#define P2_CT_P 0x10u
-#define P2_CT_C 0x20u
-#define P2_CT_X 0x40u
-#define P2_CT_B 0x80u
-
-static unsigned short g_ctype[257]; /* element 0 stands for EOF */
-static int g_ctype_ready;
-
-static void build_ctype_table(void)
-{
-    for (int i = 0; i < 256; i++) {
-        unsigned char c = (unsigned char)i;
-        unsigned short mask = 0;
-        if (c >= 'A' && c <= 'Z')
-            mask |= P2_CT_U;
-        if (c >= 'a' && c <= 'z')
-            mask |= P2_CT_L;
-        if (c >= '0' && c <= '9')
-            mask |= P2_CT_N;
-        if (c == ' ' || (c >= '\t' && c <= '\r'))
-            mask |= P2_CT_S;
-        if (c < 0x20 || c == 0x7f)
-            mask |= P2_CT_C;
-        int alnum = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
-        if (c >= 0x20 && c <= 0x7e && !alnum && !(mask & P2_CT_S))
-            mask |= P2_CT_P;
-        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))
-            mask |= P2_CT_X;
-        if (c == ' ' || c == '\t')
-            mask |= P2_CT_B;
-        g_ctype[i + 1] = mask;
-    }
-    g_ctype[0] = 0; /* EOF classifies as nothing */
-    g_ctype_ready = 1;
-}
-
 /* The table `_Getpctype()` hands to libstdc++, which is a *different numbering*
  * from the one `_Iswctype`'s descriptor uses above, and it is not ours to pick.
  * The guest's own class masks are the authority: `_Names` (export symbol 703 of
@@ -2369,19 +2317,46 @@ static uint64_t h_time(uint64_t t, uint64_t b, uint64_t c, uint64_t d, uint64_t 
     return (uint64_t)now;
 }
 
-/* _Iswctype(wc, desc): the BSD runetype test the guest's own _Getpctype table
- * answers, measured 48 calls (first from guest 0x5d9eb1, e.g. ('P', 0x9)). The
- * bit values are the same BSD ones the table is built with, so the answer is
- * "the character's class bits intersect desc". */
+/* _Iswctype(wc, desc): Dinkumware's wide-character class test. The guest passes
+ * the class number, not a bitmask: 1 alnum, 2 alpha, 3 cntrl, 4 digit, 5 graph,
+ * 6 lower, 7 print, 8 punct, 9 space, 10 upper, 11 xdigit, 12 blank. Measured
+ * 48 calls, all with 9 (space), e.g. ('P', 0x9) from guest 0x5d9eb1. Treating 9
+ * as the BSD _U|_S mask made every uppercase letter test as whitespace, so the
+ * XML parser diverted capitals out of the localization text (B63). */
 static uint64_t h_iswctype(uint64_t wc, uint64_t desc, uint64_t c, uint64_t d, uint64_t e,
                            uint64_t f)
 {
     (void)c; (void)d; (void)e; (void)f;
-    if (!g_ctype_ready)
-        build_ctype_table();
     if (wc > 0xff)
         return 0;
-    return (g_ctype[wc + 1] & (unsigned short)desc) ? 1 : 0;
+    unsigned char ch = (unsigned char)wc;
+    int upper = ch >= 'A' && ch <= 'Z';
+    int lower = ch >= 'a' && ch <= 'z';
+    int digit = ch >= '0' && ch <= '9';
+    int alpha = upper || lower;
+    int alnum = alpha || digit;
+    int space = ch == ' ' || (ch >= '\t' && ch <= '\r');
+    int blank = ch == ' ' || ch == '\t';
+    int cntrl = ch < 0x20 || ch == 0x7f;
+    int graph = ch >= 0x21 && ch <= 0x7e;
+    int print = ch >= 0x20 && ch <= 0x7e;
+    int punct = graph && !alnum;
+    int xdigit = digit || (upper && ch <= 'F') || (lower && ch <= 'f');
+    switch (desc) {
+    case 1: return alnum;
+    case 2: return alpha;
+    case 3: return cntrl;
+    case 4: return digit;
+    case 5: return graph;
+    case 6: return lower;
+    case 7: return print;
+    case 8: return punct;
+    case 9: return space;
+    case 10: return upper;
+    case 11: return xdigit;
+    case 12: return blank;
+    default: return 0;
+    }
 }
 
 /* libc's internal wctomb: the inverse of _Mbtowcx above, measured once from

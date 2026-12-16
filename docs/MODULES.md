@@ -80,7 +80,7 @@ and what is only partly done, so the two never disagree.
 | Strings and memory | `memcpy`, `memmove`, `memset`, `memcmp`, `memchr`, `strlen`, `strnlen`, `strcpy`, `strncpy`, `strcmp`, `strncmp`, `strchr`, `strrchr`, `strstr`, `strdup`, `wcslen`, `wcscmp`, `wmemcpy`, `_Mbtowcx` | done | two-byte `wchar_t` measured from guest memory (`53 00 6f 00 75 00 6e 00 64 00` = "Sound") |
 | Process lifetime | `_init_env`, `atexit`, `__cxa_atexit`, `__cxa_finalize`, `exit`, `abort`, `_exit` | done | 3,670 `__cxa_atexit` registrations; the table grows instead of dropping handlers |
 | C++ static initialisation | `__cxa_guard_acquire/release/abort`, `__cxa_pure_virtual` | done | 19 guard calls in the constructor walk |
-| Locale and ctype | `localeconv`, `_Getpctype`, `_Getptoupper`, `_Getptolower`, `_Getpwcstate`, `_Getpmbstate`, `_ZNSt8_LocinfoC1EPKc`, `_ZNSt6_WinitC1Ev`, `_ZNSt8ios_base4InitC1Ev` | partial | `_Getpctype` is settled (its numbering is the guest's own, see below); `_Iswctype`'s descriptor is still the BSD table and remains unverified |
+| Locale and ctype | `localeconv`, `_Getpctype`, `_Getptoupper`, `_Getptolower`, `_Getpwcstate`, `_Getpmbstate`, `_ZNSt8_LocinfoC1EPKc`, `_ZNSt6_WinitC1Ev`, `_ZNSt8ios_base4InitC1Ev` | partial | `_Getpctype` is settled (its numbering is the guest's own, see below); `_Iswctype` is settled too (Dinkumware class numbers 1..12, fixed (pm) B63) |
 | Threads | `scePthreadMutexattrInit/Settype/Destroy`, `scePthreadMutexInit/Lock/Unlock/Trylock/Timedlock/Destroy`, and `libScePosix` `pthread_mutex_init/destroy/lock/trylock/unlock` + `pthread_mutexattr_init/destroy` | partial | the guest object is one word holding our pointer; the runtime keeps the list of live mutexes, so an object whose mutex was destroyed gets a fresh one instead of faulting. The engine's own heap locks `0x88(%heap)` around every allocation (`EC7D224CE7224CBA` = `pthread_mutex_lock`). No `scePthreadCreate` yet |
 | C++ runtime data | `_Stderr` (NID `0x1FC029ACA799B4D8`) | done | data import, not a call: the guest's `FILE *_Stderr` variable. Served as a port variable holding the host's `stderr`, so a guest stdio call on it gets a real stream instead of the call thunk that used to sit in the slot. Measured (nq): `1043 data import slot(s) given their object address, 7 left a thunk`. `Need_sceLibc` stays a thunk (`unknown` shape) |
 | NP | `sceNpUnregisterStateCallback`, `sceNpUnregisterPlusEventCallback`, `sceNpSetContentRestriction`, `sceNpNotifyPlusFeature` | done | The four imports this image names that were answered by the unimplemented path. The unregister clears the stored callback (so `sceNpCheckCallback` stops calling a pointer the title dropped); the other three answer 0, which is the references' answer (RyGT `libSceNpManager/Export.cpp:250,270,288,296`; names from GPCS4). Measured (nr): `missing: none`; not called in the title path |
@@ -1459,7 +1459,7 @@ Seven more exports, all named from the references and measured in the (ax) run, 
 | `sscanf` | `0xD4F934A99406796A` | 2 calls, first from guest `0x3ec1aa` with `("20.0", "%lf", out)`; a documented subset (numbers via host `strtod`/`strtoll`, `%s`, `%c`, `%%`, suppression), an unsupported conversion stops the scan with the assignments made and says so behind `P2_TRIE_DBG` |
 | `snprintf` (second NID) | `0x78B743C3A974FDB5` | 6 calls, first from guest `0x5fd577` with `(buf, 0x80, "/v1/users/%s/presence/gameStatus", ...)`; the same formatter the `snprintf` NID serves — this image links it as a `libc` stub (shadPS4 names the NID `internal_snprintf`) |
 | `strncasecmp` | `0xA57BDB0DF721BBA9` | 4 calls; real case-insensitive bounded compare, same reasoning as `strcasecmp` |
-| `_Iswctype` | `0x0B25ECDA5FF590D0` | 48 calls, e.g. `('P', 0x9)` from guest `0x5d9eb1`; the BSD runetype test over the same table `_Getpctype` hands out |
+| `_Iswctype` | `0x0B25ECDA5FF590D0` | 48 calls, e.g. `('P', 0x9)` from guest `0x5d9eb1`; Dinkumware class numbers 1..12 (9 = space), not the BSD bitmask; fixed (pm) B63 in `h_iswctype` (`src/runtime/modules/libc.c:2320-2364`) |
 | `rand` / `srand` | `0x72908E5D632085AD` / `0x54F6C9C130A0304D` | 2 + 1 calls, cosmetic variation; the host generator, so the sequence differs from the PS4's BSD one |
 | `time` | `0xC0B9459301BD51C4` | 1 call with `(NULL)` from guest `0x701690`; host epoch seconds, written through `t` when passed |
 | `_Wctombx` | `0xB2DBF54B704A7E0C` | 1 call from guest `0x782ac8`, measured `(buf, 0x5c, state)` — a path separator; one 16-bit unit to 1..3 UTF-8 bytes, returns the byte count. Before it existed the 0 answer was dereferenced and the run stopped at guest `0x82af4a` |
@@ -1771,7 +1771,8 @@ bits is the `_Names` table served from the user's libc.prx: alnum `0x232`, alpha
 `0x002`, lower `0x010`, digit `0x020`, punct `0x008`, xdigit `0x001`, cntrl `0x080`, space `0x144`,
 blank `0x544`, graph `0x23a`, print `0x23f` (alnum is alpha|digit and graph is alnum|punct only with
 these). The table is built that way in `src/runtime/modules/libc.c` (`g_ctype_std`,
-`build_ctype_std_table`, `h_getpctype`); the BSD table (`g_ctype`) is kept only for `_Iswctype`.
+`build_ctype_std_table`, `h_getpctype`); `_Iswctype` uses Dinkumware class numbers 1..12 in
+`h_iswctype` (not this table), and the old BSD `g_ctype` table was removed in (pm).
 
 Measured consequence of the old bits: a backslash was `0x10`, `0x10 & 0x232` read as alnum, the
 engine's literal-escape path at `0x82bed0` was skipped, and `error_escape(2)` aborted the boot

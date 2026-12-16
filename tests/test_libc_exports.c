@@ -133,13 +133,45 @@ static int test_gnm_entries_match_the_imported_nids(void)
     return 0;
 }
 
+/* _Iswctype takes Dinkumware's class numbers (1..12), not the BSD bitmask.
+ * Descriptor 9 is space: the XML parser asks it about every character, and a
+ * BSD _U|_S mask made capitals test as whitespace, stripping them from every
+ * localized label (B63). */
+static int test_iswctype_uses_dinkumware_class_numbers(void)
+{
+    const p2_hle_export *e = p2_hle_lookup("libc", 0x0B25ECDA5FF590D0ull);
+    CHECK(e && strcmp(e->name, "_Iswctype") == 0);
+    CHECK(e->fn(' ', 9, 0, 0, 0, 0) != 0);
+    CHECK(e->fn('\t', 9, 0, 0, 0, 0) != 0);
+    CHECK(e->fn('\n', 9, 0, 0, 0, 0) != 0);
+    CHECK(e->fn('P', 9, 0, 0, 0, 0) == 0);
+    CHECK(e->fn('A', 9, 0, 0, 0, 0) == 0);
+    CHECK(e->fn('z', 9, 0, 0, 0, 0) == 0);
+    CHECK(e->fn('0', 9, 0, 0, 0, 0) == 0);
+    CHECK(e->fn(0xa9, 9, 0, 0, 0, 0) == 0);
+    CHECK(e->fn('A', 10, 0, 0, 0, 0) != 0);
+    CHECK(e->fn('a', 10, 0, 0, 0, 0) == 0);
+    CHECK(e->fn('a', 6, 0, 0, 0, 0) != 0);
+    CHECK(e->fn('7', 4, 0, 0, 0, 0) != 0);
+    CHECK(e->fn('f', 11, 0, 0, 0, 0) != 0);
+    CHECK(e->fn('g', 11, 0, 0, 0, 0) == 0);
+    CHECK(e->fn('!', 8, 0, 0, 0, 0) != 0);
+    CHECK(e->fn('A', 8, 0, 0, 0, 0) == 0);
+    CHECK(e->fn('\t', 12, 0, 0, 0, 0) != 0);
+    CHECK(e->fn(' ', 12, 0, 0, 0, 0) != 0);
+    CHECK(e->fn('\n', 12, 0, 0, 0, 0) == 0);
+    CHECK(e->fn('A', 99, 0, 0, 0, 0) == 0);
+    return 0;
+}
+
 int main(void)
 {
     if (test_conversions_are_bound_at_their_imported_nids() ||
         test_libm_entries_return_the_host_result() ||
         test_rtc_tick_is_microseconds_since_year_one() ||
-        test_gnm_entries_match_the_imported_nids())
+        test_gnm_entries_match_the_imported_nids() ||
+        test_iswctype_uses_dinkumware_class_numbers())
         return 1;
-    printf("libc_exports: 4 test(s) passed\n");
+    printf("libc_exports: 5 test(s) passed\n");
     return 0;
 }
