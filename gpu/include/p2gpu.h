@@ -46,6 +46,12 @@ typedef const uint8_t *(*p2_gpu_addr_resolver)(void *ctx, uint64_t gpu_addr, siz
 int p2_gpu_submit_resolved(p2_gpu *gpu, const uint8_t *cmd_buffer, size_t cmd_bytes,
                            p2_gpu_addr_resolver resolve, void *ctx);
 
+/* Marks the start/end of one guest GPU submission. Command buffers submitted between these
+ * calls share one texture-validation epoch. Standalone submit calls still advance their own
+ * epoch when no submission is open. */
+int p2_gpu_begin_submission(p2_gpu *gpu);
+int p2_gpu_end_submission(p2_gpu *gpu);
+
 /* Presents the frame built by the last submissions. In headless mode there is no swapchain:
  * the frame is rendered into an offscreen image of the configured size instead. */
 int p2_gpu_present(p2_gpu *gpu);

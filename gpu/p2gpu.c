@@ -46,6 +46,18 @@ int p2_gpu_submit(p2_gpu *gpu, const void *dmem, size_t dmem_size, uint64_t cmd_
     return -1;
 }
 
+int p2_gpu_begin_submission(p2_gpu *gpu)
+{
+    (void)gpu;
+    return -1;
+}
+
+int p2_gpu_end_submission(p2_gpu *gpu)
+{
+    (void)gpu;
+    return -1;
+}
+
 int p2_gpu_present(p2_gpu *gpu)
 {
     (void)gpu;

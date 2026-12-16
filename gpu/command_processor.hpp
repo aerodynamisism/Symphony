@@ -308,6 +308,11 @@ public:
     bool decodeAndExecute(const uint8_t* cmd_buffer, size_t cmd_bytes,
                           uint64_t cmd_gpu_addr, ResolveFn resolve, void* resolve_ctx,
                           VkCommandBuffer vk_cmd_buffer);
+    /* Marks the boundary of one guest GPU submission. A submission's command buffers share one
+     * texture-validation epoch, so a texture sampled by several buffers is hashed once per
+     * submission instead of once per buffer. */
+    void beginSubmission();
+    void endSubmission();
 
     // Get current pipeline state
     const PipelineState& getPipelineState() const { return state_.pipeline; }
@@ -385,17 +390,26 @@ private:
      * only when the hash changes. The renderer keeps the matching Vulkan images in its own
      * bounded cache, so switching back to a previously bound atlas is a descriptor latch, not
      * a detile and upload (measured (oy): alternating target and atlas draws re-uploaded the
-     * 2048x2048 BC3 atlas 923 times in 45 s, 6.4 s of backend time). */
+     * 2048x2048 BC3 atlas 923 times in 45 s, 6.4 s of backend time). The tutorial's working set
+     * exceeds the old 8-entry FIFO bound (measured (pl): 2,568 evictions in 125 s), so the cache
+     * is now a 64-entry LRU. */
     struct Bc3TextureEntry {
         uint32_t t[8] = {};
         uint32_t s[4] = {};
+        uint64_t source_base = 0;
+        size_t source_span = 0;
         uint64_t source_hash = 0;
         uint64_t key = 0;
         uint64_t validated_epoch = 0;
+        uint64_t last_use = 0;
         std::vector<uint8_t> blocks;
     };
     std::vector<Bc3TextureEntry> bc3_cache_;
+    size_t bc3_cache_bytes_ = 0;
+    uint64_t bc3_use_clock_ = 0;
     uint64_t decode_epoch_ = 0;
+    bool submission_epoch_held_ = false;
+    void invalidateTextureCache();
     bool guest_texture_source_nonblack_ = false;
 
     // Register access
@@ -407,7 +421,6 @@ private:
     uint32_t readContextReg(uint32_t reg) const;
 
     // Pipeline management
-    void updatePipelineState();
     bool isPipelineDirty() const;
     void applyPipeline(VkCommandBuffer vk_cmd_buffer);
 

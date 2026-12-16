@@ -1982,17 +1982,29 @@ bool Renderer::bindCachedTexture(uint64_t key, const void* data, size_t bytes, u
         return false;
     }
     updateImageFromGuest(image, static_cast<const uint8_t*>(data), 0, bytes);
-    /* Bound the cache so repeatedly changing textures cannot exhaust VRAM. */
-    while (cached_textures_.size() >= 8u) {
+    /* Bound the cache so repeatedly changing textures cannot exhaust VRAM. The tutorial's BC3
+     * working set exceeded the old 8-entry bound (measured (pl): 2,085 cache misses in 125 s).
+     * Both the entry count and the uploaded-image bytes are bounded; the least recently used
+     * entry is destroyed first. */
+    constexpr size_t kMaxCachedTextures = 64u;
+    constexpr size_t kMaxCachedTextureBytes = 512ull << 20;
+    size_t cached_bytes = 0;
+    for (const auto& kv : cached_textures_)
+        cached_bytes += kv.second.bytes;
+    while (!cached_textures_.empty() &&
+           (cached_textures_.size() >= kMaxCachedTextures ||
+            cached_bytes + bytes > kMaxCachedTextureBytes)) {
         auto oldest = cached_textures_.begin();
         for (auto it = cached_textures_.begin(); it != cached_textures_.end(); ++it)
             if (it->second.last_use < oldest->second.last_use)
                 oldest = it;
+        cached_bytes -= oldest->second.bytes;
         destroyImage(oldest->second.image);
         cached_textures_.erase(oldest);
     }
     CachedTexture entry;
     entry.image = image;
+    entry.bytes = bytes;
     entry.last_use = ++texture_use_clock_;
     cached_textures_.emplace(key, entry);
     bound_target_addr_ = 0;

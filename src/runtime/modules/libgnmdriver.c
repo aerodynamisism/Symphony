@@ -16575,6 +16575,13 @@ static long gnm_retire(uint64_t count, uint64_t dcbs, uint64_t dcb_sizes, uint64
      * frame could lose geometry the guest had submitted and no counter showed it (measured
      * 2026-12-14 (ll); the contract itself is in docs/MODULES.md). */
     int rejected = -1;
+    /* All buffers of one guest submission share one texture-validation epoch. */
+    p2_gpu *epoch_gpu = NULL;
+#ifdef P2_HAVE_GPU
+    epoch_gpu = gnm_gpu_backend();
+    if (epoch_gpu)
+        p2_gpu_begin_submission(epoch_gpu);
+#endif
     for (uint64_t i = 0; i < count; i++) {
         int first_buffer_was_set = first_buffer;
         if (size[i] == 0 || size[i] > P2_GNM_MAX_DCB_BYTES) {
@@ -16604,6 +16611,8 @@ static long gnm_retire(uint64_t count, uint64_t dcbs, uint64_t dcb_sizes, uint64
         }
         total += (long)size[i];
     }
+    if (epoch_gpu)
+        p2_gpu_end_submission(epoch_gpu);
     if (rejected >= 0)
         total = -1; /* the malformed buffer still decides the answer, as the console's contract says */
     const double decode_ms = xform_now_ms() - decode_t0;

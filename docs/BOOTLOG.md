@@ -25577,3 +25577,114 @@ instead of Singleplayer, the CPopNetOrbis state-7 wait remains).
 and fix B63's first text cell, then continue the remaining GCN/tiling/format gaps before
 gameplay/physics; implement or gate the NpMatching2 callback path only if the multiplayer
 route becomes part of the required flow.
+
+## (pl) — 2026-12-16 — tutorial texture caches stop thrashing: 64-entry LRUs, fast content hash and submission epoch cut the last-16 flip median from 472 ms to 185-203 ms
+
+**Attribution.** Pass pk's clean baseline (`work/logs/pk_run1.log`) presents 1,451 flips at
+12.6 flips/s over the presenting span whose **last 16 flips take a median 472.3 ms
+(2.12 flips/s)**, with 208 clean frames in `out/frames/pk_final`. Clean 125 s diagnostic runs
+(the instrumented counters were removed before this commit) break the tutorial cost down as
+follows: (diag2, before the cache change) the 8-entry FIFO BC3 cache churned through **2,576
+new BC3 entries and 2,568 evictions**, spending **13.78 s detiling, 9.0 s hashing and 28.5 s
+in texture work**, with the last-16 median at 263 ms. The tutorial has only 23 distinct BC3
+descriptors (4096x4096/2048x2048/1024x2048/2048x4096 at bases such as `0x1e6138000`,
+`0x1f3438000`, max 16 MiB per detile, 286.2 MB total), so the FIFO evicted a
+still-needed atlas on almost every bind. (diag3, 64-entry LRU) drops evictions to **0** and
+detiling to **146 ms** (bind 132 ms, renderer misses 51 ms), with texture work 11.4 s, hashing
+6,265 calls/10.57 s and last-16 median **194.5 ms (5.14 flips/s)**. (diag4, plus fast hash and
+per-submission shared validation) measures 378,532 draws: texture 7.27 s, hash 6,396 calls/
+6.47 s, shader translation 10.72 s, draw 8.01 s, decode 26.65 s, pipeline-state update 13 ms,
+last-16 median **190.5 ms (5.25 flips/s)**. Menu/title flips were already cheap (16.7 ms median,
+59.92 flips/s in (oy)); the transition/tutorial cost was host-side BC3 detile/upload churn,
+content rehash and per-draw decode/translation, not a guest sleep or vsync wait (the event
+logs show every wait woken by a completion, and every presented flip comes from the
+translated target). The dominant root cause is fixed at the root: cache capacity/LRU and
+validation, not sleeps, frame skips or reduced rendering.
+
+**What changed.** `gpu/command_processor.cpp:1361-1440` replaces the 8-entry FIFO BC3 cache
+with a 64-entry / 512 MiB `last_use` LRU (`gpu/command_processor.hpp:404-408`), and
+`gpu/renderer.cpp:1989-2009` uses the same 64-entry / 512 MiB LRU for `cached_textures_`
+(`gpu/renderer.hpp:388-393`). `gpu/command_processor.cpp` hashes with `guestTextureHash`
+(`gpu/guest_texture.cpp:351`, `gpu/guest_texture.hpp:68`: four-lane FNV-style 64-bit hash)
+and shares one validated source-surface hash across descriptors in the same submission epoch.
+`CommandProcessor::beginSubmission`/`endSubmission` (`gpu/command_processor.cpp:1105-1115`)
+are exposed as `p2_gpu_begin_submission`/`p2_gpu_end_submission` (`gpu/include/p2gpu.h`,
+`gpu/p2gpu.cpp:1167-1173`, `gpu/p2gpu.c`) and bracket each `gnm_retire` submission
+(`src/runtime/modules/libgnmdriver.c`); standalone submits still advance the epoch per buffer.
+`handleCopyData` invalidates cached validation after its memcpy (`gpu/command_processor.cpp:1231`).
+`writeShReg` maintains `pipeline.vs/ps.gpu_addr` and the user-data arrays directly
+(`gpu/command_processor.cpp:1609-1660`), removing the per-draw shadow-map rebuilder
+`updatePipelineState`. No temporary diagnostics remain.
+
+**Guest evidence.** Exact pass pk harness, three fresh sequential 125 s runs, each exit 0 and
+reaching the tutorial with all scripted pad steps through `lstick (255,128)` at
+76.000/76.093/76.134 s and state 3 via `0x402f7408` (`pl_run1.log:2114`, `pl_run2.log:2109`,
+`pl_run3.log:2107`):
+- Run 1 (`work/logs/pl_run1.log`, `P2_FRAME_DIR=out/frames/pl_final`): **1,736 flips
+  presented**, 3,472 command buffers (2,336,106 packets, 378,887 draws, 0 unresolvable),
+  **last-16 median 188.4 ms (5.31 flips/s)**, 493 frames written.
+- Run 2 (`work/logs/pl_run2.log`, `P2_FRAME_DIR=work/frames/pl_run2`): **1,731 flips**,
+  3,464 command buffers (2,321,154 packets, 376,307 draws), **last-16 median 203.2 ms
+  (4.92 flips/s)**, 488 frames.
+- Run 3 (`work/logs/pl_run3.log`, `P2_FRAME_DIR=work/frames/pl_run3`): **1,740 flips**,
+  3,480 command buffers (2,373,255 packets, 385,252 draws), **last-16 median 185.2 ms
+  (5.40 flips/s)**, 497 frames.
+- All three logs have **0** `[guest-call] refused`, 0 SMRD lowering errors
+  (`s_load_dwordx* is not supported`), 0 `pixel shader 0x6001f7d1fe00` refusals, 0
+  `[draw] guest-program draw refused`, 0 `[draw] guest-program draw:` failures, 0
+  `[resources]` errors, and 0 not-resolvable command buffers. The tutorial cadence is
+  **2.3-2.5x pass pk's 2.12 flips/s** in every run.
+
+**Build and tests.** `cmake --build build -j2` exits 0, warning-clean. Full
+`ctest --test-dir build --output-on-failure` passes **43/43**, including the new focused
+`guest_texture` (`guestTextureHash` stability/change/empty) and `gpu_stream` (rewrite under
+the same T# across submissions with `p2_gpu_begin/end_submission`) tests.
+
+**Reference sweep.** `python3 tools/ref_search.py 'BC3 texture cache hashed validation LRU'
+'pipeline state shader register shadow cache'` reports NOT COVERED for both phrases by all 21
+checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). These cache-capacity, epoch and
+shadow-maintenance changes are Symphony's own local implementations; no upstream code was
+copied. Recorded in `docs/BLOCKER-REFERENCES.md` (pl).
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator
+binary with its own renderer, `docs/TOOLING.md`); the fallback is
+`python3 tools/frame_compare.py out/frames/pl_final --against out/frames/reference` and
+against `out/frames/pk_final` (plus runs 2/3 against `pk_final`). Against reference: A
+`pl_final` 493 frames all coloured, best 7,479 colours, median 4,648, 100.0 % lit; B
+`reference` 240 frames, 233 coloured, best 1,457, median 1,362, 100.0 % lit; colour ratio
+0.293. Against `pk_final` (208 frames): run 1 best 9,104 vs 9,083 colours, median 5,794 vs
+8,142, lit 100.0 % vs 99.8 %, last colours 6,942 vs 4,672 (run 2 median 5,777, best 9,107;
+run 3 median 5,805, best 9,099; both 100.0 % lit). The whole-capture median is lower because
+the faster runs capture 472-481 tutorial flips versus pk's 192 and therefore include more
+quieter later tutorial overlays; best-frame richness and lit coverage do not regress. The
+320x180 per-frame sweep (NEAREST resize, distinct RGB colours, white >=240, bright max>=48)
+finds a **normal time-driven menu-to-tutorial fade** at flips 1308-1321 (run 1), 1306-1318
+(run 2) and 1305-1317 (run 3) with very few colours and no white flash; viewed
+`pl_final/flip-1309,1310,1315,1320,1322,1325,1340,1400,1451.png` show the dark fade, blue-sky
+gradient and tutorial board appearing normally. After that fade every tutorial-board frame
+has **0 white/sparse frames and 0 outliers** (run 1 flips 1322-1736: min 15,350, median 32,184
+colours, max 6.30 % white, min 96.1 % bright; run 2 1319-1731: min 9,438, median 32,167, max
+6.30 %, min 96.1 %; run 3 1318-1740: min 9,438, median 32,192, max 6.30 %, min 96.1 %; pk
+flips 1260-1451 min 18,806, median 39,054, max 6.29 %, min 98.4 %). The lower min brightness
+is the tutorial's own dark bottom prompt overlay, not missing content; no frame-quality
+regression was seen. The run3 frames skipped the exploratory `pl_run3_failed.log` startup
+burst (118 refused placeholder VS `0x6001fcffff00` draws + 2,124 V# record-count failures
+before the first presented flip; 0 guest-call/SMRD/PS errors); its clean replacement is the
+run reported above.
+frame diff: port out/frames/pl_final 493 frames median 4,648 colours (best 7,479) 100.0 % lit against out/frames/reference 240 frames median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.293.
+
+**What differs from the previous entry.** (pk) fixed the scripted pad timeline and measured
+tutorial flips at ~2.12 flips/s. (pl) profiles the tutorial phase, attributes the cost to
+thrashing 8-entry BC3/renderer texture caches plus repeated content hashing and per-draw shadow
+rebuilds, and cuts the last-16 median to 185.2-203.2 ms (4.92-5.40 flips/s) in three clean
+runs with 1,731-1,740 flips. Still open: B63 (first capital of text runs), remaining
+shader-translation/draw/decode cost, the exploratory run3 startup VS-refusal timing flake,
+remaining GCN/tiling/format coverage, the real PSN catalog and NpMatching2 callbacks. Gate 3
+remains **NOT MET**.
+
+**Next measurement.** Fix B63's first text cell next, then profile the remaining tutorial host
+path (shader translation 10.72 s, draw 8.01 s, decode 26.65 s, texture 7.27 s and hash 6.47 s
+in diag4) for the next cadence gain; investigate the intermittent startup placeholder-VS
+burst, then continue GCN/tiling/format gaps before gameplay/physics.

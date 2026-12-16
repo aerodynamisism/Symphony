@@ -174,23 +174,6 @@ struct DrawCost {
 };
 DrawCost g_draw_cost;
 
-/* Fast 64-bit content hash of a guest texture surface (FNV-1a over 8-byte words). */
-static uint64_t guest_texture_hash(const uint8_t* p, size_t n) {
-    uint64_t h = 1469598103934665603ull;
-    size_t i = 0;
-    for (; i + 8u <= n; i += 8u) {
-        uint64_t v;
-        memcpy(&v, p + i, 8u);
-        h ^= v;
-        h *= 1099511628211ull;
-    }
-    for (; i < n; i++) {
-        h ^= p[i];
-        h *= 1099511628211ull;
-    }
-    return h;
-}
-
 /* Cache key of a decoded guest texture: the descriptor words and the content hash. */
 static uint64_t guest_texture_key(const uint32_t* t, size_t tn, const uint32_t* s, size_t sn,
                                   uint64_t hash) {
@@ -340,7 +323,8 @@ bool CommandProcessor::decodeAndExecute(const uint8_t* cmd_buffer, size_t cmd_by
     }
     resolve_ = resolve;
     resolve_ctx_ = resolve_ctx;
-    decode_epoch_++;
+    if (!submission_epoch_held_)
+        decode_epoch_++;
     const uint64_t draws_before = state_.draws_decoded;
 
     const uint32_t* words = reinterpret_cast<const uint32_t*>(cmd_buffer);
@@ -575,7 +559,6 @@ void CommandProcessor::handleDrawIndexAuto(const Pm4Packet& packet, VkCommandBuf
         return;
     }
 
-    updatePipelineState();
     state_.draws_decoded++;
 
     /* A guest draw names its own vertex and pixel programs through SH 0x48/0x49 and
@@ -1119,6 +1102,20 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
     return true;
 }
 
+void CommandProcessor::beginSubmission() {
+    decode_epoch_++;
+    submission_epoch_held_ = true;
+}
+
+void CommandProcessor::endSubmission() {
+    submission_epoch_held_ = false;
+}
+
+void CommandProcessor::invalidateTextureCache() {
+    for (auto& e : bc3_cache_)
+        e.validated_epoch = 0;
+}
+
 /* SET_SH_REG: payload[0] is the SH register, payload[1..] its values (the guest's own packet
  * shape, docs/GRAPHICS.md: one-value writes carry two payload dwords). A write into the pixel
  * resource window SH 0x10..0x13 re-binds the T# it names - that is how the guest's composition
@@ -1230,6 +1227,8 @@ void CommandProcessor::handleWaitRegMem(const Pm4Packet&) {
     if (copy_bytes > 0) {
         // Write the decompressed texels to the GPU pool at the computed offset
         memcpy((void *)dest_host, src_base, copy_bytes);
+        /* A guest copy can rewrite texture bytes under an unchanged T# descriptor. */
+        invalidateTextureCache();
         fprintf(stderr, "[copy] IT_COPY_DATA: copied %zu bytes from guest 0x%08x to GPU pool 0x%llx (cb_color0_base=0x%08x)\n",
                 copy_bytes, src_addr, (unsigned long long)dest_host, cb_color0_base);
     }
@@ -1356,7 +1355,11 @@ bool CommandProcessor::bindGuestTextureForDraw(const uint32_t td[8], const uint3
             return false;
         }
         /* Find the cached decode for this descriptor pair. The content is re-hashed once per
-         * decode epoch so a guest rewrite under the same descriptors is still detected. */
+         * submission epoch so a guest rewrite under the same descriptors is still detected.
+         * Entries that name the same source surface share one hash per epoch, and an entry is
+         * evicted by LRU only when the 64-entry/512 MiB bound is exceeded. */
+        constexpr size_t kMaxBc3Entries = 64u;
+        constexpr size_t kMaxBc3Bytes = 512ull << 20;
         size_t bc3_slot = bc3_cache_.size();
         for (size_t i = 0; i < bc3_cache_.size(); i++) {
             if (memcmp(bc3_cache_[i].t, td, 8u * sizeof(uint32_t)) == 0 &&
@@ -1365,24 +1368,56 @@ bool CommandProcessor::bindGuestTextureForDraw(const uint32_t td[8], const uint3
                 break;
             }
         }
+        auto find_validated_hash = [&](size_t skip, uint64_t& out) {
+            for (size_t j = 0; j < bc3_cache_.size(); j++) {
+                if (j == skip)
+                    continue;
+                const Bc3TextureEntry& o = bc3_cache_[j];
+                if (o.validated_epoch == decode_epoch_ && o.source_base == image.base &&
+                    o.source_span == bc3_span) {
+                    out = o.source_hash;
+                    return true;
+                }
+            }
+            return false;
+        };
         if (bc3_slot < bc3_cache_.size() && bc3_cache_[bc3_slot].validated_epoch != decode_epoch_) {
-            const uint64_t hash = guest_texture_hash(bc3_src, bc3_span);
-            bc3_cache_[bc3_slot].validated_epoch = decode_epoch_;
-            if (hash != bc3_cache_[bc3_slot].source_hash) {
-                bc3_cache_[bc3_slot].source_hash = hash;
-                bc3_cache_[bc3_slot].key = guest_texture_key(td, 8u, sd, 4u, hash);
-                bc3_cache_[bc3_slot].blocks.clear(); /* content changed: re-detile below */
+            Bc3TextureEntry& entry = bc3_cache_[bc3_slot];
+            uint64_t hash = 0;
+            if (!find_validated_hash(bc3_slot, hash))
+                hash = guestTextureHash(bc3_src, bc3_span);
+            entry.validated_epoch = decode_epoch_;
+            entry.source_base = image.base;
+            entry.source_span = bc3_span;
+            if (hash != entry.source_hash) {
+                bc3_cache_bytes_ -= entry.blocks.size();
+                entry.blocks.clear(); /* content changed: re-detile below */
+                entry.source_hash = hash;
+                entry.key = guest_texture_key(td, 8u, sd, 4u, hash);
             }
         }
         if (bc3_slot == bc3_cache_.size()) {
-            if (bc3_cache_.size() >= 8u)
-                bc3_cache_.erase(bc3_cache_.begin());
+            while (!bc3_cache_.empty() &&
+                   (bc3_cache_.size() >= kMaxBc3Entries ||
+                    bc3_cache_bytes_ + bc3_span > kMaxBc3Bytes)) {
+                size_t victim = 0;
+                for (size_t i = 1; i < bc3_cache_.size(); i++)
+                    if (bc3_cache_[i].last_use < bc3_cache_[victim].last_use)
+                        victim = i;
+                bc3_cache_bytes_ -= bc3_cache_[victim].blocks.size();
+                bc3_cache_.erase(bc3_cache_.begin() + (long)victim);
+            }
+            uint64_t reused = 0;
+            const bool have_reused = find_validated_hash(bc3_cache_.size(), reused);
             bc3_cache_.emplace_back();
             bc3_slot = bc3_cache_.size() - 1u;
             Bc3TextureEntry& e = bc3_cache_[bc3_slot];
+            e.last_use = ++bc3_use_clock_;
             memcpy(e.t, td, 8u * sizeof(uint32_t));
             memcpy(e.s, sd, 4u * sizeof(uint32_t));
-            e.source_hash = guest_texture_hash(bc3_src, bc3_span);
+            e.source_base = image.base;
+            e.source_span = bc3_span;
+            e.source_hash = have_reused ? reused : guestTextureHash(bc3_src, bc3_span);
             e.key = guest_texture_key(td, 8u, sd, 4u, e.source_hash);
             e.validated_epoch = decode_epoch_;
         }
@@ -1390,12 +1425,15 @@ bool CommandProcessor::bindGuestTextureForDraw(const uint32_t td[8], const uint3
             std::vector<uint8_t> blocks;
             if (!detileGuestImageBC3(image, bc3_src, bc3_span, blocks, why)) {
                 fprintf(stderr, "[resources] SH 0x%02x T#: %s\n", tbase, why.c_str());
+                bc3_cache_bytes_ -= bc3_cache_[bc3_slot].blocks.size();
                 bc3_cache_.erase(bc3_cache_.begin() + (long)bc3_slot);
                 return false;
             }
+            bc3_cache_bytes_ += blocks.size();
             bc3_cache_[bc3_slot].blocks = std::move(blocks);
             g_draw_cost.bc3_uploads++;
         }
+        bc3_cache_[bc3_slot].last_use = ++bc3_use_clock_;
         Bc3TextureEntry& e = bc3_cache_[bc3_slot];
         char err[160] = {0};
         if (!renderer_->bindCachedTexture(e.key, e.blocks.data(), e.blocks.size(), image.width,
@@ -1422,7 +1460,7 @@ bool CommandProcessor::bindGuestTextureForDraw(const uint32_t td[8], const uint3
             fprintf(stderr, "[resources] SH 0x%02x T#: %s\n", tbase, why.c_str());
             return false;
         }
-        const uint64_t hash = guest_texture_hash(src, span);
+        const uint64_t hash = guestTextureHash(src, span);
         const uint64_t key = guest_texture_key(td, 8u, sd, 4u, hash);
         char err[160] = {0};
         if (!renderer_->bindCachedTexture(key, r8.data(), r8.size(), image.width, image.height,
@@ -1501,7 +1539,7 @@ bool CommandProcessor::bindGuestTextureForDraw(const uint32_t td[8], const uint3
     char err[160] = {0};
     /* Linear RGBA8 surfaces use the same cache keyed by descriptors and content hash. */
     {
-        const uint64_t hash = guest_texture_hash(src, span);
+        const uint64_t hash = guestTextureHash(src, span);
         const uint64_t key = guest_texture_key(td, 8u, sd, 4u, hash);
         if (!renderer_->bindCachedTexture(key, rgba.data(), rgba.size(), image.width,
                                           image.height, VK_FORMAT_R8G8B8A8_UNORM, err,
@@ -1572,14 +1610,31 @@ void CommandProcessor::writeShReg(uint32_t reg, uint32_t value) {
     g_sh_trace.write(reg, value);
     state_.sh_regs[reg] = value;
 
+    /* Keep the derived pipeline fields current at the register write instead of rebuilding them
+     * from the shadow map on every draw (the map lookups dominated the per-draw host path). */
+    if (reg >= 0x4Cu && reg < 0x5Cu)
+        state_.pipeline.vs_user_data[reg - 0x4Cu] = value;
+    if (reg >= 0x0Cu && reg < 0x1Cu)
+        state_.pipeline.ps_user_data[reg - 0x0Cu] = value;
+
     // Track important SH registers
     switch (reg) {
         case static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_LO_PS):
-        case static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_HI_PS):
-        case static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_LO_VS):
-        case static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_HI_VS):
+        case static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_HI_PS): {
+            const uint64_t lo = readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_LO_PS));
+            const uint64_t hi = readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_HI_PS));
+            state_.pipeline.ps.gpu_addr = (lo << 8) | ((hi & 0xFFu) << 40);
             state_.pipeline.dirty = true;
             break;
+        }
+        case static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_LO_VS):
+        case static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_HI_VS): {
+            const uint64_t lo = readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_LO_VS));
+            const uint64_t hi = readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_HI_VS));
+            state_.pipeline.vs.gpu_addr = (lo << 8) | ((hi & 0xFFu) << 40);
+            state_.pipeline.dirty = true;
+            break;
+        }
     }
 }
 
@@ -1649,27 +1704,6 @@ uint32_t CommandProcessor::readShReg(uint32_t reg) const {
 uint32_t CommandProcessor::readContextReg(uint32_t reg) const {
     auto it = state_.context_regs.find(reg);
     return it != state_.context_regs.end() ? it->second : 0;
-}
-
-void CommandProcessor::updatePipelineState() {
-    // Build pipeline state from current register values
-    // Shader programs: address = SH_LO << 8 | SH_HI[7:0] << 40.
-    uint64_t vs_lo = readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_LO_VS));
-    uint64_t vs_hi = readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_HI_VS));
-    state_.pipeline.vs.gpu_addr = (vs_lo << 8) | ((vs_hi & 0xFFu) << 40);
-
-    uint64_t ps_lo = readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_LO_PS));
-    uint64_t ps_hi = readShReg(static_cast<uint32_t>(RegAddr::SPI_SHADER_PGM_HI_PS));
-    state_.pipeline.ps.gpu_addr = (ps_lo << 8) | ((ps_hi & 0xFFu) << 40);
-
-    // User data (shader constants)
-    for (int i = 0; i < 16; i++) {
-        state_.pipeline.vs_user_data[i] = readShReg(0x4C + i); // VS user data starts at 0x4C
-        state_.pipeline.ps_user_data[i] = readShReg(0x0C + i); // PS user data starts at 0x0C
-    }
-
-    // Vertex buffer from VS user data (typically at 0x54)
-    // This is a simplified version - real implementation parses the descriptor
 }
 
 bool CommandProcessor::isPipelineDirty() const {

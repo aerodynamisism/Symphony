@@ -316,6 +316,38 @@ int main(void)
         }
     }
 
+    /* A guest rewrite of texture bytes under the same T# descriptor must be seen by the next
+     * submission, and a submission opened with p2_gpu_begin_submission()/end_submission() must
+     * decode and sample normally. This is the cache-validation path the BC3 atlas relies on. */
+    {
+        fill_texture(dmem + OFF_TEX_A, 0, 255, 0, 255); /* pure green */
+        uint32_t *p = (uint32_t *)(dmem + 0);
+        p = emit_vertex_buffer(p, OFF_VERTICES, (uint32_t)sizeof(StreamVertex), 6u);
+        p = emit_texture(p, OFF_TEX_A, TEX_W, TEX_H);
+        p = emit_draw_index_auto(p, 6u);
+        const size_t bytes = (size_t)((unsigned char *)p - dmem);
+        if (p2_gpu_begin_submission(gpu) != 0) {
+            printf("FAIL [texture rewrite]: begin_submission failed\n");
+            ok = 0;
+        } else if (p2_gpu_submit(gpu, dmem, DMEM_SIZE, 0, bytes) != 0) {
+            printf("FAIL [texture rewrite]: submit: %s\n", p2_gpu_last_error(gpu));
+            ok = 0;
+        } else if (p2_gpu_end_submission(gpu) != 0) {
+            printf("FAIL [texture rewrite]: end_submission failed\n");
+            ok = 0;
+        } else if (p2_gpu_read_pixels(gpu, px, (size_t)W * H * 4u) != 0) {
+            printf("FAIL [texture rewrite]: readback: %s\n", p2_gpu_last_error(gpu));
+            ok = 0;
+        } else {
+            const struct probe probes[] = {
+                {85, 55, 0, 5, 0, 12, "top-left red x rewritten green texture"},
+                {5, 5, 76, 51, 25, 3, "corner clear"},
+            };
+            ok = check_readback(px, probes, sizeof probes / sizeof probes[0], "texture rewrite") && ok;
+        }
+        memset(dmem, 0, 0x400u);
+    }
+
     free(dmem);
     free(px);
     p2_gpu_destroy(gpu);

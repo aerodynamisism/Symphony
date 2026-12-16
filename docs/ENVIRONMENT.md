@@ -158,3 +158,15 @@ shutdown shader print are gated behind `g_sh_trace.enabled` (`P2_GPU_SH_TRACE=1`
 stream copies are clamped to the used range (`first_vertex + index_count` records,
 non-trampoline `index_count` records). Measured (`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0`): 2,078
 flips in 45 s, title median 16.7 ms (59.92 flips/s), 923 -> 2 BC3 uploads.
+
+Tutorial texture path, as of `(pl)`. The (oy) 8-entry FIFO BC3/renderer caches were raised to
+64-entry / 512 MiB `last_use` LRUs (`gpu/command_processor.cpp:1361-1440`,
+`gpu/command_processor.hpp:404-408`, `gpu/renderer.cpp:1989-2009`, `gpu/renderer.hpp:388-393`),
+which keeps the tutorial's 23 BC3 descriptors resident with 0 evictions. `guestTextureHash`
+(`gpu/guest_texture.cpp:351`) is a 4-lane FNV-style 64-bit hash shared per source surface
+within a submission epoch; `CommandProcessor::beginSubmission`/`endSubmission`
+(`gpu/command_processor.cpp:1105-1115`) bracket `gnm_retire` via `p2_gpu_begin_submission` /
+`p2_gpu_end_submission` (`gpu/p2gpu.cpp:1167`, `gpu/p2gpu.c`, `libgnmdriver.c`), and
+`handleCopyData` invalidates cached validation after copying (`:1231`). `writeShReg` updates
+the derived pipeline fields directly (`:1609-1660`). Measured clean 125 s runs: last-16 flip
+median 188.4/203.2/185.2 ms (5.31/4.92/5.40 flips/s) versus pk 472.3 ms (2.12 flips/s).

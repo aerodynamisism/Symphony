@@ -184,6 +184,32 @@ int main() {
     expect_block(8, 61);
     expect_block(8u * 1024u, 81);
 
+    /* Texture content hashing: stable for identical bytes, different for a changed byte,
+     * and safe for empty, short and unaligned spans. */
+    {
+        std::vector<uint8_t> a(96u, 0x5au), b(96u, 0x5au);
+        for (size_t i = 0; i < a.size(); i++)
+            a[i] = static_cast<uint8_t>(i * 37u + 11u);
+        b = a;
+        const uint64_t ha = guestTextureHash(a.data(), a.size());
+        const uint64_t hb = guestTextureHash(b.data(), b.size());
+        if (ha != hb || (ha & 1u) == 0u) {
+            printf("FAIL: guestTextureHash not stable: 0x%llx vs 0x%llx\n",
+                   (unsigned long long)ha, (unsigned long long)hb);
+            failures++;
+        }
+        b[a.size() - 1u] ^= 1u;
+        if (guestTextureHash(b.data(), b.size()) == ha) {
+            printf("FAIL: guestTextureHash missed a one-byte change\n");
+            failures++;
+        }
+        if (guestTextureHash(a.data(), 0u) != guestTextureHash(nullptr, 0u) ||
+            guestTextureHash(a.data(), 1u) != guestTextureHash(a.data(), 1u)) {
+            printf("FAIL: guestTextureHash empty/identity check failed\n");
+            failures++;
+        }
+    }
+
     if (failures) {
         printf("FAILED: guest_texture (%d failure(s))\n", failures);
         return 1;

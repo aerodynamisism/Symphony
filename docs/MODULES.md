@@ -4386,6 +4386,31 @@ gpu backend); `[cost]` splits `hle submit` into start/begin/retire
 (`libgnmdriver.c:18528-18553`, `:4780-4795`). Guest-verified: 2,078 flips in 45 s, title-phase
 median 16.7 ms (59.92 flips/s), 20 s headless probe 59.1 flips/s. Status `done`.
 
+## (pl) tutorial texture-cache LRU, fast content hash and submission epoch
+
+The (oy) 8-entry FIFO BC3/renderer caches thrashed once the tutorial scene became active: the
+tutorial uses 23 distinct BC3 descriptors and up to 16 MiB per 4096 square detile, so an
+8-entry cache re-detiled and re-uploaded textures on nearly every bind (diag run: 2,576 new
+BC3 entries, 2,568 evictions, 13.78 s detiling, 28.5 s texture work). `gpu/command_processor.cpp:1361-1440`
+now keeps up to 64 entries / 512 MiB with `last_use` LRU (`gpu/command_processor.hpp:404-408`),
+and `gpu/renderer.cpp:1989-2009` uses the same 64-entry / 512 MiB LRU for `cached_textures_`
+(`gpu/renderer.hpp:388-393`). In the clean diagnostics the cache went to 23 entries and 0
+evictions, detiling 146 ms and bind 132 ms.
+
+Content hashing moved to `guestTextureHash` (`gpu/guest_texture.cpp:351`, declared at
+`:68`, registered in the build); it hashes 64-bit lanes instead of one FNV byte chain, and
+validation of a source surface is shared across descriptors in the same submission epoch.
+`gpu/command_processor.cpp:1105-1115` adds `beginSubmission`/`endSubmission`; the guest
+driver brackets each `gnm_retire` submission through `p2_gpu_begin_submission` /
+`p2_gpu_end_submission` (`gpu/include/p2gpu.h`, `gpu/p2gpu.cpp:1167-1173`, `gpu/p2gpu.c`,
+`src/runtime/modules/libgnmdriver.c`), while standalone buffers still increment the epoch at
+decode. `handleCopyData` invalidates cached validation after its memcpy (`:1231`).
+`writeShReg` now maintains `pipeline.vs/ps.gpu_addr` and the user-data arrays directly
+(`:1609-1660`), removing the per-draw shadow-map rebuilder (`updatePipelineState`). Focused
+tests: `tests/test_guest_texture.cpp` (hash stability/change/empty) and `tests/test_gpu_stream.c`
+(rewrite under the same T# across submissions). Clean 125 s runs reach 188.4/203.2/185.2 ms last-16
+median (5.31/4.92/5.40 flips/s) against pk's 472.3 ms (2.12 flips/s).
+
 ## (pd) libSceNpWebApi, libSceMsgDialog, libSceNpCommerce — STORE offline presentation
 
 `src/runtime/modules/libnpwebapi.c` (exports at `:504-527`) ports the shadPS4 NpWebApi

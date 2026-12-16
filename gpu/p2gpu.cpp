@@ -239,6 +239,22 @@ struct P2GpuContext {
         return has_draws;
     }
 
+    bool beginSubmission() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!initialized || !cmd_processor)
+            return false;
+        cmd_processor->beginSubmission();
+        return true;
+    }
+
+    bool endSubmission() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!cmd_processor)
+            return false;
+        cmd_processor->endSubmission();
+        return true;
+    }
+
     int present() {
         std::lock_guard<std::mutex> lock(mutex);
 
@@ -1146,6 +1162,18 @@ int p2_gpu_submit_resolved(p2_gpu* gpu, const uint8_t* cmd_buffer, size_t cmd_by
     auto* ctxgpu = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
     bool result = ctxgpu->submitResolved(cmd_buffer, cmd_bytes, resolve, ctx);
     return result ? 0 : -1;
+}
+
+int p2_gpu_begin_submission(p2_gpu* gpu) {
+    if (!gpu) return -1;
+    auto* ctxgpu = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
+    return ctxgpu->beginSubmission() ? 0 : -1;
+}
+
+int p2_gpu_end_submission(p2_gpu* gpu) {
+    if (!gpu) return -1;
+    auto* ctxgpu = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
+    return ctxgpu->endSubmission() ? 0 : -1;
 }
 
 int p2_gpu_present(p2_gpu* gpu) {

@@ -348,4 +348,37 @@ bool detileGuestImage(const GuestImageDescriptor& image, const uint8_t* source,
     return true;
 }
 
+uint64_t guestTextureHash(const uint8_t* p, size_t n) {
+    uint64_t a = 1469598103934665603ull;
+    uint64_t b = 1099511628211ull;
+    uint64_t c = 0x9e3779b97f4a7c15ull;
+    uint64_t d = 0xc2b2ae3d27d4eb4full;
+    size_t i = 0;
+    if (p) {
+        for (; i + 32u <= n; i += 32u) {
+            uint64_t v0, v1, v2, v3;
+            memcpy(&v0, p + i + 0u, 8u);
+            memcpy(&v1, p + i + 8u, 8u);
+            memcpy(&v2, p + i + 16u, 8u);
+            memcpy(&v3, p + i + 24u, 8u);
+            a = (a ^ v0) * 1099511628211ull;
+            b = (b ^ v1) * 1099511628211ull;
+            c = (c ^ v2) * 1099511628211ull;
+            d = (d ^ v3) * 1099511628211ull;
+        }
+        for (; i + 8u <= n; i += 8u) {
+            uint64_t v;
+            memcpy(&v, p + i, 8u);
+            a = (a ^ v) * 1099511628211ull;
+        }
+        for (; i < n; i++)
+            a = (a ^ p[i]) * 1099511628211ull;
+    }
+    a ^= b; a *= 0x9e3779b97f4a7c15ull;
+    a ^= (c << 29) | (c >> 35); a *= 0xc2b2ae3d27d4eb4full;
+    a ^= (d << 43) | (d >> 21); a *= 0x165667b19e3779f9ull;
+    a ^= a >> 29;
+    return a | 1ull;
+}
+
 } // namespace p2gpu

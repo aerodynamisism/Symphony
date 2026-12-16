@@ -388,6 +388,7 @@ private:
     struct CachedTexture {
         VulkanImage image;
         uint64_t last_use = 0;
+        size_t bytes = 0;
     };
     std::unordered_map<uint64_t, CachedTexture> cached_textures_;
     uint64_t texture_use_clock_ = 0;

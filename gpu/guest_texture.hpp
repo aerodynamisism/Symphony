@@ -62,6 +62,11 @@ bool decodeGuestSampler(const uint32_t d[4], GuestSamplerDescriptor& out, std::s
  * a whole 64-row macro tile. */
 size_t guestImageSpan(const GuestImageDescriptor& image);
 
+/* 64-bit content hash of a guest texture surface, used to validate cached decodes.
+ * Four independent FNV-style lanes remove the serial multiply dependency of a single
+ * chain, so the 4096x4096 BC3 atlas is checked at memory speed. */
+uint64_t guestTextureHash(const uint8_t* p, size_t n);
+
 /* True for the one tiled colour layout this pass establishes: tiling_index 10
  * (Display2DThin), eight eight-bit components, UNORM. */
 bool guestImageIsDisplay2DThinRGBA8(const GuestImageDescriptor& image);

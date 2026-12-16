@@ -200,3 +200,14 @@ Local fixes recorded
   for (oy) (docs/BLOCKER-REFERENCES.md (oy)) found no checkout covering content-hash texture
   caching, a cached readable-span table, or a per-buffer submission cost split; these are
   local implementations and no upstream code was copied.
+
+- 2026-12-16 (pl): raised the BC3 and renderer texture caches from the (oy) 8-entry FIFO to
+  64-entry / 512 MiB last_use LRUs (gpu/command_processor.cpp, gpu/command_processor.hpp,
+  gpu/renderer.cpp, gpu/renderer.hpp); moved content hashing into guestTextureHash
+  (gpu/guest_texture.cpp/.hpp) and shared validation per source surface per submission epoch;
+  added per-submission begin/end hooks in gpu/include/p2gpu.h, gpu/p2gpu.cpp, gpu/p2gpu.c and
+  src/runtime/modules/libgnmdriver.c gnm_retire; added tests/test_guest_texture.cpp and
+  tests/test_gpu_stream.c texture-rewrite coverage. The reference sweep for (pl)
+  (docs/BLOCKER-REFERENCES.md (pl)) found no checkout covering the tutorial cache capacity,
+  content-hash submission epoch, or pipeline-state shadow maintenance; these are local
+  implementations and no upstream code was copied.
