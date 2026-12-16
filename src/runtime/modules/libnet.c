@@ -506,6 +506,17 @@ static uint64_t h_net_socket(uint64_t name, uint64_t family, uint64_t type, uint
     int host = socket(host_family, host_type, proto);
     if (host < 0)
         return net_fail_host();
+    /* P2P sockets carry the title's fixed virtual port. On the console the title
+     * owns that port alone; on this port two instances of the title, or another
+     * host program, can hold the same UDP port. Make the socket shareable so the
+     * guest's bind succeeds - see h_posix_bind and docs/BOOTLOG.md (po). */
+    if (p2p) {
+        int one = 1;
+        (void)setsockopt(host, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#ifdef SO_REUSEPORT
+        (void)setsockopt(host, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
+#endif
+    }
     int fd = p2_guest_fd_add(host, label[0] ? label : "socket");
     if (fd < 0) {
         close(host);
@@ -861,6 +872,43 @@ static uint64_t h_posix_bind(uint64_t fd, uint64_t addr, uint64_t addrlen, uint6
     if (to_host_addr(addr, (uint32_t)addrlen, &sa, &len))
         return (uint64_t)(int64_t)-1;
     if (bind(host, (const struct sockaddr *)&sa, len) < 0) {
+        if (errno == EADDRINUSE) {
+            /* The console title owns its UDP port; here another instance or an
+             * unrelated host program can hold it. Let a datagram bind complete as
+             * it does on the console: share the port (SO_REUSEPORT) or, when the
+             * holder does not share it, take an ephemeral host port. A failed bind
+             * takes PopNet's startup-failure path, which deletes its wrapper without
+             * clearing the global at 0x40c53270 and faults at guest 0x18317
+             * (docs/BOOTLOG.md (po)). */
+            int type = 0;
+            socklen_t type_len = sizeof(type);
+            if (getsockopt(host, SOL_SOCKET, SO_TYPE, &type, &type_len) == 0 &&
+                type == SOCK_DGRAM) {
+                int one = 1;
+                (void)setsockopt(host, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#ifdef SO_REUSEPORT
+                (void)setsockopt(host, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
+#endif
+                if (bind(host, (const struct sockaddr *)&sa, len) == 0) {
+                    if (net_log_here("bind"))
+                        fprintf(stderr, "[net] bind(fd %d) -> 0 (port shared)\n",
+                                (int)(int64_t)fd);
+                    return 0;
+                }
+                if (errno == EADDRINUSE) {
+                    if (sa.ss_family == AF_INET)
+                        ((struct sockaddr_in *)&sa)->sin_port = 0;
+                    else if (sa.ss_family == AF_INET6)
+                        ((struct sockaddr_in6 *)&sa)->sin6_port = 0;
+                    if (bind(host, (const struct sockaddr *)&sa, len) == 0) {
+                        if (net_log_here("bind"))
+                            fprintf(stderr, "[net] bind(fd %d) -> 0 (ephemeral port)\n",
+                                    (int)(int64_t)fd);
+                        return 0;
+                    }
+                }
+            }
+        }
         if (net_log_here("bind"))
             fprintf(stderr, "[net] bind(fd %d) -> %s\n", (int)(int64_t)fd, strerror(errno));
         return (uint64_t)(int64_t)-1;

@@ -8,9 +8,13 @@
  */
 #include "runtime/modules.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #define CHECK(c)                                                                   \
     do {                                                                           \
@@ -165,6 +169,69 @@ int main(void)
     CHECK(net_ntop(2, (uint64_t)(uintptr_t)ARENA_OUT_ADDR, (uint64_t)(uintptr_t)ARENA_TEXT, 64, 0, 0) ==
           (uint64_t)(uintptr_t)ARENA_TEXT);
     CHECK(strcmp((const char *)ARENA_TEXT, "10.1.2.3") == 0);
+
+    /* Multi-instance port sharing (pass po). The title's PopNet startup binds its
+     * RakNet P2P UDP socket (type 6) to a fixed port. A second instance, or an
+     * unrelated host program, holding that port used to make the guest's bind fail
+     * EADDRINUSE; PopNet then took its startup-failure path, deleted its wrapper
+     * without clearing the global at 0x40c53270, and the next update faulted at
+     * guest 0x18317. Two P2P sockets must share the port, and a host holder must
+     * not make the guest's bind fail. */
+    int64_t p2p_a = (int64_t)net_socket(0, 2, 6, 0, 0, 0);
+    CHECK(p2p_a > 0);
+    set_loopback(0);
+    CHECK((int64_t)posix_bind((uint64_t)p2p_a, (uint64_t)(uintptr_t)ARENA_ADDR_IN, 16, 0, 0,
+                              0) == 0);
+    guest_put_u32(ARENA_LEN32, 64);
+    memset(ARENA_OUT_ADDR, 0, 32);
+    CHECK((int64_t)posix_getname((uint64_t)p2p_a, (uint64_t)(uintptr_t)ARENA_OUT_ADDR,
+                                 (uint64_t)(uintptr_t)ARENA_LEN32, 0, 0, 0) == 0);
+    uint16_t p2p_port;
+    memcpy(&p2p_port, ARENA_OUT_ADDR + 2, 2);
+    CHECK(p2p_port != 0);
+
+    int64_t p2p_b = (int64_t)net_socket(0, 2, 6, 0, 0, 0);
+    CHECK(p2p_b > 0);
+    set_loopback(p2p_port);
+    CHECK((int64_t)posix_bind((uint64_t)p2p_b, (uint64_t)(uintptr_t)ARENA_ADDR_IN, 16, 0, 0,
+                              0) == 0);
+    guest_put_u32(ARENA_LEN32, 64);
+    memset(ARENA_OUT_ADDR, 0, 32);
+    CHECK((int64_t)posix_getname((uint64_t)p2p_b, (uint64_t)(uintptr_t)ARENA_OUT_ADDR,
+                                 (uint64_t)(uintptr_t)ARENA_LEN32, 0, 0, 0) == 0);
+    uint16_t p2p_port_b;
+    memcpy(&p2p_port_b, ARENA_OUT_ADDR + 2, 2);
+    CHECK(p2p_port_b == p2p_port);
+    CHECK((int64_t)net_close((uint64_t)p2p_b, 0, 0, 0, 0, 0) == 0);
+    CHECK((int64_t)net_close((uint64_t)p2p_a, 0, 0, 0, 0, 0) == 0);
+
+    /* A host program that holds the port without SO_REUSEPORT. */
+    int holder = socket(AF_INET, SOCK_DGRAM, 0);
+    CHECK(holder >= 0);
+    struct sockaddr_in hsa;
+    memset(&hsa, 0, sizeof(hsa));
+    hsa.sin_family = AF_INET;
+    hsa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(bind(holder, (const struct sockaddr *)&hsa, sizeof(hsa)) == 0);
+    socklen_t hlen = sizeof(hsa);
+    CHECK(getsockname(holder, (struct sockaddr *)&hsa, &hlen) == 0);
+    CHECK(hsa.sin_port != 0);
+
+    int64_t p2p_c = (int64_t)net_socket(0, 2, 6, 0, 0, 0);
+    CHECK(p2p_c > 0);
+    set_loopback(hsa.sin_port);
+    CHECK((int64_t)posix_bind((uint64_t)p2p_c, (uint64_t)(uintptr_t)ARENA_ADDR_IN, 16, 0, 0,
+                              0) == 0);
+    guest_put_u32(ARENA_LEN32, 64);
+    memset(ARENA_OUT_ADDR, 0, 32);
+    CHECK((int64_t)posix_getname((uint64_t)p2p_c, (uint64_t)(uintptr_t)ARENA_OUT_ADDR,
+                                 (uint64_t)(uintptr_t)ARENA_LEN32, 0, 0, 0) == 0);
+    uint16_t p2p_port_c;
+    memcpy(&p2p_port_c, ARENA_OUT_ADDR + 2, 2);
+    CHECK(p2p_port_c != 0);
+    CHECK(p2p_port_c != hsa.sin_port);
+    CHECK((int64_t)net_close((uint64_t)p2p_c, 0, 0, 0, 0, 0) == 0);
+    close(holder);
 
     printf("libnet: all checks passed\n");
     return 0;

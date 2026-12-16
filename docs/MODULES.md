@@ -3068,14 +3068,14 @@ file and a socket can never carry the same number.
 | --- | --- | --- |
 | `sceNetInit` `0x3657AFECB83C9370`, `sceNetTerm` `0x7131A473AFD30652` | the guest's stack and priority arguments are accepted; nothing is spawned | done, called |
 | `sceNetPoolCreate` `0x76024169E2671A9A`, `sceNetPoolDestroy` `0x2BB465AD3908FE6C` | memory-pool ids from a 30-entry table; an unknown id is `EBADF` | done, called (two pools) |
-| `sceNetSocket` `0x438A81B8DFDCD193` | family INET/INET6/UNIX, type STREAM/DGRAM/RAW, and the two P2P types served as plain UDP/TCP; returns a guest descriptor | done, called (`"RakNet"`, type 6) |
+| `sceNetSocket` `0x438A81B8DFDCD193` | family INET/INET6/UNIX, type STREAM/DGRAM/RAW, and the two P2P types served as plain UDP/TCP; P2P types set `SO_REUSEADDR`/`SO_REUSEPORT` at creation; returns a guest descriptor | done, called (`"RakNet"`, type 6) |
 | `sceNetSocketClose` `0xE398201336A43C94`, `sceNetSocketAbort` `0xCC919FF318C59D01` | close drops the descriptor and shuts the host socket; abort shuts it and keeps the descriptor | done, not yet called |
 | `sceNetSetsockopt` `0xDA6297D92A6CA3B2` | `SOL_SOCKET` (`0xFFFF`) options including `SO_NBIO` (`0x1200`) → `O_NONBLOCK`; an unknown option is `ENOPROTOOPT` | done, called (`SO_RCVBUF` 262144, option `0x80`) |
 | `sceNetSendto` `0x82F0F582B782BB40`, `sceNetInetPton` `0xF0A729E5DFEAD54A`, `sceNetInetNtop` `0xF6F036696F821EE0` | host `sendto`/`inet_pton`/`inet_ntop` with the guest's sockaddr layout | done; `InetPton` called |
 | `sceNetGetMacAddress` `0xE8E7346CBB0861ED` | the first up, non-loopback link's address, read from the host (`p2_host_mac`, shared with NetCtl's `ETHER_ADDR`) | done, called |
 | `sceNetResolverCreate` `0x0B85200C71CFBDDC`, `sceNetResolverDestroy` `0x9099581F9B8C0162`, `sceNetResolverStartNtoa` `0x35DF7559A5A61B6C` | `getaddrinfo` on the guest's name; failure is `EHOSTUNREACH` with the resolver's own error in the log | done, called |
 | `sceNetErrnoLoc` `0x1D03B09DF3068A94` | the address of this thread's net errno | done, not yet called |
-| `libScePosix` `bind` `0x2AE3A680AA2A09D6`, `connect`, `listen`, `accept`, `getsockname`, `recvfrom` `0x95493AC2B197C8CC`, `recv`, `send`, `shutdown`, `select` | host calls; Orbis sockaddr ⇄ host sockaddr in both directions, an fd_set rebuilt bit by bit because the guest descriptor is not the host's | done; `bind` called |
+| `libScePosix` `bind` `0x2AE3A680AA2A09D6`, `connect`, `listen`, `accept`, `getsockname`, `recvfrom` `0x95493AC2B197C8CC`, `recv`, `send`, `shutdown`, `select` | host calls; Orbis sockaddr ⇄ host sockaddr in both directions, an fd_set rebuilt bit by bit because the guest descriptor is not the host's; a datagram `bind` that hits `EADDRINUSE` shares the port or takes an ephemeral host port | done; `bind` called (`0.0.0.0:3658`) |
 
 Errors are `-1` with a thread-local value that `sceNetErrnoLoc` exposes (Ryty's model), not
 `0x80410100 | errno`: the guest's own wrappers test the sign of the result. Callers that need
@@ -3088,6 +3088,18 @@ relay, so `SOCK_DGRAM_P2P` (6) and `SOCK_STREAM_P2P` (10) are ordinary host sock
 virtual port is recorded, not used. Refusing them instead was a real incompatibility, measured: the
 guest's `sceNetSocket("RakNet", 2, 6, 0)` got `-1`, went on to `bind(-1, {port, vport})`, and the
 engine faulted 18 s later on a freed object (docs/BOOTLOG.md (mn)).
+
+**P2P port sharing (2026-12-16 (po)).** `h_net_socket` now sets `SO_REUSEADDR` and
+`SO_REUSEPORT` on the P2P socket types (6 and 10) at creation, and `h_posix_bind` handles
+`EADDRINUSE` on a datagram socket by setting both options and retrying, then binding an ephemeral
+host port (port 0) if an unrelated host program holds the port without sharing. Measured: the
+guest binds `0.0.0.0:3658` for its `sceNetSocket("RakNet", 2, 6, 0)` socket; when that host port
+was held, `bind` returned `EADDRINUSE`, the guest's `SocketLayer::Startup` failed, PopNet set
+`CPopNetCore+0xf8=1`, deleted its wrapper without clearing global `0x40c53270`, and the next
+update faulted at guest `0x18317` (`rdi=0xdddddddddddddddd`). With the change, a held port gives
+`[net] bind(fd 3) -> 0 (ephemeral port)` and two concurrent p2boot instances both bind the port
+(`[net] bind(fd 3) -> 0`). `tests/test_libnet.c` pins both cases. TCP and other bind errors are
+unchanged.
 
 **libSceNetCtl (`src/runtime/modules/libnetctl.c`).** `sceNetCtlGetInfo` (`0xA1BBB17538B0905F`)
 answers codes 1, 2, 3, 4, 11, 12, 14, 15, 16, 17, 18, 19, 20 and 21 from this machine —

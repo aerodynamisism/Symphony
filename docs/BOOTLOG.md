@@ -25925,3 +25925,106 @@ NpMatching2 callbacks. Gate 3 remains **NOT MET**.
 draw 8.01 s, decode 26.65 s, texture 7.27 s and hash 6.47 s in diag4) and investigate the early
 `[boot] SIGSEGV` at guest `0x18317` after `_ZdlPv`; then continue GCN/tiling/format gaps before
 gameplay/physics.
+
+## (po) — 2026-12-16 — the early startup SIGSEGV at guest 0x18317 is fixed at the network layer: the title's UDP bind no longer fails when the host port is held
+
+**Attribution.** The fault is `0x40018317: mov (%rdi),%rax` in the PopNet property setter
+`0x400182c0` (message 7), with `rdi=0xdddddddddddddddd` (`work/logs/pn_burst/run1.log`). `rax`
+is the value of global `0x40c53270`, the 0x48-byte CPopNet platform wrapper allocated at
+`0x4001192a` (`operator new(0x48)`, return `0x40011934`) and stored at `0x40011942`; the wrapper
+constructor `0x400186c0` stores the CPopNetCore at `+0x38` and the platform object at `+0x28`.
+When the constructor's platform startup call (`vtable+0x10`, `0x406423f0`) returns nonzero, the
+constructor logs `Startup failed. Reason=%i` (`0x4093efaf`) and sets `CPopNetCore+0xf8 = 1`
+(`0x4001883a`). Back in `0x400118f0`, the state check at `0x40011946` then takes the teardown
+branch: `0x400188e0` releases the wrapper's members and `0x4001195f` calls `operator delete`
+(`_ZdlPv`, `0x40914ad0`) **without clearing global `0x40c53270`** (the normal release path at
+`0x40013bcb` does clear it). The next PopNet update reads the dangling global, loads
+`[freed+0x28]`, and our heap poison (`P2_POISON 0xDD`, `src/runtime/modules/libc.c`) makes that
+`0xdddddddddddddddd`, so the dereference faults. A clean run with a temporary `P2_PO_DBG` trace
+showed the wrapper allocated at `0x40011934` and never deleted (global valid for the whole run).
+
+The startup call fails when `libScePosix.bind` on the RakNet P2P UDP socket
+(`sceNetSocket("RakNet", 2, 6, 0)`) returns `EADDRINUSE`: the guest binds `0.0.0.0:3658`
+(`[net] bind-dbg ... 0.0.0.0:3658`). Reproduced deterministically by holding host UDP port 3658
+with a Python socket and running 20 s: `[net] bind(fd 3) -> Address already in use`,
+`[po] delete p=... size=0x48 caller=0x11969 global=... (GLOBAL) +0x28=... +0x40=0x1`, exit 139,
+`[boot] SIGSEGV: address 0x0 ... rip 0x40018317 (guest 0x18317)`, 15,735,776 calls served - the
+same fault as `pn_burst/run1.log` (15,735,829 calls). The pn_burst crashes were parallel runs
+(`run1..run8` written 10:04:38-39, 7/8 crashed) contending for port 3658; later sequential
+bursts had 0 crashes.
+
+**What changed.** `src/runtime/modules/libnet.c`: `h_net_socket` sets `SO_REUSEADDR` and
+`SO_REUSEPORT` on the P2P socket types (6/10) at creation, so several p2boot instances can hold
+the title's fixed UDP port; `h_posix_bind` handles `EADDRINUSE` on a datagram socket by setting
+`SO_REUSEADDR`/`SO_REUSEPORT` and retrying, then binding an ephemeral host port (port 0) if an
+unrelated host program holds the port without sharing. TCP and other bind errors still fail.
+`tests/test_libnet.c` adds the regression checks: two P2P sockets bind the same port and get the
+same port back, and a host socket holding the port without `SO_REUSEPORT` still lets the guest
+bind succeed on a different nonzero port. No guest code was changed; the guest's own
+delete-without-clear at `0x4001195f` remains in the eboot, and the runtime fix removes the
+observed trigger (the bind failure) by keeping the title's bind successful as on the console.
+
+**Verification.** Build warning-clean; `ctest` 44/44 (the new checks are in `libnet`). With a
+host UDP holder on 3658 the fixed binary logs `[net] bind(fd 3) -> 0 (ephemeral port)`, exits 0,
+serves 16,316,179 calls and presents 133 flips with no SIGSEGV; two concurrent p2boot instances
+both log `[net] bind(fd 3) -> 0` and exit 0 with no SIGSEGV. Three fresh clean 125 s runs use the
+committed binary and the 18-step script:
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_FLIP_EVERY=1 P2_FRAME_AFTER=1260 P2_FRAME_DIR=<dir>
+P2_PAD_SCRIPT="18000:4000,24000:0,31000:10,31200:0,31600:10,31800:0,33000:4000,36000:0,43000:4000,44000:0,52000:4000,54000:0,60000:4000,62000:0,68000:4000,70000:0,72000:0:0:128,76000:0:255:128"
+timeout 140 ./build/src/p2boot Game/CUSA00743 --timeout 125`.
+All three exit 0; all reach state 3 via `0x402f7408` and the last scripted line through
+`lstick (255,128)` at 76.0-76.1 s; all have **0** `[guest-call] refused`, **0** `[draw]
+guest-program draw refused`, **0** `attribute V#` record-count failures, **0** SMRD lowering
+errors, **0** refusals for PS `0x6001f7d1fe00` and **0** `[resources]` errors; every run decodes
+0 command buffers that are not resolvable to guest memory.
+- Run 1 (`work/logs/po_run1.log`, `out/frames/po_run1`): 1,690 flips presented (all from the
+  translated target), 370,163 draws, last-16 median **198.4 ms (5.04 flips/s)**; 447 frames,
+  446 coloured, best 7,588, median 4,683, 100.0 % lit, colour ratio 0.291.
+- Run 2 (`po_run2.log`, `out/frames/po_run2`): 1,712 flips (1,713 from the translated target),
+  416,916 draws, median **195.3 ms (5.12 flips/s)**; 469 frames, 468 coloured, best 7,505,
+  median 4,702, ratio 0.290.
+- Run 3 (`po_run4.log`, `out/frames/po_run4`): 1,741 flips, 435,422 draws, median **183.6 ms
+  (5.45 flips/s)**; 498 frames, 497 coloured, best 7,516, median 4,712, ratio 0.289. (A fourth
+  run, `po_run3.log`, was clean but its last-16 median was 215.0 ms while another project's
+  build used both host cores; it is not counted.)
+- Uppercase text is intact in the viewed run 1 frames: `flip-1260.png` title reads `SINGLE
+  PLAYER`, `MULTIPLAYER`, `STORE`, `NEW!`, `BACK`, `SELECT`; `flip-1354.png` tutorial dialog
+  reads `HI! I'M BJORN! LET'S PLAY PEGGLE!`.
+- The 320x180 per-frame sweep (NEAREST resize, distinct RGB colours, white >=240, bright
+  max>=48) finds the normal time-driven menu-to-tutorial fade at flips 1300-1313 (run 1),
+  1304-1317 (run 2), 1309-1323 (run 4), with no white flash. Starting from the first frame with
+  20,000+ colours after the fade, every tutorial-board frame has **0 white/sparse frames**
+  (>50 % white pixels or <200 colours): run 1 1314-1690 min 18,952 / median 32,342 / max 44,725
+  colours, max 6.30 % white, min 96.1 % bright; run 2 1318-1712 min 18,904 / 32,276 / 44,722,
+  max 6.30 %, min 96.0 %; run 4 1324-1741 min 18,900 / 32,248 / 44,703, max 6.30 %, min 96.0 %.
+
+**Reference sweep.** `python3 tools/ref_search.py 'PopNet PopNetCore use after free global wrapper
+delete' 'sceNet bind EADDRINUSE port already in use emulator' 'SO_REUSEPORT emulator socket bind
+port conflict' 'RakNet SocketLayer Startup bind failed port' 'PopNet error path delete wrapper
+without clearing global' 'UDP fixed port multi instance emulator reuse port'` reports NOT COVERED
+for all six phrases by all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+PopCapFramework, RyGT, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm,
+opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The
+fix is a local implementation; no upstream code was copied. Recorded in
+`docs/BLOCKER-REFERENCES.md` (po).
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator
+binary with its own renderer, `docs/TOOLING.md`); the fallback is
+`python3 tools/frame_compare.py out/frames/po_run1 out/frames/po_run2 out/frames/po_run4 --against
+out/frames/reference`. The reference side is 240 frames, 233 coloured, best 1,457 colours, median
+1,362, 100.0 % lit. The port side: run 1 447 frames, 446 coloured, best 7,588, median 4,683,
+100.0 % lit, ratio 0.291; run 2 469 frames, 468 coloured, best 7,505, median 4,702, ratio 0.290;
+run 4 498 frames, 497 coloured, best 7,516, median 4,712, ratio 0.289. No regression against pn
+(0.289-0.291).
+frame diff: port out/frames/po_run1..4 447/469/498 frames median 4,683/4,702/4,712 colours (best 7,588/7,505/7,516) 100.0 % lit against out/frames/reference 240 frames median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.291/0.290/0.289.
+
+**What differs from the previous entry.** (pn) fixed the placeholder-VS refusal; (po) fixes the
+early `[boot] SIGSEGV` at guest `0x18317` at the network layer (P2P UDP bind no longer fails when
+the host port is held). Supersedes the open-blocker note in (pn) for that SIGSEGV. Still open:
+the remaining tutorial host cost (shader/draw/decode/texture); remaining GCN/tiling/format
+coverage; the real PSN catalog and NpMatching2 callbacks; and the guest's latent
+delete-without-clear path if another startup failure sets `CPopNetCore+0xf8=1`. Gate 3 remains
+**NOT MET**.
+
+**Next measurement.** Profile the remaining tutorial host path (shader translation, draw, decode,
+texture) for the next cadence gain; continue GCN/tiling/format gaps before gameplay/physics.
