@@ -5729,3 +5729,20 @@ resogun-recomp, shadPS4, uplift, vulkan-ps4). No upstream code was copied.
 
 
 
+
+## (ph) — per-thread guest-call guard for the GNM submission path
+
+**Reference files.** None; the guard is this harness's own invariant. No upstream code was copied.
+
+**Reference sweep.** `python3 tools/ref_search.py 'guest callback re-entrancy guard thread local'
+'qsort comparator call guest from GNM submission'` reports NOT COVERED for both phrases by all 21
+checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4).
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Guest callback refused during another thread's GNM submission | `t_guest_call_locked` in `src/boot/boot.c:1088` was a process-wide `volatile int`; while one thread ran `gnm_retire()` every other thread's `p2_hle_call_guest()` returned 0 with `[guest-call] refused` (tutorial qsort comparator `0x407476d0`, 8 times in `work/logs/pg_ok.log`) | guest-call boundary (`p2_guest_call_lock`, `p2_hle_call_guest4`) | **fixed (ph)**: guard is now `__thread`, so same-thread submission callbacks are still refused and other threads run | `work/logs/ph_final.log` exit 0, 1,449 translated flips, 0 refused lines, stick 72/76 s; `work/logs/ph_trace.log` shows `[ph-qsort] comparator 0x407476d0 called` (probe removed) |
+| B77: alternating pure-white/sparse tutorial frames | Still open: sampled flips alternate full board (360k-851k colours) and 1-colour white `ffffffff`; the guard fix does not remove it | page/present or guest overlay path, tutorial draw trace | open (ph) | `out/frames/ph_final/flip-1280..1420.png`; `python3 tools/frame_compare.py out/frames/ph_final --against out/frames/reference` median 156 colours, ratio 0.115 |
+| Tutorial phase at 2.87 flips/s | Still open: last 16 flips median 348.1 ms, longest submission 424.6 ms (803 draws) | translated draw cost / submit path | open (ph) | `work/logs/ph_final.log` summary |
+| Intermittent stall after the 52 s Cross | Still open: two early attempts stopped polling the pad at the 52 s Cross; the clean run reached 76 s (4219 pad reads) | guest flow / timing | open (ph) | `work/logs/ph_run1.log`, `work/logs/ph_run3.log`; `work/logs/ph_final.log` passes |

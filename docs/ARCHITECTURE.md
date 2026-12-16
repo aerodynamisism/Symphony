@@ -169,6 +169,7 @@ rediscovering:
   the return address `_init` had just pushed, and the guest resumed at
   `0x20800000`. `p2_import_call()` restores the host base first and records the
   guest's afterwards; nothing else may touch a thread-local before that.
+- **The GNM-submission guest-call refusal is per thread.** A guest function called from inside a submission on the same thread has no guest thread context and must stay refused (`p2_guest_call_lock()`, `src/boot/boot.c:1088`); the flag is `__thread`, so a submission on one thread never refuses a legitimate guest callback (the `qsort` comparator) running on another thread (2026-12-16 (ph)).
 - **Switching FS is syscall-free and needs no lookup.** `rdfsbase`/`wrfsbase`
   (FSGSBASE) do what `arch_prctl` used to, and `gettid` is gone because every TCB
   the runtime hands out comes from one pool at a fixed stride:

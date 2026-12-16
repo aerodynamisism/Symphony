@@ -1077,12 +1077,15 @@ int p2_guest_stack_word(unsigned n, uint64_t *out)
     return 1;
 }
 
-/* Set while the GNM submission path runs. A guest function called from there runs without the
- * guest thread's own context and faults inside the import dispatcher (measured 2026-12-11: a
- * call from the present path died with SIGSEGV at a host stack guard page, `rsp 0x207eed60`,
- * with the target's vtable address still in `rax`). Refusing it keeps the port alive and names
- * the call instead of crashing on it. */
-static volatile int t_guest_call_locked;
+/* Set while this thread runs the GNM submission path. A guest function called from inside a
+ * submission on the same thread runs without that thread's guest context and faults inside the
+ * import dispatcher (measured 2026-12-11: a call from the present path died with SIGSEGV at a
+ * host stack guard page, `rsp 0x207eed60`, with the target's vtable address still in `rax`).
+ * Refusing it keeps the port alive and names the call instead of crashing on it. The guard is
+ * per thread: a submission on one thread must not refuse a legitimate guest callback (a qsort
+ * comparator) running on another thread (measured 2026-12-16 (ph): the global flag refused 8
+ * comparator calls per tutorial run while the submission thread held it). */
+static __thread volatile int t_guest_call_locked;
 
 void p2_guest_call_lock(int on)
 {

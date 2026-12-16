@@ -25221,3 +25221,60 @@ letter loss, and the real PSN catalog (needs a signed-in session, not faked). Ga
 **Next measurement.** View `out/frames/pg_ok/` and capture consecutive flips around the full/white
 alternation to identify whether it is page/present alternation or a guest overlay; then diagnose the
 52 s stall and B63.
+
+## (ph) — 2026-12-16
+
+**What changed.** The guest-call refusal guard around the GNM submission path was one process-wide
+`volatile int` (`src/boot/boot.c:1088`), so while one thread ran `gnm_retire()` every other thread
+that called guest code through `p2_hle_call_guest()` was refused. The tutorial's `qsort` comparator
+`0x407476d0` was refused 8 times per run in `work/logs/pg_ok.log` for that reason. The guard is now
+`__thread`: a call from inside a submission on the same thread is still refused (the crash it was
+added for is unchanged), and a legitimate callback on another thread runs. This fixes a root cause in
+the HLE guest-call boundary; it does not close B77.
+
+**Guest evidence.** Clean run `work/logs/ph_final.log` (same command as below) exits 0:
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_FLIP_EVERY=20 P2_FRAME_AFTER=1160
+P2_FRAME_DIR=out/frames/ph_final
+P2_PAD_SCRIPT="18000:4000,24000:0,31000:10,31400:0,33000:4000,36000:0,43000:4000,44000:0,52000:4000,54000:0,60000:4000,62000:0,68000:4000,70000:0,72000:0:0:128,76000:0:255:128"
+./build/src/p2boot Game/CUSA00743 --timeout 120`. Counts: 1,449 flips presented (all from the
+translated target), 4,219 pad reads, 42,875,439 import calls served, 2,695 answered 0, **0**
+`[guest-call] refused` lines (pg had 8), scripted `lstick (0,128)` read at 72 s and `(255,128)` at
+76 s, 16 tutorial frames written (`out/frames/ph_final/flip-1160..1440.png`). A temporary single-line
+probe build (`work/logs/ph_trace.log`, print removed before this pass) recorded
+`[ph-qsort] comparator 0x407476d0 called` at 36 s with no refusal, and that 95 s run exited 0 with
+1,346 flips and 3,555 pad reads. One earlier attempt of the clean command exited 139 with
+`SIGSEGV` at guest `0x18317` (`rdi=0xdddddddddddddddd`, during load after 15,725,783 calls); it did
+not reproduce in the next fresh run and is not yet attributed. The host `/tmp` tmpfs was 100 % full
+during early runs (old frame captures) and was freed to 3.8 GB before the clean run.
+
+**Build and tests.** `cmake --build build -j2` exits 0, warning-clean. Full
+`ctest --test-dir build --output-on-failure` passes 43/43.
+
+**Reference sweep.** `python3 tools/ref_search.py 'guest callback re-entrancy guard thread local'
+'qsort comparator call guest from GNM submission'` reports NOT COVERED for both phrases by all 21
+checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty, bbport,
+fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp,
+resogun-recomp, shadPS4, uplift, vulkan-ps4). No upstream code was copied; the guard is this
+harness's own invariant. Recorded in `docs/BLOCKER-REFERENCES.md` (ph).
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator binary
+with its own renderer, `docs/TOOLING.md`); the comparison is
+`python3 tools/frame_compare.py out/frames/ph_final --against out/frames/reference`: A 31 frames,
+26 coloured, best 6,460, median 156 colours, 100.0 % lit; B 240 frames, 233 coloured, best 1,457,
+median 1,362 colours, 100.0 % lit; colour ratio 0.115. The tutorial frames still alternate between a
+full board (`flip-1280`, `flip-1320`, `flip-1340`, `flip-1400`; 360k-851k colours) and pure white
+(`flip-1260`, `flip-1360`, `flip-1380`, `flip-1420`; 1 colour `ffffffff`), the same B77 alternation
+as (pg).
+frame diff: port out/frames/ph_final 31 frames median 156 colours (best 6,460) 100.0 % lit against out/frames/reference 240 frames median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.115.
+
+**What differs from the previous entry.** (pg) recorded 8 refused guest qsort comparator calls per
+tutorial run with a process-wide lock; (ph) makes the GNM-submission guest-call guard per thread, so
+the comparator now runs (`work/logs/ph_trace.log`), and the clean run records 0 refusals. The
+tutorial white/sparse alternation, the intermittent 52 s stall, B63 and the real PSN catalog remain
+open; the tutorial phase still runs at 2.87 flips/s (last 16 flips median 348.1 ms, longest
+submission 424.6 ms). Gate 3 NOT MET.
+
+**Next measurement.** Diagnose the alternating pure-white/sparse tutorial frames (flips
+1260,1300,1360,1380 in out/frames/ph_final) with a translated-draw trace around one white flip, and
+find why the tutorial phase runs at 2.87 flips/s (348 ms, longest submission 424.6 ms) instead of
+60 fps.

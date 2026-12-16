@@ -2997,7 +2997,7 @@ implementation is the C library's own function but the guest has not called it i
 | `strcat`, `strncat`, `strcspn` | `0x2ECE2DCF38629AA4`, `0x907838E6A3C2E9FD`, `0xAB417AC92FEB0A6B` | both guest buffers validated; `strncat` copies at most `n` units | partial |
 | `wcscpy`, `wcsncpy`, `wcsncmp` | `0x14CE4D3E72EA05CF`, `0xD27576D498D8087F`, `0x13CC02A1411B7F39` | 16-bit units, the guest's wchar_t width in this image | partial |
 | `puts` | `0x610D276AFA7E6087` | the line goes to this port's stdout, bounded by the guest mapping | done |
-| `qsort` | `0x00425D215653126A` | heapsort with the guest comparator through `p2_hle_call_guest`; a non-writable or wrapped range is left untouched | partial |
+| `qsort` | `0x00425D215653126A` | heapsort with the guest comparator through `p2_hle_call_guest`; a non-writable or wrapped range is left untouched. The GNM-submission guest-call guard is per thread (`src/boot/boot.c:1088`), so a submission on one thread no longer refuses the comparator on another: 0 refused comparator calls in `work/logs/ph_run4.log` and `[ph-qsort] comparator 0x407476d0 called` in `work/logs/ph_trace.log` (ph) | partial |
 
 `ldexpl` (`0x697F07DBE0419561`) stays **unknown**: a long double argument arrives on the x87 stack,
 which this dispatcher does not capture, and answering 0 would be a fabricated value.
