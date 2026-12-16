@@ -4041,10 +4041,12 @@ control `0x403000a0`, so no instance exists in a title-screen run.
 
 `src/runtime/modules/p2input.c` holds the `P2_PAD_SCRIPT` overlay as a value type
 (`p2_input_script`, declared in `src/runtime/modules.h`): `p2_input_parse()` reads
-`"ms:mask,ms:mask,..."` (16 steps, a malformed field ends the parse), `p2_input_begin()` takes the
+`"ms:mask,ms:mask,..."` (32 steps, a malformed field ends the parse), `p2_input_begin()` takes the
 clock of the first guest read, `p2_input_mask()` returns the overlay and applies the hold rule (a press
-no read has reported is held; a reported press is not re-applied), `p2_input_changed()` reports a mask
-change once, and `p2_input_report()` marks what a read returned. `libpad.c` keeps only the parse-once
+no read has reported is held; a reported press is not re-applied; two different queued press steps
+are separated by one released read so each keeps its keydown edge), `p2_input_changed()` reports a
+mask change once, and `p2_input_report()` marks only the step that produced the reported overlay
+(not every step with the same button bits). `libpad.c` keeps only the parse-once
 flag and calls it. Status: `implemented`, `unit-tested` (ctest case `input_script`,
 `tests/test_input_script.c`, driven by the step list and read numbers in `out/logs/gx2.log`),
 `guest-verified` as behaviour-preserving (`scripted input at 7009/7401/12360/13612 ms`, switch 0 -> 1).

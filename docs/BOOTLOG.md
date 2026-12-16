@@ -25448,3 +25448,132 @@ tiling/format/GCN gaps and the real PSN catalog remain. Gate 3 is NOT MET.
 **Next measurement.** Profile the tutorial phase (last 16 flips median 470.2 ms, 2.13 flips/s)
 and find the intermittent 52 s stall trigger; then fix B63's first text cell and continue the
 remaining GCN/tiling/format gaps before gameplay and physics.
+
+## (pk) — scripted pad timeline deterministic: two explicit Up taps remove the frame-rate-dependent menu auto-repeat that caused the intermittent 52 s stall
+
+**Current state.** Gate 3 is NOT MET. The intermittent startup stall is fixed at its root: three
+consecutive fresh clean 125 s guest runs (`work/logs/pk_run1.log`, `pk_run2.log`, `pk_run3.log`)
+all exit 0, reach the tutorial and complete all 18 scripted pad steps through `lstick (0,128)` at
+72.1-72.3 s and `lstick (255,128)` at 76.08-76.44 s, with **0** `[guest-call] refused` lines and
+**0** `s_load_dwordx8 is not supported` / PS `0x6001f7d1fe00` errors. Each run selects the
+Singleplayer path at the 33 s Cross (`0x402f7408`, `state(0x220)=3`, `[0x90]+0x48=2`), presents
+1,451 / 1,450 / 1,453 flips, and captures 208 / 207 / 210 frames (192 / 191 / 194 consecutive
+tutorial flips `flip-1260..` plus 16 `frame-*.png`). `out/frames/pk_final` holds run 1's 208
+frames. The old single 400 ms Up hold and the loaded reproduction that stalls are documented
+below; no timeout or retry was added.
+
+**Root cause (facts, measured).** The stall was a scripted-input timeline issue, not a GPU,
+timeout or guest-load hang. The main menu opens with STORE highlighted (pass (pe)/(pc) capture
+`out/frames/pe_ok/frame-0026.png`). The pass pj script held D-pad Up for 400 ms
+(`31000:10,31400:0`) and expected one Cross at 33 s to land on SINGLE PLAYER. The guest maps
+D-pad Up (`0x10`) to key `0x10` at `0x405efbb0` -> `0x405f09b0` and emits one directional
+keydown at press time. A second menu move only comes from the guest's own key-repeat loop
+`0x405f08b0`: it compares the per-key hold counter `+0xa4+4*key` with the threshold
+`+0x164+4*key` (`0x406240f0`/`0x40624160` emitter); the constructor at `0x40623f40` sets the
+D-pad thresholds to `0x11` (17 updates) at `0x40623fc7..0x40623fe5`, and the repeat emits a
+second keydown at `0x405f094a..0x405f0954` once 17 guest input updates have run. At normal
+~50-55 Hz menu input polling (`pj_final.log:1984-1992`: 20 reads in 363 ms) the 400 ms hold
+spans >=17 updates, the repeat fires once, and the menu moves STORE -> MULTIPLAYER -> SINGLE
+PLAYER. When the host is loaded or diagnostics slow the guest (`work/logs/pk_repro_load2.log`,
+8 CPU hogs + `nice -n 19`, old script, exit 0), the same hold sees only **9** guest reads
+(`:1986-1988`, read #1622 at 31.116 s to #1631 at 31.413 s, ~30 Hz), so the repeat does not
+fire; the menu moves only STORE -> MULTIPLAYER. The 33 s Cross then takes the Multiplayer
+branch: `work/logs/pk_repro_load2.log:1991` records `[gate] write ... at rip 0x402f7426`
+(controller `+0x48=3`) and `:1994` `state(0x220)=4 ... [0x90]+0x48=3`, instead of the passing
+`0x402f7408` (`+0x48=2`, state 3; `work/logs/pj_final.log:1989-1992`). The historical stalled
+runs show the same branch (`work/logs/pi_v2.log:37575-37578`, `pi_v3.log:36704-36707`) and
+then at the 52 s Cross enter the multiplayer custom-match search: `0x40327d61 <- 0x4033e6df`
+with `0x40329c75` on the stack and the main thread waiting in
+`sceKernelUsleep(0x186a0)` from guest `0x40001e9a` (`pi_v2.log:40188-40202`), i.e. the
+`CPopNetOrbis` state-7 wait in `0x40001e60`/`0x400062c0` before `sceNpMatching2SearchRoom`,
+because no `libSceNpMatching2` callbacks ever fire. That is why the failure was intermittent
+and why it ended at flip ~1244/1218 without reaching the tutorial window.
+
+**Shipped fix — deterministic scripted-input edges and 18-step timeline.**
+- `src/runtime/modules/p2input.c:123-198`: `p2_input_mask()` now tracks which step produced
+  the last overlay (`last_step`/`last_mask`) and keeps one released read between two different
+  press steps. Two scripted press steps that both fall between slow guest reads are delivered
+  as press, release, press instead of merging into one held button, so each step produces its
+  own guest keydown edge at any poll cadence.
+- `src/runtime/modules/p2input.c:200-214`: `p2_input_report()` marks only the step that
+  produced the reported mask. Before, it marked **every** step carrying the same button bits
+  as seen; a later tap of the same button whose window fell between reads could never be
+  replayed as a pulse. `src/runtime/modules.h:529-530` adds the two state fields.
+- `src/runtime/modules.h:523` and `src/runtime/modules/p2input.c:23,32`: the script capacity is
+  32 steps (was 16). The updated tutorial timeline has 18 steps; with the old cap the parser
+  silently dropped the two stick steps after step 16.
+- Harness timeline: the single 400 ms Up hold (`31000:10,31400:0`) is replaced by two explicit
+  200 ms Up taps with a 400 ms release gap:
+  `31000:10,31200:0,31600:10,31800:0`. Each tap moves the highlight one item (STORE ->
+  MULTIPLAYER -> SINGLE PLAYER) by its own press edge; it no longer depends on the guest's
+  17-update auto-repeat. The rest of pass pj's script is unchanged.
+- `tests/test_input_script.c:50-61` pins the 18-step parse past the old 16-step cap;
+  `:162-195` pins report isolation for a second same-mask tap, the missed same-button pulse,
+  and the release read between two queued presses.
+
+**Guest verification.** Clean 125 s runs use the committed binary and the updated 18-step
+script:
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_FLIP_EVERY=1 P2_FRAME_AFTER=1260
+P2_FRAME_DIR=<dir> P2_PAD_SCRIPT="18000:4000,24000:0,31000:10,31200:0,31600:10,31800:0,33000:4000,36000:0,43000:4000,44000:0,52000:4000,54000:0,60000:4000,62000:0,68000:4000,70000:0,72000:0:0:128,76000:0:255:128"
+timeout 140 ./build/src/p2boot Game/CUSA00743 --timeout 125`.
+- Run 1 (`work/logs/pk_run1.log`, `P2_FRAME_DIR=out/frames/pk_final`, exit 0): 1,451 flips
+  presented (all from the translated target), 2903 command buffers, 201,695 draws, 0 not
+  resolvable; all 18 steps plus the 0 ms line logged, last stick `76084 ms`; both Up taps logged
+  at 31.124/31.304 s and 31.672/31.852 s; 33 s Cross writes `0x402f7408` at `:1994` and state
+  3 at `:1997`; 208 frames in `out/frames/pk_final`.
+- Run 2 (`work/logs/pk_run2.log`, `P2_FRAME_DIR=work/frames/pk_run2`, exit 0): 1,450 flips,
+  207 frames, all 19 scripted lines through `lstick (255,128)` at 76.444 s, `0x402f7408` at
+  `:1993`, state 3 at `:1996`, 0 refused, 0 SMRD errors.
+- Run 3 (`work/logs/pk_run3.log`, `P2_FRAME_DIR=work/frames/pk_run3`, exit 0): 1,453 flips
+  presented (1,454 translated), 210 frames, all 19 scripted lines through `lstick (255,128)` at
+  76.148 s, `0x402f7408` at `:1993`, state 3 at `:1996`, 0 refused, 0 SMRD errors.
+- Loaded check of the fixed timeline (`work/logs/pk_repro_fix_load.log`, 8 CPU hogs +
+  `nice -n 19`, exit 0): first tap sees 7 reads, second tap is delivered by the held-pulse rule
+  at 31.825/31.833 s, 33 s Cross still writes `0x402f7408` at `:18196` and state 3 at `:18199`.
+- All three clean logs have 0 `[guest-call] refused`, 0 `s_load_dwordx8 is not supported`,
+  0 `pixel shader 0x6001f7d1fe00` refusals, 0 `[draw] guest-program draw refused`, 0
+  `[resources]` errors.
+
+**Build and tests.** `cmake --build build -j2` exits 0, warning-clean. Full
+`ctest --test-dir build --output-on-failure` passes **43/43**; focused `input_script` and `pad`
+pass after the change. The new test cases cover the 18-step parse, report isolation, missed
+same-button pulse and queued-tap release separation. No temporary diagnostics remain.
+
+**Reference sweep.** `python3 tools/ref_search.py 'scripted pad hold repeat frame input
+timeline' 'P2_PAD_SCRIPT deterministic press release edge input script'` reports NOT COVERED
+by all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT,
+Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack,
+orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The scripted-input
+overlay and menu key-repeat logic are Symphony's own test harness/guest-side code; no upstream
+code was copied. Recorded in `docs/BLOCKER-REFERENCES.md` (pk).
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator
+binary with its own renderer, `docs/TOOLING.md`); the fallback is
+`python3 tools/frame_compare.py out/frames/pk_final --against out/frames/reference` and directly
+against pass pj's capture. A 208 frames, 208 coloured, best 7,484 colours, median 6,863,
+100.0 % lit; B reference 240 frames, 233 coloured, best 1,457, median 1,362, 100.0 % lit;
+colour ratio 0.198. Against `out/frames/pj_final` (295 frames) the same 208 frames read A
+median 8,142 colours, 99.8 % lit, B median 8,423 colours, 99.8 % lit, colour ratio 0.967 and
+last frame 4,672 vs 4,662 colours. An independent check of every PNG at 320x180 found 208/208
+lit, **0** white/sparse frames (>50 % white or <200 colours), minimum 18,806 colours (pj
+18,803), maximum 6.29 % white pixels at >=240 (pj 6.29 %), minimum 97.8 % bright pixels (pj
+97.7 %); viewed `out/frames/pk_final/flip-1320.png` is the clean tutorial board scene. No
+frame-quality regression.
+frame diff: port out/frames/pk_final 208 frames median 6,863 colours (best 7,484) 100.0 % lit against out/frames/reference 240 frames median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.198.
+
+**What differs from the previous entry.** (pj) shipped the PS `0x6001f7d1fe00` scalar-load and
+multi-image path with 0 refusals and 279 clean tutorial flips, but left the intermittent 52 s
+stall open (125 s attempt stopped at flip 1244 while the 165 s run reached stick 76.396 s).
+(pk) shows the stall was the menu's 17-update auto-repeat on a 400 ms Up hold selecting
+MULTIPLAYER on slow runs, fixes the scripted-input overlay to preserve distinct press edges
+and same-button taps and expands the timeline to 32 steps, and replaces the hold with two
+explicit 200 ms Up taps. Three consecutive 125 s runs now reach the tutorial and all 18 steps,
+with 0 refusals/SMRD errors and no tutorial frame regression. Still open: B63 (first capital
+of text runs), tutorial ~2.12 flips/s, remaining GCN/tiling/format coverage, the real PSN
+catalog, and `libSceNpMatching2` callbacks for the multiplayer path (if Multiplayer is chosen
+instead of Singleplayer, the CPopNetOrbis state-7 wait remains).
+
+**Next measurement.** Profile the tutorial phase (last 16 flips median ~470 ms, 2.12 flips/s)
+and fix B63's first text cell, then continue the remaining GCN/tiling/format gaps before
+gameplay/physics; implement or gate the NpMatching2 callback path only if the multiplayer
+route becomes part of the required flow.

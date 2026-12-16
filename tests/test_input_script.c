@@ -45,6 +45,19 @@ int main(void)
     memset(&bad, 0, sizeof(bad));
     CHECK(p2_input_parse(&bad, "100:1,nonsense") == 1, "a malformed field ends the parse");
     CHECK(p2_input_parse(&bad, "") == 0, "an empty spec has no steps");
+    {
+        /* The tutorial timeline now has 18 steps (two explicit Up taps), so the old 16-step
+         * ceiling would silently drop the stick steps. */
+        const char *wide =
+            "18000:4000,24000:0,31000:10,31200:0,31600:10,31800:0,33000:4000,36000:0,"
+            "43000:4000,44000:0,52000:4000,54000:0,60000:4000,62000:0,68000:4000,70000:0,"
+            "72000:0:0:128,76000:0:255:128";
+        p2_input_script long_spec;
+        memset(&long_spec, 0, sizeof(long_spec));
+        CHECK(p2_input_parse(&long_spec, wide) == 18, "an 18-step spec parses in full");
+        CHECK(long_spec.steps[17].lx == 255u && long_spec.steps[17].ly == 128u,
+              "the final stick step survives past the old 16-step cap");
+    }
 
     /* Optional stick axes: `ms:mask:lx:ly[:rx:ry]`, decimal 0..255 clamped, 128 centered. */
     p2_input_script axes;
@@ -146,6 +159,42 @@ int main(void)
     m = p2_input_mask(&late, US(9001), &holding);
     CHECK(m == 0, "the pulse is delivered once, then the release applies");
     CHECK(late.held == -1, "nothing is held after the pulse");
+
+    /* Reporting one press marks only the step that produced it. A later tap of the same button
+     * used to be marked seen at the same time, so if the guest missed its window it could never be
+     * replayed. Two 200 ms Up taps are the menu-selection timeline now used. */
+    p2_input_script taps;
+    memset(&taps, 0, sizeof(taps));
+    p2_input_parse(&taps, "1000:10,1200:0,2000:10,2200:0");
+    p2_input_begin(&taps, 0);
+    m = p2_input_mask(&taps, US(1000), &holding);
+    CHECK(m == 0x10u && holding == -1, "the first Up tap applies at its time");
+    p2_input_report(&taps, m);
+    CHECK((taps.seen & 1u) != 0, "the first Up tap is marked reported");
+    CHECK((taps.seen & 4u) == 0, "reporting the first tap does not mark the later tap");
+    m = p2_input_mask(&taps, US(1300), &holding);
+    CHECK(m == 0, "the release clears the first tap");
+    m = p2_input_mask(&taps, US(2500), &holding);
+    CHECK(m == 0x10u && holding == 2,
+          "a missed later tap of the same button is delivered as a pulse");
+    m = p2_input_mask(&taps, US(2501), &holding);
+    CHECK(m == 0, "the later tap pulse is delivered once");
+
+    /* Two missed press steps that fall between guest reads must not merge into one held button:
+     * one released read separates the presses so the guest sees a fresh keydown edge for each. */
+    p2_input_script queued;
+    memset(&queued, 0, sizeof(queued));
+    p2_input_parse(&queued, "1000:10,1200:0,1400:40,1600:0");
+    p2_input_begin(&queued, 0);
+    m = p2_input_mask(&queued, US(5000), &holding);
+    CHECK(m == 0x10u && holding == 0, "the first queued tap is pulsed");
+    m = p2_input_mask(&queued, US(5001), &holding);
+    CHECK(m == 0, "a released read separates two queued presses");
+    CHECK(queued.held == 2, "the second queued press stays pending through the release read");
+    m = p2_input_mask(&queued, US(5002), &holding);
+    CHECK(m == 0x40u && holding == 2, "the second queued tap is delivered after the release");
+    m = p2_input_mask(&queued, US(5003), &holding);
+    CHECK(m == 0, "the queued taps are done after the second pulse");
 
     if (g_failures) {
         fprintf(stderr, "input_script: %d failure(s)\n", g_failures);

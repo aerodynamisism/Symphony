@@ -20,7 +20,7 @@
 
 #include <stdlib.h>
 
-/* "ms:mask,ms:mask,..." with up to 16 steps; each field is decimal milliseconds, then a hex mask.
+/* "ms:mask,ms:mask,..." with up to 32 steps; each field is decimal milliseconds, then a hex mask.
  * A malformed field ends the parse, which is what the inline version did. Returns the count. */
 unsigned p2_input_parse(p2_input_script *s, const char *spec)
 {
@@ -29,7 +29,7 @@ unsigned p2_input_parse(p2_input_script *s, const char *spec)
     s->count = 0;
     s->axis_enabled = 0;
     const char *v = spec;
-    while (v && *v && s->count < 16u) {
+    while (v && *v && s->count < 32u) {
         char *end = NULL;
         const unsigned long ms = strtoul(v, &end, 10);
         if (!end || *end != ':') {
@@ -64,6 +64,8 @@ unsigned p2_input_parse(p2_input_script *s, const char *spec)
     s->applied = 0xFFFFFFFFu;
     s->seen = 0;
     s->held = -1;
+    s->last_step = -1;
+    s->last_mask = 0;
     return s->count;
 }
 
@@ -116,21 +118,27 @@ int p2_input_time_axes(const p2_input_script *s, uint64_t now_us, uint8_t out[4]
     return 1;
 }
 
-/* The overlay for `now_us`. `holding` reports the step index being held for the guest, or -1. */
+/* The overlay for `now_us`. `holding` reports the step index being delivered as a missed-press
+ * pulse for the guest, or -1. */
 uint32_t p2_input_mask(p2_input_script *s, uint64_t now_us, int *holding)
 {
     if (holding)
         *holding = -1;
-    if (!s || !s->count)
+    if (!s || !s->count) {
+        if (s) {
+            s->last_step = -1;
+            s->last_mask = 0;
+        }
         return 0;
+    }
     const unsigned long long elapsed = p2_input_elapsed_ms(s, now_us);
-    uint32_t overlay = p2_input_time_mask(s, now_us);
-    if (s->held < 0) {
-        for (unsigned i = 0; i < s->count; i++)
-            if (s->steps[i].mask && elapsed >= s->steps[i].ms && !(s->seen & (1u << i))) {
-                s->held = (int)i;
-                break;
-            }
+    uint32_t overlay = 0;
+    int overlay_step = -1;
+    for (unsigned i = 0; i < s->count; i++) {
+        if (elapsed >= s->steps[i].ms) {
+            overlay = s->steps[i].mask;
+            overlay_step = (int)i;
+        }
     }
     /* A missed press is delivered as a *pulse*: the overlay carries it once, and the next call
      * honours whatever the script says next (usually the release). Before this the hold was sticky -
@@ -138,14 +146,42 @@ uint32_t p2_input_mask(p2_input_script *s, uint64_t now_us, int *holding)
      * at 13,612 ms (`out/logs/gx3.log`), and a press window the guest never sampled could keep the
      * button down for the rest of the run. The press is still never lost: this call returns it.
      * Measured 2026-12-13 (gp). */
-    if (!overlay && s->held >= 0) {
-        overlay = s->steps[s->held].mask;
+    int pending = -1;
+    for (unsigned i = 0; i < s->count; i++)
+        if (s->steps[i].mask && elapsed >= s->steps[i].ms && !(s->seen & (1u << i))) {
+            pending = (int)i;
+            break;
+        }
+    s->held = pending;
+    int candidate_step = overlay_step;
+    uint32_t candidate = overlay;
+    int pulse = 0;
+    if (pending >= 0 && (overlay == 0 || pending != overlay_step)) {
+        candidate_step = pending;
+        candidate = s->steps[pending].mask;
+        pulse = 1;
+    }
+    /* A guest detects a key by its press edge (the guest's own input update compares against the
+     * previous mask). Two scripted press steps can fall between two guest reads when frames are
+     * slow; delivering both on consecutive reads would merge them into one held button. Keep one
+     * released read between two different press steps, exactly as the script's release step asks,
+     * so every press edge survives any poll cadence. */
+    if (candidate && candidate_step != s->last_step && s->last_mask != 0) {
         if (holding)
-            *holding = s->held;
-        s->seen |= 1u << s->held;
+            *holding = -1;
+        s->last_step = -1;
+        s->last_mask = 0;
+        return 0;
+    }
+    if (pulse) {
+        if (holding)
+            *holding = pending;
+        s->seen |= 1u << pending;
         s->held = -1;
     }
-    return overlay;
+    s->last_step = candidate ? candidate_step : -1;
+    s->last_mask = candidate;
+    return candidate;
 }
 
 /* 1 when this overlay differs from the last one the caller was handed, and records it. */
@@ -157,16 +193,18 @@ int p2_input_changed(p2_input_script *s, uint32_t mask)
     return 1;
 }
 
-/* A guest read returned `mask`: every step it carries is reported, and a held one is released. */
+/* A guest read returned `mask`: report only the step that produced that overlay, not every step
+ * that happens to carry the same button bits. Marking all of them made a later press of the same
+ * button count as already delivered before it was ever read, so a missed second tap could not be
+ * replayed as a pulse. */
 void p2_input_report(p2_input_script *s, uint32_t mask)
 {
-    if (!s)
+    if (!s || !mask || s->last_step < 0 || s->last_step >= (int)s->count)
         return;
-    for (unsigned i = 0; i < s->count; i++) {
-        if (!s->steps[i].mask || (mask & s->steps[i].mask) != s->steps[i].mask)
-            continue;
-        s->seen |= 1u << i;
-        if (s->held == (int)i)
-            s->held = -1;
-    }
+    const p2_input_step *st = &s->steps[s->last_step];
+    if (!st->mask || (mask & st->mask) != st->mask)
+        return;
+    s->seen |= 1u << s->last_step;
+    if (s->held == s->last_step)
+        s->held = -1;
 }

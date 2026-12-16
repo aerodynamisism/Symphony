@@ -520,12 +520,14 @@ typedef struct {
     uint8_t lx, ly, rx, ry;
 } p2_input_step;
 typedef struct {
-    p2_input_step steps[16];
+    p2_input_step steps[32];
     unsigned count;
     uint64_t t0_us;
     uint32_t applied; /* the last mask handed out; 0xFFFFFFFF before the first */
-    unsigned seen;    /* bit i: a guest read reported step i's mask */
-    int held;         /* the step whose press is held for the guest, or -1 */
+    unsigned seen;    /* bit i: a guest read reported step i's press */
+    int held;         /* the earliest press step still pending for the guest, or -1 */
+    int last_step;    /* the step that produced the last p2_input_mask result, or -1 */
+    uint32_t last_mask; /* the last p2_input_mask result; 0 after a release or before the first */
     unsigned axis_enabled; /* a step carried stick axes, so the pad overlays them */
 } p2_input_script;
 unsigned p2_input_parse(p2_input_script *s, const char *spec);
