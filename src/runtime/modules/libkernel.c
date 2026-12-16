@@ -1346,6 +1346,31 @@ static uint64_t h_cond_timedwait(uint64_t guest_cond, uint64_t guest_mutex, uint
     return rc == 0 ? 0 : (uint64_t)rc;
 }
 
+static int ps4_errno(int host);
+
+/* pthread_cond_timedwait(cond, mutex, const struct timespec *abstime): the POSIX
+ * entry point, distinct from scePthreadCondTimedwait(cond, mutex, usec). The
+ * guest builds an absolute CLOCK_REALTIME timespec (gettimeofday + 5 s in
+ * DecompressionThreadProc, guest 0x40624bb9) and passes its address; sharing
+ * the kernel handler treated that pointer as a relative microsecond count, so
+ * a 5 s deadline became years. POSIX reports the error number directly. */
+static uint64_t h_pthread_cond_timedwait(uint64_t guest_cond, uint64_t guest_mutex,
+                                         uint64_t abstime, uint64_t d, uint64_t e, uint64_t f)
+{
+    (void)d; (void)e; (void)f;
+    p2_cond *v = cond_of(guest_cond);
+    p2_mutex *m = mutex_get_or_create(guest_mutex, "pthread_cond_timedwait");
+    if (!v || !m)
+        return (uint64_t)ps4_errno(EINVAL);
+    struct timespec ts;
+    if (!abstime || !p2_hle_guest_pointer(abstime, sizeof(ts)))
+        return (uint64_t)ps4_errno(EFAULT);
+    memcpy(&ts, (const void *)(uintptr_t)abstime, sizeof(ts));
+    sync_note_cond("timedwait", guest_cond, v != NULL, p2_guest_active_caller());
+    int rc = pthread_cond_timedwait(&v->c, &m->m, &ts);
+    return rc == 0 ? 0 : (uint64_t)ps4_errno(rc);
+}
+
 static uint64_t h_cond_signal(uint64_t guest_cond, uint64_t b, uint64_t c, uint64_t d, uint64_t e,
                               uint64_t f)
 {
@@ -3313,7 +3338,7 @@ const p2_hle_export p2_hle_libkernel[] = {
     {"libkernel", 0xF65BE3E438C76620ull, "sceKernelPollEventFlag", h_poll_event_flag},
     {"libScePosix", 0xD13C959383122EDDull, "pthread_cond_init", h_cond_init},
     {"libScePosix", 0x3A9F130466392878ull, "pthread_cond_wait", h_cond_wait},
-    {"libScePosix", 0xDBB6C08222663A1Dull, "pthread_cond_timedwait", h_cond_timedwait},
+    {"libScePosix", 0xDBB6C08222663A1Dull, "pthread_cond_timedwait", h_pthread_cond_timedwait},
     {"libScePosix", 0xD8C3B2FAB51FBA14ull, "pthread_cond_signal", h_cond_signal},
     {"libScePosix", 0x9A4C767D584D32C8ull, "pthread_cond_broadcast", h_cond_broadcast},
     {"libScePosix", 0x4575EA8B80AD17CCull, "pthread_cond_destroy", h_cond_destroy},

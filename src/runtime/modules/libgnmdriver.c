@@ -16419,20 +16419,33 @@ static p2_gpu *gnm_gpu_backend(void)
 
 /* The host byte range a GPU address names: the direct pools first (the guest's own 32-bit word
  * and an address widened to the pool's mapping both resolve), then the guest heap, whose blocks
- * answer by the low 32 bits the guest truncates its pointer to. */
+ * answer by the low 32 bits the guest truncates its pointer to.
+ *
+ * A full 64-bit address is a pool address (the engine passes the pointer sceKernelMapDirectMemory
+ * returned for shader code). It must never be truncated to 32 bits and matched against the guest
+ * heap: a heap block whose low 32 bits happen to equal the pool address's low bits would answer
+ * with unrelated bytes. Measured (pn): the VS trampoline at 0x6001fcffff08, 248 bytes before the
+ * end of the type-3 pool, resolved to a guest-heap pointer table (or a zeroed block) when the
+ * 4096-byte probe ran past the pool's mapped end, because the truncated word 0xfcffff08 matched
+ * a heap block. The caller shrinks the probe length until the pool covers it (128 bytes here),
+ * so returning NULL for an unresolvable 64-bit address lets the guest body be read. */
 static const uint8_t *gnm_gpu_resolve(void *ctx, uint64_t gpu_addr, size_t len)
 {
     (void)ctx;
     if (!len)
         return NULL;
+    if (gpu_addr > 0xFFFFFFFFull)
+        return p2_direct_resolve(gpu_addr, len);
     const uint8_t *p = p2_direct_resolve(gpu_addr, len);
     if (!p)
         p = p2_heap_resolve_gpu(gpu_addr, len);
-    if (!p)
-        p = p2_direct_resolve((uint32_t)gpu_addr, len);
-    if (!p)
-        p = p2_heap_resolve_gpu((uint32_t)gpu_addr, len);
     return p;
+}
+
+/* Test hook (tests/gnm_test_hooks.h): the resolver the submit path uses. */
+const uint8_t *p2_gnm_resolve_for_test(uint64_t gpu_addr, size_t len)
+{
+    return gnm_gpu_resolve(NULL, gpu_addr, len);
 }
 
 static void gnm_gpu_submit(uint32_t gpu_addr, const uint8_t *cb, uint32_t len)

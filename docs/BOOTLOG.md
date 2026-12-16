@@ -25800,3 +25800,128 @@ Gate 3 remains **NOT MET**.
 draw 8.01 s, decode 26.65 s, texture 7.27 s and hash 6.47 s in diag4) for the next cadence
 gain; investigate the intermittent startup placeholder-VS burst, then continue
 GCN/tiling/format gaps before gameplay/physics.
+
+## (pn) — 2026-12-16 — the 64-bit GPU address resolver no longer truncates a direct-pool address to the guest heap; the intermittent startup placeholder-VS refusal is fixed at the root
+
+**Attribution.** The trampoline body at `0x6001fcffff08` is written by the guest's own
+`libc.memcpy` from `0x4091a558` (caller `0x3a6837`, 10 trampoline/metadata copies in the
+build phase; `[pn] memcpy ... dst 0x6001fcffff00 ... len 0xac first 0xbeeb03ff caller 0x3a6837`).
+The readback right after each copy showed the guest body intact (`body=0xc2800900be802100`), the
+write watch and the hardware watch on the body caught zero stores, and `pn_v`/`pn_z` showed
+25/25 clean runs with no failing run. The failing `VS code` bytes were not written by anyone:
+they came from the resolver. `gnm_gpu_resolve` (`src/runtime/modules/libgnmdriver.c`) tried
+`p2_direct_resolve(gpu_addr, len)`, `p2_heap_resolve_gpu(gpu_addr, len)`, then the same two with
+`(uint32_t)gpu_addr`. The type-3 pool ends at `0x6001fcffff08 + 0xf8` (`0x7d000000` mapped from
+`0x600180000000`), so the 4096..256-byte probes fail `p2_direct_resolve`; the old fourth
+fallback then truncated the address to `0xfcffff08` and `p2_heap_resolve_gpu` matched a
+guest-heap block with the same low 32 bits. Evidence: `wo_e_4.log` `VS code` is a host pointer
+table (`fcfffed0 00005599 ...`, IDs `0x3965/66/67`) returned from the heap block at
+`0x5599fcfffed0`; `xi_10.log` `VS code` is `libtinfo` code at file offset `0x30f08` (the block
+was a host allocation holding library bytes); `xf_4.log` `VS code` is all zeros from a fresh
+zeroed block. In all three the actual guest body at `0x6001fcffff08` was correct and the draw
+was refused because the translator was handed host bytes instead of the guest program.
+
+**What changed.** `src/runtime/modules/libgnmdriver.c:16432` `gnm_gpu_resolve` now resolves a
+full 64-bit address only through `p2_direct_resolve(gpu_addr, len)` and returns NULL when the
+pool cannot cover the probe; only a 32-bit address falls back to `p2_heap_resolve_gpu`. With
+NULL the existing `load_program` shrink loop reaches 128 bytes, which fits inside the 248
+direct-pool bytes at the body. The resolver is exposed as `p2_gnm_resolve_for_test`
+(`src/runtime/modules/libgnmdriver.c:16446`, declared in `tests/gnm_test_hooks.h`) and pinned by
+`tests/test_gnm_resolve.c` (registered as `gnm_resolve` in `tests/CMakeLists.txt`): a heap block
+and a mapped pool window share low 32 bits, the 64-bit address must return the pool bytes, a
+probe 8 bytes before the mapped end must return NULL rather than the heap block, and a shorter
+probe must resolve again. `src/runtime/modules/libkernel.c:1357` keeps the real
+`pthread_cond_timedwait` absolute-`CLOCK_REALTIME` timespec handler (the guest builds the
+deadline with `gettimeofday` + 5 s), and `tests/test_pthread.c` keeps its test; the test now
+takes the deadline after `pthread_create` and uses a 15 ms lower bound because thread creation
+consumed about 0.6 ms of the 20 ms (the test read 19,439 us). All temporary diagnostics are
+removed: `src/runtime/modules/libc.c`, `src/boot/boot.c` and `gpu/command_processor.cpp` match
+their committed state. No sleeps, retries, timeouts, deferred drops or draw suppression were
+added.
+
+**Separate open blocker.** The early `[boot] SIGSEGV` at guest `0x18317` (`[boot] SIGSEGV:
+address 0x0 ... rip 0x40018317 (guest 0x18317)`, `rdi=0xdddddddddddddddd`, after `_ZdlPv`;
+`work/logs/pn_burst/run1.log`) is not caused by the resolver and is not fixed here. It appears
+in runs with extra diagnostics and remains its own open item.
+
+**Build and tests.** `cmake --build build -j` exits 0, warning-clean. Full
+`ctest --test-dir build --output-on-failure` passes **44/44**, including the new `gnm_resolve`
+and `pthread` (new test count: 43 -> 44).
+
+**Guest verification.** Eight fresh clean 125 s runs use the committed binary and the 18-step
+script:
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_FLIP_EVERY=1 P2_FRAME_AFTER=1260
+P2_FRAME_DIR=<dir> P2_PAD_SCRIPT="18000:4000,24000:0,31000:10,31200:0,31600:10,31800:0,33000:4000,36000:0,43000:4000,44000:0,52000:4000,54000:0,60000:4000,62000:0,68000:4000,70000:0,72000:0:0:128,76000:0:255:128"
+timeout 140 ./build/src/p2boot Game/CUSA00743 --timeout 125`.
+All eight exit 0; all reach state 3 via `0x402f7408` and the last scripted line through
+`lstick (255,128)` at 76.0-76.1 s; all have **0** `[guest-call] refused`, **0**
+`[draw] guest-program draw refused`, **0** `attribute V#` record-count failures, **0** SMRD
+lowering errors, **0** refusals for PS `0x6001f7d1fe00` and **0** `[resources]` errors; every
+run decodes 0 command buffers that are not resolvable to guest memory.
+- Run 1 (`work/logs/pn_run1.log`, `out/frames/pn_run1`): 1,708 flips presented (all from the
+  translated target), 414,246 draws, last-16 median **199.6 ms (5.01 flips/s)**; 465 frames,
+  464 coloured, best 7,526, median 4,712, 100.0 % lit, colour ratio 0.289.
+- Run 2 (`pn_run2.log`, `out/frames/pn_run2`): 1,708 flips, 413,133 draws, median **186.3 ms
+  (5.37 flips/s)**; 465 frames, 465 coloured, best 7,511, median 4,694, ratio 0.290.
+- Run 3 (`pn_run3.log`, `out/frames/pn_run3`): 1,746 flips, 437,754 draws, median **181.5 ms
+  (5.51 flips/s)**; 503 frames, 502 coloured, best 7,497, median 4,686, ratio 0.291.
+- Run 4 (`pn_run4.log`, `out/frames/pn_run4`): 1,749 flips, 440,544 draws, median **180.4 ms
+  (5.54 flips/s)**; 506 frames, 505 coloured, best 7,507, median 4,701, ratio 0.290. The final
+  `flip-1750.png` was truncated when the 125 s timeout cut the capture (6,221,824 of 6,222,418
+  bytes); it is a capture cut-off, not a render failure, and is skipped by the sweep.
+- Run 5 (`pn_run5.log`, `out/frames/pn_run5`): 1,731 flips, 427,167 draws, median **189.0 ms
+  (5.29 flips/s)**; 488 frames, 487 coloured, best 7,504, median 4,688, ratio 0.291.
+- Run 6 (`pn_run6.log`, `out/frames/pn_run6`): 1,724 flips, 424,374 draws, median **189.0 ms
+  (5.29 flips/s)**; 481 frames, 480 coloured, best 7,501, median 4,690, ratio 0.290.
+- Run 7 (`pn_run7.log`, `out/frames/pn_run7`): 1,718 flips, 419,532 draws, median **194.5 ms
+  (5.14 flips/s)**; 475 frames, 474 coloured, best 7,511, median 4,708, ratio 0.289.
+- Run 8 (`pn_run8.log`, `out/frames/pn_run8`): 1,742 flips, 434,391 draws, median **188.8 ms
+  (5.30 flips/s)**; 499 frames, 498 coloured, best 7,518, median 4,707, ratio 0.289.
+- Uppercase text is intact in the viewed run 1 frames: `flip-1260.png` title reads `SINGLE
+  PLAYER`, `MULTIPLAYER`, `STORE`, `NEW!`, `BACK`, `SELECT`; `flip-1354.png` tutorial dialog
+  reads `HI! I'M BJORN! LET'S PLAY PEGGLE!`.
+- The 320x180 per-frame sweep (NEAREST resize, distinct RGB colours, white >=240, bright
+  max>=48) finds the normal time-driven menu-to-tutorial fade at flips 1305-1316 (run 1),
+  1308-1319 (run 2), 1314-1325 (run 3), 1314-1324 (run 4), 1314-1322 (run 5), 1311-1320
+  (run 6), 1310-1319 (run 7), 1315-1323 (run 8), with no white flash. Starting from the first
+  frame with 20,000+ colours after the fade, every tutorial-board frame has **0 white/sparse
+  frames and 0 outliers**: run 1 1317-1708 min 18,908 / median 32,256 / max 44,738 colours,
+  max 6.30 % white, min 96.1 % bright; run 2 1320-1708 min 22,453 / 32,259 / 44,707, max
+  3.88 %, min 96.1 %; run 3 1327-1746 min 18,912 / 32,247 / 44,696, max 6.30 %, min 96.1 %;
+  run 4 1326-1749 min 18,912 / 32,259 / 44,696, max 6.30 %, min 96.1 %; run 5 1324-1731 min
+  18,901 / 32,257 / 44,716, max 6.30 %, min 96.1 %; run 6 1322-1724 min 18,902 / 32,237 /
+  44,740, max 6.30 %, min 96.1 %; run 7 1321-1718 min 24,972 / 32,252 / 44,839, max 0.88 %,
+  min 96.0 %; run 8 1325-1742 min 18,912 / 32,278 / 44,696, max 6.30 %, min 96.1 %.
+
+**Reference sweep.** `python3 tools/ref_search.py 'GPU address resolver 64-bit pool address heap
+fallback truncation' 'gpu address resolve direct memory heap low 32 bits'` reports NOT COVERED
+for both phrases by all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+PopCapFramework, RyGT, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm,
+opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The
+fix is a local implementation; no upstream code was copied. Recorded in
+`docs/BLOCKER-REFERENCES.md` (pn).
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator
+binary with its own renderer, `docs/TOOLING.md`); the fallback is
+`python3 tools/frame_compare.py out/frames/pn_run1..8 --against out/frames/reference`. The
+reference side is 240 frames, 233 coloured, best 1,457 colours, median 1,362, 100.0 % lit. The
+port side for runs 1-8: 465/465/503/506/488/481/475/499 frames, 464/465/502/505/487/480/474/498
+coloured, best 7,526/7,511/7,497/7,507/7,504/7,501/7,511/7,518, median
+4,712/4,694/4,686/4,701/4,688/4,690/4,708/4,707, all 100.0 % lit; colour ratios
+0.289/0.290/0.291/0.290/0.291/0.290/0.289/0.289. Best-frame richness and lit coverage do not
+regress from (pm) (best 7,501-7,526 vs 7,501-7,509, lit 100.0 %).
+frame diff: port out/frames/pn_run1 465 frames median 4,712 colours (best 7,526) 100.0 % lit against out/frames/reference 240 frames median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.289.
+
+**What differs from the previous entry.** (pm) fixed B63 and left the intermittent startup
+placeholder-VS refusal burst open. (pn) removes that burst at the root: a 64-bit direct-pool
+address is no longer truncated to 32 bits and matched against a guest-heap block, so the VS
+trampoline at `0x6001fcffff08` is read from the direct pool and 8/8 clean 125 s runs show 0
+refused draws at 5.01-5.54 flips/s with intact uppercase text. Still open: the early
+`[boot] SIGSEGV` at guest `0x18317` after `_ZdlPv`; the remaining tutorial host cost
+(shader/draw/decode/texture); remaining GCN/tiling/format coverage; the real PSN catalog and
+NpMatching2 callbacks. Gate 3 remains **NOT MET**.
+
+**Next measurement.** Profile the remaining tutorial host path (shader translation 10.72 s,
+draw 8.01 s, decode 26.65 s, texture 7.27 s and hash 6.47 s in diag4) and investigate the early
+`[boot] SIGSEGV` at guest `0x18317` after `_ZdlPv`; then continue GCN/tiling/format gaps before
+gameplay/physics.

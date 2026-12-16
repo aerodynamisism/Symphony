@@ -279,6 +279,15 @@ if(TARGET p2gpu)
   p2_warnings(test_gnm_hle)
   add_test(NAME gnm_hle COMMAND test_gnm_hle)
 
+  # The GPU address resolver: a full 64-bit direct-pool address near the pool end must
+  # resolve to the pool bytes (or NULL when the probe runs past the mapped end), never to
+  # a guest-heap block whose low 32 bits match.
+  add_executable(test_gnm_resolve test_gnm_resolve.c)
+  target_link_libraries(test_gnm_resolve PRIVATE p2core)
+  set_target_properties(test_gnm_resolve PROPERTIES LINKER_LANGUAGE CXX)
+  p2_warnings(test_gnm_resolve)
+  add_test(NAME gnm_resolve COMMAND test_gnm_resolve)
+
   # The real guest T#/S# words decode to the measured Display2DThin RGBA8
   # surface and bilinear/wrap sampler; the detile walk places each synthetic
   # texel at the offset the shadPS4 tiling tables name.
