@@ -16,6 +16,11 @@
 #include <mutex>
 #include <set>
 
+/* Per-draw uniform block size: 16 user dwords plus 48 resolved scalar-load slots. */
+static constexpr uint32_t kTranslatedConstantDwords = 64u;
+/* Texture slots: binding 1 is slot 0, then bindings 3, 4 and 5 are slots 1..3. */
+static constexpr uint32_t kTranslatedImageSlots = 4u;
+
 namespace p2gpu {
 
 // Vulkan resource handles
@@ -224,7 +229,8 @@ public:
      * atlas on every draw. The cache is bounded; the least recently used entry is destroyed. */
     bool bindCachedTexture(uint64_t key, const void* data, size_t bytes, uint32_t width,
                            uint32_t height, VkFormat format, char* err, size_t err_len,
-                           const GuestSamplerDescriptor* sampler = nullptr);
+                           const GuestSamplerDescriptor* sampler = nullptr,
+                           uint32_t texture_slot = 0);
 
     /* Named colour targets: a translated draw whose guest CB_COLOR0_BASE is non-zero renders
      * into a persistent image keyed by that address (value << 8) instead of the single
@@ -232,7 +238,7 @@ public:
      * image rather than detiling guest memory. */
     bool hasRenderTarget(uint64_t gpu_addr) const;
     bool bindTargetTexture(uint64_t gpu_addr, const GuestSamplerDescriptor* sampler,
-                           char* err, size_t err_len);
+                           char* err, size_t err_len, uint32_t texture_slot = 0);
     uint64_t boundTargetTexture() const { return bound_target_addr_; }
 
     struct RenderTargetInfo {
@@ -270,10 +276,10 @@ public:
         uint32_t stream_count = 0;
         /* The guest user-constant block for this draw (set 0, binding 0).  The cached
          * vertex module reads it; values do not select a module. */
-        std::array<uint32_t, 16> constants{};
+        std::array<uint32_t, kTranslatedConstantDwords> constants{};
         uint32_t constant_count = 0;
-        /* Pixel user data s0..s15 (SH 0x0c..0x1b), set 0 binding 2. */
-        std::array<uint32_t, 16> ps_constants{};
+        /* Pixel user data s0..s15 (SH 0x0c..0x1b) plus scalar-load slots, set 0 binding 2. */
+        std::array<uint32_t, kTranslatedConstantDwords> ps_constants{};
         uint32_t ps_constant_count = 0;
         const uint16_t* indices = nullptr;
         uint32_t index_count = 0;
@@ -297,9 +303,11 @@ public:
         float viewport_xoffset = 0.0f;
         float viewport_yscale = 0.0f;
         float viewport_yoffset = 0.0f;
-        /* Named target the pixel stage samples this draw (0 if none): its layout moves to
+        /* Named targets the pixel stage samples this draw: their layouts move to
          * SHADER_READ_ONLY; a draw that samples its own target is refused. */
         uint64_t sampled_target_addr = 0;
+        std::array<uint64_t, kTranslatedImageSlots> sampled_target_addrs{};
+        uint32_t sampled_target_count = 0;
     };
     bool drawTranslated(const TranslatedDraw& draw, char* err, size_t err_len);
 
@@ -419,15 +427,16 @@ private:
     std::vector<VulkanBuffer> translated_ibufs_;
     std::vector<VulkanBuffer> translated_ubos_;
     std::vector<VulkanBuffer> translated_ps_ubos_;
-    VkImageView pending_tex_view_ = VK_NULL_HANDLE;
-    VkSampler pending_tex_sampler_ = VK_NULL_HANDLE;
-    std::vector<VkImageView> slot_tex_views_;
-    std::vector<VkSampler> slot_tex_samplers_;
+    std::array<VkImageView, kTranslatedImageSlots> pending_tex_view_{};
+    std::array<VkSampler, kTranslatedImageSlots> pending_tex_sampler_{};
+    std::vector<std::array<VkImageView, kTranslatedImageSlots>> slot_tex_views_;
+    std::vector<std::array<VkSampler, kTranslatedImageSlots>> slot_tex_samplers_;
     /* Whether the slot's fence has a submission that has not been waited for yet. */
     std::vector<uint8_t> fence_in_use_;
 
-    void queueTextureBinding(VkImageView view, VkSampler sampler);
-    void applyTextureBinding(VkDescriptorSet set, VkImageView view, VkSampler sampler);
+    void queueTextureBinding(VkImageView view, VkSampler sampler, uint32_t texture_slot = 0);
+    void applyTextureBinding(VkDescriptorSet set, VkImageView view, VkSampler sampler,
+                             uint32_t texture_slot = 0);
     void ensureSlotTexture(size_t frame);
     void waitAllDrawSlots();
     void applyPendingTextureAll();

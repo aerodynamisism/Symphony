@@ -5771,3 +5771,27 @@ peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4).
 | Early-startup draws with PS `0x6001f7d1fe00` refused | Now decoded real draws because NOP inline-data bodies are skipped correctly; pixel shader uses SMRD `s_load_dwordx8` (opcode 3), not yet lowered by the shader translator | shader translator SMRD coverage (B71) | open (pi); 157 draw refusals before the 18 s pad input, no effect on tutorial flips 1260-1434 | `work/logs/pi_final.log:1670-1987` |
 | Intermittent stall after the 52 s Cross | Still intermittent: some runs stop polling at the 52 s Cross; the clean pi run reached 76.004 s with stick input `(255,128)` | guest flow / timing | open (pi) | `work/logs/pi_final.log:2573,2600`; earlier stalled runs `pi_v2`/`pi_v3` stopped at flip 1218 |
 | B63: every text run loses its first capital | Unchanged: guest text layout emits no quad for the first capital of each uppercase run | guest glyph/run-split emit | open; unchanged (pi) | `docs/BOOTLOG.md` ph; tutorial dialogue frames `flip-1260,1280,1300` still show the missing cells |
+
+
+## (pj) — fragment SMRD scalar loads, multi-image T# binding and linear R8 surfaces
+
+**Reference files.** `third_party/refs/shadPS4/src/shader_recompiler/frontend/decode.cpp:650-705`
+(SMRD fields: sbase in SGPR pairs, sdst, opcode, immediate offset bit 8, offset bits 0..7),
+`frontend/translate/scalar_memory.cpp:51-92` (S_LOAD_DWORD* reads the 64-bit guest address at
+sbase*2; S_BUFFER_LOAD_DWORD* reads the V# at sbase*2), `frontend/translate/vector_memory.cpp:700-725`
+(IMAGE_SAMPLE T# = srsrc*4, S# = ssamp*4), `video_core/amdgpu/resource.h:16-55` (V# base/format)
+and `video_core/amdgpu/tiling.h:90,109` (tile 8 DisplayLinearAligned and 31 DisplayLinearGeneral).
+No upstream file was copied; the lowering is the port's own SPIR-V module builder.
+
+**Reference sweep.** `python3 tools/ref_search.py 's_load_dwordx8 SMRD opcode 3 shader translate'
+'SMRD s_load_dwordx4 s_load_dwordx8 buffer descriptor'` reports NOT COVERED for both phrases by
+all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4).
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Early-startup draws of PS `0x6001f7d1fe00` refused for unsupported SMRD `s_load_dwordx8` | The fragment program uses `S_LOAD_DWORDX8` (opcode 3) plus `S_LOAD_DWORDX4`, `S_BUFFER_LOAD_DWORDX4` and three IMAGE_SAMPLE T# windows; the translator had no generic fragment scalar-load lowering, one-image-per-draw binding, or 64-dword uniform block. `gpu/shader_translator.cpp:1165-1255,980-1065` lowers immediate-offset S_LOAD/S_BUFFER_LOAD windows to `GcnScalarLoad` slots and records `GcnImageBinding` (srsrc/ssamp -> bindings 1,3,4,5); `gpu/command_processor.cpp:915-1045` resolves guest memory/V# per draw and binds all windows; `gpu/renderer.cpp:55-90,1350-1800` adds six bindings, 256-byte UBOs, four texture slots and sampled-target arrays. T#0/T#1/T#2 are linear R8 UNORM surfaces, so `gpu/guest_texture.cpp:130-235` and `gpu/command_processor.cpp:1440-1490` add linear R8 detile/upload (`detileGuestImageR8`, `VK_FORMAT_R8_UNORM`) | shadPS4 scalar_memory/decode/vector_memory/resource/tiling references; renderer descriptor set layout | **fixed (pj)**, `implemented`, `unit-tested`, `integration-tested`, `guest-verified` | `tests/test_shader_cache` synthetic S_LOAD_DWORDX8 x2 + S_LOAD_DWORDX4 + S_BUFFER_LOAD_DWORDX4 + 3 IMAGE_SAMPLE test passes; clean `work/logs/pj_final.log` exit 0: 1,538 flips, 0 `s_load_dwordx8 is not supported`, 0 `pixel shader 0x6001f7d1fe00`, 0 `[draw] guest-program draw refused`, 0 `[resources]`, 0 `[draw] guest-program draw:`, 0 `[guest-call] refused`; 252,896 draws decoded |
+| Tutorial frame quality after enabling the new draws | Verified no regression: 279 consecutive flips 1260-1538 all lit/detailed (0 white/sparse frames, min 21,048 colours, max 6.87 % white, 100.0 % bright), matching pass pi's profile (min 21,036, max 6.87 %, 100.0 %) | renderer multi-image and R8 upload paths | **verified clean (pj)** | `out/frames/pj_final/flip-1260..1538.png`; `tools/frame_compare.py` A 295 frames, median 7,031 colours, best 7,486, 100.0 % lit, ratio 0.194 vs reference median 1,362 |
+| Intermittent stall after the 52 s Cross | Still open: the 125 s pj attempt stopped progressing after the 52 s Cross at flip 1244, while the 165 s run reached all 17 scripted steps through stick 72/76 s (flip 1,538) | guest flow / timing | open (pj) | `work/logs/pj_final.log`; shorter 125 s run ended before tutorial window |
+| Tutorial phase at ~2.13 flips/s; B63 first text cell; remaining GCN/tiling/format gaps; real PSN catalog | Still open: tutorial last 16 flips median 470.2 ms (2.13 flips/s), B63 unchanged, no real PSN session | translated draw/submit cost, guest text layout, shader/texture coverage, PSN | open (pj) | `work/logs/pj_final.log` summary; `docs/BOOTLOG.md` pi/pj |

@@ -70,6 +70,15 @@ bool guestImageIsDisplay2DThinRGBA8(const GuestImageDescriptor& image);
  * micro-tiled only), data_format 37 (BC3), UNORM. */
 bool guestImageIsThin1DBC3(const GuestImageDescriptor& image);
 
+/* True for a row-major R8 UNORM surface: tiling_index 8/31 (DisplayLinearAligned,
+ * DisplayLinearGeneral), data_format 1 (8-bit single channel), UNORM. */
+bool guestImageIsLinearR8(const GuestImageDescriptor& image);
+
+/* Converts a linear R8 surface to tightly packed one-byte rows, applying the
+ * dst_sel of the red component (the other components are zero/one). */
+bool detileGuestImageR8(const GuestImageDescriptor& image, const uint8_t* source,
+                        size_t source_bytes, std::vector<uint8_t>& r8, std::string& why);
+
 /* Gathers the BC3 blocks of a Thin1DThin surface into linear block order.  The
  * 8x8-block micro tile is Morton-ordered inside, micro tiles are row-major: the
  * same walk Ryty/peggle2-nx use for this atlas (kLog2BlockThin4KB). */

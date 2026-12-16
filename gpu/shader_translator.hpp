@@ -11,6 +11,7 @@
  * and only implements the instructions the supported GCN opcodes need. */
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -34,9 +35,11 @@ struct GcnVertexLayout {
      * it is NOT part of a module's cache key and never enters the SPIR-V. */
     std::vector<uint32_t> vs_body;
     std::vector<uint32_t> constants;
-    /* Pixel user data s0..s15 = SH 0x0c..0x1b.  Like `constants`, these are per-draw data
-     * and are not part of the module cache key.  Empty means the draw supplied none, which
-     * a pixel program that reads an SGPR must refuse by name. */
+    /* Pixel user constants: s0..s15 = SH 0x0c..0x1b, followed by the resolved dwords of
+     * pixel scalar loads (S_LOAD_DWORD* / S_BUFFER_LOAD_DWORD*) at the slot offsets the
+     * translation reports in GcnTranslation::scalar_loads.  Like `constants`, these are
+     * per-draw data and are not part of the module cache key.  Empty means the draw supplied
+     * none, which a pixel program that reads an SGPR must refuse by name. */
     std::vector<uint32_t> ps_constants;
 };
 
@@ -44,6 +47,38 @@ struct GcnVertexLayout {
  * a dword offset in this block; the translated module reads the same member of a 16-float
  * uniform block, and the caller fills that block from the draw's V# buffer. */
 constexpr uint32_t kUserConstantDwords = 16u;
+
+/* The complete per-draw uniform block.  The first kUserConstantDwords members are the
+ * vertex transform constants or the pixel user SGPRs; pixel scalar loads write their
+ * resolved dwords into the slots above them.  shadPS4 reads the same guest addresses
+ * through ReadConst/ReadConstBuffer (frontend/translate/scalar_memory.cpp:51-92); this port
+ * resolves them on the host at draw time and passes the dwords as uniform members. */
+constexpr uint32_t kShaderUniformDwords = 64u;
+constexpr uint32_t kMaxImageBindings = 4u;
+
+struct GcnScalarLoad {
+    uint32_t slot = 0;        // first uniform member of the loaded dwords
+    uint32_t dst_sgpr = 0;    // first destination scalar register
+    uint32_t base_sgpr = 0;   // 64-bit address pair (S_LOAD) or V# base (S_BUFFER_LOAD)
+    uint32_t offset = 0;      // immediate dword offset
+    uint32_t count = 0;       // 1, 2, 4, 8 or 16 dwords
+    bool buffer = false;      // false: S_LOAD_DWORD* from guest address; true: V# buffer load
+};
+
+struct GcnImageBinding {
+    uint32_t srsrc = 0;       // guest MIMG srsrc field (T# is SGPR srsrc*4)
+    uint32_t ssamp = 0;       // guest MIMG ssamp field (S# is SGPR ssamp*4)
+    uint32_t t_sgpr = 0;
+    uint32_t s_sgpr = 0;
+    uint32_t binding = 0;     // Vulkan descriptor binding (1, 3, 4, 5)
+    uint32_t sample_count = 0;
+    std::array<int, 8> t_slots{}; // uniform member holding each T# dword
+    std::array<int, 4> s_slots{}; // uniform member holding each S# dword
+    GcnImageBinding() {
+        t_slots.fill(-1);
+        s_slots.fill(-1);
+    }
+};
 
 struct GcnTranslation {
     bool ok = false;
@@ -57,6 +92,13 @@ struct GcnTranslation {
     uint32_t image_srsrc = 0;
     uint32_t image_ssamp = 0;
     uint32_t image_descriptor_count = 0;
+    /* Each distinct IMAGE_SAMPLE T#/S# window and the uniform slots holding its descriptor
+     * dwords; the caller binds one descriptor set image per entry. */
+    std::vector<GcnImageBinding> images;
+    /* Scalar load instructions in program order; the caller resolves each into the uniform
+     * block at `slot` before recording the draw. */
+    std::vector<GcnScalarLoad> scalar_loads;
+    uint32_t ps_uniform_dwords = 0;
     uint32_t instructions = 0;
     uint32_t max_vgpr = 0;
     uint32_t max_sgpr = 0;

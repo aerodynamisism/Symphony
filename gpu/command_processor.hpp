@@ -370,9 +370,12 @@ private:
     /* Decodes one 4-dword GCN image resource descriptor (T#) and binds its texels to the
      * fragment sampler; used by SET_RESOURCES and by the PS user-data window SH 0x10. */
     bool bindImageDescriptor(const uint32_t d[4], const char* what);
-    /* Binds the T#/S# pair the pixel program's IMAGE_SAMPLE srsrc/ssamp fields
-     * name, reading both from the guest's pixel user-data SH window. */
-    bool bindGuestTextureForDraw(uint32_t srsrc, uint32_t ssamp);
+    /* Binds one decoded T#/S# descriptor pair (8 + 4 dwords, resolved from pixel user data
+     * or a scalar load) to the translated fragment sampler slot `slot`.  The descriptor
+     * window fields srsrc/ssamp name the source for diagnostics.  When the T# names a
+     * rendered target, *sampled_target receives its GPU address. */
+    bool bindGuestTextureForDraw(const uint32_t td[8], const uint32_t sd[4], uint32_t slot,
+                                 uint32_t srsrc, uint32_t ssamp, uint64_t* sampled_target);
     GuestTextureDrawObserver guest_observer_ = nullptr;
     void* guest_observer_ctx_ = nullptr;
     uint64_t textured_guest_draws_ = 0;

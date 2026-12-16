@@ -22,9 +22,9 @@ static void expect(bool ok, const char* what) {
     }
 }
 
-/* Reads the 16 member offsets out of the module's OpMemberDecorate list. */
+/* Reads the uniform block's member offsets out of the module's OpMemberDecorate list. */
 static void check_member_offsets(const std::vector<uint32_t>& spirv) {
-    int32_t offset[16];
+    int32_t offset[kShaderUniformDwords];
     for (int32_t& o : offset) o = -1;
     for (size_t i = 5; i < spirv.size();) {
         const uint32_t count = spirv[i] >> 16; // high 16: word count
@@ -37,12 +37,12 @@ static void check_member_offsets(const std::vector<uint32_t>& spirv) {
         }
         if (opcode == 72u && count == 5u && spirv[i + 3] == 35u) {
             const uint32_t member = spirv[i + 2];
-            if (member < 16u)
+            if (member < kShaderUniformDwords)
                 offset[member] = static_cast<int32_t>(spirv[i + 4]);
         }
         i += count;
     }
-    for (uint32_t m = 0; m < 16u; m++) {
+    for (uint32_t m = 0; m < kShaderUniformDwords; m++) {
         if (offset[m] != static_cast<int32_t>(m * 4u)) {
             printf("FAIL: constant member %u Offset = %d, want %u\n", m, offset[m], m * 4u);
             failures++;
@@ -173,6 +173,92 @@ int main() {
            "the pixel refusal names the SGPR");
     expect(e.error.find("SH 0x0c") != std::string::npos,
            "the pixel refusal names SH 0x0c");
+
+    /* Pixel scalar loads and multiple image windows: two S_LOAD_DWORDX8, an
+     * S_LOAD_DWORDX4 for a V# and an S_BUFFER_LOAD_DWORDX4 through it, then
+     * three IMAGE_SAMPLE instructions with different srsrc T# windows. */
+    uint32_t s8_a = (0xC0u << 24) | (3u << 22) | (16u << 15) | (1u << 9) | (1u << 8) | 0u;
+    uint32_t s8_b = (0xC0u << 24) | (3u << 22) | (24u << 15) | (1u << 9) | (1u << 8) | 8u;
+    uint32_t s4_v = (0xC0u << 24) | (2u << 22) | (0u << 15) | (1u << 9) | (1u << 8) | 16u;
+    uint32_t sbuf = (0xC0u << 24) | (10u << 22) | (36u << 15) | (0u << 9) | (1u << 8) | 12u;
+    auto mimg = [](uint32_t srsrc, uint32_t ssamp, uint32_t vdata, uint32_t dmask) {
+        const uint64_t q = (0x3Cull << 26) | (32ull << 18) |
+                           (static_cast<uint64_t>(dmask) << 8) |
+                           (static_cast<uint64_t>(vdata) << 40) |
+                           (static_cast<uint64_t>(srsrc) << 48) |
+                           (static_cast<uint64_t>(ssamp) << 53);
+        return q;
+    };
+    uint32_t ps_scalar[64] = {0xBEEB03FFu, 0x7u, s8_a, s8_b, s4_v, sbuf, 0xBF8C007Fu};
+    uint32_t* sp = ps_scalar + 7;
+    const uint64_t m0 = mimg(1u, 3u, 0u, 1u);
+    const uint64_t m1 = mimg(4u, 3u, 0u, 1u);
+    const uint64_t m2 = mimg(6u, 3u, 0u, 1u);
+    *sp++ = static_cast<uint32_t>(m0);
+    *sp++ = static_cast<uint32_t>(m0 >> 32);
+    *sp++ = static_cast<uint32_t>(m1);
+    *sp++ = static_cast<uint32_t>(m1 >> 32);
+    *sp++ = static_cast<uint32_t>(m2);
+    *sp++ = static_cast<uint32_t>(m2 >> 32);
+    sp = exp_mrt0(sp);
+    *sp++ = 0xBF810000u;
+    GcnVertexLayout scalar_layout;
+    scalar_layout.ps_constants.assign(kShaderUniformDwords, 0u);
+    GcnTranslation s1 =
+        translateGcnProgram(ps_scalar, sp - ps_scalar, GcnStage::Fragment, scalar_layout);
+    expect(s1.ok, "pixel scalar-load and multi-image translation succeeds");
+    if (!s1.ok) {
+        printf("scalar error: %s\n", s1.error.c_str());
+        return 1;
+    }
+    expect(s1.scalar_loads.size() == 4u, "four scalar loads are recorded");
+    if (s1.scalar_loads.size() == 4u) {
+        expect(s1.scalar_loads[0].slot == 16u && s1.scalar_loads[0].dst_sgpr == 16u &&
+                   s1.scalar_loads[0].count == 8u && !s1.scalar_loads[0].buffer,
+               "S_LOAD_DWORDX8 s16 at pair 1 is one 8-dword load into slots 16..23");
+        expect(s1.scalar_loads[1].slot == 24u && s1.scalar_loads[1].dst_sgpr == 24u &&
+                   s1.scalar_loads[1].offset == 8u && s1.scalar_loads[1].count == 8u,
+               "second S_LOAD_DWORDX8 s24 uses offset 8 and slots 24..31");
+        expect(s1.scalar_loads[2].slot == 32u && s1.scalar_loads[2].dst_sgpr == 0u &&
+                   s1.scalar_loads[2].count == 4u && !s1.scalar_loads[2].buffer,
+               "S_LOAD_DWORDX4 s0 uses slots 32..35");
+        expect(s1.scalar_loads[3].slot == 36u && s1.scalar_loads[3].dst_sgpr == 36u &&
+                   s1.scalar_loads[3].offset == 12u && s1.scalar_loads[3].count == 4u &&
+                   s1.scalar_loads[3].buffer,
+               "S_BUFFER_LOAD_DWORDX4 through V# s0 uses slots 36..39");
+    }
+    expect(s1.ps_uniform_dwords == 40u, "uniform block needs 40 dwords");
+    expect(s1.images.size() == 3u, "three distinct T#/S# windows are recorded");
+    if (s1.images.size() == 3u) {
+        expect(s1.images[0].binding == 1u && s1.images[0].srsrc == 1u &&
+                   s1.images[0].t_slots[0] == 4 && s1.images[0].s_slots[0] == 12,
+               "first image binds slot 1 from user data s4..s11 and s12..s15");
+        expect(s1.images[1].binding == 3u && s1.images[1].srsrc == 4u &&
+                   s1.images[1].t_slots[0] == 16 && s1.images[1].s_slots[0] == 12,
+               "second image binds slot 3 and reads T# slots 16..23 from S_LOAD_DWORDX8");
+        expect(s1.images[2].binding == 4u && s1.images[2].srsrc == 6u &&
+                   s1.images[2].t_slots[7] == 31,
+               "third image binds slot 4 and reads T# slots 24..31");
+    }
+    check_member_offsets(s1.spirv);
+    check_binding(s1.spirv, 1u);
+    check_binding(s1.spirv, 2u);
+    check_binding(s1.spirv, 3u);
+    check_binding(s1.spirv, 4u);
+    const uint64_t s_before = translatedShaderCount();
+    const uint64_t s_hits = translatedShaderCacheHits();
+    scalar_layout.ps_constants[16] = 0x12345678u;
+    GcnTranslation s2 =
+        translateGcnProgram(ps_scalar, sp - ps_scalar, GcnStage::Fragment, scalar_layout);
+    expect(s2.ok && s2.spirv == s1.spirv, "scalar values do not change the module");
+    expect(translatedShaderCount() == s_before && translatedShaderCacheHits() == s_hits + 1,
+           "second scalar draw hits the module cache");
+    GcnVertexLayout scalar_short;
+    scalar_short.ps_constants.assign(kUserConstantDwords, 0u);
+    GcnTranslation s3 =
+        translateGcnProgram(ps_scalar, sp - ps_scalar, GcnStage::Fragment, scalar_short);
+    expect(!s3.ok && s3.error.find("pixel user constants") != std::string::npos,
+           "scalar loads without enough uniform slots fail closed");
 
     if (failures) {
         printf("FAILED: shader_cache (%d failure(s))\n", failures);

@@ -101,6 +101,7 @@ struct Inst {
     int vdata = -1;
     // SMRD / MUBUF
     uint32_t smrd_offset = 0;
+    bool smrd_imm = false;
     int mubuf_vaddr = -1;
     int mubuf_vdata = -1;
     uint32_t mubuf_srsrc = 0;
@@ -363,6 +364,7 @@ static void decode(const uint32_t* code, size_t count, size_t at, Inst& inst, st
             inst.src[0].kind = Operand::Kind::Sgpr;
             inst.src[0].code = bits(w, 14, 9);
             inst.smrd_offset = bits(w, 7, 0);
+            inst.smrd_imm = bits(w, 8, 8) != 0u;
             inst.src_count = 1;
             return;
         }
@@ -520,11 +522,11 @@ public:
         if (!user_constants_) {
             user_constants_ = id();
             std::vector<uint32_t> ops = {user_constants_};
-            for (uint32_t i = 0; i < kUserConstantDwords; i++)
+            for (uint32_t i = 0; i < kShaderUniformDwords; i++)
                 ops.push_back(typeFloat());
             put(types_, 30, ops); // OpTypeStruct
             put(annot_, 71, {user_constants_, 2}); // OpDecorate Block
-            for (uint32_t i = 0; i < kUserConstantDwords; i++)
+            for (uint32_t i = 0; i < kShaderUniformDwords; i++)
                 put(annot_, 72, {user_constants_, i, 35, i * 4u}); // MemberDecorate Offset
         }
         return user_constants_;
@@ -691,6 +693,7 @@ private:
             }
             const uint32_t id = m_.userConstant(reg);
             sgprs_[reg] = id;
+            if (reg < sgpr_slot_.size()) sgpr_slot_[reg] = static_cast<int>(reg);
             out_max_sgpr_ = std::max(out_max_sgpr_, reg);
             ps_constant_mask_ |= 1u << reg;
             return id;
@@ -702,8 +705,9 @@ private:
         auto it = vgprs_.find(reg);
         return it == vgprs_.end() ? zero() : it->second;
     }
-    void set_s(uint32_t reg, uint32_t id) {
+    void set_s(uint32_t reg, uint32_t id, int slot = -1) {
         sgprs_[reg] = id;
+        if (reg < sgpr_slot_.size()) sgpr_slot_[reg] = slot;
         out_max_sgpr_ = std::max(out_max_sgpr_, reg);
     }
     void set_v(uint32_t reg, uint32_t id) {
@@ -731,8 +735,9 @@ private:
     std::vector<uint32_t> ps_param_ids_;
     uint32_t pos_out_ = 0;
     uint32_t color_out_ = 0;
-    uint32_t sampled_var_ = 0;
-    uint32_t sampled_type_ = 0;
+    std::unordered_map<uint32_t, uint32_t> sampled_vars_; // binding -> sampled image variable
+    std::array<int, 104> sgpr_slot_{};
+    uint32_t next_ps_slot_ = kUserConstantDwords;
     uint32_t max_attr_ = 0;
     uint32_t out_max_sgpr_ = 0;
     uint32_t out_max_vgpr_ = 0;
@@ -842,6 +847,12 @@ bool Lowering::run(const std::vector<Inst>& insts, GcnTranslation& out) {
         }
     }
 
+    sgpr_slot_.fill(-1);
+    if (stage_ == GcnStage::Fragment && layout_.ps_constants.size() >= kUserConstantDwords) {
+        for (uint32_t r = 0; r < kUserConstantDwords; r++)
+            sgpr_slot_[r] = static_cast<int>(r);
+    }
+    next_ps_slot_ = kUserConstantDwords;
     for (const Inst& in : insts) {
         cur_ = &in;
         switch (in.enc) {
@@ -972,31 +983,83 @@ bool Lowering::run(const std::vector<Inst>& insts, GcnTranslation& out) {
                                 std::to_string(in.opcode) + " at dword " + std::to_string(in.offset) + ")";
                     return false;
                 }
-                if (!sampled_var_) {
-                    sampled_type_ = m_.typeSampledImage();
-                    sampled_var_ = m_.variable(m_.typePtr(0, sampled_type_), 0);
-                    m_.binding(sampled_var_, 0, 1);
-                }
-                if (out.image_descriptor_count == 0u) {
-                    out.image_srsrc = in.mimg_srsrc;
-                    out.image_ssamp = in.mimg_ssamp;
-                } else if (out.image_srsrc != in.mimg_srsrc || out.image_ssamp != in.mimg_ssamp) {
-                    out.error = "a second IMAGE_SAMPLE names a different T#/S# window (srsrc " +
+                const uint32_t t_sgpr = in.mimg_srsrc * 4u;
+                const uint32_t s_sgpr = in.mimg_ssamp * 4u;
+                if (t_sgpr + 8u > 104u || s_sgpr + 4u > 104u) {
+                    out.error = "IMAGE_SAMPLE descriptor window is outside the SGPR file (srsrc " +
                                 std::to_string(in.mimg_srsrc) + ", ssamp " +
                                 std::to_string(in.mimg_ssamp) + " at dword " +
-                                std::to_string(in.offset) +
-                                "); this port binds one guest image per draw";
+                                std::to_string(in.offset) + ")";
                     return false;
                 }
+                GcnImageBinding* binding = nullptr;
+                for (GcnImageBinding& b : out.images) {
+                    if (b.srsrc == in.mimg_srsrc && b.ssamp == in.mimg_ssamp) {
+                        binding = &b;
+                        break;
+                    }
+                }
+                if (!binding) {
+                    if (out.images.size() >= kMaxImageBindings) {
+                        out.error = "IMAGE_SAMPLE needs more than " +
+                                    std::to_string(kMaxImageBindings) +
+                                    " guest image descriptors (dword " +
+                                    std::to_string(in.offset) + ")";
+                        return false;
+                    }
+                    GcnImageBinding b;
+                    b.srsrc = in.mimg_srsrc;
+                    b.ssamp = in.mimg_ssamp;
+                    b.t_sgpr = t_sgpr;
+                    b.s_sgpr = s_sgpr;
+                    const uint32_t index = static_cast<uint32_t>(out.images.size());
+                    b.binding = index == 0u ? 1u : 2u + index;
+                    for (uint32_t i = 0; i < 8u; i++) {
+                        b.t_slots[i] = sgpr_slot_[t_sgpr + i];
+                        if (b.t_slots[i] < 0) {
+                            out.error = "IMAGE_SAMPLE T# s" + std::to_string(t_sgpr + i) +
+                                        " is not supplied by pixel user data or a scalar load"
+                                        " (dword " + std::to_string(in.offset) + ")";
+                            return false;
+                        }
+                    }
+                    for (uint32_t i = 0; i < 4u; i++) {
+                        b.s_slots[i] = sgpr_slot_[s_sgpr + i];
+                        if (b.s_slots[i] < 0) {
+                            out.error = "IMAGE_SAMPLE S# s" + std::to_string(s_sgpr + i) +
+                                        " is not supplied by pixel user data or a scalar load"
+                                        " (dword " + std::to_string(in.offset) + ")";
+                            return false;
+                        }
+                    }
+                    out.images.push_back(b);
+                    binding = &out.images.back();
+                    if (out.image_descriptor_count == 0u) {
+                        out.image_srsrc = in.mimg_srsrc;
+                        out.image_ssamp = in.mimg_ssamp;
+                    }
+                }
+                binding->sample_count++;
                 out.image_descriptor_count++;
                 uses_texture_ = true;
+                uint32_t var = 0;
+                auto it = sampled_vars_.find(binding->binding);
+                if (it == sampled_vars_.end()) {
+                    const uint32_t sampled_type = m_.typeSampledImage();
+                    var = m_.variable(m_.typePtr(0, sampled_type), 0);
+                    m_.binding(var, 0, binding->binding);
+                    sampled_vars_[binding->binding] = var;
+                } else {
+                    var = it->second;
+                }
                 const uint32_t coord =
                     m_.construct(m_.typeVec(f32, 2), {vreg(in.vaddr), vreg(in.vaddr + 1)});
-                const uint32_t sampled = m_.load(sampled_type_, sampled_var_);
+                const uint32_t sampled = m_.load(m_.typeSampledImage(), var);
                 const uint32_t texel = m_.image_sample(sampled, coord);
+                uint32_t dst = static_cast<uint32_t>(in.vdata);
                 for (uint32_t c = 0; c < 4; c++) {
                     if ((in.dmask >> c) & 1u)
-                        set_v(static_cast<uint32_t>(in.vdata + c), m_.extract(f32, texel, c));
+                        set_v(dst++, m_.extract(f32, texel, c));
                 }
                 break;
             }
@@ -1106,9 +1169,83 @@ bool Lowering::run(const std::vector<Inst>& insts, GcnTranslation& out) {
                     out.constant_dword_mask |= 0xFu << off;
                     break;
                 }
-                out.error = std::string(smrd_name(in.opcode)) + " is not supported (SMRD opcode " +
-                            std::to_string(in.opcode) + " at dword " + std::to_string(in.offset) + ")";
-                return false;
+                uint32_t count = 0;
+                bool buffer = false;
+                if (in.opcode <= 4u) {
+                    count = 1u << in.opcode;
+                } else if (in.opcode >= 8u && in.opcode <= 12u) {
+                    buffer = true;
+                    count = 1u << (in.opcode - 8u);
+                }
+                if (!count || stage_ != GcnStage::Fragment) {
+                    out.error = std::string(smrd_name(in.opcode)) +
+                                " is not supported (SMRD opcode " +
+                                std::to_string(in.opcode) + " at dword " +
+                                std::to_string(in.offset) + ")";
+                    return false;
+                }
+                /* shadPS4 scalar_memory.cpp:51-92: the S_LOAD_DWORD* family reads count dwords
+                 * from the 64-bit guest address in the SGPR pair at sbase*2; the
+                 * S_BUFFER_LOAD_DWORD* family reads from the V# at sbase*2.  An immediate
+                 * SMRD offset is in dwords.  Resolve on the host at draw time into uniform
+                 * slots and map the destination SGPRs to those slots; no GCN instruction
+                 * enters the module for the load itself. */
+                if (!in.smrd_imm) {
+                    out.error = std::string(smrd_name(in.opcode)) +
+                                " with a dynamic SGPR offset is not supported (SMRD opcode " +
+                                std::to_string(in.opcode) + " at dword " +
+                                std::to_string(in.offset) + ")";
+                    return false;
+                }
+                const uint32_t base_sgpr = in.src[0].code * 2u;
+                const uint32_t base_need = buffer ? 4u : 2u;
+                if (base_sgpr + base_need > 104u) {
+                    out.error = std::string(smrd_name(in.opcode)) + " base s" +
+                                std::to_string(base_sgpr) + " is outside the SGPR file (SMRD opcode " +
+                                std::to_string(in.opcode) + " at dword " +
+                                std::to_string(in.offset) + ")";
+                    return false;
+                }
+                if (in.sdst < 0 || static_cast<uint32_t>(in.sdst) + count > 104u) {
+                    out.error = std::string(smrd_name(in.opcode)) + " destination s" +
+                                std::to_string(in.sdst) + " writes past the SGPR file (SMRD opcode " +
+                                std::to_string(in.opcode) + " at dword " +
+                                std::to_string(in.offset) + ")";
+                    return false;
+                }
+                const uint32_t slot = next_ps_slot_;
+                if (slot + count > kShaderUniformDwords) {
+                    out.error = std::string(smrd_name(in.opcode)) + " needs uniform slots " +
+                                std::to_string(slot) + ".." + std::to_string(slot + count - 1u) +
+                                ", past the " + std::to_string(kShaderUniformDwords) +
+                                "-dword pixel uniform block (SMRD opcode " +
+                                std::to_string(in.opcode) + " at dword " +
+                                std::to_string(in.offset) + ")";
+                    return false;
+                }
+                if (layout_.ps_constants.size() < slot + count) {
+                    out.error = std::string(smrd_name(in.opcode)) + " needs " +
+                                std::to_string(slot + count) +
+                                " dword(s) of pixel user constants, but the draw supplied " +
+                                std::to_string(layout_.ps_constants.size()) + " (SMRD opcode " +
+                                std::to_string(in.opcode) + " at dword " +
+                                std::to_string(in.offset) + ")";
+                    return false;
+                }
+                GcnScalarLoad load;
+                load.slot = slot;
+                load.dst_sgpr = static_cast<uint32_t>(in.sdst);
+                load.base_sgpr = base_sgpr;
+                load.offset = in.smrd_offset;
+                load.count = count;
+                load.buffer = buffer;
+                out.scalar_loads.push_back(load);
+                for (uint32_t k = 0; k < count; k++)
+                    set_s(static_cast<uint32_t>(in.sdst) + k, m_.userConstant(slot + k),
+                          static_cast<int>(slot + k));
+                next_ps_slot_ += count;
+                out.ps_uniform_dwords = next_ps_slot_;
+                break;
             }
             case Enc::Mubuf: {
                 if (stage_ == GcnStage::Vertex && !layout_.vs_body.empty() &&
@@ -1232,6 +1369,14 @@ GcnTranslation translateGcnProgram(const uint32_t* code, size_t dword_count, Gcn
             out.error = "cached pixel module reads SGPR s" + std::to_string(first) +
                         " (SH 0x" + sh + ") from pixel user data, but the draw supplied " +
                         std::to_string(layout.ps_constants.size()) + " dword(s)";
+            return out;
+        }
+        if (cached->second.ps_uniform_dwords != 0u &&
+            layout.ps_constants.size() < cached->second.ps_uniform_dwords) {
+            out.error = "cached pixel module's scalar loads need " +
+                        std::to_string(cached->second.ps_uniform_dwords) +
+                        " dword(s) of pixel user constants, but the draw supplied " +
+                        std::to_string(layout.ps_constants.size());
             return out;
         }
         out = cached->second;

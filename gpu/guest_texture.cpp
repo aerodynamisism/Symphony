@@ -169,6 +169,51 @@ bool guestImageIsThin1DBC3(const GuestImageDescriptor& image) {
            image.depth == 1u && image.type == 9u;
 }
 
+bool guestImageIsLinearR8(const GuestImageDescriptor& image) {
+    return (image.tile == 8u || image.tile == 31u) && image.dfmt == 1u &&
+           image.nfmt == 0u && image.depth == 1u && image.type == 9u;
+}
+
+bool detileGuestImageR8(const GuestImageDescriptor& image, const uint8_t* source,
+                        size_t source_bytes, std::vector<uint8_t>& r8, std::string& why) {
+    if (!source) {
+        why = "T# source pointer is null";
+        return false;
+    }
+    if (!guestImageIsLinearR8(image)) {
+        why = "T# tiling_index " + std::to_string(image.tile) + " / data_format " +
+              std::to_string(image.dfmt) + " / num_format " + std::to_string(image.nfmt) +
+              " is not linear R8 UNORM";
+        return false;
+    }
+    if (image.pitch < image.width) {
+        why = "T# pitch " + std::to_string(image.pitch) + " is smaller than width " +
+              std::to_string(image.width);
+        return false;
+    }
+    const size_t need = guestImageSpan(image);
+    if (!need) {
+        why = "T# pitch " + std::to_string(image.pitch) + " is not a whole R8 row";
+        return false;
+    }
+    if (source_bytes < need) {
+        why = "T# source window is " + std::to_string(source_bytes) + " bytes, the layout needs " +
+              std::to_string(need);
+        return false;
+    }
+    r8.assign(static_cast<size_t>(image.width) * image.height, 0u);
+    const uint32_t select = image.dst_sel & 0x7u;
+    for (uint32_t y = 0; y < image.height; y++) {
+        const uint8_t* row = source + static_cast<size_t>(y) * image.pitch;
+        uint8_t* dst = r8.data() + static_cast<size_t>(y) * image.width;
+        for (uint32_t x = 0; x < image.width; x++) {
+            const uint8_t raw[4] = {row[x], 0u, 0u, 0u};
+            dst[x] = swizzledComponent(select, raw);
+        }
+    }
+    return true;
+}
+
 size_t guestImageSpan(const GuestImageDescriptor& image) {
     if (image.tile == 10u) {
         if (!image.pitch || image.pitch % kMacroTileWidth != 0u)
@@ -181,7 +226,10 @@ size_t guestImageSpan(const GuestImageDescriptor& image) {
     if (image.tile == 8u || image.tile == 31u) {
         if (image.pitch < image.width)
             return 0;
-        return static_cast<size_t>(image.pitch) * image.height * kBytesPerPixel;
+        const size_t bpp = image.dfmt == 1u ? 1u : image.dfmt == 10u ? kBytesPerPixel : 0u;
+        if (!bpp)
+            return 0;
+        return static_cast<size_t>(image.pitch) * image.height * bpp;
     }
     if (image.tile == 13u) {
         if (image.pitch < image.width || image.pitch % 4u != 0u)

@@ -63,8 +63,10 @@ bool Renderer::initialize(const RendererConfig& config, char*, size_t) {
     config_ = config;
 
     // Create descriptor set layout: binding 0 is the vertex user-constant UBO, binding 1 the
-    // fragment shader's texture sampler.
-    VkDescriptorSetLayoutBinding bindings[3] = {};
+    // first fragment texture sampler, binding 2 the pixel user-constant UBO, and bindings
+    // 3..5 the extra fragment texture samplers (a pixel program may sample up to four
+    // different T# windows; SHADER logo/transition programs sample three).
+    VkDescriptorSetLayoutBinding bindings[2 + kTranslatedImageSlots] = {};
     bindings[0].binding = 0;
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     bindings[0].descriptorCount = 1;
@@ -77,10 +79,17 @@ bool Renderer::initialize(const RendererConfig& config, char*, size_t) {
     bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     bindings[2].descriptorCount = 1;
     bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    for (uint32_t s = 1; s < kTranslatedImageSlots; s++) {
+        const uint32_t b = 2u + s; // 3, 4, 5
+        bindings[2 + s].binding = b;
+        bindings[2 + s].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        bindings[2 + s].descriptorCount = 1;
+        bindings[2 + s].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
 
     VkDescriptorSetLayoutCreateInfo layout_info = {};
     layout_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    layout_info.bindingCount = 3;
+    layout_info.bindingCount = 2 + kTranslatedImageSlots;
     layout_info.pBindings = bindings;
 
     VkResult result = vkCreateDescriptorSetLayout(config_.device, &layout_info, nullptr,
@@ -94,7 +103,7 @@ bool Renderer::initialize(const RendererConfig& config, char*, size_t) {
     pool_sizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     pool_sizes[0].descriptorCount = config_.max_frames_in_flight * 2u;
     pool_sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    pool_sizes[1].descriptorCount = config_.max_frames_in_flight;
+    pool_sizes[1].descriptorCount = config_.max_frames_in_flight * kTranslatedImageSlots;
 
     VkDescriptorPoolCreateInfo pool_info = {};
     pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -122,26 +131,31 @@ bool Renderer::initialize(const RendererConfig& config, char*, size_t) {
         return false;
     }
 
-    /* One host-visible 64-byte user-constant block per frame-in-flight slot, refilled for each
-     * translated draw recorded in that slot. */
+    /* One host-visible user-constant block per frame-in-flight slot, refilled for each
+     * translated draw recorded in that slot.  The block is kTranslatedConstantDwords dwords
+     * (256 bytes): 16 user dwords plus the resolved pixel scalar-load slots. */
     translated_vbufs_.resize(config_.max_frames_in_flight);
     translated_ibufs_.resize(config_.max_frames_in_flight);
     translated_ubos_.resize(config_.max_frames_in_flight);
     translated_ps_ubos_.resize(config_.max_frames_in_flight);
-    slot_tex_views_.assign(config_.max_frames_in_flight, VK_NULL_HANDLE);
-    slot_tex_samplers_.assign(config_.max_frames_in_flight, VK_NULL_HANDLE);
-    fence_in_use_.assign(config_.max_frames_in_flight, 0);
+    slot_tex_views_.resize(config_.max_frames_in_flight);
+    slot_tex_samplers_.resize(config_.max_frames_in_flight);
     for (size_t i = 0; i < config_.max_frames_in_flight; i++) {
-        translated_ubos_[i] = createBuffer(64u, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+        slot_tex_views_[i].fill(VK_NULL_HANDLE);
+        slot_tex_samplers_[i].fill(VK_NULL_HANDLE);
+        translated_ubos_[i] = createBuffer(kTranslatedConstantDwords * 4u,
+                                           VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        translated_ps_ubos_[i] = createBuffer(64u, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+        translated_ps_ubos_[i] = createBuffer(kTranslatedConstantDwords * 4u,
+                                              VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         if (!translated_ubos_[i].buffer || !translated_ubos_[i].mapped ||
             !translated_ps_ubos_[i].buffer || !translated_ps_ubos_[i].mapped)
             return false;
     }
+    fence_in_use_.assign(config_.max_frames_in_flight, 0);
     writeConstantBinding();
 
     /* Default texture: 1x1 white, so an unbound draw writes its vertex colour unchanged. */
@@ -153,7 +167,8 @@ bool Renderer::initialize(const RendererConfig& config, char*, size_t) {
         if (!white_image_.image || !white_image_.view || !white_image_.sampler)
             return false;
         updateImageFromGuest(white_image_, white, 0);
-        queueTextureBinding(white_image_.view, white_image_.sampler);
+        for (uint32_t s = 0; s < kTranslatedImageSlots; s++)
+            queueTextureBinding(white_image_.view, white_image_.sampler, s);
     }
 
     // Create render pass if not provided
@@ -1288,10 +1303,12 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
         rt = &it->second;
         framebuffer = rt->framebuffer;
         render_pass = target_render_pass_;
-        if (draw.sampled_target_addr == draw.target_gpu_addr) {
-            snprintf(err, err ? err_len : 0, "translated draw: target 0x%llx samples itself",
-                     (unsigned long long)draw.target_gpu_addr);
-            return false;
+        for (uint32_t i = 0; i < draw.sampled_target_count; i++) {
+            if (draw.sampled_target_addrs[i] == draw.target_gpu_addr) {
+                snprintf(err, err ? err_len : 0, "translated draw: target 0x%llx samples itself",
+                         (unsigned long long)draw.target_gpu_addr);
+                return false;
+            }
         }
     } else {
         framebuffer = target_fb_ ? target_fb_ :
@@ -1332,8 +1349,8 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
         snprintf(err, err ? err_len : 0, "User-constant buffer missing");
         return false;
     }
-    updateBuffer(vs_ubo, draw.constants.data(), 64u);
-    updateBuffer(ps_ubo, draw.ps_constants.data(), 64u);
+    updateBuffer(vs_ubo, draw.constants.data(), kTranslatedConstantDwords * 4u);
+    updateBuffer(ps_ubo, draw.ps_constants.data(), kTranslatedConstantDwords * 4u);
     ensureSlotTexture(frame);
     vkResetCommandBuffer(cmd, 0);
 
@@ -1345,8 +1362,9 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
         return false;
     }
 
-    RenderTarget* sampled_rt = nullptr;
-    VkImageLayout sampled_new_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    std::array<RenderTarget*, kTranslatedImageSlots> sampled_rts{};
+    std::array<VkImageLayout, kTranslatedImageSlots> sampled_new_layouts{};
+    uint32_t sampled_rt_count = 0;
     VkClearValue clear = {};
     clear.color.float32[0] = 0.1f;
     clear.color.float32[1] = 0.2f;
@@ -1408,16 +1426,27 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
      * a draw bound to the headless/swapchain target can still sample a rendered named target.
      * The sampled image's barrier belongs to the draw, not to the destination, so move it to
      * SHADER_READ_ONLY regardless of which framebuffer this draw uses. */
-    if (draw.sampled_target_addr != 0) {
-        auto sit = render_targets_.find(draw.sampled_target_addr);
-        if (sit != render_targets_.end()) {
-            sampled_rt = &sit->second;
-            if (sampled_rt->image.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
-                recordImageBarrier(cmd, sampled_rt->image.image, sampled_rt->image.layout,
-                                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-                sampled_new_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            }
+    for (uint32_t i = 0; i < draw.sampled_target_count; i++) {
+        const uint64_t addr = draw.sampled_target_addrs[i];
+        if (addr == 0 || sampled_rt_count >= sampled_rts.size())
+            continue;
+        auto sit = render_targets_.find(addr);
+        if (sit == render_targets_.end())
+            continue;
+        RenderTarget* srt = &sit->second;
+        bool seen = false;
+        for (uint32_t j = 0; j < sampled_rt_count; j++)
+            if (sampled_rts[j] == srt) seen = true;
+        if (seen)
+            continue;
+        sampled_rts[sampled_rt_count] = srt;
+        sampled_new_layouts[sampled_rt_count] = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (srt->image.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            recordImageBarrier(cmd, srt->image.image, srt->image.layout,
+                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            sampled_new_layouts[sampled_rt_count] = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         }
+        sampled_rt_count++;
     }
     vkCmdBeginRenderPass(cmd, &rp_info, VK_SUBPASS_CONTENTS_INLINE);
 
@@ -1527,13 +1556,15 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
                     decodeBlendControl(draw.blend_control).enable ? 1 : 0, draw.primitive_type);
         stats_.named_target_draws++;
     }
-    if (sampled_rt && sampled_new_layout != VK_IMAGE_LAYOUT_UNDEFINED)
-        sampled_rt->image.layout = sampled_new_layout;
-    if (draw.sampled_target_addr != 0) {
-        if (stats_.target_sampled_draws == 0 && sampled_rt)
+    for (uint32_t i = 0; i < sampled_rt_count; i++) {
+        if (sampled_rts[i] && sampled_new_layouts[i] != VK_IMAGE_LAYOUT_UNDEFINED)
+            sampled_rts[i]->image.layout = sampled_new_layouts[i];
+    }
+    if (draw.sampled_target_count != 0) {
+        if (stats_.target_sampled_draws == 0 && sampled_rt_count != 0)
             fprintf(stderr, "[gpu] first target-sampled draw: target 0x%llx samples 0x%llx\n",
                     (unsigned long long)draw.target_gpu_addr,
-                    (unsigned long long)draw.sampled_target_addr);
+                    (unsigned long long)draw.sampled_target_addrs[0]);
         stats_.target_sampled_draws++;
     }
     const bool blend_enabled = decodeBlendControl(draw.blend_control).enable;
@@ -1697,15 +1728,22 @@ void Renderer::takeDrawProfile(unsigned long* draws, double* wait_ms, double* re
     stats_.draw_fence_ms = 0.0;
 }
 
-void Renderer::queueTextureBinding(VkImageView view, VkSampler sampler) {
-    /* The texture for the next draw is latched, not written into every descriptor set at once:
-     * with two slots in flight, rewriting the other slot's set would race with its draw. It is
-     * applied to a slot's set after that slot's fence wait (ensureSlotTexture). */
-    pending_tex_view_ = view;
-    pending_tex_sampler_ = sampler;
+static uint32_t translatedTextureBinding(uint32_t texture_slot) {
+    return texture_slot == 0u ? 1u : 2u + texture_slot; // slots 0..3 -> bindings 1,3,4,5
 }
 
-void Renderer::applyTextureBinding(VkDescriptorSet set, VkImageView view, VkSampler sampler) {
+void Renderer::queueTextureBinding(VkImageView view, VkSampler sampler, uint32_t texture_slot) {
+    /* The textures for the next draw are latched, not written into every descriptor set at
+     * once: with two slots in flight, rewriting the other slot's set would race with its draw.
+     * They are applied to a slot's set after that slot's fence wait (ensureSlotTexture). */
+    if (texture_slot >= kTranslatedImageSlots)
+        return;
+    pending_tex_view_[texture_slot] = view;
+    pending_tex_sampler_[texture_slot] = sampler;
+}
+
+void Renderer::applyTextureBinding(VkDescriptorSet set, VkImageView view, VkSampler sampler,
+                                   uint32_t texture_slot) {
     VkDescriptorImageInfo info = {};
     info.sampler = sampler;
     info.imageView = view;
@@ -1713,7 +1751,7 @@ void Renderer::applyTextureBinding(VkDescriptorSet set, VkImageView view, VkSamp
     VkWriteDescriptorSet write = {};
     write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     write.dstSet = set;
-    write.dstBinding = 1;
+    write.dstBinding = translatedTextureBinding(texture_slot);
     write.descriptorCount = 1;
     write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     write.pImageInfo = &info;
@@ -1721,14 +1759,18 @@ void Renderer::applyTextureBinding(VkDescriptorSet set, VkImageView view, VkSamp
 }
 
 void Renderer::ensureSlotTexture(size_t frame) {
-    if (frame >= desc_sets_.size() || !pending_tex_view_)
+    if (frame >= desc_sets_.size() || frame >= slot_tex_views_.size())
         return;
-    if (slot_tex_views_[frame] == pending_tex_view_ &&
-        slot_tex_samplers_[frame] == pending_tex_sampler_)
-        return;
-    applyTextureBinding(desc_sets_[frame], pending_tex_view_, pending_tex_sampler_);
-    slot_tex_views_[frame] = pending_tex_view_;
-    slot_tex_samplers_[frame] = pending_tex_sampler_;
+    for (uint32_t s = 0; s < kTranslatedImageSlots; s++) {
+        if (!pending_tex_view_[s])
+            continue;
+        if (slot_tex_views_[frame][s] == pending_tex_view_[s] &&
+            slot_tex_samplers_[frame][s] == pending_tex_sampler_[s])
+            continue;
+        applyTextureBinding(desc_sets_[frame], pending_tex_view_[s], pending_tex_sampler_[s], s);
+        slot_tex_views_[frame][s] = pending_tex_view_[s];
+        slot_tex_samplers_[frame][s] = pending_tex_sampler_[s];
+    }
 }
 
 void Renderer::waitAllDrawSlots() {
@@ -1745,12 +1787,16 @@ void Renderer::waitAllDrawSlots() {
 }
 
 void Renderer::applyPendingTextureAll() {
-    if (!pending_tex_view_)
-        return;
     for (size_t i = 0; i < desc_sets_.size(); i++) {
-        applyTextureBinding(desc_sets_[i], pending_tex_view_, pending_tex_sampler_);
-        slot_tex_views_[i] = pending_tex_view_;
-        slot_tex_samplers_[i] = pending_tex_sampler_;
+        for (uint32_t s = 0; s < kTranslatedImageSlots; s++) {
+            if (!pending_tex_view_[s])
+                continue;
+            applyTextureBinding(desc_sets_[i], pending_tex_view_[s], pending_tex_sampler_[s], s);
+            if (i < slot_tex_views_.size()) {
+                slot_tex_views_[i][s] = pending_tex_view_[s];
+                slot_tex_samplers_[i][s] = pending_tex_sampler_[s];
+            }
+        }
     }
 }
 
@@ -1763,11 +1809,11 @@ void Renderer::writeConstantBinding() {
         VkDescriptorBufferInfo vs_info = {};
         vs_info.buffer = translated_ubos_[i].buffer;
         vs_info.offset = 0;
-        vs_info.range = 64u;
+        vs_info.range = kTranslatedConstantDwords * 4u;
         VkDescriptorBufferInfo ps_info = {};
         ps_info.buffer = translated_ps_ubos_[i].buffer;
         ps_info.offset = 0;
-        ps_info.range = 64u;
+        ps_info.range = kTranslatedConstantDwords * 4u;
         VkWriteDescriptorSet writes[2] = {};
         writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[0].dstSet = desc_sets_[i];
@@ -1881,8 +1927,8 @@ bool Renderer::bindTextureFormat(const void* data, size_t bytes, uint32_t width,
         waitAllDrawSlots();
         destroyImage(bound_image_);
         for (size_t i = 0; i < slot_tex_views_.size(); i++) {
-            slot_tex_views_[i] = VK_NULL_HANDLE;
-            slot_tex_samplers_[i] = VK_NULL_HANDLE;
+            slot_tex_views_[i].fill(VK_NULL_HANDLE);
+            slot_tex_samplers_[i].fill(VK_NULL_HANDLE);
         }
     }
     bound_image_ = new_image;
@@ -1894,7 +1940,7 @@ bool Renderer::bindTextureFormat(const void* data, size_t bytes, uint32_t width,
 
 bool Renderer::bindCachedTexture(uint64_t key, const void* data, size_t bytes, uint32_t width,
                                  uint32_t height, VkFormat format, char* err, size_t err_len,
-                                 const GuestSamplerDescriptor* sampler) {
+                                 const GuestSamplerDescriptor* sampler, uint32_t texture_slot) {
     if (!key || !width || !height) {
         snprintf(err, err ? err_len : 0, "Invalid cached texture key or extent");
         return false;
@@ -1912,7 +1958,7 @@ bool Renderer::bindCachedTexture(uint64_t key, const void* data, size_t bytes, u
         hit->second.last_use = ++texture_use_clock_;
         bound_target_addr_ = 0;
         queueTextureBinding(hit->second.image.view,
-                            sampler ? guest_sampler : hit->second.image.sampler);
+                            sampler ? guest_sampler : hit->second.image.sampler, texture_slot);
         stats_.descriptor_sets_updated++;
         return true;
     }
@@ -1950,7 +1996,7 @@ bool Renderer::bindCachedTexture(uint64_t key, const void* data, size_t bytes, u
     entry.last_use = ++texture_use_clock_;
     cached_textures_.emplace(key, entry);
     bound_target_addr_ = 0;
-    queueTextureBinding(image.view, sampler ? guest_sampler : image.sampler);
+    queueTextureBinding(image.view, sampler ? guest_sampler : image.sampler, texture_slot);
     stats_.descriptor_sets_updated++;
     return true;
 }
@@ -1990,7 +2036,7 @@ bool Renderer::hasRenderTarget(uint64_t gpu_addr) const {
 }
 
 bool Renderer::bindTargetTexture(uint64_t gpu_addr, const GuestSamplerDescriptor* sampler,
-                                 char* err, size_t err_len) {
+                                 char* err, size_t err_len, uint32_t texture_slot) {
     auto it = render_targets_.find(gpu_addr);
     if (it == render_targets_.end() || !it->second.image.view) {
         snprintf(err, err ? err_len : 0, "no rendered target at 0x%llx",
@@ -2007,7 +2053,7 @@ bool Renderer::bindTargetTexture(uint64_t gpu_addr, const GuestSamplerDescriptor
     }
     bound_target_addr_ = gpu_addr;
     queueTextureBinding(it->second.image.view,
-                        sampler ? guest_sampler : it->second.image.sampler);
+                        sampler ? guest_sampler : it->second.image.sampler, texture_slot);
     stats_.descriptor_sets_updated++;
     return true;
 }

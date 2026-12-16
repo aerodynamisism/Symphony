@@ -25361,3 +25361,90 @@ unsupported SMRD `s_load_dwordx8` lowering. Gate 3 is NOT MET.
 draws refused), then profile the tutorial phase (2.01 flips/s, longest submission ~500 ms) and
 investigate the intermittent 52 s stall and B63's first text cell before moving on to gameplay
 and physics.
+
+
+## (pj) — 2026-12-16
+
+**What changed.** PS `0x6001f7d1fe00` is lowered and its early-startup draws now translate and
+issue. The previous pass saw only its first missing opcode (`S_LOAD_DWORDX8`); the whole pixel
+program uses scalar loads plus three T# windows, so the actual fix is a generic fragment scalar
+memory path and multi-image binding ported from shadPS4. `gpu/shader_translator.cpp` now decodes
+the SMRD immediate-offset bit and lowers every immediate-offset `S_LOAD_DWORD`/`S_LOAD_DWORDX2/4/8/16`
+(opcodes 0..4) and `S_BUFFER_LOAD_DWORD*` (8..12) in the fragment stage as one host-resolved
+uniform window; each `GcnScalarLoad` records destination SGPRs, base pair/V#, dword offset,
+count and whether the source is a V# buffer. The `decode.cpp`/`scalar_memory.cpp:51-92` semantics:
+S_LOAD reads the 64-bit guest address in the SGPR pair at `sbase*2`, S_BUFFER_LOAD reads the V#
+at `sbase*2`, and `S_LOAD_DWORDX8` writes 8 consecutive SGPRs. `gpu/shader_translator.hpp` raises
+the per-draw uniform block from 16 to 64 dwords and records `GcnImageBinding` windows;
+`gpu/command_processor.cpp` resolves each load against guest memory/V# at draw time in program
+order into `layout.ps_constants[16..]` (failing closed with the address if unresolved), binds
+every distinct `(srsrc, ssamp)` T#/S# pair to descriptor bindings 1,3,4,5 (the pixel UBO stays
+binding 2), and routes all sampled render-target addresses to the renderer. `gpu/renderer.cpp`
+grows the descriptor layout to six bindings, the uniform buffers to 256 bytes, per-slot texture
+state to 4 images, and sampled-target barriers/layout transitions to an array. The three
+descriptors this program samples are linear R8 UNORM surfaces (T#0 1920x1080 at SH 0x10, T#1
+960x540 from the scalar-loaded T# pair, T#2 960x540 from the second scalar-loaded pair; tile 8,
+dfmt 1, type 9); `gpu/guest_texture.cpp` adds `guestImageIsLinearR8`/`detileGuestImageR8` and
+`gpu/command_processor.cpp` uploads them as `VK_FORMAT_R8_UNORM`, so the draws issue instead of
+failing the texture bind. Existing VS fetch/transform branches and `S_BUFFER_LOAD_DWORDX4 sbase 4`
+stay intact; dynamic SMRD offsets, non-fragment generic scalar loads and more than 4 images fail
+closed by name. No temporary diagnostics remain.
+
+**Guest evidence.** Clean run `work/logs/pj_final.log` exits 0:
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_FLIP_EVERY=1 P2_FRAME_AFTER=1260
+P2_FRAME_DIR=out/frames/pj_final P2_PAD_SCRIPT="18000:4000,24000:0,31000:10,31400:0,33000:4000,36000:0,43000:4000,44000:0,52000:4000,54000:0,60000:4000,62000:0,68000:4000,70000:0,72000:0:0:128,76000:0:255:128"
+timeout 220 ./build/src/p2boot Game/CUSA00743 --timeout 165`.
+Counts: 1,538 flips presented (1,538 from the translated target), 3,077 command buffer(s)
+decoded (1,613,192 packet(s), 252,896 draw(s)), 0 not resolvable to guest memory, 9.9 flips/s
+over the presenting span (last 16 flips median 470.2 ms, 2.13 flips/s during the tutorial
+capture); scripted pad inputs all 17 steps through `buttons 0x0000` at 70.203 s, `lstick (0,128)`
+at 72.012 s and `lstick (255,128)` at 76.396 s; **0** `[guest-call] refused`, **0**
+`s_load_dwordx8 is not supported`, **0** `pixel shader 0x6001f7d1fe00` refusals, **0**
+`[draw] guest-program draw refused`, **0** `[resources]` errors and **0**
+`[draw] guest-program draw:` renderer failures. `out/frames/pj_final` holds 279 consecutive
+complete flip captures `flip-1260..1538.png` plus 16 `frame-*.png`; an independent check of all
+279 flips found **0** white/sparse frames (>50 % white pixels or <200 colours at 320x180),
+minimum 21,048 colours, maximum 6.87 % white pixels and 100.0 % bright pixels; pass pi's same
+check gave minimum 21,036, maximum 6.87 % white and 100.0 % bright, so there is no frame-quality
+regression. (The 125 s attempt ended at flip 1244 before the tutorial window; the 165 s run
+reached the tutorial and the stick steps.)
+
+**Build and tests.** `cmake --build build -j2` exits 0, warning-clean. Full
+`ctest --test-dir build --output-on-failure` passes 43/43; `test_shader_cache` adds a synthetic
+fragment program with two S_LOAD_DWORDX8, one S_LOAD_DWORDX4, one S_BUFFER_LOAD_DWORDX4 and
+three IMAGE_SAMPLE windows, pinning the recorded scalar slots, all 64 uniform member offsets,
+bindings 1,2,3,4, cache reuse with changed values and the short-uniform-block failure.
+
+**Reference sweep.** `python3 tools/ref_search.py 's_load_dwordx8 SMRD opcode 3 shader translate'
+'SMRD s_load_dwordx4 s_load_dwordx8 buffer descriptor'` reports NOT COVERED for both phrases by
+all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4) because the search is phrase-based.
+The SMRD and image semantics were read from
+`third_party/refs/shadPS4/src/shader_recompiler/frontend/translate/scalar_memory.cpp:51-92`,
+`frontend/decode.cpp:650-705`, `frontend/translate/vector_memory.cpp:700-725`,
+`video_core/amdgpu/resource.h:16-55` and `video_core/amdgpu/tiling.h:90,109`; no upstream file
+was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator
+binary with its own renderer, `docs/TOOLING.md`); the fallback is
+`python3 tools/frame_compare.py out/frames/pj_final --against out/frames/reference`: A 295
+frames (279 flips + 16 `frame-*.png`), 295 coloured, best 7,486 colours, median 7,031 colours,
+median lit 100.0 %, lit frames 295; B 240 frames, 233 coloured, best 1,457 colours, median 1,362
+colours, median lit 100.0 %, lit frames 233; colour ratio 0.194, median lit +0.0 pp; both sides
+presented a rendered image.
+frame diff: port out/frames/pj_final 295 frames median 7,031 colours (best 7,486) 100.0 % lit against out/frames/reference 240 frames median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.194.
+
+**What differs from the previous entry.** (pi) had 157 PS `0x6001f7d1fe00` early-startup draw
+refusals and no tutorial frames from that shader; (pj) lowers its scalar loads, resolves and binds
+all three T# windows and uploads their linear R8 surfaces, so those draws translate and issue with
+0 refusals, 0 resource errors and 0 renderer failures, and the tutorial capture grows from 175 to
+279 consecutive clean flips (flips 1260-1538; median colours 6,647 -> 7,031, 0 white/sparse,
+frame_compare ratio 0.205 -> 0.194). The intermittent 52 s stall still depends on the run (the
+125 s attempt stopped progressing after the 52 s Cross while the 165 s run reached 76.396 s), the
+tutorial phase is still ~2.13 flips/s, B63 still loses the first capital of text runs, and
+tiling/format/GCN gaps and the real PSN catalog remain. Gate 3 is NOT MET.
+
+**Next measurement.** Profile the tutorial phase (last 16 flips median 470.2 ms, 2.13 flips/s)
+and find the intermittent 52 s stall trigger; then fix B63's first text cell and continue the
+remaining GCN/tiling/format gaps before gameplay and physics.
