@@ -37,7 +37,7 @@ def walk(data):
         op = (d0 >> 8) & 0xFF
         count = (d0 >> 16) & 0x3FFF
         if ptype == 3:
-            n = 0 if op == NOP else count + 1
+            n = count + 1
         elif ptype == 2:
             n = count
         else:

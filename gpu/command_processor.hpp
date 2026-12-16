@@ -142,7 +142,6 @@ public:
     bool next(Pm4Packet& out);
     uint64_t skipped() const { return skipped_; }
     static bool isKnownOpcode(uint32_t opcode);
-    static bool isType3Header(uint32_t word);
 
 private:
     const uint32_t* dwords_;

@@ -91,21 +91,24 @@ measurements in the guest's own bytes fix it, and none of them needs this runtim
 - the guest's one-value `SET_CONTEXT_REG` writes sit at a 12-byte stride with count `1` and a two-dword payload
   (`+0x0130`, `+0x013c`, `+0x0148`, ... in the dumped DCB);
 - its two-value `SET_SH_REG` at `+0x01dc` has count `2`, a three-dword payload, and the next header at `+0x01ec`;
-- `IT_NOP` carries no payload at all: 32 consecutive `c0001000` dwords end exactly at the zero gap at `+0x009c`,
-  and the eleven that precede `ACQUIRE_MEM` at `+0x1218` end exactly on it.
+- `IT_NOP` follows the same rule (corrected in (pi)): header + count + 2 dwords, where `count + 1` is the
+  body length. A zero-count `c0001000` has one body dword (the CB extent hint or the last word of a bind
+  slot); the guest's NOP blocks carry inline data in the body (`0xC0401000` count 0x40) and the driver's
+  `WriteNop<11>` is one NOP header plus 11 body dwords (12 dwords).
 
 So `gnm_emit_reg` was writing `nvals + 1` in the count field for every bind packet it produced - one dword too
-many - even though the 39/28 dwords it reserves for the PS/VS bind are exactly right. The count is now `nvals`;
-the guest never reads it, so this changes no behaviour, only the bytes a decoder sees.
+many - even though the bind slot is 40 dwords for PS (160 bytes) and 29 dwords for VS (116 bytes). The count is
+now `nvals`; `gnm_emit_nops` emits one NOP packet with the requested body dwords so the emitter fills the whole
+slot, and `Pm4Walker::next` uses the same rule for NOP as for every type-3 packet (see `docs/BOOTLOG.md` (pi)).
 
 Two further rules were needed to reach a defensible end on genuine packets, and `tools/gpu_dump.py` implements the
 same three:
 
 - **data is not a packet.** The engine writes its constant buffer inline right behind the shader bind: at `+0x0288`
   the dword `c0401000` decodes as `IT_NOP` with count `0x40`, and the words after it are floats (`3a888889`,
-  `3f800000`, `bf800000`, ...). PM4 has no type-1 packet, an `IT_NOP` always has a zero count field, and an
-  unknown type-3 opcode is not a packet, so such a word - and any packet whose length would run past the buffer -
-  is skipped one dword at a time and counted.
+  `3f800000`, `bf800000`, ...). Under the (pi) correction this is a real NOP packet with 65 body dwords that the
+  CP skips; PM4 has no type-1 packet and an unknown type-3 opcode or overrun is not a packet, so those stray
+  words are still skipped one dword at a time and counted.
 - **a zero dword is not the end.** The guest leaves gaps between its frame blocks; the walk reports each gap and
   resumes at the next non-zero dword, and only calls trailing zeros padding when nothing follows them.
 

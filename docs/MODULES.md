@@ -607,15 +607,14 @@ shapes, but none of them is called in a 40 s run, so none is exercised yet.
 
 Observed: the guest's own packets fix the type-3 length. Its one-value `SET_CONTEXT_REG` writes sit at a
 12-byte stride with count `1` and a two-dword payload, its two-value `SET_SH_REG` at `+0x01dc` has count `2`,
-a three-dword payload and the next header at `+0x01ec`, and `IT_NOP` has no payload (32 `c0001000` dwords end
-exactly at the zero gap at `+0x009c`). A type-3 packet is therefore `header + count + 2` dwords and its count
-field is `payload - 1`; `gnm_emit_reg` wrote `nvals + 1` and now writes `nvals` (the payloads are unchanged and
-the guest never reads that field). The engine also writes its constant buffer inline behind the shader bind
-(`+0x0288`: the float words read as `IT_NOP` count `0x40`), so the walk skips one dword at a time over any word
-that cannot be a packet - type 1, an `IT_NOP` with a non-zero count, an unknown type-3 opcode, or a length that
-would run past the buffer - and reports how many it skipped. Measured: 542 packets, 8 `IT_DRAW_INDEX_AUTO`, 70
-data words, 47 zero gaps, padding `+0x1acc..+0x1bc4` on the 7,108-byte DCB; `tools/gpu_dump.py` walks the same
-buffer independently and prints the same numbers.
+a three-dword payload and the next header at `+0x01ec`. A type-3 packet, NOP included (corrected in (pi)), is
+`header + count + 2` dwords and its count field is `payload - 1`; a zero-count NOP has one body dword and the
+guest's `0xC0401000`/NOP blocks are inline-data containers whose whole body the CP skips. `gnm_emit_reg` writes
+`nvals`; `gnm_emit_nops` writes one NOP packet with 11 body dwords (12 dwords), so the PS/VS shader-bind slots
+are the guest's 40/29 dwords. Stray words (type 1, unknown type-3 opcode, type-0 wider than 256 words, or a
+length past the buffer) are still skipped one dword at a time and reported. Measured: 542 packets, 8
+`IT_DRAW_INDEX_AUTO`, 70 data words, 47 zero gaps, padding `+0x1acc..+0x1bc4` on the 7,108-byte DCB (dr);
+the corrected (pi) walk of the tutorial DCBs has 0 stray words.
 
 `P2_GPU_XFORM=1` (gated, off by default) keeps the SH/context/uconfig register image the stream writes and, at
 the first `IT_DRAW_INDEX_AUTO`, fetches that draw's vertices through the descriptors the guest itself bound: the

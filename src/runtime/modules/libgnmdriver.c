@@ -15573,12 +15573,11 @@ static void gnm_decode_stream(const uint8_t *bytes, uint32_t len, const char *la
         unsigned top_op = type == 3 ? ((d0 >> 8) & 0xFFu) : 0u;
         uint32_t count = (d0 >> 16) & 0x3FFFu;
         uint32_t n;
-        if (type == 3)
-            /* IT_NOP carries no payload: 32 consecutive 0xc0001000 dwords end
-             * exactly at the guest's zero gap, and eleven of them precede the
-             * ACQUIRE_MEM that opens the next frame block (measured, (dr)). Every
-             * other type-3 packet stores `payload dwords - 1` in its count field. */
-            n = (top_op == 0x10u) ? 0u : (count + 1u);
+        if (type == 3 || type == 0)
+            /* Every type-3 packet, NOP included, stores `payload dwords - 1` in its
+             * count field: header + count + 2 dwords.  The guest's NOP blocks carry
+             * inline data in the body and the CP skips it; see Pm4Walker::next. */
+            n = count + 1u;
         else if (type == 2)
             n = count;
         else
@@ -15587,13 +15586,11 @@ static void gnm_decode_stream(const uint8_t *bytes, uint32_t len, const char *la
          * stream has stale words in reused regions, so the walk resyncs one dword at a
          * time and counts what it skipped instead of accepting a length that swallows
          * real packets. */
-        /* PM4 has no type-1 packet, and an IT_NOP always carries a zero count field
-         * (every genuine one in this stream is 0xc0001000). A dword that claims
-         * either is the engine's inline constant data — the frame's own 4x4 values
-         * sit right behind the shader bind at +0x288 and read as 0xc0401000 — so it
-         * is skipped a dword at a time rather than trusted as a length. */
+        /* PM4 has no type-1 packet; type-0 wider than 256 dwords and unknown type-3
+         * opcodes are data, skipped one dword at a time.  NOP is an ordinary known
+         * type-3 opcode whose count gives the body length. */
         if (type == 1u || (type == 0 && n > 256u) ||
-            (type == 3 && (!gnm_it_known(top_op) || (top_op == 0x10u && count != 0u)))) {
+            (type == 3 && !gnm_it_known(top_op))) {
             strays++;
             at++;
             continue;
@@ -15894,10 +15891,12 @@ static uint64_t h_gnm_logical_cu_mask(uint64_t mask, uint64_t b, uint64_t c, uin
  *   PS: SET_SH_REG 8  (SPI_SHADER_PGM_LO/HI_PS), SET_SH_REG 10 (PGM_RSRC1/2_PS),
  *       SET_CONTEXT_REG 0x1c4 (Z/COL_FORMAT), 0x1b3 (PS_INPUT_ENA/ADDR), 0x1b6
  *       (PS_IN_CONTROL), 0x1b8 (BARYC_CNTL), 0x203 (DB_SHADER_CONTROL), 0x8f
- *       (CB_SHADER_MASK), then 11 NOPs                     = 39 dwords = 156 bytes
+ *       (CB_SHADER_MASK), then one NOP packet with 11 body dwords (12 dwords)
+ *                                                          = 40 dwords = 160 bytes
  *   VS: SET_SH_REG 0x48 (SPI_SHADER_PGM_LO/HI_VS), SET_SH_REG 0x4a (PGM_RSRC1/2_VS),
  *       SET_CONTEXT_REG 0x207 (PA_CL_VS_OUT_CNTL), 0x1b1 (SPI_VS_OUT_CONFIG), 0x1c3
- *       (SPI_SHADER_POS_FORMAT), then 11 NOPs              = 28 dwords = 112 bytes
+ *       (SPI_SHADER_POS_FORMAT), then one NOP packet with 11 body dwords (12 dwords)
+ *                                                          = 29 dwords = 116 bytes
  *
  * A NULL register array is the driver's "unbind" form: the program address and the
  * shader control registers are written as zero.
@@ -15911,12 +15910,13 @@ static gnm_shader_slot g_shader[7];
 static const char *const g_shader_stage[7] = {"ps", "vs", "es", "hs", "ls", "cs", "gs"};
 
 /* The count field of a type-3 packet is `payload dwords - 1`, i.e. the walker's total
- * is `header + count + 2` (measured 2026-12-06 (dr): the guest's own one-value
- * SET_CONTEXT_REG packets sit at a 12-byte stride, count 1, payload 2; its one
- * two-value SET_SH_REG packet at 0x1dc has count 2 and payload 3; and the 39/28 dwords
- * the guest reserves for the PS/VS bind this file writes decompose as 1+count+2 per
- * packet with IT_NOP occupying one dword). This function used to write `nvals + 1`,
- * which made every bind packet declare one dword more than it writes. */
+ * is `header + count + 2`.  The guest reserves 40 dwords (160 bytes) for a PS bind and
+ * 29 dwords (116 bytes) for a VS bind (measured before the (pi) fix: its next packet
+ * started at +0xA0 / +0x74).  The NOP trailing block is one packet with 11 body dwords
+ * (12 dwords), not 11 separate zero-count NOP headers: the old emitter wrote 39/28
+ * dwords and left the last dword of the guest's slot unwritten.  That stale dword was
+ * decoded as a packet and swallowed the SH 0x4c/0x08 binds, which made present frames
+ * white (B77). */
 static uint32_t *gnm_emit_reg(uint32_t *at, unsigned opcode, unsigned reg, unsigned nvals,
                               const uint32_t *vals)
 {
@@ -15933,10 +15933,14 @@ static uint32_t *gnm_emit_reg2(uint32_t *at, unsigned opcode, unsigned reg, uint
     return gnm_emit_reg(at, opcode, reg, 2, v);
 }
 
-static uint32_t *gnm_emit_nops(uint32_t *at, unsigned count)
+/* One type-3 NOP packet with `payload_words` body dwords (header count = payload - 1).
+ * The CP skips the whole body; zero it so no stale packet-shaped word survives. */
+static uint32_t *gnm_emit_nops(uint32_t *at, unsigned payload_words)
 {
-    for (unsigned i = 0; i < count; i++)
-        *at++ = (3u << 30) | (0x10u << 8);
+    const unsigned count = payload_words ? payload_words - 1u : 0u;
+    *at++ = (3u << 30) | ((count & 0x3FFFu) << 16) | (0x10u << 8);
+    for (unsigned i = 0; i < payload_words; i++)
+        *at++ = 0u;
     return at;
 }
 
@@ -15970,7 +15974,7 @@ static unsigned gnm_emit_vs(uint32_t *at, const uint32_t *vs)
         at = gnm_emit_reg(at, 0x69u, 0x1b1u, 1, &vs[4]);
         at = gnm_emit_reg(at, 0x69u, 0x1c3u, 1, &vs[5]);
     }
-    at = gnm_emit_nops(at, 11u);
+    at = vs ? gnm_emit_nops(at, 11u) : gnm_emit_nops(at, 24u);
     return (unsigned)(at - start);
 }
 
@@ -15991,7 +15995,7 @@ static uint64_t gnm_set_stage_shader(unsigned stage, uint64_t cmdbuf, uint64_t s
     uint32_t tmp[16];
     /* The packet size is fixed per stage, so the guest's own "size in dwords" is a cap:
      * refuse rather than write past what it offered. */
-    unsigned need = stage == 1 ? 28u : 39u;
+    unsigned need = stage == 1 ? 29u : 40u;
     if (size_dwords && size_dwords < need)
         return (uint64_t)-1;
     if (!p2_hle_guest_writable(cmdbuf, need * 4u))

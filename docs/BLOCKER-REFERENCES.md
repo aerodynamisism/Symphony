@@ -5746,3 +5746,28 @@ resogun-recomp, shadPS4, uplift, vulkan-ps4).
 | B77: alternating pure-white/sparse tutorial frames | Still open: sampled flips alternate full board (360k-851k colours) and 1-colour white `ffffffff`; the guard fix does not remove it | page/present or guest overlay path, tutorial draw trace | open (ph) | `out/frames/ph_final/flip-1280..1420.png`; `python3 tools/frame_compare.py out/frames/ph_final --against out/frames/reference` median 156 colours, ratio 0.115 |
 | Tutorial phase at 2.87 flips/s | Still open: last 16 flips median 348.1 ms, longest submission 424.6 ms (803 draws) | translated draw cost / submit path | open (ph) | `work/logs/ph_final.log` summary |
 | Intermittent stall after the 52 s Cross | Still open: two early attempts stopped polling the pad at the 52 s Cross; the clean run reached 76 s (4219 pad reads) | guest flow / timing | open (ph) | `work/logs/ph_run1.log`, `work/logs/ph_run3.log`; `work/logs/ph_final.log` passes |
+
+
+## (pi) — B77 root cause: PM4 NOP payload framing and shader-bind slot size
+
+**Reference files.** `third_party/refs/shadPS4/src/core/libraries/gnmdriver/gnmdriver.cpp:94-108`
+(`WriteNop<N>` writes one type-3 NOP header with count `N-1` plus `N` body dwords),
+`:1876-1909` (`sceGnmSetPsShader`: requires size > 0x27 and writes `WriteNop<11>`),
+`:2026-2056` (`sceGnmSetVsShader`: requires size > 0x1c and writes `WriteNop<11>`);
+`third_party/refs/shadPS4/src/video_core/amdgpu/pm4_cmds.h:44-56` (count field is payload
+dwords - 1) and `:230-237` (`PM4CmdNop::data_block`). No upstream code was copied; the
+reference packet layout was matched against the guest's own dumped DCB bytes (the guest's next
+packet starts at +40 dwords after a PS bind and +29 after a VS bind).
+
+**Reference sweep.** `python3 tools/ref_search.py 'PM4 NOP packet payload count shader bind WriteNop'
+'GNM SetPsShader 160 byte command buffer NOP padding'` reports NOT COVERED for both phrases by
+all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4).
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| B77: alternating pure-white/sparse (and rare black/rainbow) tutorial frames | Shader-bind slots are 40 dwords (PS, 160 bytes) and 29 dwords (VS, 116 bytes) because the driver writes one NOP packet with 11 body dwords; `gnm_emit_nops` wrote 11 separate zero-count NOP headers, leaving the last slot dword stale, and `Pm4Walker::next` treated NOP as one dword, decoding the stale word (and NOP inline-data bodies) as packets that swallowed real `SET_SH_REG` 0x4c/0x08 binds | PM4 type-3 framing (`gpu/command_processor.cpp:270-285`), shader-bind emitter (`src/runtime/modules/libgnmdriver.c:15936-15998`), parity dump walker (`:15576`) | **fixed (pi) guest-verified** | `tests/test_pm4_walk.cpp`; clean `work/logs/pi_final.log` exit 0; 175 consecutive flips `out/frames/pi_final/flip-1260..1434.png` all lit with 0 white/sparse frames; `tools/frame_compare.py` median 6,647 colours, 100.0 % lit, ratio 0.205 |
+| Early-startup draws with PS `0x6001f7d1fe00` refused | Now decoded real draws because NOP inline-data bodies are skipped correctly; pixel shader uses SMRD `s_load_dwordx8` (opcode 3), not yet lowered by the shader translator | shader translator SMRD coverage (B71) | open (pi); 157 draw refusals before the 18 s pad input, no effect on tutorial flips 1260-1434 | `work/logs/pi_final.log:1670-1987` |
+| Intermittent stall after the 52 s Cross | Still intermittent: some runs stop polling at the 52 s Cross; the clean pi run reached 76.004 s with stick input `(255,128)` | guest flow / timing | open (pi) | `work/logs/pi_final.log:2573,2600`; earlier stalled runs `pi_v2`/`pi_v3` stopped at flip 1218 |
+| B63: every text run loses its first capital | Unchanged: guest text layout emits no quad for the first capital of each uppercase run | guest glyph/run-split emit | open; unchanged (pi) | `docs/BOOTLOG.md` ph; tutorial dialogue frames `flip-1260,1280,1300` still show the missing cells |

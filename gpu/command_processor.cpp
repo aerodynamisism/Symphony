@@ -240,15 +240,6 @@ bool Pm4Walker::isKnownOpcode(uint32_t op) {
     }
 }
 
-bool Pm4Walker::isType3Header(uint32_t word) {
-    if (((word >> 30) & 0x3u) != 3u)
-        return false;
-    const uint32_t op = (word >> 8) & 0xFFu;
-    const uint32_t count = (word >> 16) & 0x3FFFu;
-    return isKnownOpcode(op) &&
-           !(op == static_cast<uint32_t>(Pm4Opcode::NOP) && count != 0u);
-}
-
 Pm4Walker::Pm4Walker(const uint32_t* dwords, size_t count)
     : dwords_(dwords), count_(count) {}
 
@@ -270,61 +261,25 @@ bool Pm4Walker::next(Pm4Packet& out) {
 
         const uint32_t header = dwords_[at_];
         /* GCN/Orbis PM4 header: type in bits[31:30], opcode in bits[15:8], payload
-         * dwords - 1 in bits[29:16].  Type-3 NOP is one dword with a zero count. */
+         * dwords - 1 in bits[29:16].  The payload rule is the same for every type-3
+         * packet, including NOP: header + count + 2 dwords.  The guest uses a NOP
+         * with a non-zero count as an inline-data container (its CP skips the whole
+         * body; e.g. 0xC0401000 NOP count 0x40 before shader constants).  Treating a
+         * NOP as one dword made the walk parse its body words as packets and swallow
+         * the real SET_SH_REG binds after it; skip the whole NOP body instead. */
         const uint32_t type = (header >> 30) & 0x3u;
         const uint32_t opcode = (header >> 8) & 0xFFu;
         const uint32_t count = (header >> 16) & 0x3FFFu;
         uint32_t payload_words = 0;
         if (type == 3u) {
-            payload_words = (opcode == static_cast<uint32_t>(Pm4Opcode::NOP)) ? 0u : count + 1u;
+            payload_words = count + 1u;
         } else if (type == 0u) {
             payload_words = count + 1u;
         } else if (type == 2u) {
             payload_words = count;
         }
-
-        /* Type 0 is a base-register write (pm4_cmds.h:28-36).  The guest stream
-         * also carries inline data at packet boundaries; a one-word type-0 whose
-         * payload is itself a valid type-3 header is that data, not a write, and
-         * swallowing it loses the packet that starts at the payload word.  The
-         * captured DCB at dword 624 is exactly this case: 0x00000004 followed by
-         * the SET_CONTEXT_REG header 0xC0016900.  Step over the data word so the
-         * real packet at 625 is decoded. */
-        const bool type0_header_payload =
-            type == 0u && payload_words == 1u && at_ + 1u < count_ &&
-            isType3Header(dwords_[at_ + 1u]);
-        /* The captured stream's DRAW_INDEX_AUTO at 621 is not a draw: its first
-         * payload word 0xC0017900 is a type-3 SET_UCONFIG_REG header, its second
-         * payload word 0x242 is that packet's register, and the word after the
-         * draw is that packet's value 0x4.  The real packet therefore starts one
-         * dword after the draw header.  A draw with an index count that large
-         * cannot be real; treat the draw header as the inline data word it is,
-         * or the SET_UCONFIG/SET_CONTEXT packets behind it are lost. */
-        bool draw_header_is_data = false;
-        if (type == 3u && opcode == static_cast<uint32_t>(Pm4Opcode::DRAW_INDEX_AUTO) &&
-            payload_words >= 2u && at_ + 1u < count_ && isType3Header(dwords_[at_ + 1u])) {
-            /* The next word only needs to be a valid type-3 packet header inside this buffer.
-             * The old guard also required its first payload word to be < 0x10000 (a register
-             * number), which rejected a real ACQUIRE_MEM whose first payload word is
-             * 0x82C40040 (pf_ok stream): the DRAW word was then taken as real and the whole
-             * packet behind it was lost. */
-            const uint32_t inner_header = dwords_[at_ + 1u];
-            const uint32_t inner_op = (inner_header >> 8) & 0xFFu;
-            const uint32_t inner_count = (inner_header >> 16) & 0x3FFFu;
-            const uint32_t inner_payload =
-                inner_op == static_cast<uint32_t>(Pm4Opcode::NOP) ? 0u : inner_count + 1u;
-            if (at_ + 2u + inner_payload <= count_) {
-                draw_header_is_data = true;
-                fprintf(stderr,
-                        "[pm4] dword %zu: DRAW_INDEX_AUTO 0x%08x is misaligned data; "
-                        "the real packet 0x%08x starts at dword %zu\n",
-                        at_, header, inner_header, at_ + 1u);
-            }
-        }
         const bool stray = type == 1u || (type == 0u && payload_words > 256u) ||
-                           type0_header_payload || draw_header_is_data ||
-                           (type == 3u && (!isKnownOpcode(opcode) ||
-                                           (opcode == static_cast<uint32_t>(Pm4Opcode::NOP) && count != 0u)));
+                           (type == 3u && !isKnownOpcode(opcode));
         if (stray) {
             skipped_++;
             at_++;

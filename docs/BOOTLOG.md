@@ -25278,3 +25278,86 @@ submission 424.6 ms). Gate 3 NOT MET.
 1260,1300,1360,1380 in out/frames/ph_final) with a translated-draw trace around one white flip, and
 find why the tutorial phase runs at 2.87 flips/s (348 ms, longest submission 424.6 ms) instead of
 60 fps.
+
+
+## (pi) — 2026-12-16
+
+**What changed.** The remaining B77 white/sparse tutorial frames and the rare black/rainbow
+frames had one root cause in the runtime's shader-bind emitter and the walker's NOP framing.
+`sceGnmSetPsShader` reserves 40 dwords (160 bytes) in the guest command buffer and
+`sceGnmSetVsShader` reserves 29 dwords (116 bytes); the driver's `WriteNop<11>` writes one
+type-3 NOP packet with 11 body dwords (header count 10, 12 dwords total). `gnm_emit_nops` in
+`src/runtime/modules/libgnmdriver.c:15936` wrote 11 separate zero-count `0xC0001000` headers,
+so `gnm_emit_ps`/`gnm_emit_vs` wrote 39/28 dwords and left the last dword of every bind slot
+unwritten (the guest starts its next packet at +40/+29). `Pm4Walker::next` treated a NOP as
+one dword and rejected non-zero-count NOPs, so it decoded the stale slot word as a packet;
+when that word was EVENT_WRITE_EOP/ACQUIRE_MEM/SET_CONTEXT_REG/type-0 shaped, it swallowed the
+real `SET_SH_REG` 0x4c and `SET_SH_REG` 0x08 binds, leaving the present draw on the previous
+PS (`fd00`, a solid white fullscreen quad) or corrupting texture/vertex state. NOP blocks with
+non-zero count are also the guest's inline-data container (`0xC0401000`, count 0x40), so
+stepping through them one dword at a time decoded constant data as packets. Fixed both ends:
+`gnm_emit_nops` now emits one NOP header plus `payload_words` zero body dwords, and
+`gnm_emit_ps`/`gnm_emit_vs` fill the full 40/29-dword slots (`need` 40/29,
+`src/runtime/modules/libgnmdriver.c:15936-15998`; null VS is padded to 29 dwords).
+`Pm4Walker::next` (`gpu/command_processor.cpp:270-285`) now uses the standard type-3 framing
+`payload_words = count + 1` for every opcode including NOP and removes the old ad hoc
+inline-data rules (fake type-0 header, misaligned DRAW, payload-starting type-3, large reg
+index). The dump walker in `src/runtime/modules/libgnmdriver.c:15576`, `tools/gpu_dump.py` and
+`tools/gpu_perdraw.py` use the same rule. `tests/test_pm4_walk.cpp` now pins a NOP body with
+packet-shaped words, a zero-count NOP with one body dword, a genuine type-0 write and the
+CB_COLOR0_CMASK NOP extent hint. No temporary tracing prints remain in the tree.
+
+**Guest evidence.** Clean run `work/logs/pi_final.log` exits 0:
+`P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_FLIP_EVERY=1 P2_FRAME_AFTER=1260
+P2_FRAME_DIR=out/frames/pi_final P2_PAD_SCRIPT="18000:4000,24000:0,31000:10,31400:0,33000:4000,36000:0,43000:4000,44000:0,52000:4000,54000:0,60000:4000,62000:0,68000:4000,70000:0,72000:0:0:128,76000:0:255:128"
+./build/src/p2boot Game/CUSA00743 --timeout 125`.
+Counts: 1,434 flips presented (1,435 from the translated target), 2,870 command buffer(s)
+decoded (1,263,509 packet(s), 191,987 draw(s)), 0 not resolvable to guest memory, 12.5 flips/s
+over the presenting span (last 16 flips median 497.5 ms, 2.01 flips/s during the tutorial
+capture), **0** `[guest-call] refused` lines, scripted pad reads through `lstick (0,128)` at
+72.562 s and `lstick (255,128)` at 76.004 s. `out/frames/pi_final` holds 175 consecutive
+complete flip captures `flip-1260..1434.png` covering the tutorial castle intro, dialogue
+boxes and the full tutorial board/pegs/HUD; the alarm ended the run during the final
+`flip-1435.png` write, so that truncated frame was removed. An independent check of all 175
+flip PNGs found **0** white/sparse frames (>50 % white pixels or <200 colours at 320x180),
+minimum 21,036 colours, maximum 4.5 % white pixels and minimum 99.8 % bright pixels; viewed
+frames 1260, 1280, 1300, 1340, 1380 and 1434 are clean tutorial frames with no white, black or
+rainbow glitch. Early in the same run, 157 draws of PS `0x6001f7d1fe00` are refused with
+`s_load_dwordx8 is not supported (SMRD opcode 3)`: these are real guest draws that are now
+decoded because NOP bodies are skipped correctly, and the missing SMRD x8 lowering remains a
+B71 shader-coverage gap (not a refused guest call).
+
+**Build and tests.** `cmake --build build -j2` exits 0, warning-clean. Full
+`ctest --test-dir build --output-on-failure` passes 43/43; `test_pm4_walk` was rewritten for
+the corrected NOP framing.
+
+**Reference sweep.** `python3 tools/ref_search.py 'PM4 NOP packet payload count shader bind WriteNop'
+'GNM SetPsShader 160 byte command buffer NOP padding'` reports NOT COVERED for both phrases by
+all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty,
+bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu,
+peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The packet layout was read from
+`third_party/refs/shadPS4/src/core/libraries/gnmdriver/gnmdriver.cpp:94-108,1876-1909,2026-2056`
+and `src/video_core/amdgpu/pm4_cmds.h:44-56,230-237`; no upstream code was copied.
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator
+binary with its own renderer, `docs/TOOLING.md`); the fallback is
+`python3 tools/frame_compare.py out/frames/pi_final --against out/frames/reference`: A 191
+frames (175 flips + 16 `frame-*.png`), 191 coloured, best 7,477 colours, median 6,647 colours,
+median lit 100.0 %, lit frames 191; B 240 frames, 233 coloured, best 1,457 colours, median 1,362
+colours, median lit 100.0 %, lit frames 233; colour ratio 0.205, median lit +0.0 pp; both sides
+presented a rendered image. The tutorial board now has more measured colours than the reference
+capture, and no pure-white/sparse alternation remains.
+frame diff: port out/frames/pi_final 191 frames median 6,647 colours (best 7,477) 100.0 % lit against out/frames/reference 240 frames median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.205.
+
+**What differs from the previous entry.** (ph) left the alternating white/sparse tutorial
+frames open; (pi) removes them: 175 consecutive tutorial flips 1260-1434 are all lit and
+detailed with 0 white/sparse frames (previously sampled flips 1260, 1300, 1360, 1380, 1420
+were pure white). The GNM guest-call guard remains at 0 refused calls. The intermittent 52 s
+stall still depends on the run (this run reached 76 s), the tutorial phase is still ~2 flips/s
+during capture, B63 still loses the first text cell, and 157 early-startup draws now hit the
+unsupported SMRD `s_load_dwordx8` lowering. Gate 3 is NOT MET.
+
+**Next measurement.** Add SMRD `s_load_dwordx8` lowering for PS `0x6001f7d1fe00` (157 early
+draws refused), then profile the tutorial phase (2.01 flips/s, longest submission ~500 ms) and
+investigate the intermittent 52 s stall and B63's first text cell before moving on to gameplay
+and physics.

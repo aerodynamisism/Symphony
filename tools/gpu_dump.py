@@ -229,20 +229,17 @@ SH_REGS = {0x08: "SPI_SHADER_PGM_LO_PS", 0x0A: "SPI_SHADER_PGM_RSRC1_PS",
 def pm4_walk(words: list[int]):
     """Yields (offset_words, type, opcode, payload_words, total_words).
 
-    The packet-length rule, settled in (dr) against the 39/28-dword binds this
-    runtime writes and the guest's own packets: a type-3 packet is header + count + 2
-    dwords (its count field is payload - 1). Evidence: the guest's one-value
-    SET_CONTEXT_REG packets sit at a 12-byte stride with count 1 and a 2-dword
-    payload; its two-value SET_SH_REG at +0x1dc has count 2 and a 3-dword payload and
-    the next header follows at +0x1ec; IT_NOP carries no payload at all (32 of them
-    end exactly at the zero gap at +0x9c, and 11 precede the ACQUIRE_MEM at +0x1218).
+    The packet-length rule: a type-3 packet is header + count + 2 dwords (its count
+    field is payload - 1) for every opcode, NOP included.  The guest uses NOP blocks
+    with a non-zero count as inline-data containers (e.g. 0xC0401000 count 0x40, and
+    the 12-dword NOP tail of a shader bind); the CP skips the whole body.  Counting a
+    NOP as one dword decoded the body as packets and swallowed real SET_SH_REG binds
+    (fixed in (pi); see docs/BOOTLOG.md).
 
     Words that are not packets are skipped one dword at a time and yielded as a
-    (-2, ...) record: PM4 has no type-1 packet, an IT_NOP always has a zero count
-    field, an unknown type-3 opcode is not a packet, and a length that would run past
-    the buffer is not one either. The engine writes its constant data inline
-    (`+0x288` in the dumped buffer reads as the packet header 0xc0401000), so the walk
-    has to step over those words rather than decode them as a length.
+    (-2, ...) record: PM4 has no type-1 packet, an unknown type-3 opcode is not a
+    packet, a type-0 wider than 256 words is data, and a length that would run past
+    the buffer is not a packet either.
     """
     at = 0
     n = len(words)
@@ -263,8 +260,8 @@ def pm4_walk(words: list[int]):
         count = (head >> 16) & 0x3FFF
         op = (head >> 8) & 0xFF if kind == 3 else -1
         if kind == 3:
-            total = 1 if op == 0x10 else 2 + count
-            packet = op in known and not (op == 0x10 and count != 0)
+            total = 2 + count
+            packet = op in known
         elif kind == 2:
             total, packet = 1 + count, True
         elif kind == 0:
