@@ -513,7 +513,7 @@ typedef int (*p2_rtti_read)(void *ctx, uint64_t guest_addr, void *dst, size_t n)
  * module hands it the clock and gets the overlay back, and a test drives it with a measured step
  * list. A press no guest read has reported is held rather than lost, and a reported press is not
  * applied twice. */
-#define P2_INPUT_MAX_STEPS 128u
+#define P2_INPUT_MAX_STEPS 512u
 typedef struct {
     unsigned ms;
     uint32_t mask;

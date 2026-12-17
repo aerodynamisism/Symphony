@@ -15,6 +15,7 @@
 #include <time.h>
 #include <signal.h>
 #include <ctype.h>
+#include <math.h>
 #include <dlfcn.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -3600,6 +3601,7 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
         if (r15 > 0x10000 && p2_hle_guest_pointer(r15, 8))
             memcpy(&r15vt, (const void *)(uintptr_t)r15, sizeof(r15vt));
         char line[1024];
+        if (!getenv("P2_BREAK_COMPACT"))
         snprintf(line, sizeof(line),
                  "[trace] break hit guest 0x%llx hit=%u/%u tid %ld rdi=0x%llx rsi=0x%llx rdx=0x%llx "
                  "rcx=0x%llx r8=0x%llx r9=0x%llx rax=0x%llx rbx=0x%llx rsp=0x%llx ret=0x%llx "
@@ -3628,7 +3630,36 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
                  (unsigned long long)r15, (unsigned long long)r15vt, rdi_b84, rdi_b8c,
                  rbx48, (double)rbx160, (double)rbx164, (double)rbx168, (double)rbx16c,
                  (double)rbx170, (double)rdi448, (double)rdi44c);
-        write_str(line);
+        if (!getenv("P2_BREAK_COMPACT"))
+            write_str(line);
+        /* P2_BREAK_AIM=1: at the aim-update entry 0x402dd470, print the gameplay
+         * object's aim angle (rdi+0x170, radians) when it changes by more than
+         * 0.2 degrees or every 60 hits. Read-only; used by the live controller. */
+        if (getenv("P2_BREAK_AIM")) {
+            uint64_t off = g_brk[i].host - (uintptr_t)g_image->base;
+            if (off == 0x2dd470 && rdi && p2_hle_guest_pointer(rdi + 0x148, 8)) {
+                uint64_t aim_obj = 0;
+                memcpy(&aim_obj, (const void *)(uintptr_t)(rdi + 0x148), 8);
+                if (aim_obj && p2_hle_guest_pointer(aim_obj + 0x450, 4)) {
+                    float ax = 0.0f, ay = 0.0f;
+                    memcpy(&ax, (const void *)(uintptr_t)(aim_obj + 0x448), 4);
+                    memcpy(&ay, (const void *)(uintptr_t)(aim_obj + 0x44c), 4);
+                    float ang = atan2f(ax, ay) * 57.2957795f;
+                    static float last_ang = 9999.0f;
+                    static unsigned aim_hits = 0;
+                    aim_hits++;
+                    float diff = ang - last_ang;
+                    if (diff < 0.0f) diff = -diff;
+                    if (aim_hits <= 5 || diff > 0.2f || aim_hits % 60 == 0) {
+                        char al[128];
+                        snprintf(al, sizeof(al), "[aim] deg=%.2f x=%.4f y=%.4f hit=%u\n",
+                                 (double)ang, (double)ax, (double)ay, aim_hits);
+                        write_str(al);
+                        last_ang = ang;
+                    }
+                }
+            }
+        }
         /* P2_BREAK_STACK=<n>: scan n qwords above rsp for return addresses inside the
          * image and print them, so the caller chain above a one-shot breakpoint is read
          * from the stack instead of guessed. A frame-pointer walk is not used because a

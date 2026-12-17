@@ -224,11 +224,55 @@ static void test_heap(void)
     p2_heap_free(NULL);
 }
 
+static void test_guest_pointer_mapping(void)
+{
+    /* A page that was mapped when checked must not stay "mapped" after munmap:
+     * the old per-thread cache accepted an unmapped AJM input buffer and the
+     * memcpy faulted at 0x7fc82c864140 (2026-12-17). */
+    void *page = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(page != MAP_FAILED);
+    if (page == MAP_FAILED)
+        return;
+    uint64_t a = (uint64_t)(uintptr_t)page;
+    CHECK(p2_hle_guest_pointer(a, 16) == 1);
+    CHECK(p2_hle_guest_pointer(a + 4096, 16) == 1);
+    CHECK(munmap(page, 8192) == 0);
+    CHECK(p2_hle_guest_pointer(a, 16) == 0);
+    CHECK(p2_hle_guest_pointer(a + 4096, 16) == 0);
+
+    /* A range that starts in a mapped page and ends in an unmapped one is refused. */
+    void *two = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(two != MAP_FAILED);
+    if (two == MAP_FAILED)
+        return;
+    uint64_t b = (uint64_t)(uintptr_t)two;
+    CHECK(munmap((char *)two + 4096, 4096) == 0);
+    CHECK(p2_hle_guest_pointer(b, 4096) == 1);
+    CHECK(p2_hle_guest_pointer(b + 4096 - 8, 16) == 0);
+    munmap(two, 4096);
+
+    /* A PROT_NONE guard page is mapped (mincore() returns 0) but not readable:
+     * the guest heap uses guard pages and an AJM input buffer crossed one, which
+     * faulted in the memcpy at 0x7fc82c864140 (2026-12-17). */
+    void *guard = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(guard != MAP_FAILED);
+    if (guard == MAP_FAILED)
+        return;
+    CHECK(mprotect((char *)guard + 4096, 4096, PROT_NONE) == 0);
+    uint64_t g = (uint64_t)(uintptr_t)guard;
+    CHECK(p2_hle_guest_pointer(g, 4096) == 1);
+    CHECK(p2_hle_guest_pointer(g, 8192) == 0);
+    CHECK(p2_hle_guest_pointer(g + 4096, 16) == 0);
+    CHECK(p2_hle_guest_pointer(g + 4096 - 8, 16) == 0);
+    munmap(guard, 8192);
+}
+
 int main(void)
 {
     test_trampoline();
     test_registry();
     test_heap();
+    test_guest_pointer_mapping();
     if (failures) {
         fprintf(stderr, "test_dispatch: %d failure(s)\n", failures);
         return 1;

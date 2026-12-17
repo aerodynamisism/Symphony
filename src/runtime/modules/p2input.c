@@ -22,7 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* "ms:mask,ms:mask,..." with up to P2_INPUT_MAX_STEPS (128) steps; each field is decimal
+/* "ms:mask,ms:mask,..." with up to P2_INPUT_MAX_STEPS steps; each field is decimal
  * milliseconds, then a hex mask. A malformed field ends the parse, which is what the inline version
  * did. Returns the count. */
 unsigned p2_input_parse(p2_input_script *s, const char *spec)
@@ -72,6 +72,42 @@ unsigned p2_input_parse(p2_input_script *s, const char *spec)
     s->last_step = -1;
     s->last_mask = 0;
     return s->count;
+}
+
+/* Drop the consumed prefix of a live control stream so it can run past
+ * P2_INPUT_MAX_STEPS without losing input. The state machine only needs the latest
+ * overlay step at or before `elapsed`, the latest axes-bearing step at or before
+ * `elapsed`, the earliest unseen press, the step that produced the last mask, and the
+ * held step; everything older is superseded. Those indices are re-based after the
+ * move. Returns the number of steps dropped. */
+static unsigned input_compact(p2_input_script *s, unsigned long long elapsed)
+{
+    if (!s || !s->count)
+        return 0;
+    unsigned keep = s->count;
+    unsigned latest_overlay = s->count, latest_axes = s->count, first_unseen = s->count;
+    for (unsigned i = 0; i < s->count; i++) {
+        const p2_input_step *st = &s->steps[i];
+        if (st->ms <= elapsed) {
+            latest_overlay = i;
+            if (st->has_axes)
+                latest_axes = i;
+        }
+        if (first_unseen == s->count && st->mask && st->ms <= elapsed && !st->seen)
+            first_unseen = i;
+    }
+    if (latest_overlay < keep) keep = latest_overlay;
+    if (latest_axes < keep) keep = latest_axes;
+    if (first_unseen < keep) keep = first_unseen;
+    if (s->last_step >= 0 && (unsigned)s->last_step < keep) keep = (unsigned)s->last_step;
+    if (s->held >= 0 && (unsigned)s->held < keep) keep = (unsigned)s->held;
+    if (keep == 0 || keep >= s->count)
+        return 0;
+    memmove(s->steps, s->steps + keep, (s->count - keep) * sizeof(s->steps[0]));
+    s->count -= keep;
+    if (s->last_step >= 0) s->last_step -= (int)keep;
+    if (s->held >= 0) s->held -= (int)keep;
+    return keep;
 }
 
 /* One more step at the end of the script. Returns 0 when the script is full. */
@@ -178,6 +214,8 @@ unsigned p2_input_ingest(p2_input_script *s, p2_input_control *c, const char *pa
         }
         const unsigned long ms =
             relative ? (unsigned long)(elapsed + val) : val;
+        if (s->count >= P2_INPUT_MAX_STEPS)
+            input_compact(s, elapsed);
         if (input_append(s, (unsigned)ms, (uint32_t)mask, have_axes, lx, ly, rx, ry))
             appended++;
     }

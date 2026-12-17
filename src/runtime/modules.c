@@ -1,11 +1,13 @@
 /* The export registry: library + NID -> implementation, plus the process-level
  * state (exit request, atexit handlers) that several modules share. */
+#define _GNU_SOURCE
 #include "runtime/modules.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 static const p2_hle_export *const kTables[] = {p2_hle_libc, p2_hle_libkernel, p2_hle_fios2,
@@ -117,30 +119,39 @@ void p2_hle_set_stack_range(uint64_t lo, uint64_t hi)
     g_stack_hi = hi;
 }
 
-/* Is this host page mapped? mincore() answers without touching the page, so a
- * wrong pointer is reported instead of faulting. It is cached because the HLE
- * asks the same question about the same blocks constantly. */
-static int page_is_mapped(uint64_t addr)
+/* Is this host page readable? The guest heap has PROT_NONE guard pages that
+ * mincore() reports as mapped (a mapping exists, but a read faults). The AJM
+ * input buffer in sceAjmBatchStartBuffer crossed one of those guard pages;
+ * mincore() accepted the range and the memcpy faulted at 0x7fc82c864140
+ * (2026-12-17). process_vm_readv of one byte from the page returns EFAULT for
+ * an unreadable or unmapped page without touching it in this process, and it is
+ * one syscall, so this stays fast on the hot HLE argument path. `/proc/self/maps`
+ * was tried first and made boot take minutes because a pointer check runs for
+ * nearly every HLE call. The check is not cached: the guest heap can munmap
+ * or mprotect a page after a previous check. */
+static int page_is_readable(uint64_t page)
 {
-    /* Per thread: the guest runs many host threads, and a shared (page, answer)
-     * pair can be written by two of them at once, leaving 
-     * answer-for-another-page behind. That made a valid image address read as
-     * unmapped once (2026-12-05: `sem_wait` answered EINVAL for a sem_t at
-     * 0x40d28780 inside the image's own rw mapping, and the Bink thread's ud2
-     * followed). */
-    static __thread uint64_t last_page;
-    static __thread int last_answer = -1;
+    unsigned char byte = 0;
+    struct iovec local = { &byte, 1 };
+    struct iovec remote = { (void *)(uintptr_t)page, 1 };
+    return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == 1;
+}
+
+static int range_is_readable(uint64_t addr, uint64_t len)
+{
     long page_size = sysconf(_SC_PAGESIZE);
     if (page_size <= 0)
         page_size = 4096;
-    uint64_t page = addr & ~(uint64_t)(page_size - 1);
-    if (last_answer >= 0 && page == last_page)
-        return last_answer;
-    unsigned char vec = 0;
-    int rc = mincore((void *)(uintptr_t)page, (size_t)page_size, &vec);
-    last_page = page;
-    last_answer = rc == 0;
-    return last_answer;
+    uint64_t end = addr + (len ? len - 1 : 0);
+    uint64_t p = addr & ~(uint64_t)(page_size - 1);
+    for (;;) {
+        if (!page_is_readable(p))
+            return 0;
+        if (end - p < (uint64_t)page_size)
+            break;
+        p += (uint64_t)page_size;
+    }
+    return 1;
 }
 
 int p2_hle_guest_pointer(uint64_t addr, uint64_t len)
@@ -161,25 +172,10 @@ int p2_hle_guest_pointer(uint64_t addr, uint64_t len)
      * mmap'd stack inside it, with unmapped gaps between neighbours. Treating the
      * whole window as mapped made the diagnostic walk in libc.c scan into a gap
      * and fault inside strncasecmp (2026-12-05), so stack addresses go through
-     * the same page check as everything else. */
-    if (!page_is_mapped(addr))
-        return 0;
-    if (len <= 1)
-        return 1;
-    /* The ends are not enough: a range can start in one mapping, cross an
-     * unmapped hole and end in the next (two heap blocks with a freed block
-     * between them). The diagnostic walk in libc.c scanned 0x3800 bytes of a
-     * guest frame, was told the range was fine, and faulted inside strncasecmp
-     * on the hole — checking every page is the honest answer. */
-    long page_size = sysconf(_SC_PAGESIZE);
-    if (page_size <= 0)
-        page_size = 4096;
-    uint64_t last = (addr + (len ? len - 1 : 0)) & ~(uint64_t)(page_size - 1);
-    for (uint64_t p = (addr & ~(uint64_t)(page_size - 1)) + (uint64_t)page_size; p < last;
-         p += (uint64_t)page_size)
-        if (!page_is_mapped(p))
-            return 0;
-    return page_is_mapped(addr + (len ? len - 1 : 0));
+     * the same readable-range check as everything else. The guest heap also has
+     * PROT_NONE guard pages, which mincore() reported as mapped; the check now
+     * requires read permission on every page of the range. */
+    return range_is_readable(addr, len);
 }
 
 int p2_hle_guest_writable(uint64_t addr, uint64_t len)

@@ -1,0 +1,701 @@
+#!/usr/bin/env python3
+"""Live-control tutorial player.
+
+Drives P2_PAD_CONTROL from captured frames: menu navigation, tutorial prompts,
+aiming, firing, and the VICTORY/NEXT or TRY AGAIN/RETRY result screens.
+
+Aiming uses the SUPER GUIDE dot line (the [aim] breakpoint at 0x2dd470 is only
+valid for the first ball): the full-size guide dots are fitted with PCA, the
+signed perpendicular error to the chosen orange peg steers the left stick, and
+the stick is always moved to full deflection (partial deflection is inside the
+game's dead zone) at the measured ~39.4 deg/s rate.  The guide line, not the
+detected nozzle ball, is the pivot reference.  A shot fires only after the aim
+has been stationary for one frame; a missed target is penalized so the next
+shot picks another orange peg.  The result screen requires both the yellow
+final-score plaque and the bottom button bars, so the celebration banners
+(EXTREME FEVER, TOTAL POINTS) are not mistaken for it; VICTORY also has the
+green checkmark in the first objective circle.  Cross advances VICTORY to the
+next level or retries TRY AGAIN.
+
+Environment: PLAY_TIMEOUT, PLAY_FLIP_EVERY, PLAY_FRAME_AFTER, PLAY_FRAME_DIR,
+PLAY_LOG.
+"""
+import os, sys, time, glob, subprocess, shutil, math
+from collections import deque
+import numpy as np
+from PIL import Image
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if not os.path.isdir(os.path.join(ROOT, "Game")):
+    ROOT = "/home/rylie/Documents/Symphony"
+FRAME_DIR = os.environ.get("PLAY_FRAME_DIR", os.path.join(ROOT, "out/frames/play_tut"))
+if not os.path.isabs(FRAME_DIR):
+    FRAME_DIR = os.path.join(ROOT, FRAME_DIR)
+CONTROL = "/tmp/play_control.txt"
+LOG = os.environ.get("PLAY_LOG", os.path.join(ROOT, "work/logs/play_tut.log"))
+if not os.path.isabs(LOG):
+    LOG = os.path.join(ROOT, LOG)
+SCALE = int(os.environ.get("PLAY_SCALE", "1"))
+TIMEOUT = int(os.environ.get("PLAY_TIMEOUT", "480"))
+PIVOT_X = 1114.0
+PIVOT_Y = 67.0
+TOL = 2.0  # degrees; the aim moves in 3-degree steps
+RATE_FALLBACK = 39.4  # deg/s of guest time, measured by the calibration hold
+
+# Menu script: advance to the tutorial board. No Cross after 54000 ms: the pad
+# HLE holds a scripted press until the guest reads it, and the last Cross was
+# read in the aiming state and fired an unintended first shot.
+BASE_MENU = [(0,0)]
+MENU_END = 0
+
+def menu_spec():
+    return ",".join(f"{t*SCALE}:{m:x}" for t, m in BASE_MENU)
+
+def ctl(lines):
+    with open(CONTROL, "a") as f:
+        for line in lines:
+            f.write(line + "\n")
+        f.flush()
+
+def newest_frame(last):
+    fs = glob.glob(os.path.join(FRAME_DIR, "flip-*.png"))
+    pairs = []
+    for p in fs:
+        try:
+            pairs.append((int(os.path.basename(p)[5:-4]), p))
+        except ValueError:
+            continue
+    if not pairs:
+        return None, None
+    pairs.sort()
+    # The highest-numbered file may still be written; the one before it is done.
+    if len(pairs) > 1:
+        pairs = pairs[:-1]
+    for n, p in reversed(pairs):
+        if last is None or n > last:
+            return n, p
+    return None, None
+
+def load(path):
+    try:
+        return np.asarray(Image.open(path).convert("RGB"))
+    except Exception:
+        return None
+
+def components(mask, minarea=20):
+    seen = np.zeros(mask.shape, bool)
+    out = []
+    ys, xs = np.nonzero(mask)
+    for y, x in zip(ys, xs):
+        if seen[y, x]:
+            continue
+        q = deque([(y, x)])
+        seen[y, x] = True
+        n = sx = sy = 0
+        minx = maxx = x
+        miny = maxy = y
+        while q:
+            cy, cx = q.popleft()
+            n += 1
+            sx += cx
+            sy += cy
+            minx = min(minx, cx); maxx = max(maxx, cx)
+            miny = min(miny, cy); maxy = max(maxy, cy)
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    ny, nx = cy + dy, cx + dx
+                    if 0 <= ny < mask.shape[0] and 0 <= nx < mask.shape[1] and mask[ny, nx] and not seen[ny, nx]:
+                        seen[ny, nx] = True
+                        q.append((ny, nx))
+        if n >= minarea:
+            out.append((n, sx / n, sy / n, minx, miny, maxx, maxy))
+    return out
+
+def orange_mask(im):
+    R = im[:, :, 0].astype(np.int16)
+    G = im[:, :, 1].astype(np.int16)
+    B = im[:, :, 2].astype(np.int16)
+    om = (R > 170) & (G > 50) & (G < 180) & (B < 110) & ((R - G) > 50) & ((R - B) > 90)
+    om[:270, :] = False; om[720:, :] = False; om[:, :540] = False; om[:, 1700:] = False
+    return om
+
+def blue_mask(im):
+    R = im[:, :, 0].astype(np.int16)
+    G = im[:, :, 1].astype(np.int16)
+    B = im[:, :, 2].astype(np.int16)
+    bm = (B > 190) & (R < 90) & (G > 60) & (G < 150) & ((B - R) > 120) & ((B - G) > 80)
+    bm[:270, :] = False; bm[720:, :] = False; bm[:, :540] = False; bm[:, 1700:] = False
+    return bm
+
+def guide_line(im):
+    """Detect the SUPER GUIDE dots (aim preview) and fit the aim ray. Returns
+    (mean_point, unit_direction, ndots) or None. The direction is oriented away
+    from the launcher pivot; the signed perpendicular offset of a peg from the
+    line gives the direction to steer the left stick (err>0 -> hold right)."""
+    R = im[:, :, 0].astype(np.int16)
+    G = im[:, :, 1].astype(np.int16)
+    B = im[:, :, 2].astype(np.int16)
+    m = (B > 200) & (R > 85) & (G < 180) & ((B - R) > 25) & ((B - G) > 50)
+    m[310:, :] = False; m[:, :540] = False; m[:, 1700:] = False
+    m[:220, 900:1330] = False
+    comps = []
+    for n, x, y, x0, y0, x1, y1 in components(m, 8):
+        w = x1 - x0 + 1; h = y1 - y0 + 1
+        if 8 <= n <= 500 and 3 <= w <= 28 and 3 <= h <= 28:
+            comps.append((n, x, y, w, h))
+    # End dots are clipped by the wheel exclusion and the y<310 cut; their
+    # centroids bias the PCA line. Prefer only full-size dots when present.
+    full = [(x, y) for n, x, y, w, h in comps if n >= 200 and w >= 18 and h >= 18]
+    pts = full if len(full) >= 3 else [(x, y) for n, x, y, w, h in comps]
+    if len(pts) < 3:
+        return None
+    P = np.array(pts, float)
+    mean = P.mean(axis=0)
+    C = np.cov(P.T)
+    w, v = np.linalg.eigh(C)
+    d = v[:, int(np.argmax(w))]
+    if (mean[0] - PIVOT_X) * d[0] + (mean[1] - PIVOT_Y) * d[1] < 0:
+        d = -d
+    return mean, d, len(pts)
+
+GRID_ROWS = [(337, [645, 730, 815, 900, 985, 1070, 1155, 1238, 1325, 1409, 1494, 1580]),
+             (398, [604, 686, 773, 860, 943, 1028, 1114, 1197, 1284, 1366, 1452, 1536, 1620]),
+             (470, [645, 730, 815, 900, 985, 1070, 1155, 1238, 1325, 1409, 1494, 1580]),
+             (537, [604, 686, 773, 860, 943, 1028, 1114, 1197, 1284, 1366, 1452, 1536, 1622]),
+             (612, [645, 730, 815, 900, 985, 1070, 1155, 1238, 1325, 1409, 1494, 1580]),
+             (695, [604, 686, 773, 860, 943, 1028, 1114, 1197, 1284, 1366, 1452, 1536, 1624])]
+
+def grid_pegs(im, om, bm):
+    orange, blue = [], []
+    for y, xs in GRID_ROWS:
+        for x in xs:
+            y0, y1 = max(0, y - 18), min(im.shape[0], y + 18)
+            x0, x1 = max(0, x - 18), min(im.shape[1], x + 18)
+            o = int(om[y0:y1, x0:x1].sum())
+            b = int(bm[y0:y1, x0:x1].sum())
+            if o > 100:
+                orange.append((x, y))
+            elif b > 100:
+                blue.append((x, y))
+    return orange, blue
+
+def gamepad_overlay(im):
+    reg = im[620:1000, 240:620]
+    dark = ((reg[:, :, 0] < 55) & (reg[:, :, 1] < 55) & (reg[:, :, 2] < 55)).mean()
+    white = ((reg[:, :, 0] > 200) & (reg[:, :, 1] > 200) & (reg[:, :, 2] > 200)).mean()
+    return 0.10 < float(dark) < 0.35 and float(white) > 0.005
+
+def yellow_frac(im, x0, x1, y0, y1):
+    reg = im[y0:y1, x0:x1]
+    R = reg[:, :, 0].astype(np.int16)
+    G = reg[:, :, 1].astype(np.int16)
+    B = reg[:, :, 2].astype(np.int16)
+    return float(((R > 170) & (G > 120) & (B < 100) & ((R - B) > 90)).mean())
+
+def store_selected(im):
+    return yellow_frac(im, 960, 1420, 510, 650) > 0.05
+
+def main_menu_sel(im):
+    best, bestv = None, 0.0
+    for name, y0, y1 in (("single", 250, 380), ("multi", 380, 500), ("store", 510, 650)):
+        v = yellow_frac(im, 960, 1420, y0, y1)
+        if v > bestv:
+            best, bestv = name, v
+    return best if bestv > 0.05 else None
+
+def multiplayer_sub(im):
+    reg = im[980:1060, 40:220]
+    R = reg[:, :, 0].astype(np.int16)
+    G = reg[:, :, 1].astype(np.int16)
+    B = reg[:, :, 2].astype(np.int16)
+    red = ((R > 140) & (G < 80) & (B < 80)).mean()
+    return float(red) > 0.06
+
+def bottom_buttons(im):
+    # The result screens (VICTORY, TRY AGAIN) have two blue button bars at the
+    # bottom; the celebration banners and the board do not.
+    reg = im[925:1005, 1210:1550]
+    R = reg[:, :, 0].astype(np.int16)
+    G = reg[:, :, 1].astype(np.int16)
+    B = reg[:, :, 2].astype(np.int16)
+    blue = ((B > 150) & ((B - R) > 40) & (G > 70)).mean()
+    return float(blue) > 0.30
+
+def result_screen(im):
+    # The celebration banners (EXTREME FEVER, TOTAL POINTS) have a gold banner
+    # but no bottom buttons. The result screens have the yellow plaque and the
+    # two blue button bars at the bottom.
+    if yellow_frac(im, 870, 1380, 280, 450) <= 0.15:
+        return False
+    return bottom_buttons(im)
+
+def victory_screen(im):
+    # Both result screens have the yellow final-score plaque. The VICTORY
+    # screen also has a dark-green checkmark in the first progress circle.
+    if not result_screen(im):
+        return False
+    reg = im[815:880, 570:640]
+    R = reg[:, :, 0].astype(np.int16)
+    G = reg[:, :, 1].astype(np.int16)
+    B = reg[:, :, 2].astype(np.int16)
+    check = ((G > 90) & (G < 190) & (R < 90) & (B < 110) & ((G - R) > 50)).mean()
+    return float(check) > 0.05
+
+def prompt_bubble(im):
+    reg = im[380:700, 700:1350]
+    R = reg[:, :, 0].astype(np.int16)
+    G = reg[:, :, 1].astype(np.int16)
+    B = reg[:, :, 2].astype(np.int16)
+    cyan = ((R > 150) & (R < 235) & (G > 200) & (B > 210) & ((B - R) > 10)).mean()
+    return float(cyan) > 0.5
+
+def choose_target(orange, blue, px, py, limit_deg, misses=None):
+    allp = orange + blue
+    best = None
+    for (ox, oy) in orange:
+        ang = math.degrees(math.atan2(ox - px, oy - py))
+        dist = math.hypot(ox - px, oy - py)
+        nb = sum(1 for (qx, qy) in orange if (qx, qy) != (ox, oy) and math.hypot(qx - ox, qy - oy) < 90)
+        pen = 70 * (misses.get((ox, oy), 0) if misses else 0)
+        if abs(ang) > limit_deg:
+            side = 1 if ang > 0 else -1
+            score = 5 + nb * 3 - dist / 200 - pen
+            cand = (score, side * limit_deg, (ox, oy), "bank")
+        else:
+            nearest = None
+            for (qx, qy) in allp:
+                if (qx, qy) == (ox, oy):
+                    continue
+                qang = math.degrees(math.atan2(qx - px, qy - py))
+                qdist = math.hypot(qx - px, qy - py)
+                if qdist < dist and abs(qang - ang) < math.degrees(math.atan2(20, qdist)):
+                    if nearest is None or qdist < nearest[0]:
+                        nearest = (qdist, (qx, qy))
+            clear = nearest is None
+            score = (100 if clear else 15) + nb * 8 - dist / 20 - pen
+            cand = (score, ang, (ox, oy), "clear" if clear else "blocked")
+        if best is None or cand[0] > best[0]:
+            best = cand
+    if best is None:
+        return 0.0, None, "none"
+    return max(-limit_deg, min(limit_deg, best[1])), best[2], best[3]
+
+def read_aim(logpath, offset):
+    try:
+        with open(logpath, "rb") as f:
+            f.seek(offset)
+            data = f.read()
+            offset = f.tell()
+    except FileNotFoundError:
+        return None, None, offset
+    aim = None
+    hit = None
+    for line in data.decode("utf-8", "ignore").splitlines():
+        if "[aim] deg=" in line:
+            try:
+                aim = float(line.split("deg=")[1].split()[0])
+                hit = int(line.split("hit=")[1].split()[0])
+            except Exception:
+                pass
+    return aim, hit, offset
+
+def hud_counts(path):
+    """Return (score_text, ball_crop_path) for later frame analysis."""
+    return None
+
+def main():
+    shutil.rmtree(FRAME_DIR, ignore_errors=True)
+    os.makedirs(FRAME_DIR, exist_ok=True)
+    open(CONTROL, "w").close()
+    env = dict(os.environ)
+    env.update({
+        "P2_GPU_BACKEND": "1", "P2_GPU_COMPOSE": "0",
+        "P2_FLIP_EVERY": os.environ.get("PLAY_FLIP_EVERY", "4"), "P2_FRAME_AFTER": os.environ.get("PLAY_FRAME_AFTER", "0"),
+        "P2_FRAME_DIR": FRAME_DIR, "P2_PAD_SCRIPT": menu_spec(),
+        "P2_PAD_CONTROL": CONTROL, "P2_PAD_SCRIPT_ONLY": "1",
+        "P2_BREAK_GUEST": "0x2dd470", "P2_BREAK_HIT_CAP": "100000",
+        "P2_BREAK_COMPACT": "1", "P2_BREAK_AIM": "1",
+    })
+    log = open(LOG, "w")
+    cmd = [os.path.join(ROOT, "build/src/p2boot"), "Game/CUSA00743", "--timeout", str(TIMEOUT)]
+    p = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)
+    last = None
+    t0 = time.time()
+    start_at = MENU_END * SCALE / 1000.0 + 2.0
+    phase = "menus"
+    action_flip = -1
+    hold_until = 0.0
+    last_tap = 0.0
+    sent_tutorial_hold = False
+    fire_time = 0.0
+    fire_flip = -1
+    aim = None
+    hit = None
+    log_off = 0
+    rate = None
+    rate_test_start = None
+    rate_test_at = 0.0
+    shots = 0
+    last_target = None
+    aim_attempts = 0
+    pre_counts = None
+    flight_probe_aim = None
+    flight_probe_time = 0.0
+    flight_probe_dir = None
+    flight_probe_done = False
+    guide_mode = False
+    shot_absent = False
+    last_fire_time = 0.0
+    victory_seen = 0.0
+    victory_pressed = False
+    result_win = False
+    misses = {}
+    fired_target = None
+    settled_ex = None
+    win_started = 0.0
+    try:
+        while time.time() - t0 < TIMEOUT + 10:
+            if p.poll() is not None:
+                print("p2boot exited", p.returncode, flush=True)
+                break
+            n, path = newest_frame(last)
+            if n is None:
+                time.sleep(0.01)
+                continue
+            im = load(path)
+            if im is None:
+                time.sleep(0.05)
+                continue
+            last = n
+            now = time.time()
+            new_aim, new_hit, log_off = read_aim(LOG, log_off)
+            if new_aim is not None:
+                aim = new_aim
+            hit = new_hit
+            gp = gamepad_overlay(im)
+            prompt = prompt_bubble(im)
+            om = orange_mask(im)
+            opx = int(om.sum())
+            if 300 < opx < 20000 or phase in ("aim", "flight", "win", "dismiss"):
+                orange, blue = grid_pegs(im, om, blue_mask(im))
+            else:
+                orange, blue = [], []
+            if phase == "menus":
+                if gp or (aim is not None and len(orange) >= 5 and len(blue) >= 5):
+                    print(f"flip {n}: board/menu-ready gp={gp} prompt={prompt} aim={aim} pegs={len(orange)}/{len(blue)} ({now-t0:.1f}s) -> tutorial", flush=True)
+                    phase = "tutorial"
+                    action_flip = n
+                    continue
+                if prompt:
+                    if now - last_tap > 0.6:
+                        print(f"flip {n}: menu prompt -> Cross ({now-t0:.1f}s)", flush=True)
+                        ctl(["+0:4000", "+300:0"])
+                        last_tap = now
+                    continue
+                if multiplayer_sub(im):
+                    if now - last_tap > 1.5:
+                        print(f"flip {n}: multiplayer submenu -> Circle back ({now-t0:.1f}s)", flush=True)
+                        ctl(["+0:2000", "+300:0"])
+                        last_tap = now
+                    continue
+                sel = main_menu_sel(im)
+                if sel == "store":
+                    if now - last_tap > 1.6:
+                        print(f"flip {n}: main menu (STORE) -> Up Up Cross ({now-t0:.1f}s)", flush=True)
+                        ctl(["+0:10", "+250:0", "+400:10", "+650:0", "+800:4000", "+1100:0"])
+                        last_tap = now + 0.5
+                    continue
+                if sel == "multi":
+                    if now - last_tap > 1.6:
+                        print(f"flip {n}: main menu (MULTIPLAYER) -> Up Cross ({now-t0:.1f}s)", flush=True)
+                        ctl(["+0:10", "+250:0", "+400:4000", "+700:0"])
+                        last_tap = now + 0.5
+                    continue
+                if sel == "single":
+                    if now - last_tap > 1.6:
+                        print(f"flip {n}: main menu (SINGLE PLAYER) -> Cross ({now-t0:.1f}s)", flush=True)
+                        ctl(["+0:4000", "+300:0"])
+                        last_tap = now + 0.5
+                    continue
+                if now - last_tap > 1.5:
+                    if n % 60 == 0 or last_tap == 0.0:
+                        print(f"flip {n}: menus tap Cross ({now-t0:.1f}s) gp={gp} pegs={len(orange)}/{len(blue)}", flush=True)
+                    ctl(["+0:4000", "+300:0"])
+                    last_tap = now
+                continue
+            if phase == "tutorial":
+                if n <= action_flip + 2 or now < hold_until:
+                    continue
+                if prompt and not bottom_buttons(im):
+                    print(f"flip {n}: tutorial prompt bubble -> Cross", flush=True)
+                    ctl(["+0:4000", "+150:0"])
+                    action_flip = n; hold_until = now + 0.7
+                    continue
+                if gp and not sent_tutorial_hold:
+                    print(f"flip {n}: AIM overlay -> left hold", flush=True)
+                    ctl(["+0:0:0:128", "+1800:0:128:128"])
+                    sent_tutorial_hold = True
+                    action_flip = n; hold_until = now + 2.3
+                    continue
+                if aim is None and not gp:
+                    # Still in the front-end menus (the board has not loaded yet).
+                    store = store_selected(im)
+                    if store:
+                        if now - last_tap > 1.6:
+                            print(f"flip {n}: main menu (STORE selected) -> Up Up Cross ({now-t0:.1f}s)", flush=True)
+                            ctl(["+0:10", "+130:0", "+260:10", "+390:0", "+520:4000", "+650:0"])
+                            last_tap = now + 0.5
+                        continue
+                    if now - last_tap > 1.5:
+                        print(f"flip {n}: menus tap Cross ({now-t0:.1f}s) pegs={len(orange)}/{len(blue)}", flush=True)
+                        ctl(["+0:4000", "+120:0"])
+                        last_tap = now
+                    continue
+                if len(orange) >= 5 and aim is not None:
+                    print(f"flip {n}: tutorial board ready aim={aim} pegs={len(orange)}/{len(blue)} -> aim", flush=True)
+                    phase = "aim"
+                    action_flip = n
+                    continue
+                continue
+            if phase in ("aim", "flight", "win", "dismiss"):
+                # The result screen fades in: its bottom buttons appear before the
+                # yellow plaque and the checkmark. Treat any frame with the result
+                # buttons as a result screen (not a board) and wait for the plaque
+                # before pressing Cross, so the VICTORY score/checkmark is captured
+                # and no ball is fired at the result UI.
+                if result_screen(im) or bottom_buttons(im):
+                    is_win = victory_screen(im)
+                    label = "VICTORY" if is_win else "TRY AGAIN"
+                    if not victory_seen:
+                        victory_seen = now
+                        result_win = is_win
+                        if fired_target is not None:
+                            if fired_target in orange:
+                                misses[fired_target] = misses.get(fired_target, 0) + 1
+                                print(f"flip {n}: target {fired_target} missed (count {misses[fired_target]})", flush=True)
+                            else:
+                                misses.pop(fired_target, None)
+                            fired_target = None
+                        print(f"flip {n}: {label} screen fading in ({now-t0:.1f}s) -> wait then Cross {'NEXT' if is_win else 'RETRY'}", flush=True)
+                    if now - victory_seen > 1.2:
+                        result_win = victory_screen(im)
+                    if not victory_pressed and now - victory_seen > 2.5 and result_screen(im):
+                        rl = "VICTORY" if result_win else "TRY AGAIN"
+                        print(f"flip {n}: {rl} -> Cross {'NEXT' if result_win else 'RETRY'} ({now-t0:.1f}s)", flush=True)
+                        ctl(["+0:4000", "+300:0"])
+                        victory_pressed = True
+                        last_tap = now
+                    continue
+                if victory_seen:
+                    print(f"flip {n}: {'victory' if result_win else 'try again'} dismissed -> {'next level' if result_win else 'tutorial retry'} ({now-t0:.1f}s)", flush=True)
+                    if not result_win:
+                        misses = {}
+                    victory_seen = 0.0
+                    victory_pressed = False
+                    phase = "tutorial"
+                    guide_mode = False
+                    sent_tutorial_hold = False
+                    action_flip = n
+                    hold_until = now + 0.5
+                    shots = 0
+                    pre_counts = None
+                    last_target = None
+                    aim_attempts = 0
+                    settled_ex = None
+                    fired_target = None
+                    continue
+            if phase == "aim":
+                if n <= action_flip + 2 or now < hold_until:
+                    continue
+                if prompt and not bottom_buttons(im):
+                    print(f"flip {n}: prompt bubble during aim -> Cross", flush=True)
+                    ctl(["+0:0:128:128", "+30:4000", "+300:0"])
+                    action_flip = n; hold_until = now + 0.8
+                    continue
+                # A single frame with no orange peg is usually a hit animation
+                # covering the last peg, not a clear; wait for the game's result
+                # screen (plaque + bottom buttons) instead.
+                gd = guide_line(im)
+                if gd is not None:
+                    guide_mode = True
+                if guide_mode:
+                    if gd is None:
+                        continue
+                    target, tgt_peg, why = choose_target(orange, blue, PIVOT_X, PIVOT_Y, 103.0, misses)
+                    if tgt_peg is None:
+                        continue
+                    mean, d, cnt = gd
+                    ex = d[1] * (tgt_peg[0] - mean[0]) - d[0] * (tgt_peg[1] - mean[1])
+                    gdeg = math.degrees(math.atan2(d[0], d[1]))
+                    if last_target != tgt_peg:
+                        last_target = tgt_peg
+                        aim_attempts = 0
+                        settled_ex = None
+                    print(f"flip {n}: guide={gdeg:.1f} dots={cnt} target={tgt_peg} why={why} err={ex:.1f}px pegs={len(orange)}/{len(blue)} shots={shots}", flush=True)
+                    fire_now = False
+                    if abs(ex) <= 6.0:
+                        # Confirm the aim is stationary for one frame before firing;
+                        # firing while the aim still rotates overshoots the target.
+                        if settled_ex is not None and abs(ex - settled_ex) <= 4.0:
+                            fire_now = True
+                        else:
+                            settled_ex = ex
+                            print(f"flip {n}: aim settle err={ex:.1f}px", flush=True)
+                            continue
+                    elif aim_attempts >= 24 and abs(ex) <= 12.0:
+                        fire_now = True
+                    if fire_now:
+                        print(f"flip {n}: FIRE shot {shots+1} (err={ex:.1f}px, attempts={aim_attempts}) pre pegs={len(orange)}/{len(blue)} guide={gdeg:.1f} frame=flip-{n}", flush=True)
+                        ctl(["+0:0:128:128", "+30:4000", "+300:0"])
+                        action_flip = n; fire_flip = n; fire_time = now; last_fire_time = now
+                        hold_until = now + 0.6
+                        pre_counts = (len(orange), len(blue))
+                        shots += 1
+                        aim_attempts = 0
+                        last_target = None
+                        settled_ex = None
+                        fired_target = tgt_peg
+                        shot_absent = False
+                        phase = "flight"
+                        continue
+                    settled_ex = None
+                    direction = "right" if ex > 0 else "left"
+                    val = 255 if ex > 0 else 0
+                    dur = int(max(35, min(350, abs(ex) * 2.2)))
+                    print(f"flip {n}: hold {direction} val={val} dur={dur}ms (err={ex:.1f}px)", flush=True)
+                    ctl([f"+0:0:{val}:128", f"+{dur}:0:128:128"])
+                    action_flip = n; hold_until = now + dur / 1000.0 + 0.20
+                    aim_attempts += 1
+                    continue
+                if aim is None:
+                    continue
+                if rate is None:
+                    if rate_test_start is None:
+                        rate_test_start = aim
+                        rate_test_at = now
+                        print(f"flip {n}: calibrate aim rate from {aim:.1f} deg -> right hold 400ms", flush=True)
+                        ctl(["+0:0:255:128", "+400:0:128:128"])
+                        action_flip = n; hold_until = now + 0.8
+                        continue
+                    if now >= rate_test_at + 0.8:
+                        delta = aim - rate_test_start
+                        if abs(delta) > 2.0:
+                            rate = abs(delta) / 0.4
+                            print(f"flip {n}: aim rate {rate:.1f} deg/s (delta {delta:.1f})", flush=True)
+                        else:
+                            print(f"flip {n}: aim rate test no move (delta {delta:.1f}) -> left hold", flush=True)
+                            ctl(["+0:0:0:128", "+400:0:128:128"])
+                            rate_test_start = aim
+                            rate_test_at = now
+                            hold_until = now + 0.8
+                            action_flip = n
+                        continue
+                    continue
+                target, tgt_peg, why = choose_target(orange, blue, PIVOT_X, PIVOT_Y, 103.0)
+                err = target - aim
+                if last_target != tgt_peg:
+                    last_target = tgt_peg
+                    aim_attempts = 0
+                print(f"flip {n}: aim={aim:.1f} target={target:.1f} peg={tgt_peg} why={why} err={err:.1f} pegs={len(orange)}/{len(blue)} shots={shots}", flush=True)
+                if abs(err) <= TOL or (aim_attempts >= 24 and abs(err) <= 8.0):
+                    print(f"flip {n}: FIRE shot {shots+1} (err={err:.1f}, attempts={aim_attempts}) pre pegs={len(orange)}/{len(blue)} aim={aim:.1f} frame=flip-{n}", flush=True)
+                    ctl(["+0:0:128:128", "+30:4000", "+180:0"])
+                    action_flip = n; fire_flip = n; fire_time = now
+                    hold_until = now + 0.5
+                    pre_counts = (len(orange), len(blue))
+                    shots += 1
+                    aim_attempts = 0
+                    last_target = None
+                    flight_probe_aim = None
+                    flight_probe_done = False
+                    flight_probe_time = now + 4.0
+                    phase = "flight"
+                    continue
+                direction = "right" if err > 0 else "left"
+                val = 255 if err > 0 else 0
+                dur = int(max(30, min(650, abs(err) / rate * 1000.0)))
+                print(f"flip {n}: hold {direction} val={val} dur={dur}ms (err={err:.1f})", flush=True)
+                ctl([f"+0:0:{val}:128", f"+{dur}:0:128:128"])
+                action_flip = n; hold_until = now + dur / 1000.0 + 0.18
+                aim_attempts += 1
+                continue
+            if phase == "dismiss":
+                if n <= action_flip + 2 or now < hold_until:
+                    continue
+                if prompt:
+                    ctl(["+0:0:128:128", "+30:4000", "+300:0"])
+                    action_flip = n; hold_until = now + 0.8
+                    continue
+                print(f"flip {n}: prompt dismissed -> flight", flush=True)
+                phase = "flight"
+                action_flip = n
+                hold_until = now + 0.5
+                flight_probe_time = max(flight_probe_time, now + 3.0)
+                continue
+            if phase == "flight":
+                if n <= action_flip + 2 or now < hold_until:
+                    continue
+                if prompt and not bottom_buttons(im):
+                    print(f"flip {n}: shots-left prompt -> Cross (pegs={len(orange)}/{len(blue)})", flush=True)
+                    ctl(["+0:0:128:128", "+30:4000", "+300:0"])
+                    action_flip = n; hold_until = now + 0.8
+                    phase = "dismiss"
+                    continue
+                gd = guide_line(im)
+                if gd is None:
+                    shot_absent = True
+                    if n % 60 == 0:
+                        print(f"flip {n}: flight wait pegs={len(orange)}/{len(blue)}", flush=True)
+                    continue
+                if not shot_absent:
+                    # The guide line is still drawn: the Cross press has not reached the
+                    # game yet. Do not mistake this for the next ball; re-send the press.
+                    if now - last_fire_time > 1.2:
+                        print(f"flip {n}: shot not launched -> re-fire Cross", flush=True)
+                        ctl(["+0:0:128:128", "+30:4000", "+300:0"])
+                        last_fire_time = now
+                        hold_until = now + 0.5
+                        action_flip = n
+                    continue
+                mean, d, cnt = gd
+                gdeg = math.degrees(math.atan2(d[0], d[1]))
+                if fired_target is not None:
+                    if fired_target in orange:
+                        misses[fired_target] = misses.get(fired_target, 0) + 1
+                        print(f"flip {n}: target {fired_target} missed (count {misses[fired_target]})", flush=True)
+                    else:
+                        misses.pop(fired_target, None)
+                    fired_target = None
+                settled_ex = None
+                print(f"flip {n}: next ball ready (guide={gdeg:.1f} dots={cnt}) post pegs={len(orange)}/{len(blue)} frame=flip-{n} after shot {shots} pre={pre_counts}", flush=True)
+                phase = "aim"
+                guide_mode = True
+                action_flip = n
+                hold_until = now + 0.2
+                rate_test_start = None
+                continue
+            if phase == "win":
+                if n % 10 == 0:
+                    print(f"flip {n}: win/transition gp={gp} prompt={prompt} aim={aim} pegs={len(orange)}/{len(blue)} ({now-win_started:.1f}s)", flush=True)
+                if len(orange) > 0 and now - win_started > 1.0 and guide_line(im) is not None:
+                    print(f"flip {n}: win false positive, orange pegs remain -> aim", flush=True)
+                    phase = "aim"
+                    guide_mode = True
+                    settled_ex = None
+                    action_flip = n
+                    hold_until = now + 0.2
+                    continue
+                if prompt and not bottom_buttons(im):
+                    ctl(["+0:0:128:128", "+30:4000", "+300:0"])
+                    action_flip = n; hold_until = now + 0.8
+                continue
+    finally:
+        try:
+            p.wait(timeout=5)
+        except Exception:
+            p.kill()
+        log.close()
+    print("done", flush=True)
+
+if __name__ == "__main__":
+    main()

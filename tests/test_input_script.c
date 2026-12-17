@@ -298,6 +298,58 @@ int main(void)
         remove(path);
     }
 
+    /* A live control stream longer than the step capacity must keep delivering input:
+     * consumed stick steps are compacted instead of the stream going silent at the cap.
+     * Measured 2026-12-17: the interactive controller's 128-step script filled and every
+     * later fire press was dropped, so the tutorial appeared to softlock after the
+     * shots-left prompt. */
+    {
+        const char *path = "/tmp/p2_input_control_stream_test.txt";
+        remove(path);
+        p2_input_script stream;
+        memset(&stream, 0, sizeof(stream));
+        p2_input_begin(&stream, 0);
+        p2_input_control sc;
+        memset(&sc, 0, sizeof(sc));
+        int wrote = 1;
+        const unsigned cycles = P2_INPUT_MAX_STEPS * 3u;
+        for (unsigned c = 0; c < cycles; c++) {
+            FILE *f = fopen(path, "a");
+            if (!f) {
+                wrote = 0;
+                break;
+            }
+            fputs("+0:0:255:128\n+40:0:128:128\n", f);
+            fclose(f);
+            const unsigned long long t = (unsigned long long)c * 100ull;
+            p2_input_ingest(&stream, &sc, path, US(t));
+            int h = 0;
+            (void)p2_input_mask(&stream, US(t + 20ull), &h);
+            (void)p2_input_mask(&stream, US(t + 60ull), &h);
+        }
+        CHECK(wrote, "the stream test file can be written");
+        CHECK(stream.count <= P2_INPUT_MAX_STEPS,
+              "a long live stream stays within the step array");
+        FILE *f = fopen(path, "a");
+        if (f) {
+            fputs("+0:0:0:128\n+20:0:128:128\n+100:4000\n+200:0\n", f);
+            fclose(f);
+        }
+        const unsigned long long end_t = (unsigned long long)cycles * 100ull;
+        const unsigned added = p2_input_ingest(&stream, &sc, path, US(end_t));
+        CHECK(added == 4, "steps after 3x the capacity are still appended");
+        uint8_t ax[4] = {128, 128, 128, 128};
+        CHECK(p2_input_time_axes(&stream, US(end_t + 10ull), ax) == 1 && ax[0] == 0u,
+              "the newest stick step survives compaction");
+        int ch = 0;
+        CHECK(p2_input_mask(&stream, US(end_t + 100ull), &ch) == 0x4000u,
+              "a press after the capacity was exceeded is delivered");
+        p2_input_report(&stream, 0x4000u);
+        CHECK(p2_input_mask(&stream, US(end_t + 220ull), &ch) == 0u,
+              "the press release after the capacity was exceeded is delivered");
+        remove(path);
+    }
+
     if (g_failures) {
         fprintf(stderr, "input_script: %d failure(s)\n", g_failures);
         return 1;

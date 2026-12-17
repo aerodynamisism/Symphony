@@ -1439,6 +1439,18 @@ persistence. Guest-verified in `work/logs/pp_test.log`: scripted lstick `(0,128)
 live gameplay (BALLJECTOR 9, pegs, ball, hit popups) with 0 refused/SMRD/PS/draw/V#/resource
 errors.
 
+**Live control-stream compaction (2026-12-17 (pt)).** The interactive scripted pad appends steps
+to `P2_PAD_CONTROL` while the game runs; `p2_input_ingest` dropped every step after
+`P2_INPUT_MAX_STEPS` (128) once the buffer filled, which silently removed later Cross presses
+(the tutorial looked softlocked after the first shots). `P2_INPUT_MAX_STEPS` is now 512
+(`src/runtime/modules.h:516`), and `input_compact()` (`src/runtime/modules/p2input.c:83-112`)
+drops the consumed prefix before an append when the buffer is full, keeping the latest overlay
+step, the latest axes-bearing step, the earliest unseen press, `last_step` and `held` and
+re-basing those indices. `tests/test_input_script.c:311-346` streams three capacity cycles and
+checks the newest axes, a press appended after capacity and its release. Guest-verified in
+`work/logs/pt_final.log` / `pt_final_controller.log`: the controller appends 100+ live steps and
+the tutorial plays from boot through board clear to VICTORY and the next-level transition.
+
 **Input consumer traced to MainWidget (2026-12-16 (pq)).** Breakpoints at `0x405d8867` (cap 2)
 hit for lstick axis 0 and 1: `rdi=0x55eb88c972e8` vtable `0x40c2ffb8` (typeinfo `10MainWidget`),
 `rax=0x40302800`. Chain: observer (`GameApp` vtable `0x40c1ebb0`) slot `+0x378` ->
@@ -2224,6 +2236,16 @@ about a `libSceNpWebApi` argument of `-1`, was told it was guest memory, and der
 guest export that a wrapped buffer was writable. `src/runtime/modules.c` now rejects
 `len > UINT64_MAX - addr` first and uses `len ? addr + len - 1 : addr` for the page walk. Status
 `done`; the run that faulted exits 0 after the fix.
+
+**Readable-page check via `process_vm_readv` (2026-12-17 (pt)).** The mapping test in
+`p2_hle_guest_pointer` used `mincore()` (`page_is_mapped`), which reports a `PROT_NONE` guard
+page as mapped; the guest heap has `PROT_NONE` guard pages, so a range that crossed one passed
+the HLE pointer check and the following copy faulted. `src/runtime/modules.c:133-158` now tests
+each page with `page_is_readable()` (`process_vm_readv` of one byte) and walks the range page by
+page in `range_is_readable()`; no mapping or permission is cached because the guest can
+`munmap`/`mprotect` a page later. `tests/test_dispatch.c:227-270` `test_guest_pointer_mapping`
+pins a `munmap` hole and a `PROT_NONE` guard page (rejected) next to a readable neighbour
+(accepted). Status `done`; every (pt) guest run uses the fixed check.
 
 ## libSceGnmDriver: the draw packet, the instance count, and the frame's passes (2026-12-07 (ep))
 
