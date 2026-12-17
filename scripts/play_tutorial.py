@@ -137,7 +137,10 @@ def guide_line(im):
     B = im[:, :, 2].astype(np.int16)
     m = (B > 200) & (R > 85) & (G < 180) & ((B - R) > 25) & ((B - G) > 50)
     m[310:, :] = False; m[:, :540] = False; m[:, 1700:] = False
-    m[:220, 900:1330] = False
+    # No wheel exclusion: the old y<220/x 900..1330 mask cut the first half of
+    # the guide line at steep aim angles (only 3-4 dots left), making the fit
+    # noisy.  The wheel's own blue specks are under the minimum dot size and
+    # the dot-size filter below rejects them.
     comps = []
     for n, x, y, x0, y0, x1, y1 in components(m, 8):
         w = x1 - x0 + 1; h = y1 - y0 + 1
@@ -146,7 +149,10 @@ def guide_line(im):
     # End dots are clipped by the wheel exclusion and the y<310 cut; their
     # centroids bias the PCA line. Prefer only full-size dots when present.
     full = [(x, y) for n, x, y, w, h in comps if n >= 200 and w >= 18 and h >= 18]
-    pts = full if len(full) >= 3 else [(x, y) for n, x, y, w, h in comps]
+    # Guide dots are large discs (~25x22, 300+ pixels). The level-2 HUD has six
+    # fixed 5x6 blue specks (12 pixels each) that formed a false horizontal
+    # "guide line" in the fallback and kept the controller in flight forever.
+    pts = full if len(full) >= 3 else [(x, y) for n, x, y, w, h in comps if n >= 100 and w >= 10 and h >= 10]
     if len(pts) < 3:
         return None
     P = np.array(pts, float)
@@ -158,26 +164,100 @@ def guide_line(im):
         d = -d
     return mean, d, len(pts)
 
-GRID_ROWS = [(337, [645, 730, 815, 900, 985, 1070, 1155, 1238, 1325, 1409, 1494, 1580]),
-             (398, [604, 686, 773, 860, 943, 1028, 1114, 1197, 1284, 1366, 1452, 1536, 1620]),
-             (470, [645, 730, 815, 900, 985, 1070, 1155, 1238, 1325, 1409, 1494, 1580]),
-             (537, [604, 686, 773, 860, 943, 1028, 1114, 1197, 1284, 1366, 1452, 1536, 1622]),
-             (612, [645, 730, 815, 900, 985, 1070, 1155, 1238, 1325, 1409, 1494, 1580]),
-             (695, [604, 686, 773, 860, 943, 1028, 1114, 1197, 1284, 1366, 1452, 1536, 1624])]
+def detect_pegs(im, kind):
+    """Find pegs by shape and colour, independent of the board's peg layout.
+
+    The tutorial's first board lays its pegs on a hex grid, but the second
+    board places them along curved rails, so a fixed grid misses most pegs.
+    A peg is a circular disc of one colour: orange pegs have a dark red ring
+    around a dark red centre (216,44,0), blue pegs a dark blue centre
+    (74,134,239).  The rails use the same hues but brighter centres
+    (255,147,46 and 79,196,255), so the centre colour separates them.  Two
+    fragments of one peg (a ring split by its emblem) are merged when their
+    centroids are within 20 px."""
+    R = im[:, :, 0].astype(np.int16)
+    G = im[:, :, 1].astype(np.int16)
+    B = im[:, :, 2].astype(np.int16)
+    if kind == "orange":
+        m = (R > 160) & (G < 110) & (B < 70) & ((R - G) > 110) & ((R - B) > 130)
+    else:
+        m = (B > 190) & (R < 110) & (G > 90) & (G < 180) & ((B - G) > 50) & ((B - R) > 110)
+    m[:270, :] = False; m[720:, :] = False; m[:, :540] = False; m[:, 1700:] = False
+    cs = [(n, x, y, x0, y0, x1, y1) for n, x, y, x0, y0, x1, y1 in components(m, 40) if n >= 60]
+    used = [False] * len(cs)
+    out = []
+    for i in range(len(cs)):
+        if used[i]:
+            continue
+        group = []
+        q = [i]
+        used[i] = True
+        while q:
+            j = q.pop()
+            group.append(cs[j])
+            gx, gy = cs[j][1], cs[j][2]
+            for k, d in enumerate(cs):
+                if not used[k] and math.hypot(d[1] - gx, d[2] - gy) < 20:
+                    used[k] = True
+                    q.append(k)
+        n = sum(c[0] for c in group)
+        x0 = min(c[3] for c in group); y0 = min(c[4] for c in group)
+        x1 = max(c[5] for c in group); y1 = max(c[6] for c in group)
+        w = x1 - x0 + 1; h = y1 - y0 + 1
+        if w < 14 or h < 14 or w > 48 or h > 48 or n < 90:
+            continue
+        if w / h < 0.72 or w / h > 1.4:
+            continue
+        cx = (x0 + x1) / 2.0; cy = (y0 + y1) / 2.0
+        ix, iy = int(cx), int(cy)
+        reg = im[iy - 3:iy + 4, ix - 3:ix + 4].reshape(-1, 3).mean(axis=0)
+        if kind == "orange":
+            if not (reg[0] > 150 and reg[1] < 100 and reg[2] < 70):
+                continue
+        else:
+            if not (reg[2] > 190 and reg[1] < 180 and reg[0] < 110):
+                continue
+        out.append((int(round(cx / 2.0)) * 2, int(round(cy / 2.0)) * 2))
+    return out
 
 def grid_pegs(im, om, bm):
-    orange, blue = [], []
-    for y, xs in GRID_ROWS:
-        for x in xs:
-            y0, y1 = max(0, y - 18), min(im.shape[0], y + 18)
-            x0, x1 = max(0, x - 18), min(im.shape[1], x + 18)
-            o = int(om[y0:y1, x0:x1].sum())
-            b = int(bm[y0:y1, x0:x1].sum())
-            if o > 100:
-                orange.append((x, y))
-            elif b > 100:
-                blue.append((x, y))
-    return orange, blue
+    return detect_pegs(im, "orange"), detect_pegs(im, "blue")
+
+def track_pegs(state, kind, dets):
+    """Keep a peg list stable across frames.  A detection that flickers for a
+    frame or two stays at its averaged position; a peg that disappears (hit)
+    is dropped after 3 frames."""
+    pegs = state.get(kind, [])
+    used = [False] * len(pegs)
+    for x, y in dets:
+        best = None
+        for i, p in enumerate(pegs):
+            if used[i]:
+                continue
+            d = math.hypot(p[0] - x, p[1] - y)
+            if d < 16 and (best is None or d < best[0]):
+                best = (d, i)
+        if best is not None:
+            p = pegs[best[1]]
+            used[best[1]] = True
+            p[0] = int(round((0.7 * p[0] + 0.3 * x) / 2.0)) * 2
+            p[1] = int(round((0.7 * p[1] + 0.3 * y) / 2.0)) * 2
+            p[2] = 0
+        else:
+            pegs.append([x, y, 0])
+            used.append(True)
+    out = []
+    keep = []
+    for i, p in enumerate(pegs):
+        if used[i]:
+            out.append((p[0], p[1]))
+            keep.append(p)
+        elif p[2] < 2:
+            p[2] += 1
+            out.append((p[0], p[1]))
+            keep.append(p)
+    state[kind] = keep
+    return out
 
 def gamepad_overlay(im):
     reg = im[620:1000, 240:620]
@@ -249,7 +329,37 @@ def prompt_bubble(im):
     cyan = ((R > 150) & (R < 235) & (G > 200) & (B > 210) & ((B - R) > 10)).mean()
     return float(cyan) > 0.5
 
-def choose_target(orange, blue, px, py, limit_deg, misses=None):
+WALL_L = 548.0
+WALL_R = 1690.0
+
+def aim_point(peg, misses):
+    """Return the screen point whose guide line should be aimed at.
+
+    A peg hidden behind the rails cannot be hit by a straight line from the
+    launcher: the ball hits the rail blocks first (level 2's last orange peg
+    sits under the right rail).  After two direct misses, try wall-bank shots:
+    mirror the peg across the right or left wall so the ball bounces off the
+    wall and comes back to the peg from below the rail."""
+    m = misses.get(peg, 0) if misses else 0
+    if m < 2:
+        return peg, "direct"
+    px, py = peg
+    modes = [
+        (2 * WALL_R - px, py, "bankR"),
+        (2 * WALL_L - px, py, "bankL"),
+        (2 * WALL_R - px, py + 40, "bankR2"),
+        (2 * WALL_L - px, py + 40, "bankL2"),
+        (2 * WALL_R - px - 70, py, "bankR3"),
+        (2 * WALL_L - px + 70, py, "bankL3"),
+    ]
+    vx, vy, label = modes[(m - 2) % len(modes)]
+    ang = math.degrees(math.atan2(vx - PIVOT_X, vy - PIVOT_Y))
+    if abs(ang) > 100.0:
+        lim = 100.0 if ang > 0 else -100.0
+        vx = PIVOT_X + math.tan(math.radians(lim)) * (vy - PIVOT_Y)
+    return (vx, vy), label
+
+def choose_target(orange, blue, px, py, limit_deg, misses=None, prefer=None):
     allp = orange + blue
     best = None
     for (ox, oy) in orange:
@@ -273,6 +383,8 @@ def choose_target(orange, blue, px, py, limit_deg, misses=None):
                         nearest = (qdist, (qx, qy))
             clear = nearest is None
             score = (100 if clear else 15) + nb * 8 - dist / 20 - pen
+            if prefer is not None and (ox, oy) == prefer:
+                score += 40  # sticky target: do not flip between pegs on detection noise
             cand = (score, ang, (ox, oy), "clear" if clear else "blocked")
         if best is None or cand[0] > best[0]:
             best = cand
@@ -349,6 +461,7 @@ def main():
     victory_seen = 0.0
     victory_pressed = False
     result_win = False
+    peg_track = {}
     misses = {}
     fired_target = None
     settled_ex = None
@@ -377,7 +490,9 @@ def main():
             om = orange_mask(im)
             opx = int(om.sum())
             if 300 < opx < 20000 or phase in ("aim", "flight", "win", "dismiss"):
-                orange, blue = grid_pegs(im, om, blue_mask(im))
+                raw_orange, raw_blue = grid_pegs(im, om, blue_mask(im))
+                orange = track_pegs(peg_track, "orange", raw_orange)
+                blue = track_pegs(peg_track, "blue", raw_blue)
             else:
                 orange, blue = [], []
             if phase == "menus":
@@ -490,6 +605,7 @@ def main():
                     print(f"flip {n}: {'victory' if result_win else 'try again'} dismissed -> {'next level' if result_win else 'tutorial retry'} ({now-t0:.1f}s)", flush=True)
                     if not result_win:
                         misses = {}
+                    peg_track = {}
                     victory_seen = 0.0
                     victory_pressed = False
                     phase = "tutorial"
@@ -521,17 +637,18 @@ def main():
                 if guide_mode:
                     if gd is None:
                         continue
-                    target, tgt_peg, why = choose_target(orange, blue, PIVOT_X, PIVOT_Y, 103.0, misses)
+                    target, tgt_peg, why = choose_target(orange, blue, PIVOT_X, PIVOT_Y, 103.0, misses, last_target)
                     if tgt_peg is None:
                         continue
                     mean, d, cnt = gd
-                    ex = d[1] * (tgt_peg[0] - mean[0]) - d[0] * (tgt_peg[1] - mean[1])
+                    aim_pt, bank = aim_point(tgt_peg, misses)
+                    ex = d[1] * (aim_pt[0] - mean[0]) - d[0] * (aim_pt[1] - mean[1])
                     gdeg = math.degrees(math.atan2(d[0], d[1]))
                     if last_target != tgt_peg:
                         last_target = tgt_peg
                         aim_attempts = 0
                         settled_ex = None
-                    print(f"flip {n}: guide={gdeg:.1f} dots={cnt} target={tgt_peg} why={why} err={ex:.1f}px pegs={len(orange)}/{len(blue)} shots={shots}", flush=True)
+                    print(f"flip {n}: guide={gdeg:.1f} dots={cnt} target={tgt_peg} why={why}/{bank} err={ex:.1f}px pegs={len(orange)}/{len(blue)} shots={shots}", flush=True)
                     fire_now = False
                     if abs(ex) <= 6.0:
                         # Confirm the aim is stationary for one frame before firing;
@@ -542,7 +659,7 @@ def main():
                             settled_ex = ex
                             print(f"flip {n}: aim settle err={ex:.1f}px", flush=True)
                             continue
-                    elif aim_attempts >= 24 and abs(ex) <= 12.0:
+                    elif aim_attempts >= 18 and abs(ex) <= 16.0:
                         fire_now = True
                     if fire_now:
                         print(f"flip {n}: FIRE shot {shots+1} (err={ex:.1f}px, attempts={aim_attempts}) pre pegs={len(orange)}/{len(blue)} guide={gdeg:.1f} frame=flip-{n}", flush=True)
