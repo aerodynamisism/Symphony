@@ -18,7 +18,9 @@
 
 #include "runtime/modules.h"
 
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* "ms:mask,ms:mask,..." with up to P2_INPUT_MAX_STEPS (128) steps; each field is decimal
  * milliseconds, then a hex mask. A malformed field ends the parse, which is what the inline version
@@ -70,6 +72,125 @@ unsigned p2_input_parse(p2_input_script *s, const char *spec)
     s->last_step = -1;
     s->last_mask = 0;
     return s->count;
+}
+
+/* One more step at the end of the script. Returns 0 when the script is full. */
+static unsigned input_append(p2_input_script *s, unsigned ms, uint32_t mask, int have_axes,
+                             uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry)
+{
+    if (!s || s->count >= P2_INPUT_MAX_STEPS)
+        return 0;
+    p2_input_step *st = &s->steps[s->count++];
+    st->ms = ms;
+    st->mask = mask;
+    st->lx = have_axes ? lx : 128u;
+    st->ly = have_axes ? ly : 128u;
+    st->rx = have_axes ? rx : 128u;
+    st->ry = have_axes ? ry : 128u;
+    st->has_axes = have_axes ? 1 : 0;
+    st->seen = 0;
+    if (have_axes)
+        s->axis_enabled = 1;
+    return 1;
+}
+
+/* Append the complete lines the controller wrote since the previous call. A line is
+ * `ms:mask[:lx:ly[:rx:ry]]`, or `+delay_ms:...` anchored at this call's elapsed time; blank lines
+ * and `#` comments are skipped. A partial trailing line stays in `c->pending` for the next call. */
+unsigned p2_input_ingest(p2_input_script *s, p2_input_control *c, const char *path, uint64_t now_us)
+{
+    if (!s || !c || !path || !path[0])
+        return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return 0;
+    }
+    const long size = ftell(f);
+    if (size < 0) {
+        fclose(f);
+        return 0;
+    }
+    if ((unsigned long long)size < c->offset) { /* truncated or replaced: start again */
+        c->offset = 0;
+        c->pending_len = 0;
+    }
+    if (fseek(f, (long)c->offset, SEEK_SET) != 0) {
+        fclose(f);
+        return 0;
+    }
+    char buf[1024];
+    const size_t got = fread(buf, 1, sizeof(buf), f);
+    fclose(f);
+    if (!got)
+        return 0;
+    c->offset += got;
+    char work[sizeof(c->pending) + sizeof(buf)];
+    size_t wl = 0;
+    if (c->pending_len) {
+        memcpy(work, c->pending, c->pending_len);
+        wl = c->pending_len;
+    }
+    memcpy(work + wl, buf, got);
+    wl += got;
+    const unsigned long long elapsed = p2_input_elapsed_ms(s, now_us);
+    unsigned appended = 0;
+    size_t pos = 0;
+    while (pos < wl) {
+        const char *nl = memchr(work + pos, '\n', wl - pos);
+        if (!nl)
+            break;
+        const size_t len = (size_t)(nl - (work + pos));
+        char line[256];
+        const size_t keep = len < sizeof(line) - 1 ? len : sizeof(line) - 1;
+        memcpy(line, work + pos, keep);
+        line[keep] = 0;
+        pos += len + 1;
+        char *p = line;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (!*p || *p == '#')
+            continue;
+        const int relative = (*p == '+');
+        if (relative)
+            p++;
+        char *end = NULL;
+        const unsigned long val = strtoul(p, &end, 10);
+        if (end == p || *end != ':')
+            continue;
+        const unsigned long mask = strtoul(end + 1, &end, 16);
+        uint8_t lx = 128u, ly = 128u, rx = 128u, ry = 128u;
+        int have_axes = 0;
+        if (*end == ':') {
+            uint8_t *dst[4] = {&lx, &ly, &rx, &ry};
+            have_axes = 1;
+            for (unsigned i = 0; i < 4u && *end == ':'; i++) {
+                end++;
+                char *field_end = NULL;
+                const unsigned long a = strtoul(end, &field_end, 10);
+                if (field_end == end)
+                    break;
+                *dst[i] = (uint8_t)(a > 255ul ? 255ul : a);
+                end = field_end;
+            }
+        }
+        const unsigned long ms =
+            relative ? (unsigned long)(elapsed + val) : val;
+        if (input_append(s, (unsigned)ms, (uint32_t)mask, have_axes, lx, ly, rx, ry))
+            appended++;
+    }
+    if (pos < wl) {
+        size_t rem = wl - pos;
+        if (rem > sizeof(c->pending))
+            rem = sizeof(c->pending);
+        memcpy(c->pending, work + pos, rem);
+        c->pending_len = (unsigned)rem;
+    } else {
+        c->pending_len = 0;
+    }
+    return appended;
 }
 
 void p2_input_begin(p2_input_script *s, uint64_t t0_us)

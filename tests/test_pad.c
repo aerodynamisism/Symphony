@@ -166,11 +166,25 @@ int main(void)
     check(data[P2_PAD_OFF_ANALOG + 0] == 0 && data[P2_PAD_OFF_ANALOG + 1] == 0,
           "released SDL3 triggers read 0");
 
+    /* P2_PAD_SCRIPT_ONLY: a scripted run ignores the host keyboard and gamepad, so a real
+     * controller on the machine cannot inject buttons into the guest. */
+    setenv("P2_PAD_SCRIPT_ONLY", "1", 1);
+    p2_pad_test_set_key(P2_K_CROSS, 1);
+    p2_pad_test_set_gamepad(P2_PAD_BTN_CIRCLE, -32768, 32767, 32767, -32768, 32767, 0);
+    p2_pad_build_data(data, 11);
+    check(buttons_of(data) == 0, "P2_PAD_SCRIPT_ONLY ignores host keyboard and gamepad");
+    check(data[P2_PAD_OFF_LSTICK + 0] == 128 && data[P2_PAD_OFF_LSTICK + 1] == 128 &&
+              data[P2_PAD_OFF_RSTICK + 0] == 128 && data[P2_PAD_OFF_RSTICK + 1] == 128,
+          "P2_PAD_SCRIPT_ONLY keeps the sticks centred");
+    p2_pad_test_set_key(P2_K_CROSS, 0);
+    p2_pad_test_set_gamepad(0, 0, 0, 0, 0, 0, 0);
+
     /* Scripted press: the overlay sets the guest's Cross bit at 18000 ms, with the
-     * pad reported connected. */
+     * pad reported connected; it still works in script-only mode. */
     p2_pad_build_data(data, t0 + 18001000ull);
     check((buttons_of(data) & P2_PAD_BTN_CROSS) != 0, "scripted 18000 ms step raises Cross");
     check(data[P2_PAD_OFF_CONNECTED] == 1, "scripted press keeps the pad connected");
+    unsetenv("P2_PAD_SCRIPT_ONLY");
     unsetenv("P2_PAD_SCRIPT");
 
     if (failures) {

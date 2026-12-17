@@ -49,6 +49,13 @@ target_link_libraries(test_breakpoint PRIVATE p2core)
 p2_warnings(test_breakpoint)
 add_test(NAME breakpoint COMMAND test_breakpoint)
 
+# The range write watch's single-step state is per thread: two threads faulting on a watched page
+# each take back their own step instead of clearing the other's (exit 133, pass pq).
+add_executable(test_watch_step test_watch_step.c)
+target_link_libraries(test_watch_step PRIVATE p2core)
+p2_warnings(test_watch_step)
+add_test(NAME watch_step COMMAND test_watch_step)
+
 add_executable(test_front_retry test_front_retry.c)
 target_link_libraries(test_front_retry PRIVATE p2core)
 p2_warnings(test_front_retry)

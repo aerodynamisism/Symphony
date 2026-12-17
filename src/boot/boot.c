@@ -492,13 +492,40 @@ typedef struct {
 static p2_write_range g_write_ranges[P2_WRITE_RANGES];
 /* The store whose value is read back after it runs: one instruction is single-stepped, then the
  * destination word is read and printed, and the page is protected again so later stores are seen. */
-static int g_range_step = -1;
-static uintptr_t g_range_step_addr;
+static __thread int g_range_step = -1;
+static __thread uintptr_t g_range_step_addr;
 /* The page a repeat watch re-protects after a store that is *outside* its span: that store is let
  * through by a one-instruction window (page read/write, TF set) and the page goes read-only again on
- * the trap, so the watched field keeps its traps while the page's other fields still run. */
-static int g_range_page_step = -1;
-static uintptr_t g_range_page_addr;
+ * the trap, so the watched field keeps its traps while the page's other fields still run.
+ *
+ * This state is per thread. A guest can fault on a watched page from two threads at once (the
+ * default `app lifecycle +0x1e0` watch covers a page a host mutex allocation also lands on); with
+ * one shared slot the second fault overwrote or cleared the first thread's step, and the first
+ * thread's single-step trap fell through as a fatal signal (exit 133, 2026-12-16 (pq): host
+ * pthread_mutex_lock on the watched page while the guest locked ResStreamsManager's mutex). */
+static __thread int g_range_page_step = -1;
+static __thread uintptr_t g_range_page_addr;
+
+/* The single-step state accessors, used by the handler below and by the two-thread regression test
+ * (tests/test_watch_step.c). Each thread owns its slot, so a trap can only clear its own step. */
+void p2_range_page_step_set(int i, uintptr_t page)
+{
+    g_range_page_step = i;
+    g_range_page_addr = page;
+}
+
+int p2_range_page_step_take(int *i, uintptr_t *page)
+{
+    if (g_range_page_step < 0)
+        return 0;
+    if (i)
+        *i = g_range_page_step;
+    if (page)
+        *page = g_range_page_addr;
+    g_range_page_step = -1;
+    g_range_page_addr = 0;
+    return 1;
+}
 unsigned p2_watch_write_range(uintptr_t addr, uint64_t len, const char *tag);
 void p2_watch_write_range_stop(void);
 
@@ -4381,14 +4408,16 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
         mprotect((void *)g_code_count_page, 0x1000, PROT_READ);
         return;
     }
-    if (sig == SIGTRAP && g_range_page_step >= 0) {
-        const int i = g_range_page_step;
-        g_range_page_step = -1;
+    int range_step = -1;
+    uintptr_t range_step_page = 0;
+    if (sig == SIGTRAP && p2_range_page_step_take(&range_step, &range_step_page)) {
         uc->uc_mcontext.gregs[REG_EFL] &= ~0x100;
-        if (g_write_ranges[i].armed && g_write_ranges[i].repeat && g_write_ranges[i].stores < 64)
-            mprotect((void *)g_range_page_addr, 4096, PROT_READ);
-        else if (g_write_ranges[i].armed)
-            mprotect((void *)g_range_page_addr, 4096, PROT_READ | PROT_WRITE);
+        if (range_step >= 0 && range_step < P2_WRITE_RANGES &&
+            g_write_ranges[range_step].armed && g_write_ranges[range_step].repeat &&
+            g_write_ranges[range_step].stores < 64)
+            mprotect((void *)range_step_page, 4096, PROT_READ);
+        else
+            mprotect((void *)range_step_page, 4096, PROT_READ | PROT_WRITE);
         return;
     }
     if (sig == SIGTRAP && g_range_step >= 0) {
@@ -4583,8 +4612,7 @@ P2_NO_STACK_PROTECTOR static void fault_handler(int sig, siginfo_t *si, void *ct
                      * field keeps trapping while the page's other fields keep running. */
                     mprotect((void *)page, 4096, PROT_READ | PROT_WRITE);
                     uc->uc_mcontext.gregs[REG_EFL] |= 0x100;
-                    g_range_page_step = i;
-                    g_range_page_addr = page;
+                    p2_range_page_step_set(i, page);
                     fs_set(host);
                     return;
                 }

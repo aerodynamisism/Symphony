@@ -237,10 +237,20 @@ static int handle_is_open(uint64_t handle)
  * reader (finding no keyboard) overwrote it with 0; on a host with no readable keyboard
  * a scripted run likewise reported connected=0 while carrying buttons. Called with the
  * lock held. */
+/* `P2_PAD_SCRIPT_ONLY=1`: a scripted run ignores the host keyboard and gamepad, so a real
+ * controller used on the same machine cannot inject buttons into the guest (measured 2026-12-16
+ * (pq): a host gamepad's Circle/Options opened the tutorial pause menu during a scripted run). */
+static int pad_script_only(void)
+{
+    const char *v = getenv("P2_PAD_SCRIPT_ONLY");
+    return v && v[0] && v[0] != '0';
+}
+
 static int pad_connected_locked(void)
 {
     const char *script = getenv("P2_PAD_SCRIPT");
-    int scripted = script && script[0];
+    const char *control = getenv("P2_PAD_CONTROL");
+    int scripted = (script && script[0]) || (control && control[0]);
     if (g_pad.keyboard_connected || g_pad.gamepad_connected || scripted)
         return 1;
     return 0;
@@ -255,6 +265,7 @@ static int pad_connected_locked(void)
  * `tests/test_input_script.c` drives it with the step list and the read numbers a real run printed.
  * This file owns the parse-once flag and the lock only. */
 static p2_input_script g_script_st;
+static p2_input_control g_script_control; /* P2_PAD_CONTROL read offset and partial line */
 static int g_script_parsed;
 
 static void p2_pad_script_seen(uint32_t mask)
@@ -296,24 +307,32 @@ void p2_pad_build_data(uint8_t *data, uint64_t now_us)
     memset(data, 0, P2_PAD_DATA_SIZE);
     const unsigned char *k = g_pad.keys;
     uint32_t buttons = 0;
-    for (size_t i = 0; i < sizeof(kKeyButtons) / sizeof(kKeyButtons[0]); i++)
-        if (kKeyButtons[i].button && k[kKeyButtons[i].slot])
-            buttons |= kKeyButtons[i].button;
-    buttons |= p2_pad_test_mask();
+    const int script_only = pad_script_only();
+    /* Centred sticks are the default when no host source is read. */
+    data[P2_PAD_OFF_LSTICK + 0] = 128;
+    data[P2_PAD_OFF_LSTICK + 1] = 128;
+    data[P2_PAD_OFF_RSTICK + 0] = 128;
+    data[P2_PAD_OFF_RSTICK + 1] = 128;
+    if (!script_only) {
+        for (size_t i = 0; i < sizeof(kKeyButtons) / sizeof(kKeyButtons[0]); i++)
+            if (kKeyButtons[i].button && k[kKeyButtons[i].slot])
+                buttons |= kKeyButtons[i].button;
+        buttons |= p2_pad_test_mask();
+        /* Left stick: WASD; right stick: IJKL. A DS4 stick reports up/left as 0 and
+         * down/right as 255, so that is what the keyboard directions say. */
+        data[P2_PAD_OFF_LSTICK + 0] = (uint8_t)(k[P2_K_D] ? 255 : k[P2_K_A] ? 0 : 128);
+        data[P2_PAD_OFF_LSTICK + 1] = (uint8_t)(k[P2_K_S] ? 255 : k[P2_K_W] ? 0 : 128);
+        data[P2_PAD_OFF_RSTICK + 0] = (uint8_t)(k[P2_K_L] ? 255 : k[P2_K_J] ? 0 : 128);
+        data[P2_PAD_OFF_RSTICK + 1] = (uint8_t)(k[P2_K_K] ? 255 : k[P2_K_I] ? 0 : 128);
+    }
     data[P2_PAD_OFF_BUTTONS + 0] = (uint8_t)(buttons & 0xffu);
     data[P2_PAD_OFF_BUTTONS + 1] = (uint8_t)((buttons >> 8) & 0xffu);
     data[P2_PAD_OFF_BUTTONS + 2] = (uint8_t)((buttons >> 16) & 0xffu);
     data[P2_PAD_OFF_BUTTONS + 3] = (uint8_t)((buttons >> 24) & 0xffu);
-    /* Left stick: WASD; right stick: IJKL. A DS4 stick reports up/left as 0 and
-     * down/right as 255, so that is what the keyboard directions say. */
-    data[P2_PAD_OFF_LSTICK + 0] = (uint8_t)(k[P2_K_D] ? 255 : k[P2_K_A] ? 0 : 128);
-    data[P2_PAD_OFF_LSTICK + 1] = (uint8_t)(k[P2_K_S] ? 255 : k[P2_K_W] ? 0 : 128);
-    data[P2_PAD_OFF_RSTICK + 0] = (uint8_t)(k[P2_K_L] ? 255 : k[P2_K_J] ? 0 : 128);
-    data[P2_PAD_OFF_RSTICK + 1] = (uint8_t)(k[P2_K_K] ? 255 : k[P2_K_I] ? 0 : 128);
     /* A real gamepad overrides the keyboard for the axes and buttons it drives: its
      * own report is the truth for those, and the keyboard keeps working for the
      * axes the pad does not expose. */
-    if (g_pad.gamepad) {
+    if (!script_only && g_pad.gamepad) {
         buttons |= g_pad.gp_buttons;
         data[P2_PAD_OFF_BUTTONS + 0] = (uint8_t)(buttons & 0xffu);
         data[P2_PAD_OFF_BUTTONS + 1] = (uint8_t)((buttons >> 8) & 0xffu);
@@ -357,12 +376,25 @@ void p2_pad_build_data(uint8_t *data, uint64_t now_us)
     {
         if (!g_script_parsed) {
             g_script_parsed = 1;
+            memset(&g_script_control, 0, sizeof(g_script_control));
             const char *v = getenv("P2_PAD_SCRIPT");
             const unsigned n = p2_input_parse(&g_script_st, v);
             p2_input_begin(&g_script_st, now_us);
             if (n)
                 fprintf(stderr, "[hle] libScePad: scripted input %u step(s), first at %u ms\n", n,
                         g_script_st.steps[0].ms);
+        }
+        /* P2_PAD_CONTROL: appended lines from the live controller become new steps on this read. */
+        {
+            const char *control = getenv("P2_PAD_CONTROL");
+            if (control && control[0]) {
+                const unsigned added =
+                    p2_input_ingest(&g_script_st, &g_script_control, control, now_us);
+                if (added)
+                    fprintf(stderr,
+                            "[hle] libScePad: control appended %u step(s), total %u\n", added,
+                            g_script_st.count);
+            }
         }
         (void)p2_pad_script_ensure; /* keeps the shared helper referenced */
         if (g_script_st.count) {
@@ -446,16 +478,18 @@ uint32_t p2_pad_current_buttons(void)
     uint32_t buttons = 0;
     pthread_mutex_lock(&g_pad.lock);
     const unsigned char *k = g_pad.keys;
-    for (size_t i = 0; i < sizeof(kKeyButtons) / sizeof(kKeyButtons[0]); i++)
-        if (kKeyButtons[i].button && k[kKeyButtons[i].slot])
-            buttons |= kKeyButtons[i].button;
-    buttons |= p2_pad_test_mask();
-    if (g_pad.gamepad) {
-        buttons |= g_pad.gp_buttons;
-        if (g_pad.gp_lt >= P2_PAD_TRIGGER_CLICK)
-            buttons |= P2_PAD_BTN_L2;
-        if (g_pad.gp_rt >= P2_PAD_TRIGGER_CLICK)
-            buttons |= P2_PAD_BTN_R2;
+    if (!pad_script_only()) {
+        for (size_t i = 0; i < sizeof(kKeyButtons) / sizeof(kKeyButtons[0]); i++)
+            if (kKeyButtons[i].button && k[kKeyButtons[i].slot])
+                buttons |= kKeyButtons[i].button;
+        buttons |= p2_pad_test_mask();
+        if (g_pad.gamepad) {
+            buttons |= g_pad.gp_buttons;
+            if (g_pad.gp_lt >= P2_PAD_TRIGGER_CLICK)
+                buttons |= P2_PAD_BTN_L2;
+            if (g_pad.gp_rt >= P2_PAD_TRIGGER_CLICK)
+                buttons |= P2_PAD_BTN_R2;
+        }
     }
     if (!g_script_parsed) {
         g_script_parsed = 1;

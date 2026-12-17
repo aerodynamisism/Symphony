@@ -249,6 +249,55 @@ int main(void)
     m = p2_input_mask(&queued, US(5003), &holding);
     CHECK(m == 0, "the queued taps are done after the second pulse");
 
+    /* P2_PAD_CONTROL: lines appended by a live controller become steps without disturbing the
+     * earlier ones; relative delays anchor at the read that ingests them, and a line split across
+     * two reads completes once. */
+    {
+        const char *path = "/tmp/p2_input_control_test.txt";
+        remove(path);
+        FILE *f = fopen(path, "w");
+        if (f) {
+            fputs("+0:4000:0:128\n+300:0\n+500:4000", f); /* last line has no newline yet */
+            fclose(f);
+        }
+        p2_input_script ctl;
+        memset(&ctl, 0, sizeof(ctl));
+        p2_input_parse(&ctl, "");
+        p2_input_begin(&ctl, 0); /* the control step times below are script-elapsed ms */
+        p2_input_control cc;
+        memset(&cc, 0, sizeof(cc));
+        unsigned added = p2_input_ingest(&ctl, &cc, path, US(2000));
+        CHECK(added == 2 && ctl.count == 2, "two complete control lines append two steps");
+        CHECK(ctl.steps[0].ms == 2000u && ctl.steps[0].mask == 0x4000u &&
+                  ctl.steps[0].has_axes == 1 && ctl.steps[0].lx == 0u && ctl.steps[0].ly == 128u,
+              "a +delay line anchors at the ingest read and keeps its axes");
+        CHECK(ctl.steps[1].ms == 2300u && ctl.steps[1].mask == 0u && ctl.steps[1].has_axes == 0,
+              "the second relative line lands 300 ms after the read");
+        f = fopen(path, "a");
+        if (f) {
+            fputs("\n", f);
+            fclose(f);
+        }
+        added = p2_input_ingest(&ctl, &cc, path, US(2500));
+        CHECK(added == 1 && ctl.count == 3, "a line split across reads completes exactly once");
+        CHECK(ctl.steps[2].ms == 3000u && ctl.steps[2].mask == 0x4000u,
+              "the completed trailing line keeps its delay from the completing read");
+        f = fopen(path, "a");
+        if (f) {
+            fputs("# skip me\n3500:10:255:128\n", f);
+            fclose(f);
+        }
+        added = p2_input_ingest(&ctl, &cc, path, US(2600));
+        CHECK(added == 1 && ctl.count == 4, "comments are skipped and an absolute step appends");
+        CHECK(ctl.steps[3].ms == 3500u && ctl.steps[3].mask == 0x10u &&
+                  ctl.steps[3].has_axes == 1 && ctl.steps[3].lx == 255u,
+              "the absolute step keeps its time, mask and axes");
+        int ch = 0;
+        CHECK(p2_input_mask(&ctl, US(2000), &ch) == 0x4000u,
+              "an appended press is delivered at its time");
+        remove(path);
+    }
+
     if (g_failures) {
         fprintf(stderr, "input_script: %d failure(s)\n", g_failures);
         return 1;

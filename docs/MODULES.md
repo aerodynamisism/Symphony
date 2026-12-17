@@ -1430,6 +1430,34 @@ The gamepad path remains fully functional as before (see `libScePad`). Mouse sup
 
 Sticks are digital: 0 or 255 in the held direction, 128 (centre) otherwise.
 
+**Scripted input timeline and axis persistence (2026-12-16 (pp)).** `p2_input_parse` in
+`src/runtime/modules/p2input.c` now caps at `P2_INPUT_MAX_STEPS 128` (was 32) and tracks
+per-step `has_axes`. `p2_input_time_axes` keeps the previous stick axes on button and release
+steps. Unit tests `tests/test_input_script.c:72-94,123-138` pin the 40-step/128-step cap and axis
+persistence. Guest-verified in `work/logs/pp_test.log`: scripted lstick `(0,128)` at 144.489 s,
+`(255,128)` at 152.002 s, Cross at 160.047 s, release at 164.315 s; state 3 via `0x402f7408`,
+live gameplay (BALLJECTOR 9, pegs, ball, hit popups) with 0 refused/SMRD/PS/draw/V#/resource
+errors.
+
+**Input consumer traced to MainWidget (2026-12-16 (pq)).** Breakpoints at `0x405d8867` (cap 2)
+hit for lstick axis 0 and 1: `rdi=0x55eb88c972e8` vtable `0x40c2ffb8` (typeinfo `10MainWidget`),
+`rax=0x40302800`. Chain: observer (`GameApp` vtable `0x40c1ebb0`) slot `+0x378` ->
+`0x404b7020` -> `0x405d8830` (loads `app+0x100` = MainWidget, tail-jumps vtable `+0x260`). At
+`0x40302800` an event record is built (type `0xe`, typeinfo `0x40c2e750`, axis id in `esi`,
+normalized value in `xmm0`, gamepad in `rdx`) and dispatched via
+`[MainWidget+0x178]->vtable[+0x28]`. Gate `*(u8*)(*(ptr*)0x40ca8330 + 0x69e)` is true
+(`[frontmgr]` logs show `+0x69e=1`). The downstream object at `MainWidget+0x178` and its
+slot `+0x28` are not yet named; the launcher stays pinned at the down-right limit
+(`work/logs/pq_play.log:1466-1740`, `ball=(1276,225)` constant). Status: `partial` (consumer
+identified, downstream aim object not).
+
+**Per-thread range-step fix (2026-12-16 (pq)).** Exit-133 SIGTRAP at guest `0x479875`
+(`work/logs/pp_final.log`, 40-step script) was caused by cross-thread clobbering of the
+shared page write-watch single-step state (`g_brk_step_pending`, `g_brk_step_tid`). Fixed in
+`src/boot/boot.c:2680-2720` with `__thread` state and `p2_range_page_step_set`/
+`p2_range_page_step_take` accessors. Unit test `tests/test_watch_step.c` (ctest `watch_step`)
+proves two threads single-stepping through the same page no longer fault. Status: `done`.
+
 
 ## libSceUserService (2026-12-05 (ay)) — one user, the one playing
 

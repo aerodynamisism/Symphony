@@ -533,6 +533,17 @@ typedef struct {
     uint32_t last_mask; /* the last p2_input_mask result; 0 after a release or before the first */
     unsigned axis_enabled; /* a step carried stick axes, so the pad overlays them */
 } p2_input_script;
+/* Live control file (`P2_PAD_CONTROL`): an external controller appends lines of the form
+ * `ms:mask[:lx:ly[:rx:ry]]` or `+delay_ms:mask[:lx:ly[:rx:ry]]` (delay counted from the pad read
+ * that ingests the line) to `path`. Each complete line appends one step to the script, so a run can
+ * aim from the frames it captured instead of a fixed timeline. `offset`/`pending` belong to the
+ * caller and carry the read position and any incomplete trailing line between calls. */
+typedef struct {
+    unsigned long long offset;
+    char pending[256];
+    unsigned pending_len;
+} p2_input_control;
+unsigned p2_input_ingest(p2_input_script *s, p2_input_control *c, const char *path, uint64_t now_us);
 unsigned p2_input_parse(p2_input_script *s, const char *spec);
 void p2_input_begin(p2_input_script *s, uint64_t t0_us);
 unsigned long long p2_input_elapsed_ms(const p2_input_script *s, uint64_t now_us);
