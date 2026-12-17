@@ -191,6 +191,13 @@ bool Renderer::initialize(const RendererConfig& config, char*, size_t) {
 }
 
 void Renderer::shutdown() {
+    fprintf(stderr,
+            "[gpu] resource summary: pipelines_created=%llu pipelines_cached=%zu render_targets=%zu "
+            "images=%zu buffers=%zu cached_textures=%zu guest_samplers=%zu memory_allocated=%llu\n",
+            (unsigned long long)stats_.pipelines_created, translated_pipelines_.size(),
+            render_targets_.size(), images_.size(), buffers_.size(), cached_textures_.size(),
+            guest_sampler_cache_.size(), (unsigned long long)stats_.memory_allocated_bytes);
+
     if (!config_.device) return;
 
     vkDeviceWaitIdle(config_.device);
@@ -1253,6 +1260,7 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
             return false;
         }
         cached = translated_pipelines_.emplace(hash, created).first;
+        stats_.pipelines_created++;
     }
 
     const bool named_target = draw.target_gpu_addr != 0;
@@ -1486,6 +1494,12 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
     for (uint32_t i = 0; i < draw.binding_count; i++) {
         const size_t bytes = draw.streams[i].bytes ? draw.streams[i].bytes : 1;
         if (!slot_vbufs[i].buffer || slot_vbufs[i].size < bytes) {
+            /* Replacing the slot's buffer must release the previous one: createBuffer()
+             * tracks its allocation in buffers_ until shutdown, so overwriting the handle
+             * leaked the old memory whenever a draw's stream grew.  Waiting for the draw
+             * slots first keeps the old buffer alive until its last GPU read finishes. */
+            if (slot_vbufs[i].buffer)
+                destroyBuffer(slot_vbufs[i]);
             slot_vbufs[i] = createBuffer(
                 bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -1502,6 +1516,8 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
     const VkDeviceSize ib_bytes = (VkDeviceSize)draw.index_count * sizeof(uint16_t);
     VulkanBuffer& slot_ibuf = translated_ibufs_[frame];
     if (!slot_ibuf.buffer || slot_ibuf.size < ib_bytes) {
+        if (slot_ibuf.buffer)
+            destroyBuffer(slot_ibuf);
         slot_ibuf = createBuffer(
             ib_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -1533,6 +1549,14 @@ bool Renderer::drawTranslated(const TranslatedDraw& draw, char* err, size_t err_
     const double t_sub1 = draw_now_ms();
     stats_.draw_submit_ms += t_sub1 - t_rec1;
     if (submit_result != VK_SUCCESS) {
+        fprintf(stderr,
+                "[gpu] submit failed result=%d target=0x%llx indices=%u streams=%u/%zu/%zu/%zu "
+                "pipelines_created=%llu images=%zu buffers=%zu cached_textures=%zu memory=%llu\n",
+                (int)submit_result, (unsigned long long)draw.target_gpu_addr, draw.index_count,
+                draw.binding_count, draw.streams[0].bytes, draw.streams[1].bytes,
+                draw.streams[2].bytes, (unsigned long long)stats_.pipelines_created,
+                images_.size(), buffers_.size(), cached_textures_.size(),
+                (unsigned long long)stats_.memory_allocated_bytes);
         snprintf(err, err ? err_len : 0, "Translated draw submit failed");
         return false;
     }

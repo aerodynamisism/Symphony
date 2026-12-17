@@ -324,6 +324,16 @@ if(TARGET p2gpu)
   set_target_properties(test_shader_cache PROPERTIES LINKER_LANGUAGE CXX)
   p2_warnings(test_shader_cache)
   add_test(NAME shader_cache COMMAND test_shader_cache)
+
+  # The vertex-stream slice for a base-vertex draw: GCN adds VGT_INDX_OFFSET to every
+  # index, so a sequential draw copies only index_count records at first_vertex, not the
+  # whole prefix (the prefix copy leaked 4.8 GB of vertex buffers in (ps)).
+  add_executable(test_vertex_window test_vertex_window.cpp)
+  target_include_directories(test_vertex_window PRIVATE ${CMAKE_SOURCE_DIR}/gpu)
+  target_link_libraries(test_vertex_window PRIVATE p2gpu)
+  set_target_properties(test_vertex_window PROPERTIES LINKER_LANGUAGE CXX)
+  p2_warnings(test_vertex_window)
+  add_test(NAME vertex_window COMMAND test_vertex_window)
 endif()
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)

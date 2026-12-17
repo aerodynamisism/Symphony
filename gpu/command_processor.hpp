@@ -16,6 +16,16 @@
 namespace p2gpu {
 class Renderer;
 
+/* The guest-memory slice a sequential-index draw fetches from one V# buffer.  GCN adds
+ * VGT_INDX_OFFSET (first_vertex) to every index; the port synthesizes indices 0..index_count-1
+ * after slicing the stream at first_vertex, so only index_count records are copied. */
+struct VertexFetchWindow {
+    uint64_t byte_offset = 0;
+    size_t bytes = 0;
+};
+bool computeSequentialVertexWindow(uint32_t first_vertex, uint32_t index_count, uint32_t stride,
+                                   uint32_t records, VertexFetchWindow* out);
+
 // PM4 packet types
 enum class Pm4Type : uint32_t {
     TYPE_0 = 0,  // NOP, base address, etc.

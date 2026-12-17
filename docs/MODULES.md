@@ -4599,3 +4599,31 @@ Measured (`work/logs/pr_trace4.log`, lstick `(0,128)`): `(0,1)` -> `(-0.0013,1.0
 `(-0.0039,1.0000)` -> ... -> `(-0.0366,0.9993)`, angular velocity `-4.5` .. `-36.0` deg/s. Visual:
 `out/frames/pr_aim3/flip-2050.png` shows the aim line tilted down-left from the SLIDE GUIDE wheel.
 Build warning-clean, ctest 45/45.
+
+
+## (ps) base-vertex vertex-stream slice and per-slot buffer reuse
+
+The guest streams small quads through a shared vertex buffer and advances `VGT_INDX_OFFSET`
+(`first_vertex`) for each draw. The translated draw path synthesized indices
+`first_vertex..first_vertex+index_count-1` but copied the whole prefix
+`[0, first_vertex+index_count)` from each V# base; the per-slot vertex buffer grew by 192 bytes on
+every 6-index draw (stride 32, `first_vertex` advancing by 6) and `drawTranslated` replaced it with
+`createBuffer` without destroying the previous tracked buffer. `work/logs/ps_diag3.log` measured
+`buffers=3239 memory=956 MB` at 800,000 draws and `buffers=11621 memory=4.77 GB` at 820,000 draws,
+then `radv/amdgpu: Not enough memory for command submission` on a 6-index draw with
+`streams=3/798592/798592/798592` (`vkQueueSubmit` result `-4`).
+
+`computeSequentialVertexWindow` (`gpu/command_processor.hpp:22-27`,
+`gpu/command_processor.cpp:30-44,810-825`) now returns the slice at `first_vertex * stride` of
+exactly `index_count` records, and the synthetic indices start at zero. `gpu/renderer.cpp:1496-1505`
+and `:1518-1523` destroy the old per-slot vertex/index buffer before replacing it when a stream
+grows. `tests/test_vertex_window.cpp` (ctest `vertex_window`) pins the offset/bytes, the record
+boundary, the 64-bit overflow refusal and invalid inputs. Build warning-clean, ctest 45/45 before
+commit (46/46 after). Guest evidence: `work/logs/ps_fix1.log` reaches 1,540,000 draws with
+`buffers=12 memory=659,260,054` and no submit failure; `work/logs/ps_final.log` decodes 944,181 draws
+with 0 `Translated draw submit failed` and 0 `Not enough memory` lines. The same run guest-verifies
+the tutorial shot lifecycle: aim vector clamps at `(-0.9735,-0.2285)` / `(+0.9735,-0.2285)` (±103.21°
+from straight down, 13.21° above horizontal), frames `out/frames/ps_final/flip-2168.png` and
+`flip-2256.png` show the SUPER GUIDE at both limits, and three Cross presses fire shots with
+BALLJECTOR 10 -> 9 -> 8 -> 7 and score 0 -> 6,940 -> 7,060 -> 7,100. The tutorial board is not
+cleared; results/next-level remains open.

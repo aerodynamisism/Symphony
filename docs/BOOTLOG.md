@@ -26202,3 +26202,76 @@ Gun's aim vector now rotates with the left stick, and the launcher moves visuall
 completion, the second shot and the results/next-level transition are still open. Gate 3 remains **NOT MET**.
 
 **Next measurement.** Run a clean idle-host scripted tutorial playthrough with the aim fix to clear all orange pegs, measure the results/next-level transition and gameplay cadence, and confirm the launcher's left/right limits.
+
+
+## (ps) — 2026-12-17 — base-vertex vertex-stream slice and buffer-reuse leak fixed; tutorial shot lifecycle guest-verified
+
+**What changed.** `gpu/command_processor.hpp:22-27` adds `VertexFetchWindow` and
+`computeSequentialVertexWindow`; `gpu/command_processor.cpp:30-44` implements it and
+`gpu/command_processor.cpp:810-825` uses it for the trampoline vertex path. For a draw with
+`VGT_INDX_OFFSET` `first_vertex`, the port now copies only `index_count` records starting at
+`first_vertex * stride` and synthesizes indices `0..index_count-1`, instead of copying the whole
+prefix `[0, first_vertex + index_count)` and synthesizing `first_vertex + i`. `gpu/renderer.cpp:1496-1505`
+and `:1518-1523` destroy the previous per-slot vertex/index buffer before replacing it when a
+stream grows, so `createBuffer`'s tracked allocation is not leaked. `tests/test_vertex_window.cpp`
+pins the slice offset/bytes, the record boundary, the 64-bit overflow refusal and invalid inputs;
+`tests/CMakeLists.txt:331-336` adds ctest `vertex_window`.
+
+**Root cause.** The guest streams small quads through a shared vertex buffer and advances
+`VGT_INDX_OFFSET` for each draw. The translated path synthesized sequential indices from
+`first_vertex` but copied the entire prefix from `v.base`; the per-slot vertex buffer therefore grew
+by 192 bytes on every 6-index draw (stride 32, `first_vertex` advancing by 6) and was reallocated
+every draw, leaking its predecessor. `work/logs/ps_diag3.log` shows the growth: at 800,000 draws
+`buffers=3239 memory=956 MB`; at 820,000 draws `buffers=11621 memory=4.77 GB`; the first failure is
+`radv/amdgpu: Not enough memory for command submission` on `target=0x1f9bf8000 indices=6
+streams=3/798592/798592/798592` (`vkQueueSubmit` result `-4`). The same run's GTT grew from 400 MB to
+4.8 GB in 14 s (`ps_mem` poll). After the fix, `work/logs/ps_fix1.log` reaches 1,540,000 draws with
+`buffers=12 memory=659,260,054` and no submit failure; `work/logs/ps_final.log` decodes 944,181 draws
+(5,047 command buffers, 5,524,620 packets, 0 not resolvable) with 0 `Translated draw submit failed`
+and 0 `Not enough memory` lines.
+
+**Guest verification.** Build warning-clean (`cmake --build build --clean-first`, exit 0, no
+warnings), ctest 45/45 before the pass commit (46/46 with `pass_commit` after it). Fresh run:
+`timeout 200 env P2_GPU_BACKEND=1 P2_GPU_COMPOSE=0 P2_PAD_SCRIPT_ONLY=1 P2_FLIP_EVERY=2
+P2_FRAME_AFTER=1500 P2_FRAME_DIR=out/frames/ps_final P2_PAD_SCRIPT="18000:4000,24000:0,31000:10,31200:0,31600:10,31800:0,33000:4000,36000:0,43000:4000,44000:0,52000:4000,54000:0,60000:4000,62000:0,68000:4000,70000:0,82000:4000,84000:0,86000:0:0:128,90000:0:128:128,100000:0:0:128,108000:0:128:128,110000:0:255:128,118000:0:128:128,120000:4000,120200:0,130000:4000,130200:0,136000:4000,136200:0"
+./build/src/p2boot Game/CUSA00743 --timeout 160 > work/logs/ps_final.log 2>&1` exits 0 and writes
+512 flip frames plus 16 presenter frames in `out/frames/ps_final`. The scripted pad drives the
+tutorial: Cross at 82 s, lstick left at 86 s, center at 90 s; left hold 100-108 s; center 108-110 s;
+right hold 110-118 s; center 118-120 s; Cross at 120, 130 and 136 s. Aim limits: `work/logs/ps_aimlim.log`
+(`P2_BREAK_GUEST=0x4018de30 P2_BREAK_HIT_CAP=1024`, timeout 140 s, exit 0) shows the aim vector at
+`Gun+0x448/+0x44c` clamped at `(-0.9735,-0.2285)` for 481 hits across the 100-108 s left hold and
+reaching the symmetric `(+0.9735,-0.2285)` at the end of the 110-118 s right hold: `atan2(x,y)` =
+±103.21° from straight down, i.e. 13.21° above the left/right horizontal. Frames
+`out/frames/ps_final/flip-2168.png` (left) and `flip-2256.png` (right) show the SUPER GUIDE
+trajectory at the two limits with `PRESS X TO FIRE.`; the pink guide-dot clusters span x 600-661,
+y 61-94 (left) and x 1274-1624, y 19-95 (right). Shots: Cross at 120032 ms fires shot 1,
+BALLJECTOR 10 -> 9, score 0 -> 6,940 (flip 2270 -> 2354); Cross at 130156 ms fires shot 2,
+BALLJECTOR 9 -> 8, score 6,940 -> 7,060 (flip 2354 -> 2402); Cross at 136118 ms fires shot 3,
+BALLJECTOR 8 -> 7, score 7,060 -> 7,100 (flip 2402 -> 2516). Frames `flip-2278,2358,2410` show the
+ball in flight after each shot; pegs are removed and hit popups appear. The tutorial board is not
+cleared in 160 s (orange pegs remain), so the results/next-level transition is not reached; there is
+no softlock (the game keeps running and accepts the next Cross).
+
+**Reference sweep.** `python3 tools/ref_search.py 'VGT_INDX_OFFSET vertex stream prefix copy'
+'first_vertex vertex buffer slice' 'vertex buffer reallocation leak Vulkan'` reports NOT COVERED for
+all three phrases by all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL,
+PopCapFramework, RyGT, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm,
+opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The fix is
+a local implementation; no upstream code was copied. Recorded in `docs/BLOCKER-REFERENCES.md` (ps).
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator binary
+with its own renderer, `docs/TOOLING.md`); the fallback is `python3 tools/frame_compare.py
+out/frames/ps_final --against out/frames/reference` on the 528 PNGs (512 flip frames + 16 presenter
+frames). The port side is 528 frames, 528 coloured, best 8,033 colours, median 4,925, 100.0 % lit;
+the reference side is 240 frames, 233 coloured, best 1,457 colours, median 1,362, 100.0 % lit, colour
+ratio 0.277; both sides presented a rendered image (colours > 1). The port set covers the tutorial
+overlays, aim at both limits, three shots and the post-shot board.
+frame diff: port out/frames/ps_final 528 frames 528 coloured median 4,925 colours (best 8,033) 100.0 % lit against out/frames/reference 240 frames 233 coloured median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.277.
+
+**What differs from the previous entry.** (pr) fixed the HLE `_FSin`/`_Sin` quadrant selector and
+unpinned the aim vector; (ps) fixes the GPU vertex-stream prefix copy and the per-slot buffer leak
+that stopped the run at ~98 s with `VK_ERROR_OUT_OF_DEVICE_MEMORY`, and guest-verifies the full shot
+lifecycle: aim at both limits, three scripted shots, peg hits and score changes. The tutorial board
+is not yet cleared and the results/next-level transition remains open. Gate 3 remains **NOT MET**.
+
+**Next measurement.** Clear the tutorial's remaining orange pegs with further scripted shots and measure the results/next-level transition and gameplay cadence.

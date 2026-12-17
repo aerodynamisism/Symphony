@@ -27,6 +27,22 @@
 
 namespace p2gpu {
 
+bool computeSequentialVertexWindow(uint32_t first_vertex, uint32_t index_count, uint32_t stride,
+                                   uint32_t records, VertexFetchWindow* out) {
+    if (!out || stride == 0 || index_count == 0)
+        return false;
+    const uint64_t need_records = static_cast<uint64_t>(first_vertex) + index_count;
+    if (records < need_records)
+        return false;
+    const uint64_t byte_offset = static_cast<uint64_t>(first_vertex) * stride;
+    const uint64_t bytes = static_cast<uint64_t>(stride) * index_count;
+    if (byte_offset + bytes < byte_offset)
+        return false;
+    out->byte_offset = byte_offset;
+    out->bytes = static_cast<size_t>(bytes);
+    return true;
+}
+
 // PipelineKey hash
 bool PipelineKey::operator==(const PipelineKey& other) const {
     return vs_hash == other.vs_hash &&
@@ -783,21 +799,28 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
                         i, v.data_format, v.num_format);
                 return false;
             }
-            if (v.stride == 0 || v.records < first_vertex + index_count) {
+            /* GCN adds VGT_INDX_OFFSET (first_vertex) to every index.  The index stream below
+             * is synthesized sequentially from first_vertex, so the draw fetches only records
+             * [first_vertex, first_vertex + index_count).  Copy that slice, not the whole
+             * prefix from v.base: streaming meshes advance first_vertex for every small draw,
+             * so the prefix grows without bound (measured 2026-12-17 (ps): a 6-index draw with
+             * first_vertex 24953 copied 798592 bytes per stream; the growing per-slot vertex
+             * buffer was reallocated every draw and leaked its predecessor, reaching 4.8 GB of
+             * GTT and VK_ERROR_OUT_OF_DEVICE_MEMORY after 820000 draws). */
+            VertexFetchWindow window;
+            if (!computeSequentialVertexWindow(first_vertex, index_count, v.stride, v.records,
+                                               &window)) {
                 fprintf(stderr, "[draw] guest-program draw: attribute V#%u stride %u, %u records, "
-                                "index range %u+%u\n", i, v.stride, v.records, first_vertex,
-                        index_count);
+                                "index range %u+%u is outside the buffer\n", i, v.stride,
+                        v.records, first_vertex, index_count);
                 return false;
             }
-            /* Only the indexed vertex range reaches the GPU; a V# record count is often
-             * far larger than the draw's window, and copying all of it dominated the
-             * per-draw record cost (measured (oy): full-record copies in updateBuffer). */
-            const uint32_t used_records = first_vertex + index_count;
-            const size_t bytes = static_cast<size_t>(v.stride) * used_records;
-            const uint8_t* src = resolveGpuAddress(v.base, bytes);
+            const size_t bytes = window.bytes;
+            const uint8_t* src = resolveGpuAddress(v.base + window.byte_offset, bytes);
             if (!src) {
                 fprintf(stderr, "[draw] guest-program draw: attribute V#%u window 0x%llx+%zu does "
-                                "not resolve\n", i, (unsigned long long)v.base, bytes);
+                                "not resolve\n", i,
+                        (unsigned long long)(v.base + window.byte_offset), bytes);
                 return false;
             }
             bindings[binding_count] = {binding_count, v.stride, VK_VERTEX_INPUT_RATE_VERTEX};
@@ -1017,9 +1040,12 @@ bool CommandProcessor::tryTranslatedDraw(uint32_t index_count) {
     const double dc_t2 = g_draw_cost.now_ms();
     g_draw_cost.texture_ms += dc_t2 - dc_t1;
 
+    /* The vertex streams were sliced at first_vertex above, so the synthetic sequential
+     * indices start at zero (previously first_vertex + i, which required the whole prefix to
+     * be copied into each stream). */
     std::vector<uint16_t> indices(index_count);
     for (uint32_t i = 0; i < index_count; i++)
-        indices[i] = static_cast<uint16_t>(first_vertex + i);
+        indices[i] = static_cast<uint16_t>(i);
 
     Renderer::TranslatedDraw draw;
     draw.vs = &vs.spirv;
