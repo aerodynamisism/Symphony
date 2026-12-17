@@ -37,6 +37,12 @@ if not os.path.isabs(LOG):
     LOG = os.path.join(ROOT, LOG)
 SCALE = int(os.environ.get("PLAY_SCALE", "1"))
 TIMEOUT = int(os.environ.get("PLAY_TIMEOUT", "480"))
+# Hard caps so a stuck board or a noisy frame can never loop forever.
+MAX_AIM_HOLDS = 60   # stick holds on one target before firing anyway
+MAX_SHOTS = 25       # shots on one level before giving up
+MAX_RETRIES = 2      # TRY AGAIN retries before giving up
+MAX_REFIRES = 5      # Cross re-sends when a shot does not launch
+STALL_SECONDS = 90   # no new frame for this long -> stop
 PIVOT_X = 1114.0
 PIVOT_Y = 67.0
 TOL = 2.0  # degrees; the aim moves in 3-degree steps
@@ -466,6 +472,10 @@ def main():
     fired_target = None
     settled_ex = None
     win_started = 0.0
+    retries = 0
+    refires = 0
+    stop_reason = None
+    last_frame_time = t0
     try:
         while time.time() - t0 < TIMEOUT + 10:
             if p.poll() is not None:
@@ -473,6 +483,10 @@ def main():
                 break
             n, path = newest_frame(last)
             if n is None:
+                if time.time() - last_frame_time > STALL_SECONDS:
+                    stop_reason = f"no new frame for {STALL_SECONDS}s"
+                    print(f"controller stop: {stop_reason}", flush=True)
+                    break
                 time.sleep(0.01)
                 continue
             im = load(path)
@@ -481,6 +495,7 @@ def main():
                 continue
             last = n
             now = time.time()
+            last_frame_time = now
             new_aim, new_hit, log_off = read_aim(LOG, log_off)
             if new_aim is not None:
                 aim = new_aim
@@ -605,6 +620,13 @@ def main():
                     print(f"flip {n}: {'victory' if result_win else 'try again'} dismissed -> {'next level' if result_win else 'tutorial retry'} ({now-t0:.1f}s)", flush=True)
                     if not result_win:
                         misses = {}
+                        retries += 1
+                        if retries > MAX_RETRIES:
+                            stop_reason = f"TRY AGAIN retry cap ({MAX_RETRIES}) reached"
+                            print(f"controller stop: {stop_reason}", flush=True)
+                            break
+                    else:
+                        retries = 0
                     peg_track = {}
                     victory_seen = 0.0
                     victory_pressed = False
@@ -657,11 +679,23 @@ def main():
                             fire_now = True
                         else:
                             settled_ex = ex
-                            print(f"flip {n}: aim settle err={ex:.1f}px", flush=True)
-                            continue
+                            aim_attempts += 1
+                            if aim_attempts >= MAX_AIM_HOLDS:
+                                print(f"flip {n}: aim cap {MAX_AIM_HOLDS} reached -> fire anyway", flush=True)
+                                fire_now = True
+                            else:
+                                print(f"flip {n}: aim settle err={ex:.1f}px", flush=True)
+                                continue
                     elif aim_attempts >= 18 and abs(ex) <= 16.0:
                         fire_now = True
+                    elif aim_attempts >= MAX_AIM_HOLDS:
+                        print(f"flip {n}: aim cap {MAX_AIM_HOLDS} reached -> fire anyway", flush=True)
+                        fire_now = True
                     if fire_now:
+                        if shots >= MAX_SHOTS:
+                            stop_reason = f"shot cap ({MAX_SHOTS}) reached on this level"
+                            print(f"controller stop: {stop_reason}", flush=True)
+                            break
                         print(f"flip {n}: FIRE shot {shots+1} (err={ex:.1f}px, attempts={aim_attempts}) pre pegs={len(orange)}/{len(blue)} guide={gdeg:.1f} frame=flip-{n}", flush=True)
                         ctl(["+0:0:128:128", "+30:4000", "+300:0"])
                         action_flip = n; fire_flip = n; fire_time = now; last_fire_time = now
@@ -673,6 +707,7 @@ def main():
                         settled_ex = None
                         fired_target = tgt_peg
                         shot_absent = False
+                        refires = 0
                         phase = "flight"
                         continue
                     settled_ex = None
@@ -714,7 +749,11 @@ def main():
                     last_target = tgt_peg
                     aim_attempts = 0
                 print(f"flip {n}: aim={aim:.1f} target={target:.1f} peg={tgt_peg} why={why} err={err:.1f} pegs={len(orange)}/{len(blue)} shots={shots}", flush=True)
-                if abs(err) <= TOL or (aim_attempts >= 24 and abs(err) <= 8.0):
+                if abs(err) <= TOL or (aim_attempts >= 24 and abs(err) <= 8.0) or aim_attempts >= MAX_AIM_HOLDS:
+                    if shots >= MAX_SHOTS:
+                        stop_reason = f"shot cap ({MAX_SHOTS}) reached on this level"
+                        print(f"controller stop: {stop_reason}", flush=True)
+                        break
                     print(f"flip {n}: FIRE shot {shots+1} (err={err:.1f}, attempts={aim_attempts}) pre pegs={len(orange)}/{len(blue)} aim={aim:.1f} frame=flip-{n}", flush=True)
                     ctl(["+0:0:128:128", "+30:4000", "+180:0"])
                     action_flip = n; fire_flip = n; fire_time = now
@@ -726,6 +765,7 @@ def main():
                     flight_probe_aim = None
                     flight_probe_done = False
                     flight_probe_time = now + 4.0
+                    refires = 0
                     phase = "flight"
                     continue
                 direction = "right" if err > 0 else "left"
@@ -768,7 +808,12 @@ def main():
                     # The guide line is still drawn: the Cross press has not reached the
                     # game yet. Do not mistake this for the next ball; re-send the press.
                     if now - last_fire_time > 1.2:
-                        print(f"flip {n}: shot not launched -> re-fire Cross", flush=True)
+                        refires += 1
+                        if refires > MAX_REFIRES:
+                            stop_reason = f"shot did not launch after {MAX_REFIRES} Cross re-sends"
+                            print(f"controller stop: {stop_reason}", flush=True)
+                            break
+                        print(f"flip {n}: shot not launched -> re-fire Cross ({refires}/{MAX_REFIRES})", flush=True)
                         ctl(["+0:0:128:128", "+30:4000", "+300:0"])
                         last_fire_time = now
                         hold_until = now + 0.5
@@ -807,11 +852,15 @@ def main():
                     action_flip = n; hold_until = now + 0.8
                 continue
     finally:
+        if p.poll() is None:
+            p.kill()
         try:
             p.wait(timeout=5)
         except Exception:
-            p.kill()
+            pass
         log.close()
+    if stop_reason:
+        print(f"stopped: {stop_reason}", flush=True)
     print("done", flush=True)
 
 if __name__ == "__main__":
