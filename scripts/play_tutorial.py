@@ -122,7 +122,8 @@ def orange_mask(im):
     G = im[:, :, 1].astype(np.int16)
     B = im[:, :, 2].astype(np.int16)
     om = (R > 170) & (G > 50) & (G < 180) & (B < 110) & ((R - G) > 50) & ((R - B) > 90)
-    om[:270, :] = False; om[720:, :] = False; om[:, :540] = False; om[:, 1700:] = False
+    om[:110, :] = False; om[720:, :] = False; om[:, :540] = False; om[:, 1700:] = False
+    om[:260, 850:1400] = False
     return om
 
 def blue_mask(im):
@@ -130,30 +131,63 @@ def blue_mask(im):
     G = im[:, :, 1].astype(np.int16)
     B = im[:, :, 2].astype(np.int16)
     bm = (B > 190) & (R < 90) & (G > 60) & (G < 150) & ((B - R) > 120) & ((B - G) > 80)
-    bm[:270, :] = False; bm[720:, :] = False; bm[:, :540] = False; bm[:, 1700:] = False
+    bm[:110, :] = False; bm[720:, :] = False; bm[:, :540] = False; bm[:, 1700:] = False
+    bm[:260, 850:1400] = False
     return bm
 
+def _fit_quad(u, v):
+    """Robust v = a*u^2 + b*u + c through the guide-dot set.  Brute-force
+    RANSAC over triples picks the parabola with the most inliers (the dot set
+    can hold a stray HUD speck), then least squares refits the inliers.  The
+    guide dots are samples of the predicted ballistic path, which is curved by
+    gravity: a straight-line fit misses the peg row by ~160 px at long range."""
+    n = len(u)
+    if n < 3:
+        return None
+    best = None
+    for i in range(n):
+        for j in range(i + 1, n):
+            for k in range(j + 1, n):
+                us = [u[i], u[j], u[k]]; vs = [v[i], v[j], v[k]]
+                if max(us) - min(us) < 20:
+                    continue
+                A = np.array([[x * x, x, 1.0] for x in us])
+                if abs(np.linalg.det(A)) < 1e-6:
+                    continue
+                try:
+                    c = np.linalg.solve(A, np.array(vs))
+                except np.linalg.LinAlgError:
+                    continue
+                pred = c[0] * u * u + c[1] * u + c[2]
+                inl = np.abs(pred - v) < 2.5
+                cnt = int(inl.sum())
+                if best is None or cnt > best[0]:
+                    best = (cnt, inl)
+    if best is None or best[0] < 3:
+        return None
+    inl = best[1]
+    A = np.vstack([u[inl] ** 2, u[inl], np.ones(int(inl.sum()))]).T
+    c, _, _, _ = np.linalg.lstsq(A, v[inl], rcond=None)
+    return tuple(float(x) for x in c)
+
 def guide_line(im):
-    """Detect the SUPER GUIDE dots (aim preview) and fit the aim ray. Returns
-    (mean_point, unit_direction, ndots) or None. The direction is oriented away
-    from the launcher pivot; the signed perpendicular offset of a peg from the
-    line gives the direction to steer the left stick (err>0 -> hold right)."""
+    """Detect the SUPER GUIDE dots (aim preview) and fit the predicted
+    trajectory.  Returns (mean_point, unit_tangent, ndots, model) or None.
+    model is ('x_of_y', (a, b, c)) or ('y_of_x', (a, b, c)): the quadratic
+    path of the guide dots in the frame.  The direction is oriented away from
+    the launcher pivot (d[0] > 0 means the right side)."""
     R = im[:, :, 0].astype(np.int16)
     G = im[:, :, 1].astype(np.int16)
     B = im[:, :, 2].astype(np.int16)
     m = (B > 200) & (R > 85) & (G < 180) & ((B - R) > 25) & ((B - G) > 50)
-    m[310:, :] = False; m[:, :540] = False; m[:, 1700:] = False
-    # No wheel exclusion: the old y<220/x 900..1330 mask cut the first half of
-    # the guide line at steep aim angles (only 3-4 dots left), making the fit
-    # noisy.  The wheel's own blue specks are under the minimum dot size and
-    # the dot-size filter below rejects them.
+    # Keep the dots down to the lower board; the old y<310 cut threw away
+    # most of the path and left 3 noisy dots for the fit.
+    m[760:, :] = False; m[:, :540] = False; m[:, 1700:] = False
     comps = []
     for n, x, y, x0, y0, x1, y1 in components(m, 8):
         w = x1 - x0 + 1; h = y1 - y0 + 1
         if 8 <= n <= 500 and 3 <= w <= 28 and 3 <= h <= 28:
             comps.append((n, x, y, w, h))
-    # End dots are clipped by the wheel exclusion and the y<310 cut; their
-    # centroids bias the PCA line. Prefer only full-size dots when present.
     full = [(x, y) for n, x, y, w, h in comps if n >= 200 and w >= 18 and h >= 18]
     # Guide dots are large discs (~25x22, 300+ pixels). The level-2 HUD has six
     # fixed 5x6 blue specks (12 pixels each) that formed a false horizontal
@@ -168,7 +202,33 @@ def guide_line(im):
     d = v[:, int(np.argmax(w))]
     if (mean[0] - PIVOT_X) * d[0] + (mean[1] - PIVOT_Y) * d[1] < 0:
         d = -d
-    return mean, d, len(pts)
+    # Fit the dependent coordinate on the monotonic one: near-vertical aims
+    # are monotonic in y, near-horizontal aims in x.
+    if abs(d[0]) > abs(d[1]) * 0.9:
+        coef = _fit_quad(P[:, 0], P[:, 1])
+        model = ("y_of_x", coef) if coef is not None else None
+    else:
+        coef = _fit_quad(P[:, 1], P[:, 0])
+        model = ("x_of_y", coef) if coef is not None else None
+    return mean, d, len(pts), model
+
+def trajectory_error(gd, pt):
+    """Signed steering error of a screen point against the guide trajectory,
+    in pixels: positive means the trajectory must move right (hold right)."""
+    mean, d, cnt, model = gd
+    tx, ty = pt
+    if model is not None:
+        kind, c = model
+        if kind == "x_of_y":
+            xp = c[0] * ty * ty + c[1] * ty + c[2]
+            return tx - xp
+        # y_of_x: a trajectory that passes above the point (smaller y) needs
+        # the aim raised toward the side wall for that side.
+        yp = c[0] * tx * tx + c[1] * tx + c[2]
+        side = 1.0 if d[0] >= 0 else -1.0
+        return (yp - ty) * side
+    # Fallback: straight tangent line through the dot centroid.
+    return d[1] * (tx - mean[0]) - d[0] * (ty - mean[1])
 
 def detect_pegs(im, kind):
     """Find pegs by shape and colour, independent of the board's peg layout.
@@ -188,7 +248,11 @@ def detect_pegs(im, kind):
         m = (R > 160) & (G < 110) & (B < 70) & ((R - G) > 110) & ((R - B) > 130)
     else:
         m = (B > 190) & (R < 110) & (G > 90) & (G < 180) & ((B - G) > 50) & ((B - R) > 110)
-    m[:270, :] = False; m[720:, :] = False; m[:, :540] = False; m[:, 1700:] = False
+    # Pegs can sit in the top band of the board (y ~ 180-270); the old y<270
+    # cut hid those orange pegs and the controller stalled with 0 detected.
+    # Only the central launcher wheel/sign (x 850-1400, y < 260) is masked out.
+    m[:110, :] = False; m[720:, :] = False; m[:, :540] = False; m[:, 1700:] = False
+    m[:260, 850:1400] = False
     cs = [(n, x, y, x0, y0, x1, y1) for n, x, y, x0, y0, x1, y1 in components(m, 40) if n >= 60]
     used = [False] * len(cs)
     out = []
@@ -338,32 +402,68 @@ def prompt_bubble(im):
 WALL_L = 548.0
 WALL_R = 1690.0
 
-def aim_point(peg, misses):
-    """Return the screen point whose guide line should be aimed at.
+def rail_mask(im):
+    """Pixel mask of the solid rail blocks (bright blue 79,196,255 and bright
+    orange 255,147,46 centres).  The peg centres are darker (74,134,239 and
+    216,44,0), so the rails separate from the pegs by centre colour.  The top
+    wheel/launcher UI is excluded (y < 260)."""
+    R = im[:, :, 0].astype(np.int16)
+    G = im[:, :, 1].astype(np.int16)
+    B = im[:, :, 2].astype(np.int16)
+    m = (np.abs(R - 79) < 35) & (np.abs(G - 196) < 40) & (np.abs(B - 255) < 35)
+    m |= (np.abs(R - 255) < 30) & (np.abs(G - 147) < 35) & (np.abs(B - 46) < 45)
+    m[:260, :] = False
+    return m
 
-    A peg hidden behind the rails cannot be hit by a straight line from the
-    launcher: the ball hits the rail blocks first (level 2's last orange peg
-    sits under the right rail).  After two direct misses, try wall-bank shots:
-    mirror the peg across the right or left wall so the ball bounces off the
-    wall and comes back to the peg from below the rail."""
+def ray_blocked(rail, pt, org=(PIVOT_X, PIVOT_Y)):
+    """True when the straight ray from the launcher wheel to a point crosses a
+    rail block.  Used to reject pocket pegs as ricochet targets."""
+    H, W = rail.shape
+    for i in range(1, 200):
+        t = i / 200.0
+        x = int(org[0] + (pt[0] - org[0]) * t)
+        y = int(org[1] + (pt[1] - org[1]) * t)
+        if 0 <= y < H and 0 <= x < W and rail[y, x]:
+            return True
+    return False
+
+def aim_point(peg, misses, orange=None, blue=None, im=None):
+    """Return the screen point whose guide trajectory should be aimed at.
+
+    A peg hidden behind the rails cannot be hit by a direct line from the
+    launcher: the ball hits the rail blocks first (level 2's last orange pegs
+    sit under the left and right rails).  After two direct misses, try
+    reachable points that can deflect the ball into the pocket: the unblocked
+    blue pegs nearest the orange peg (hitting one beside the peg can bounce
+    the ball into it), then points inside the open center gap so the ball
+    drops into the lower bowl and ricochets."""
     m = misses.get(peg, 0) if misses else 0
     if m < 2:
         return peg, "direct"
     px, py = peg
-    modes = [
-        (2 * WALL_R - px, py, "bankR"),
-        (2 * WALL_L - px, py, "bankL"),
-        (2 * WALL_R - px, py + 40, "bankR2"),
-        (2 * WALL_L - px, py + 40, "bankL2"),
-        (2 * WALL_R - px - 70, py, "bankR3"),
-        (2 * WALL_L - px + 70, py, "bankL3"),
-    ]
-    vx, vy, label = modes[(m - 2) % len(modes)]
+    rail = rail_mask(im) if im is not None else None
+    cands = []
+    for bx, by in sorted(blue or [], key=lambda q: math.hypot(q[0] - px, q[1] - py)):
+        if math.hypot(bx - px, by - py) > 260:
+            continue
+        if rail is not None and ray_blocked(rail, (bx, by)):
+            continue
+        cands.append(((bx, by), "blue"))
+    # Open center gap between the two rails; the ball drops into the lower
+    # bowl and can ricochet sideways into either pocket.  Mirror the order for
+    # the side the peg is on.
+    gap = [(1040, 470), (1180, 470), (1114, 500), (980, 520), (1250, 520),
+           (1114, 560), (1040, 560), (1180, 560)]
+    if px > PIVOT_X:
+        gap = [(2 * PIVOT_X - gx, gy) for gx, gy in gap]
+    cands += [(g, "gap") for g in gap]
+    (vx, vy), label = cands[(m - 2) % len(cands)]
     ang = math.degrees(math.atan2(vx - PIVOT_X, vy - PIVOT_Y))
     if abs(ang) > 100.0:
         lim = 100.0 if ang > 0 else -100.0
         vx = PIVOT_X + math.tan(math.radians(lim)) * (vy - PIVOT_Y)
     return (vx, vy), label
+
 
 def choose_target(orange, blue, px, py, limit_deg, misses=None, prefer=None):
     allp = orange + blue
@@ -593,7 +693,11 @@ def main():
                 # buttons as a result screen (not a board) and wait for the plaque
                 # before pressing Cross, so the VICTORY score/checkmark is captured
                 # and no ball is fired at the result UI.
-                if result_screen(im) or bottom_buttons(im):
+                # Require the yellow score plaque with the buttons: the
+                # BUCKET POINTS bonus animation also shows blue bars near the
+                # bottom, and treating it as a result screen set victory_seen,
+                # then dismissed without pressing Cross and stalled the run.
+                if result_screen(im):
                     is_win = victory_screen(im)
                     label = "VICTORY" if is_win else "TRY AGAIN"
                     if not victory_seen:
@@ -616,7 +720,7 @@ def main():
                         victory_pressed = True
                         last_tap = now
                     continue
-                if victory_seen:
+                if victory_seen and victory_pressed:
                     print(f"flip {n}: {'victory' if result_win else 'try again'} dismissed -> {'next level' if result_win else 'tutorial retry'} ({now-t0:.1f}s)", flush=True)
                     if not result_win:
                         misses = {}
@@ -662,9 +766,9 @@ def main():
                     target, tgt_peg, why = choose_target(orange, blue, PIVOT_X, PIVOT_Y, 103.0, misses, last_target)
                     if tgt_peg is None:
                         continue
-                    mean, d, cnt = gd
-                    aim_pt, bank = aim_point(tgt_peg, misses)
-                    ex = d[1] * (aim_pt[0] - mean[0]) - d[0] * (aim_pt[1] - mean[1])
+                    mean, d, cnt, model = gd
+                    aim_pt, bank = aim_point(tgt_peg, misses, orange, blue, im)
+                    ex = trajectory_error(gd, aim_pt)
                     gdeg = math.degrees(math.atan2(d[0], d[1]))
                     if last_target != tgt_peg:
                         last_target = tgt_peg
@@ -819,7 +923,7 @@ def main():
                         hold_until = now + 0.5
                         action_flip = n
                     continue
-                mean, d, cnt = gd
+                mean, d, cnt, model = gd
                 gdeg = math.degrees(math.atan2(d[0], d[1]))
                 if fired_target is not None:
                     if fired_target in orange:
