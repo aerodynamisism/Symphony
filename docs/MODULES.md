@@ -1734,7 +1734,7 @@ integer trampoline and its continuation are unchanged.
 
 | export | NID | status | evidence and behaviour |
 | --- | --- | --- | --- |
-| `_Sin` | `0x7025E353BD99D0EC` | done | 129 calls from guest `0x6e75c5` with no integer argument, filling a 129-entry table; shadPS4's aerolib lists the same NID as `STUB("cCXjU72Z0Ow", _Sin)`, name only. The argument is the guest's table step (2*pi/512) in `xmm0` and the result is its double sine in `xmm0`; the gated trace prints `_Sin(0.012271847) -> 0.012271539`. |
+| `_Sin` | `0x7025E353BD99D0EC` | done | 129 calls from guest `0x6e75c5` with `edi=0` fill a 129-entry table (2*pi/512 step); shadPS4's aerolib lists the same NID as `STUB("cCXjU72Z0Ow", _Sin)`, name only. The angle is in `xmm0`; the second argument is the quadrant selector in `rdi` (0 = sin, nonzero = cos), fixed in (pr) at `src/runtime/modules/libc.c:2640`. The gated trace prints `_Sin(0.012271847) -> 0.012271539`. |
 | `strcasecmp` | `0x015EA2A4235AE11C` | done | aerolib `STUB("AV6ipCNa4Rw", strcasecmp)`, which supersedes this log's earlier "fopen-shaped" reading of the NID. Returns the sign of the ASCII case-insensitive difference, so a zero answer means the two strings really are equal. |
 
 ## Diagnostics switches added 2026-12-05 (ad)–(af)
@@ -1985,7 +1985,7 @@ zero rather than writing register values nobody measured); `DeleteEqEvent` reall
 `GetEqEventType` answers from that subscription; `DingDong`, `FlushGarlic`, `MapComputeQueue`,
 `UnmapComputeQueue`, the two logical-CU maps and `ValidateCommandBuffers` complete synchronously, because
 every submission is decoded and presented inside the submit call; `IsUserPaEnabled` answers 0 (no PA
-counters). `_FSin` is `sinf` and `expf` is `expf` of the float in `xmm0`.
+counters). `_FSin` returns `sinf` of the float in `xmm0` for quadrant 0 and `cosf` for any nonzero quadrant in `edi` (`src/runtime/modules/libc.c:2669`, fixed in (pr)); `expf` is `expf` of the float in `xmm0`.
 
 ### libSceGnmDriver: the shader setters write packets (2026-12-06, dp)
 
@@ -4583,3 +4583,19 @@ dialogs, the `HIT ALL ORANGE PEGS TO WIN!` board, then live gameplay with `BALLJ
 385.7 ms) is host-load bound; the low-load `pp_explore1` run (same renderer before these
 input-only edits, `P2_FLIP_EVERY=10`) measured 50.7 ms at 19.72 flips/s. No guest code is
 changed by this module edit.
+
+
+## (pr) libc `_FSin`/`_Sin` quadrant selector: gun aim vector rotates
+
+`_FSin(float x, unsigned int quadrant)` and `_Sin(double x, unsigned int quadrant)` take a sin/cos
+selector in the first integer register (`rdi`). The guest's aim update at `0x402dd6e2-0x402dd703`
+calls `_FSin(angle, 0)` and `_FSin(angle, 1)` for the two entries of its rotation matrix, then rotates
+the Gun's aim vector at `Gun+0x448/+0x44c` (`0x402dd831-0x402dd872`). The HLE returned `sin` for both,
+so the matrix was non-orthonormal and the vector collapsed (`work/logs/pr_trace3.log`: `(0,1)` ->
+`(-0.0013,-0.0013)` -> `(0,0)`). `h_sin_fp` and `h_fsin_fp` now return cos for any nonzero quadrant
+(`src/runtime/modules/libc.c:2640,2669`); `tests/test_libc_exports.c:85-117` pins both selectors.
+`src/boot/boot.c:3554-3630` now prints the aim controller fields and the Gun aim vector at a break hit.
+Measured (`work/logs/pr_trace4.log`, lstick `(0,128)`): `(0,1)` -> `(-0.0013,1.0000)` ->
+`(-0.0039,1.0000)` -> ... -> `(-0.0366,0.9993)`, angular velocity `-4.5` .. `-36.0` deg/s. Visual:
+`out/frames/pr_aim3/flip-2050.png` shows the aim line tilted down-left from the SLIDE GUIDE wheel.
+Build warning-clean, ctest 45/45.

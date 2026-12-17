@@ -3547,6 +3547,25 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
             memcpy(&rbx20, (const void *)(uintptr_t)(rbx_ + 0x20), sizeof(rbx20));
             rbx20ok = 1;
         }
+        /* The aim controller keeps the two stick axes at +0x160/+0x164, the aim
+         * angle at +0x170 and the active byte at +0x48; the game object keeps the
+         * aim direction vector at +0x448/+0x44c. Logging them at a hit shows
+         * whether an axis reached the aim update and whether the angle moved. */
+        float rbx160 = 0.0f, rbx164 = 0.0f, rbx168 = 0.0f, rbx16c = 0.0f, rbx170 = 0.0f;
+        int rbx48 = -1;
+        if (rbx_ > 0x10000 && p2_hle_guest_pointer(rbx_ + 0x174, 4)) {
+            memcpy(&rbx160, (const void *)(uintptr_t)(rbx_ + 0x160), 4);
+            memcpy(&rbx164, (const void *)(uintptr_t)(rbx_ + 0x164), 4);
+            memcpy(&rbx168, (const void *)(uintptr_t)(rbx_ + 0x168), 4);
+            memcpy(&rbx16c, (const void *)(uintptr_t)(rbx_ + 0x16c), 4);
+            memcpy(&rbx170, (const void *)(uintptr_t)(rbx_ + 0x170), 4);
+            rbx48 = *(const unsigned char *)(uintptr_t)(rbx_ + 0x48);
+        }
+        float rdi448 = 0.0f, rdi44c = 0.0f;
+        if (rdi && p2_hle_guest_pointer(rdi + 0x450, 4)) {
+            memcpy(&rdi448, (const void *)(uintptr_t)(rdi + 0x448), 4);
+            memcpy(&rdi44c, (const void *)(uintptr_t)(rdi + 0x44c), 4);
+        }
         /* Widget visibility is the byte at `+0x84`: the widget manager's hit test
          * (`0x405d5b7c`) and its draw walk both test it, while the update walk does
          * not. Logging it at a hit tells "not drawn" apart from "wrong vtable". */
@@ -3580,7 +3599,7 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
             memcpy(&r14vt, (const void *)(uintptr_t)r14, sizeof(r14vt));
         if (r15 > 0x10000 && p2_hle_guest_pointer(r15, 8))
             memcpy(&r15vt, (const void *)(uintptr_t)r15, sizeof(r15vt));
-        char line[768];
+        char line[1024];
         snprintf(line, sizeof(line),
                  "[trace] break hit guest 0x%llx hit=%u/%u tid %ld rdi=0x%llx rsi=0x%llx rdx=0x%llx "
                  "rcx=0x%llx r8=0x%llx r9=0x%llx rax=0x%llx rbx=0x%llx rsp=0x%llx ret=0x%llx "
@@ -3588,7 +3607,8 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
                  "rdi.vt=0x%llx rdi180=0x%llx b19=%d rdi18=0x%llx rdi1c=0x%llx rdi20=0x%llx "
                  "rdi40=0x%llx rdi60=0x%llx rdi88=0x%llx rbxvt=0x%llx rbx20=%d(+%d) "
                  "r13=0x%llx r13vt=0x%llx r14=0x%llx r14vt=0x%llx r15=0x%llx r15vt=0x%llx "
-                 "rdi84=%d rdi8c=%d\n",
+                 "rdi84=%d rdi8c=%d rbx48=%d rbx160=%.4f rbx164=%.4f rbx168=%.4f rbx16c=%.4f "
+                 "rbx170=%.4f rdi448=%.4f rdi44c=%.4f\n",
                  (unsigned long long)(g_brk[i].host - (uintptr_t)g_image->base),
                  g_brk[i].hits + 1, g_brk_hit_cap, trap_tid,
                   (unsigned long long)rdi, (unsigned long long)rsi,
@@ -3605,7 +3625,9 @@ static int p2_break_handle(int sig, ucontext_t *uc, unsigned long long rip)
                  (unsigned long long)rdi40, (unsigned long long)rdi60, (unsigned long long)rdi88,
                  (unsigned long long)rbxvt, (int)rbx20, rbx20ok, (unsigned long long)r13,
                  (unsigned long long)r13vt, (unsigned long long)r14, (unsigned long long)r14vt,
-                 (unsigned long long)r15, (unsigned long long)r15vt, rdi_b84, rdi_b8c);
+                 (unsigned long long)r15, (unsigned long long)r15vt, rdi_b84, rdi_b8c,
+                 rbx48, (double)rbx160, (double)rbx164, (double)rbx168, (double)rbx16c,
+                 (double)rbx170, (double)rdi448, (double)rdi44c);
         write_str(line);
         /* P2_BREAK_STACK=<n>: scan n qwords above rsp for return addresses inside the
          * image and print them, so the caller chain above a one-shot breakpoint is read

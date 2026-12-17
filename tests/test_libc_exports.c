@@ -81,6 +81,38 @@ static int test_libm_entries_return_the_host_result(void)
     float got_ldexp = 0.0f;
     memcpy(&got_ldexp, &out.f0, sizeof(got_ldexp));
     CHECK(got_ldexp == 8.0f);
+
+    /* _FSin and _Sin take a quadrant selector in the first integer register:
+     * quadrant 0 is sine, any nonzero quadrant is cosine. The gun's aim update
+     * calls _FSin(angle, 0) and _FSin(angle, 1) for its rotation matrix; serving
+     * sine for both collapsed the aim vector. */
+    const p2_hle_fp_export *fsin_entry = p2_hle_lookup_fp("libc", 0x66D8ECA64250FAFCull);
+    CHECK(fsin_entry && strcmp(fsin_entry->name, "_FSin") == 0);
+    float fa = 0.5f;
+    memset(&regs, 0, sizeof(regs));
+    memcpy(&regs.xmm[0], &fa, sizeof(fa));
+    out = fsin_entry->fn(0, 0, 0, 0, 0, 0, &regs);
+    float got_sin = 0.0f;
+    memcpy(&got_sin, &out.f0, sizeof(got_sin));
+    CHECK(got_sin == sinf(fa));
+    out = fsin_entry->fn(1, 0, 0, 0, 0, 0, &regs);
+    float got_cos = 0.0f;
+    memcpy(&got_cos, &out.f0, sizeof(got_cos));
+    CHECK(got_cos == cosf(fa));
+
+    const p2_hle_fp_export *sin_entry = p2_hle_lookup_fp("libc", 0x7025E353BD99D0ECull);
+    CHECK(sin_entry && strcmp(sin_entry->name, "_Sin") == 0);
+    double da = 0.5;
+    memset(&regs, 0, sizeof(regs));
+    memcpy(&regs.xmm[0], &da, sizeof(da));
+    out = sin_entry->fn(0, 0, 0, 0, 0, 0, &regs);
+    double got_dsin = 0.0;
+    memcpy(&got_dsin, &out.f0, sizeof(got_dsin));
+    CHECK(got_dsin == sin(da));
+    out = sin_entry->fn(1, 0, 0, 0, 0, 0, &regs);
+    double got_dcos = 0.0;
+    memcpy(&got_dcos, &out.f0, sizeof(got_dcos));
+    CHECK(got_dcos == cos(da));
     return 0;
 }
 

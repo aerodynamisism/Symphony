@@ -2623,20 +2623,21 @@ const p2_hle_data_export p2_hle_libc_data[] = {
 
 /* ---- exports whose result is a floating-point register --------------------- */
 
-/* _Sin: NID 0x7025E353BD99D0EC. shadPS4's aerolib has the same NID as
- * STUB("cCXjU72Z0Ow", _Sin) - the name is the reference's, there is no body
- * upstream - and the guest calls it 129 times from guest 0x6e75c5 with no integer
- * argument while it fills a 129-entry table, i.e. the angle arrives in xmm0 and
- * the result leaves in xmm0. The truthful implementation is the double sine of
- * that argument. */
+/* _Sin(double x, unsigned int quadrant): NID 0x7025E353BD99D0EC. The angle
+ * arrives in xmm0 and the result leaves in xmm0; the second argument is the
+ * quadrant selector in the first integer register (rdi), not a second float.
+ * The guest calls _Sin(x, 0) for sine and _Sin(x, 1) for cosine while it builds
+ * rotation matrices (AnyPS5 libc DinkumwareInternals.cpp: _Sin returns
+ * quadrant != 0 ? cos(x) : sin(x)). Ignoring the selector made both matrix
+ * entries the sine, so the gun's aim vector collapsed instead of rotating. */
 static p2_fp_bits h_sin_fp(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
                            uint64_t a6, const p2_hle_fp_args *regs)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     double x = 0.0;
     if (regs)
         memcpy(&x, &regs->xmm[0], sizeof(x));
-    double y = sin(x);
+    double y = a1 != 0 ? cos(x) : sin(x);
     /* Gated evidence that the argument arrived and the result leaves in xmm0: the
      * guest calls this 129 times while filling its table, so the first three and a
      * count are enough to show the values are real. */
@@ -2650,19 +2651,22 @@ static p2_fp_bits h_sin_fp(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, u
     return out;
 }
 
-/* _FSin(float x) -> float, NID 0x66D8ECA64250FAFC: the guest calls it 440,031
- * times in a 40 s run (measured with P2_IMPORT_SUMMARY=1), and the argument arrives
- * in xmm0 like _Sin's. It is the float sine of that angle; answering 0 made every
- * angle in the guest's own maths zero, which is the kind of silent wrongness this
- * project does not accept. */
+/* _FSin(float x, unsigned int quadrant) -> float, NID 0x66D8ECA64250FAFC: the
+ * guest calls it 440,031 times in a 40 s run (measured with P2_IMPORT_SUMMARY=1),
+ * and the angle arrives in xmm0 like _Sin's. The second argument is the quadrant
+ * selector in rdi: the gun's aim update calls _FSin(angle, 0) and _FSin(angle, 1)
+ * for the sine and cosine entries of its rotation matrix. Returning sinf(x) for
+ * both made the matrix non-orthonormal and collapsed the aim vector, which pinned
+ * the launcher. AnyPS5 libc DinkumwareInternals.cpp: quadrant != 0 ? cosf(x) :
+ * sinf(x). */
 static p2_fp_bits h_fsin_fp(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5,
                             uint64_t a6, const p2_hle_fp_args *regs)
 {
-    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     float x = 0.0f;
     if (regs)
         memcpy(&x, &regs->xmm[0], sizeof(x));
-    float y = sinf(x);
+    float y = a1 != 0 ? cosf(x) : sinf(x);
     p2_fp_bits out = {0, 0};
     memcpy(&out.f0, &y, sizeof(y));
     return out;

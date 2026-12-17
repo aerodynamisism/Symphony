@@ -26156,3 +26156,49 @@ frame diff: port out/frames/pq_play 855 frames 855 coloured median 4,702 colours
 **What differs from the previous entry.** (pp) fixed scripted-input timeline (128 steps, axis persistence) and reached live gameplay; (pq) fixes the exit-133 cross-thread SIGTRAP at 0x479875, traces the input consumer to MainWidget vtable slot +0x260 (0x40302800), and identifies the gate at 0x40ca8330+0x69e. The tutorial aim path is still blocked at the unnamed object at MainWidget+0x178; the board is not cleared. Gate 3 remains **NOT MET**.
 
 **Next measurement.** Breakpoint `[MainWidget+0x178]` and its vtable slot `+0x28` to name the downstream aim consumer; compare controlled raw left `(0,128)` vs right `(255,128)` vs centered runs during gameplay AIM to establish sign/inversion; fix the owning layer (controller design, input delivery, game script/state, or pad HLE) based on evidence, then run a clean idle-host full tutorial playthrough.
+
+
+## (pr) — 2026-12-17 — libc `_FSin`/`_Sin` quadrant selector fixed; gun aim vector rotates, launcher unpinned
+
+**What changed.** `h_fsin_fp` and `h_sin_fp` in `src/runtime/modules/libc.c:2633-2669` now honor the
+quadrant selector in the first integer argument: quadrant 0 returns `sinf`/`sin`, any nonzero quadrant
+returns `cosf`/`cos` (AnyPS5 `core/libs/prx/libc/src/DinkumwareInternals.cpp:826-836`, reference only;
+no upstream code copied). The break report in `src/boot/boot.c:3554-3630` now prints the aim controller's
+active byte `+0x48`, axes `+0x160/+0x164`, angle/velocity `+0x168/+0x16c/+0x170` and the Gun's aim
+vector `+0x448/+0x44c`; `tests/test_libc_exports.c:85-117` pins quadrant 0/1 for both exports.
+
+**Root cause.** The guest's aim update at `0x402dd6e2-0x402dd703` calls `_FSin` twice with the same
+angle in `xmm0`, passing `edi=0` then `edi=1`; `0x402dd831-0x402dd872` then rotates the Gun's aim vector
+at `Gun+0x448/+0x44c` by that matrix and stores it through `0x4018de30`. `_FSin(float x, unsigned int
+quadrant)` and `_Sin(double x, unsigned int quadrant)` use the second argument as a sin/cos selector; the
+old HLE ignored it and returned sine for both, so the rotation matrix was non-orthonormal and the aim
+vector collapsed: `work/logs/pr_trace3.log` at `0x4018de30` shows `(0,1)` -> `(-0.0013,-0.0013)` ->
+`(0,0)`. With the fix, `work/logs/pr_trace4.log` at the same site shows `(0,1)` -> `(-0.0013,1.0000)` ->
+`(-0.0039,1.0000)` -> ... -> `(-0.0366,0.9993)` while lstick `(0,128)` is held (angular velocity
+`-4.5` .. `-36.0` deg/s).
+
+**Guest verification.** Build warning-clean, `ctest --test-dir build --output-on-failure` 45/45. Fresh
+run `work/logs/pr_aim3.log` (timeout 120 s, `P2_FLIP_EVERY=2`, frames `out/frames/pr_aim3`, 294 flip
+frames): the tutorial reaches live gameplay (`BALLJECTOR 9`, `MULTIPLIER x1`, score 6,400); scripted
+lstick `(0,128)` at 102108 ms rotates the launcher, and `out/frames/pr_aim3/flip-2050.png` shows the aim
+line tilted down-left from the SLIDE GUIDE wheel (before the fix the launcher stayed pinned down-right
+per `work/logs/pq_play.log`). Scripted lstick `(255,128)` follows at 108048 ms. The tutorial board is not
+yet cleared; the second shot and results/next-level transition remain open.
+
+**Reference sweep.** `python3 tools/ref_search.py '_FSin quadrant argument sinf cosf' 'libc _Sin quadrant selector' 'FSin second argument quadrant'`
+reports NOT COVERED for all three phrases by all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4). The quadrant semantics were cross-checked against AnyPS5 `core/libs/prx/libc/src/DinkumwareInternals.cpp` (not in `third_party/refs`); no code was copied. Recorded in `docs/BLOCKER-REFERENCES.md` (pr).
+
+**Reference comparison.** `scripts/reference_probe.sh` cannot run here (no reference emulator binary
+with its own renderer, `docs/TOOLING.md`); the fallback is `python3 tools/frame_compare.py out/frames/pr_aim3 --against out/frames/reference`
+on the 294 `flip-*.png` frames. The port side is 294 frames, 292 coloured, best 8,078 colours, median
+4,972, 100.0 % lit; the reference side is 240 frames, 233 coloured, best 1,457 colours, median 1,362,
+100.0 % lit, colour ratio 0.274; both sides presented a rendered image (colours > 1). The port set is
+tutorial, overlay and live gameplay; 2 frames are non-coloured.
+frame diff: port out/frames/pr_aim3 294 frames 292 coloured median 4,972 colours (best 8,078) 100.0 % lit against out/frames/reference 240 frames 233 coloured median 1,362 colours (best 1,457) 100.0 % lit, colour ratio 0.274.
+
+**What differs from the previous entry.** (pq) traced the aim input to MainWidget and left the launcher
+pinned; (pr) fixes the root cause in the HLE libc math: `_FSin`/`_Sin` honor the quadrant selector, the
+Gun's aim vector now rotates with the left stick, and the launcher moves visually. The tutorial board
+completion, the second shot and the results/next-level transition are still open. Gate 3 remains **NOT MET**.
+
+**Next measurement.** Run a clean idle-host scripted tutorial playthrough with the aim fix to clear all orange pegs, measure the results/next-level transition and gameplay cadence, and confirm the launcher's left/right limits.
