@@ -116,7 +116,7 @@
   ],
   "next_measurement": "Make the controller clear the two rail-blocked orange pegs on the second tutorial level (bank shots or a reachable angle) and measure the level-2 VICTORY/results screen and gameplay cadence.",
   "verified": [
-    "(pu) build warning-clean, ctest 47/47; play_tutorial.py peg/guide/bank fixes",
+    "(pu) build warning-clean, ctest 46/46; play_tutorial.py peg/guide/bank fixes",
     "(pu) pu2: boot -> 8 shots -> VICTORY -> NEXT -> level 2; 3 of 5 orange pegs cleared",
     "(pu) 768 frames, 691 coloured, median 7,496 colours 100.0 % lit; frame diff colour ratio 0.182"
   ],
