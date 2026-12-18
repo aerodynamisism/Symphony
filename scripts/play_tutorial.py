@@ -398,6 +398,22 @@ def beam_guide(im):
     far = tuple(float(q) for q in P[int(np.argmax(proj))])
     return mean, d, len(P), model, far, P, True
 
+def guide_end_collision(far, pegs):
+    """True when a dot guide that stops short of the target stops at a real
+    collision: a peg within 40 px of the guide's far dot (the last dot sits
+    on the peg's edge) or the top bar (y <= 150).  A chain that just ends in
+    mid-air is a truncated reading (guide dots over the bright sky are not
+    detected), not an obstruction.  qe2_final level 3 logged 45 "guide ends
+    NNpx before ... -> blocked, retarget" and 17 "all blocked, aim anyway"
+    whose far dots were 30..287 px from the nearest peg; the retarget reset
+    aim_attempts to 0 each time and burned 300 flips plus 6 aim caps."""
+    if far[1] <= 150.0:
+        return True
+    for q in pegs:
+        if math.hypot(far[0] - q[0], far[1] - q[1]) <= 40.0:
+            return True
+    return False
+
 def guide_line(im):
     """Detect the SUPER GUIDE dots (aim preview) and fit the predicted
     trajectory.  Returns (mean_point, unit_tangent, ndots, model) or None.
@@ -427,13 +443,31 @@ def guide_line(im):
     # at y 80, exclude the guide wheel box, and cut the top-right crystal box.
     m[:110, :] = False; m[920:, :] = False; m[:, :540] = False; m[:, 1700:] = False
     pts = []
+    small = []
     for n, x, y, x0, y0, x1, y1 in components(m, 8):
         w = x1 - x0 + 1; h = y1 - y0 + 1
         # Near-vertical dots are clipped by the launcher wheel gap and read
         # 17x22 / n=253..312 (qb_t3 flip-2112.png); the old 200..500 / 18..28
         # box dropped the h=17 ones and the n=86..141 lead dots.
+        # (qf) The level-1-03 pipes board draws the SUPER GUIDE with small
+        # dots (10-15 px squares; qe2_final 7700: (1210,267) 12x10 n=63,
+        # (1226,308) 15x12 n=104, (1243,349) 15x12 n=111; 7804: (1404,116)
+        # 12x14 n=106) that the 15..30 px / n>=140 box dropped.  Only the
+        # 4..16 magenta lead dots were read, so the chain ended 100-400 px
+        # short of the target (qe2_final L3: 45 blocked retargets, 17
+        # all-blocked, 6 aim caps, 230 holds for 10 shots).  A wider
+        # 22-28 px box was tried and rejected: it added the pale 22-26 px
+        # sky rings (10292 (954,269) 26x23 n=104) only as 3-5 dot chains and
+        # picked up pig-statue bits ((1336,564),(1373,596)) on 20
+        # flight/prompt frames.  r >= 140 px from the pivot drops the
+        # launcher's own light-blue bits, which otherwise ride in the chain
+        # ahead of the first dot and break the 45 px first-arc trim (qe_final
+        # 2180, 3232, 11376).
+        r2_pt = (x - PIVOT_X) ** 2 + (y - PIVOT_Y) ** 2
         if 140 <= n <= 560 and 15 <= w <= 30 and 15 <= h <= 30:
-            pts.append((x, y))
+            pts.append((x, y)); small.append(False)
+        elif 40 <= n < 140 and 6 <= w <= 20 and 6 <= h <= 20 and r2_pt >= 140.0 ** 2:
+            pts.append((x, y)); small.append(True)
     nb = len(pts)
     # The magenta first dots of the guide are smaller (13-16 px) but lie on
     # the same parabola; adding them steadies the quadratic fit on short
@@ -441,7 +475,10 @@ def guide_line(im):
     # error by +-100 px, pz_final flip-3396..3420.png).
     pg = pink_dots(im)
     if pg:
-        pts = list(pg) + [(x, y) for (x, y) in pts if all(abs(x - q[0]) > 6 or abs(y - q[1]) > 6 for q in pg)]
+        keep = [(x, y, s) for (x, y), s in zip(pts, small)
+                if all(abs(x - q[0]) > 6 or abs(y - q[1]) > 6 for q in pg)]
+        pts = [(float(q[0]), float(q[1])) for q in pg] + [(x, y) for x, y, s in keep]
+        small = [False] * len(pg) + [s for x, y, s in keep]
     # Chain from the launcher: keep the dots that follow the nearest dot in
     # steps of <= 36 px.  The relaxed dot box (see above) also catches blue
     # background bits ((1507,23),(667,350),(1113,694) in qb_t3 flip-2112.png);
@@ -463,7 +500,22 @@ def guide_line(im):
     for i, q in enumerate(lab):
         groups.setdefault(q, []).append(i)
     best = max(groups.values(), key=lambda g: (len(g), -min(r2[i] for i in g)))
+    # (qf) A small-dot-only chain must have 5+ dots: 3-4 small background
+    # bits ((1336,564),(1373,596),(1348,601) on qd_final2 13782, 14208)
+    # formed "guides" on 20 flight/prompt frames of the 60 sampled qd_final2
+    # frames.  A real near-vertical pipes guide reads 5 dots (10292: 954,269
+    # .. 912,342).
+    if sum(1 for i in best if not small[i]) < 3 and len(best) < 5:
+        return beam_guide(im)
     pts = [tuple(P[i]) for i in best]
+    if len(pts) < 5:
+        # Fewer than 5 dots: the continuous beam (SUPER GUIDE ribbon) is the
+        # better reading when present (qe2_final 8604: a white beam of 100
+        # points, but 3 small bits formed a 3-dot chain and took the dot
+        # path, where the family fit is None).
+        bg = beam_guide(im)
+        if bg is not None:
+            return bg
     if len(pts) < 3:
         return beam_guide(im)
     P = np.array(pts, float)
@@ -611,10 +663,23 @@ def beam_alpha(gd):
            - GUIDE_K * BEAM_R * u[None, :] / s[:, None] + (GUIDE_K / 2.0) * BEAM_R * BEAM_R - v[None, :])
     score = np.sum(np.minimum(res * res, 25.0), axis=1)
     i = int(np.argmin(score))
-    rms = math.sqrt(float(score[i]) / len(u))
-    if rms > 3.5:
+    # (qf) The chain can hold small background bits beside real guide dots
+    # (qe_final flip-5668: (1027,419) -14 px and (1032,442) +33 px off the
+    # arc).  With the small guide dots added (see guide_line) the rms over
+    # ALL points crossed the 3.5 px gate and the angle went None (8 of 60
+    # (qf) The chain can hold small background bits beside real guide dots
+    # (qe_final flip-5668: (1027,419) -14 px and (1032,442) +33 px off the
+    # arc).  With the small guide dots added (see guide_line) the rms over
+    # ALL points crossed the 3.5 px gate and the angle went None (8 of 60
+    # sampled qe_final frames).  Score the fit on its inliers (<= 6 px).
+    ra = np.abs(res[i])
+    inl = ra <= 6.0
+    if int(inl.sum()) < 3 or int(inl.sum()) * 5 < len(u) * 2:
         return None
-    return float(al[i]), rms, len(P)
+    rms = math.sqrt(float(np.mean(res[i][inl] ** 2)))
+    if rms > 4.0:
+        return None
+    return float(al[i]), rms, int(inl.sum())
 
 def needed_alpha_beam(pt):
     """Launch angle whose muzzle-origin trajectory (the beam_alpha model)
@@ -1731,8 +1796,13 @@ def main():
                         # first peg too, so a beam target past the first peg
                         # is reachable: no blocked retarget there (qd_final
                         # flip 9984 first arc ended at the peg (1032,480)).
+                        # (qf) Only when the far dot really sits on a peg or
+                        # the top bar (guide_end_collision): a truncated chain
+                        # is not an obstruction.
                         proj = (tgt_peg[0] - far[0]) * dvec[0] + (tgt_peg[1] - far[1]) * dvec[1]
-                        if proj > 55.0 and blk.get(tgt_peg, 0) < 2 and blk_streak < 3:
+                        if proj > 55.0 and not guide_end_collision(far, orange + blue):
+                            blk_streak = 0
+                        elif proj > 55.0 and blk.get(tgt_peg, 0) < 2 and blk_streak < 3:
                             blk[tgt_peg] = blk.get(tgt_peg, 0) + 1
                             blk_streak += 1
                             print(f"flip {n}: guide ends {proj:.0f}px before {tgt_peg} -> blocked, retarget", flush=True)
@@ -1817,6 +1887,16 @@ def main():
                         # is still coasting needs the second frame.
                         still = (gcur is not None and gprev is not None
                                  and abs(gcur - gprev) <= 1.0)
+                        # (qf) A hold shows in the reading 1-2 captured frames
+                        # later (qe2_final 7732 hold right -> 7740 still 62.2 ->
+                        # 7744 78.2; 10228 -> 10236 still -50.0 -> 10244 -22.9).
+                        # Acting at waited == 2 before the reading moved sent a
+                        # second hold in the same direction (7772 and 7780 both
+                        # right 250 ms) and doubled the step.  Wait for the
+                        # move, or 3 frames for a hold that cannot move (aim
+                        # already at its limit).
+                        if hold_alpha_from is not None and alpha_now is not None and not moved and waited < 3:
+                            continue
                         if waited < 2 and not (waited >= 1 and moved and (last_hold_dur <= 110 or still)):
                             continue
                     hold_alpha_from = None
@@ -1945,10 +2025,14 @@ def main():
                         # cap left 30 deg moves at 5 holds).  Holds stay <= 400 ms:
                         # a 1000 ms hold wrapped past the 86 deg aim limit to the
                         # other side of the launcher.
-                        # Hold 0.75 of the delta: the aim overshoots by up to
-                        # 2x its predicted step after a long hold (qb_test2
-                        # flip 2412..2526: 400 ms moved 28-29 deg where the
-                        # table says 18, and the overshoot drove an oscillation).
+                        # (qf) A shorter table (100/120/180/250 ms for 6/10/
+                        # 14.5/20 deg) was tried in qf_final and made level 1
+                        # worse: 3 aim caps and TRY AGAIN at 302 s (the old
+                        # table: 10 shots, 0 caps, VICTORY at 363.6 s).  The
+                        # pad is polled every 1-2 guest frames, so a 100 ms
+                        # hold moves 0 or 1 step (8 deg) at random and the aim
+                        # stalls on the target lattices; the old lengths move
+                        # 2 steps and let the oscillation cross the target.
                         ad *= 0.75
                         if ad <= 0.8:
                             dur = int(max(hold_tap_ms, 70))
@@ -1959,16 +2043,8 @@ def main():
                         elif ad <= 6.3:
                             dur = 250
                         elif ad <= 24.0:
-                            # A 300 ms hold moves about 13 deg (qc_final 300 ms
-                            # holds: median 12.3, p25 3.9, p75 13.0).
                             dur = 300
                         else:
-                            # (qd) Big swing (> 32 deg): a 400 ms hold moves
-                            # 28-33 deg (qb_t3 flip-2106..2142, qb_test2 flip
-                            # 2442), about twice a 300 ms hold for one more
-                            # frame of wait: a 127 deg swing took 9-10 holds of
-                            # 300 ms (qc_final flip 11682..11898, 32 s).  The
-                            # delta is scaled so the hold lands short, never past.
                             dur = 400
                         big_gap_until = 0.0
                     else:
@@ -1980,7 +2056,7 @@ def main():
                         # moved 2-9 deg each (qc_final flip 9222..9354: 10+
                         # holds for one swing); 282 of 582 holds in the run were
                         # px-path.  Use the measured hold table with |ex| in
-                        # degrees at 8 px/deg and the same 300 ms cap.
+                        # degrees at 8 px/deg (the old lengths, see above).
                         ad = abs(ex) / 8.0
                         if ad <= 0.8:
                             dur = int(max(hold_tap_ms, 70))

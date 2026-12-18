@@ -6172,3 +6172,28 @@ The fixes are local implementations in `scripts/play_tutorial.py`; no upstream c
 | Beam guide never fired on | (qd) fixed the beam reader (multi-start, side gate, 60-point gate) but no run fired on it | - | fixed (guest-verified) | qe2_final level 3 shots 2 and 3 on `path=beam` (flips 8600, 9380, 11 beam lines); qe_final 12524, 13100 |
 | Level 3-5 not cleared | qe2_final level 3: 10 shots, 1 orange / 14 blue left at the timeout (13496 flips); 149 `guide absent -> nudge`, 9 aim caps | beam/hint handling on the pipes board, aim time | open | qe2_final controller log flip 7644..13496; Gate 3 NOT MET |
 | Aim time still 0.4-107 s per shot | long `guide absent` stretches and 16-hold caps | faster guide acquisition | open | qe2_final 30 shots, 467 holds, median 18.9 s |
+
+## (qf) — 2026-12-18 — scripted-pad controller: small-dot SUPER GUIDE reading, inlier-trimmed muzzle family fit, blocked-retarget gate, double-hold guard; levels 1-2 VICTORY + Cross NEXT, level 3 still short (2 orange pegs left at the 1200 s timeout)
+
+**Reference sweep.** `python3 tools/ref_search.py 'guide dot size small dots pipes board super guide beam' 'hold duration aim response degrees per hold table' 'blocked retarget guide ends far dot peg collision' 'inlier robust fit residual guide chain'` (`work/logs/qf_ref_search.txt`):
+
+| Pattern | Hits | NOT COVERED by |
+| --- | --- | --- |
+| `guide dot size small dots pipes board super guide beam` | none | all 21 checkouts |
+| `hold duration aim response degrees per hold table` | none | all 21 checkouts |
+| `blocked retarget guide ends far dot peg collision` | none | all 21 checkouts |
+| `inlier robust fit residual guide chain` | none | all 21 checkouts |
+
+The fixes are local implementations in `scripts/play_tutorial.py`; no upstream code was copied.
+
+**Blocker table (qf).**
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Pipes-board SUPER GUIDE read as 4-16 dots only | The guide dots on level 3 are 10-15 px squares (n 63..111) that the 15..30 px / n>=140 box dropped; the chain ended 100-400 px short and every far dot failed the blocked test | small-dot box `40<=n<140, 6<=w<=20, 6<=h<=20, r>=140 px` from the pivot; chain gate 3 non-small or 5 dots; beam preferred for chains < 5 | fixed, guest-verified on guide reading | `guide_line` `:417`, `:470`, `:503`, `:508`; qf2_final `guide absent` 149 -> 115, `blocked, retarget` 45 -> 30; 0 lost alphas / 0 diffs > 1 deg on frame samples |
+| "blocked, retarget" fired on truncated chains | The far dot of a short chain was 30-287 px from any peg yet the test retargeted after 3 blocked frames | `guide_end_collision(far, pegs)`: far dot within 40 px of a peg or below y 150 | fixed, guest-verified | `:401`, `:1803`; qf2_final 30 retargets (qe2_final 45 on L3 alone) |
+| Muzzle family fit pulled by one stray dot | Least squares over the whole chain let one background bit move alpha by several degrees | inlier trim: `|res|<=6`, >= 3 inliers, inliers*5 >= 2*len, rms <= 4.0 px | fixed, unit-checked against f9f6539 | `beam_alpha` `:623`; 0 diffs > 1 deg on qd_final2/qe_final samples and 59 L3 frames |
+| Duplicate hold before the first is visible | A hold shows in the reading 1-2 captured frames later; a second hold went out before it appeared | no second hold while `waited < 3` and the aim has not moved | fixed | `:1898` |
+| Aim caps 9 -> 14; L3 ends with 2 orange pegs left at 1200 s | The pad is polled at 2-4 flips: each 190-300 ms hold steps the aim 8.5-12.6 deg, so a target angle between lattice points (e.g. need -56.3, aim -51.7 or -64.7) is unreachable in the 2.2 deg fire window; the capped shot misses by 11-17 px | partial stick deflection (lx 128..230) or a release shorter than one poll | open | qf2_final 12004-12024, 10828, 11656, 13508; aim caps L3 6 -> 9 |
+| Shorter hold table regressed level 1 | 70/100/120/180/250 ms table with double-hold wait: L1 3 aim caps, TRY AGAIN at 302.0 s | reverted to 70/110/190/250/300/400 ms | reverted | qf_final trial (aborted at flip 6332), `:2028` |
+| Level 3-5 not cleared | qf2_final: L1 358.7 s (with retry), L2 685.5 s, L3 11 shots, timeout with 2 orange / 6 pegs left; level 4-5 not entered | aim lattice and aim time | open | qf2_final controller log flip 7664..13624; Gate 3 NOT MET |

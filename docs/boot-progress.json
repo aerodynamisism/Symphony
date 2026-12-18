@@ -1,163 +1,163 @@
 {
- "title": "Symphony boot progress",
- "subtitle": "Peggle 2 for PS4, CUSA00743",
- "updated": "2026-12-18",
- "overall": {
-  "label": "layer coverage",
-  "note": "unweighted mean of the layers below; this is not a playability figure",
-  "value": 88.78,
-  "approx": false
- },
- "gates": {
-  "met": 1,
-  "of": 3,
-  "list": [
-   "entry runs the game's own code (met)",
-   "present path: the frame is the guest's own composite and it is painted edge to edge - 0.00 % pure black at 100.0 % lit, colour ratio 0.960 at flip 460 (measured (ai)); 0.967 at flip 460 (measured (lz)); 0.976 at flip 520 (measured (jh)); the presenter reads the translated Vulkan target at 1920x1080: colour ratio 0.984 over 8 frames at flip 450 (measured (ow)); 0.979 over 8 frames at flips 485-492 with persistent readback staging and bounded texture images (measured (ox)); 0.943 over 8 title frames at flips 600-607 at 16.7 ms median (59.92 flips/s) with cached readable spans and content-hash texture caches (measured (oy))",
-   "plays a level at 1:1 (not met)"
+  "title": "Symphony boot progress",
+  "subtitle": "Peggle 2 for PS4, CUSA00743",
+  "updated": "2026-12-18",
+  "overall": {
+    "label": "layer coverage",
+    "note": "unweighted mean of the layers below; this is not a playability figure",
+    "value": 88.78,
+    "approx": false
+  },
+  "gates": {
+    "met": 1,
+    "of": 3,
+    "list": [
+      "entry runs the game's own code (met)",
+      "present path: the frame is the guest's own composite and it is painted edge to edge - 0.00 % pure black at 100.0 % lit, colour ratio 0.960 at flip 460 (measured (ai)); 0.967 at flip 460 (measured (lz)); 0.976 at flip 520 (measured (jh)); the presenter reads the translated Vulkan target at 1920x1080: colour ratio 0.984 over 8 frames at flip 450 (measured (ow)); 0.979 over 8 frames at flips 485-492 with persistent readback staging and bounded texture images (measured (ox)); 0.943 over 8 title frames at flips 600-607 at 16.7 ms median (59.92 flips/s) with cached readable spans and content-hash texture caches (measured (oy))",
+      "plays a level at 1:1 (not met)"
+    ]
+  },
+  "project": {
+    "title": "Peggle 2, PlayStation 4 build CUSA00743, running on a PC",
+    "summary": "Symphony runs the game's own x86-64 code unchanged and supplies the two layers a PC does not have: the PS4 operating system as a small C runtime, and the PS4 GPU as a GNM-to-Vulkan translation layer. Nothing from the game, from Sony or from the firmware is in the repository; you bring your own decrypted dump.",
+    "facts": [
+      [
+        "Model",
+        "Run the game's own code; replace the OS and the GPU. No CPU emulation, no recompiler."
+      ],
+      [
+        "Runtime",
+        "355 exports: libc, libkernel, Fios, VideoOut, GnmDriver, AudioOut, Ajm, Net, NetCtl, dialogs, ErrorDialog, AppContent, NpManager."
+      ],
+      [
+        "Targets",
+        "60 fps at 1080p on the floor hardware, and every shader compiled before the loading screen ends."
+      ],
+      [
+        "Floor hardware",
+        "A Vulkan 1.2 GPU with 6 GB of VRAM and 5 GB of system RAM, at 1080p60."
+      ],
+      [
+        "Licence",
+        "GPL-2.0, because the design derives from GPL-2.0 projects; the vendored ATRAC9 decoder stays MIT."
+      ],
+      [
+        "Repository",
+        "github.com/aerodynamisism/Symphony . docs/README.md indexes the design notes and the run record."
+      ]
+    ]
+  },
+  "status": {
+    "headline": "Not playable yet",
+    "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and draws the guest's own front-end draws. Since (ow) the presenter reads the translated Vulkan flip target: at 1920x1080 the flipped frames are the Vulkan-rendered title screen, 100.0 % lit, colour ratio 0.943 against the reference's 1,362 in (oy). (pl) cut the tutorial last-16 median from pk's 472.3 ms (2.12 flips/s) to 185.2-203.2 ms (4.92-5.40 flips/s) with 64-entry LRU texture caches, a fast shared content hash and a per-submission validation epoch. (pm) fixes B63 at the root: `_Iswctype` in `src/runtime/modules/libc.c:2320-2364` now uses Dinkumware class numbers 1..12 (9 = space), not the BSD bitmask. The guest XML parser `FUN_005d9990` calls `_Iswctype(wc, 9)` as a whitespace test; the old BSD `_U|_S` mask made every uppercase letter test as whitespace, so the parser diverted capitals out of the localization text before labels were built (`Complete every level in the Peggle Institute` -> `omplete every level in the eggle nstitute`; `©2014 Electronic Arts Inc.` -> `©2014 lectronic rts nc.`; `Play` -> `lay`). Three clean 125 s runs now show `SINGLE PLAYER` and `HI! I'M BJORN! LET'S PLAY PEGGLE!` in the rendered frames at 5.14-5.18 flips/s with 0 refused/SMRD/PS/draw/resource errors. Gate 3 is NOT MET: the tutorial is reached and rendered, but gameplay/physics, remaining GCN/tiling/format coverage, the real PSN catalog, NpMatching2 callbacks and the intermittent startup placeholder-VS burst remain open. (pn) fixes the intermittent startup placeholder-VS refusal at the root: `gnm_gpu_resolve` in `src/runtime/modules/libgnmdriver.c:16432` no longer truncates a full 64-bit direct-pool address (the VS trampoline body at 0x6001fcffff08, 248 bytes before the type-3 pool end) to 32 bits and matches a guest-heap block with the same low 32 bits; a 64-bit address now resolves only through `p2_direct_resolve`, and the shrinking probe reads the guest body at 128 bytes. `tests/test_gnm_resolve.c` pins the rule. Eight clean 125 s runs at 5.01-5.54 flips/s show 0 refused guest calls, 0 SMRD/PS/draw/V#/resource errors, state 3 via 0x402f7408 and intact capitals. (po) fixes that early `[boot] SIGSEGV` at guest 0x18317 at the network layer: `src/runtime/modules/libnet.c` sets `SO_REUSEADDR`/`SO_REUSEPORT` on P2P sockets and handles `EADDRINUSE` on a datagram bind by sharing the port or taking an ephemeral host port, so PopNet's startup bind succeeds instead of deleting its wrapper without clearing global `0x40c53270`; `tests/test_libnet.c` pins both cases. Three clean 125 s runs at 5.04-5.45 flips/s show 0 refused/SMRD/PS/draw/V#/resource errors, state 3 via 0x402f7408 and intact capitals. Gate 3 is NOT MET: remaining tutorial host cost, GCN/tiling/format gaps, the real PSN catalog and NpMatching2 callbacks remain open. (pp) fixes the two scripted-input defects that stopped a full level drive (32-step cap, axis reset on button steps) and drives the tutorial through the AIM/PRESS X overlays into live gameplay: `work/logs/pp_test.log` (exit 0, host load 20-24) shows `state(0x220)=3` `SingleplayerModeState` via `0x402f7408` and frames `flip-1260,1400,1500,1590..1630` with `BALLJECTOR 9`, `MULTIPLIER x1`, pegs, ball in flight and hit popups, 0 refused/SMRD/PS/draw/V#/resource errors, capitals intact, 0 white/sparse after the fade; host load bound the cadence (385.7 ms last-16, 8.9 flips/s). (pq) fixes the exit-133 cross-thread SIGTRAP at guest 0x479875 with per-thread range-step state (`src/boot/boot.c:2680-2720`, `tests/test_watch_step.c`); traces the input consumer to MainWidget vtable slot +0x260 (`0x40302800`) with gate at `0x40ca8330+0x69e`; tutorial aim still blocked at unnamed object `MainWidget+0x178` (launcher pinned down-right in `work/logs/pq_play.log`). (pr) fixes the HLE libc `_FSin`/`_Sin` quadrant selector (quadrant 0 = sin, nonzero = cos) in `src/runtime/modules/libc.c:2633-2669`; the Gun's aim vector at `Gun+0x448/+0x44c` now rotates with lstick instead of collapsing, and the launcher moves in `out/frames/pr_aim3/flip-2050.png`; tutorial board completion and results/next-level remain open. (pt) fixes the HLE guest-pointer guard-page check (`process_vm_readv` per page) and live scripted-input compaction (512-step buffer, `input_compact`), and ships the repository's scripted-pad controller `scripts/play_tutorial.py` (full-deflection guide-line aiming at the measured 39.4 deg/s, menu/prompt/result handling); `work/logs/pt_final.log` and `out/frames/pt_final` show a fresh boot playing the tutorial with 10 aimed shots to a board clear, the VICTORY screen (FINAL SCORE 186,520, CLEAR ALL PEGS checkmark) and the game-driven next-level transition. Gate 3 is NOT MET: the next level, 1:1 physics/rendering/audio match, host cost, GCN/tiling/format gaps, the real PSN catalog and NpMatching2 callbacks remain open. (pu) fixes the scripted-pad controller for the second tutorial level: the guide-dot fallback no longer accepts the level-2 HUD specks as a guide line, the wheel exclusion that cut the guide line at steep angles is removed, pegs are found by colour/shape components with temporal tracking and a sticky target, and a wall-bank fallback runs after two direct misses. `work/logs/pu2.log` and `out/frames/pu_final` show a fresh boot clearing tutorial level 1 in 8 shots to VICTORY, the next-level transition at flip 4536, and tutorial level 2 reached with 3 of its 5 orange pegs cleared at 9.1 flips/s average and 0 refused/SMRD/PS/draw/V#/resource errors. Gate 3 is NOT MET: the last two level-2 orange pegs sit behind the rails and the direct and bank shots miss; host cost, GCN/tiling/format gaps, the real PSN catalog and NpMatching2 callbacks remain open. (pw) fixes the scripted controller's aim and detection at the root in `scripts/play_tutorial.py`: the SUPER GUIDE dots are a gravity-curved parabola, so `guide_line` now fits a robust quadratic (a straight tangent missed the peg row by ~160 px) and steers on `trajectory_error`; after two misses `aim_point` cycles unblocked nearby blue pegs (filtered by `rail_mask`/`ray_blocked`) and center-gap throw points; `detect_pegs` now sees top-band pegs (the old `y < 270` cut hid them, and the level's orange pegs are a random 7-9 peg selection per load); and the result branch requires the yellow plaque (`result_screen`) and waits for `victory_pressed` so the BUCKET POINTS bonus no longer fakes VICTORY. A 1200 s guest run (`pw_final`) clears tutorial levels 1, 2 and 3 to VICTORY with NEXT transitions, reaches tutorial level 4, and plays at 12.7 flips/s average (18.90 flips/s last-16 median). Gate 3 is NOT MET: tutorial level 4+, 1:1 gameplay/physics/audio/input, host cost, GCN/tiling/format, the real PSN catalog and NpMatching2 callbacks remain open. (px) level-2 board-ready stall fixed: the orange pixel gate was raised from 20,000 to 60,000 (level 2 has 28,701 px from rail blocks) and the stale-aim requirement dropped; the overlay AIM hold now wiggles left/center instead of pinning the aim at the left limit; guide_line cuts y<20 with wheel/HUD boxes and full dots only; flight waits while orange==0, no-orange banner is Crossed; p2input clamps relative step order. Guest-verified: level 1 VICTORY in 9-10 shots (246.7-304.3 s) and level 2 board ready and aimed in a 420 s run. Next: Clear tutorial levels 3-4 and the remaining tutorial levels to the first full level with the fixed controller, and measure the per-level frame cadence and transition frames. (py) fixes the AIM panel press (stick left held with Cross), enters guide mode at board start, fires on trusted/near-vertical readings, prefers pegs on the aim side, penalises top-row pegs and nudges off the aim limits; guest-verified: level 1 cleared in 7 shots (VICTORY 189.0 s, NEXT 190.7 s) and level 2 reduced from 12 to 2 orange pegs (the top-row pair (644,186)/(1644,128)) in a 1200 s run at 13.6 flips/s. Next: Make the controller hit the top-row orange pegs on tutorial level 2 (detect the small top-bar guide dots or aim the gap bank with the guide fit), then re-run 1200 s from boot for levels 1-4 VICTORY and level 5. (pz) the scripted pad controller now clears tutorial levels 1, 2 and 3 to VICTORY with Cross NEXT in one fresh 1200 s run (6, 4 and 14 aimed shots; VICTORY at 267.5 s, 508.6 s and 1029.8 s) and reaches level 4's board ready at 1032.8 s, using a magenta-dot reader for top-bar guides, a trimmed/ballistic trajectory fit, a settled-aim fire rule and a blocked-target filter. (qa) the scripted pad controller clears tutorial levels 1, 2 and 3 to VICTORY with Cross NEXT in one fresh 1200 s run (11, 11 and 8 shots; VICTORY at 410.0 s, 741.2 s and 1007.4 s), reaches level 4's board ready at 1013.5 s and fires 2 shots. The free-ball Cross now waits for each ball (levels 2-3 kept VICTORY with 5 Crosses each), shots fire only on a two-frame stable guide reading, holds are one guest read or less, and open-air pegs are aimed directly. (qb) the scripted controller aims by the ballistic launch angle (`guide_alpha`/`needed_alpha`) with fast run-length components, near-vertical guide detection and a tutorial hint-card detector: levels 1 and 2 reach VICTORY + Cross NEXT in 9 shots / 267.6 s and 9 shots / 583.0 s, level 3 board ready at 589.4 s, then the level-3 tutorial's beam guide stalls the controller. (qc) scripted controller: continuous beam guide reader (muzzle-origin fit; implemented, not exercised in qc_final), free-ball aim swing, px-path hold table, near-vertical fire rule, aim-travel preference, coast guard. One fresh 1200 s run clears tutorial levels 1-4 each to VICTORY + Cross NEXT (6/8/5/6 shots; VICTORY 235.7/437.1/773.4/1027.9 s; Cross NEXT 237.4/438.8/775.0/1029.6 s) and reaches level 5 board ready at 1030.7 s. (qd) corrects the (qc) result-screen reading: the old checkmark test labelled TRY AGAIN as VICTORY (qc_final flip-5844/10392/13776 are TRY AGAIN; only level 1 was cleared in (qc)). The controller now tells the result screens apart by their banner, counts the orange bricks of \"Behold: Bricks!\" as pegs, aims free balls away from the EXTRA BALL bucket, waits for a still reading only after 300/400 ms holds, and reads the SUPER GUIDE beam from any muzzle position. One fresh 1200 s run (qd_final, 13.7 flips/s, 0 unresolvable) clears tutorial levels 1 and 2 to VICTORY + Cross NEXT (7 shots / median 12.3 s aim / VICTORY 245.1 s; 9 shots / 10.9 s / 487.3 s), dismisses both lesson cards (flips 8286 and 8454), and stalls on the level-3 pipes board beam (path=beam read only from flip 15462, no shot before the timeout). A second run (qd_final2) fired 5 shots on path=beam but failed the level-1 field board three times (short guide chains, 9-15 aim attempts per shot). (qe) the aim model is now muzzle-origin for dot chains too (the ball leaves 100 px from the pivot; the pivot-origin fit was 2-6 deg off on steep short guides), and the result-screen press waits for the banner verdict to hold 0.6 s. One fresh 1200 s run of the fixed tree (qe2_final, 11.4 flips/s, 0 unresolvable) clears tutorial levels 1 and 2 to VICTORY + Cross NEXT (10 shots / 365.1 s; 10 shots + 2 free balls / 690.9 s), fires level-3 shots 2 and 3 on path=beam, dismisses both lesson cards and ends at the timeout with 1 orange peg left on level 3. The pre-fix run qe_final needed 16 shots and a TRY AGAIN on the same level-1 board.",
+    "points": [
+      "Audio/input/save/profile: the pad is polled for the whole run and save reads, dialogs and ATRAC9 work. (pd) the STORE offline dialog opens over the store overlay. (pe) system MsgDialog accepts a fresh pad Cross (OK)/Circle (close) edge, the modal hides consumed buttons from the guest until release, and the read-only scripted view uses the latest step. (pf) the scripted pad parser accepts optional stick axes and the guest reads lstick (0,128)/(255,128) at 72/76 s. (pi) clean tutorial run pi_final: 0 refused guest calls, stick 72/76 s, 175 consecutive clean tutorial frames; 157 early draws of PS 0x6001f7d1fe00 refused (SMRD x8). (pj) clean pj_final: 0 refused guest calls, 0 refusals for PS 0x6001f7d1fe00, all 17 scripted pad steps through stick 72/76 s, 279 consecutive clean tutorial frames. (pl) three clean 125 s runs reach tutorial, all scripted steps through lstick (255,128) at 76.000/76.093/76.134 s and state 3 via 0x402f7408, 0 refused/SMRD/PS/draw errors. (pm) three clean 125 s runs reach tutorial at 5.14/5.18/5.14 flips/s, all 19 scripted lines through lstick (255,128) at 76.150/76.001/76.130 s and state 3 via 0x402f7408, 0 refused/SMRD/PS/draw/resource errors; title and tutorial capitals render. (pn) eight clean 125 s runs reach tutorial via state 3 0x402f7408 and scripted stick 76.0-76.1 s, 0 refused/SMRD/PS/draw/V#/resource errors, capitals intact. (po) three clean 125 s runs reach tutorial at 5.04/5.12/5.45 flips/s with 0 errors and intact capitals. (pp) scripted-input timeline cap 128 and axis persistence; `work/logs/pp_test.log` drives the title through the tutorial dialogs into live gameplay (BALLJECTOR 9, MULTIPLIER x1, pegs, ball in flight, hit popups) with 0 refused/SMRD/PS/draw/V#/resource errors, capitals intact, 0 white/sparse after the fade; host load 20-24 bound the cadence (385.7 ms last-16, 8.9 flips/s). (pq) per-thread range-step fix resolves exit-133 at 0x479875; MainWidget axis consumer traced to vtable slot +0x260 (0x40302800) with gate at 0x40ca8330+0x69e; tutorial aim blocked at unnamed MainWidget+0x178 object; launcher pinned down-right in pq_play.log. (pr) libc `_FSin`/`_Sin` quadrant selector fixed in `src/runtime/modules/libc.c:2633-2669` (quadrant 0 = sin, nonzero = cos); the Gun aim vector at `Gun+0x448/+0x44c` now rotates with lstick (`work/logs/pr_trace4.log`: (0,1) -> (-0.0013,1.0000) -> ... -> (-0.0366,0.9993)), and `out/frames/pr_aim3/flip-2050.png` shows the aim line tilted down-left. (pu) play_tutorial.py peg detector/tracking, guide-dot filter and bank fallback; level 2 reached and 3 of 5 orange pegs cleared (`work/logs/pu2_controller.log`). (pw) 45 scripted shots clear tutorial levels 1, 2 and 3 to VICTORY with NEXT transitions and reach tutorial level 4; the BUCKET POINTS false result detection is fixed.",
+      "(px) scripted-pad controller: level-2 board-ready orange-pixel gate and stale-aim requirement fixed, overlay AIM hold no longer pins the aim at the left limit, top-band guide detection (y<20) with wheel/HUD boxes, full-dot guide filter, flight waits while orange==0, relative step ordering clamp in p2input.c; guest-verified level 1 VICTORY in 9 shots (246.7 s) and level 2 board ready with two aimed shots (3.3 / 0.3 px) in a 420 s run.",
+      "(py) scripted-pad controller: aim-panel left+Cross press, guide mode from board start, trust/near-vertical fire rules, aim-side target choice, top-row penalty, aim-limit nudges, 0-orange free-ball handling; guest-verified level 1 VICTORY in 7 shots (189.0 s) and level 2 reduced to its 2 top-row pegs in a 1200 s run (16,308 flips, 13.6 flips/s).",
+      "(pz) scripted controller: pink top-bar guide reader, trimmed/ballistic fit, settled fire rule, blocked-target filter; levels 1-3 cleared to VICTORY + NEXT (6/4/14 shots, 1032.8 s to level 4 board ready), 1 shot on level 4 before the 1200 s timeout.",
+      "(qa) scripted controller: free-ball Cross once per ball, two-frame stable fire, one-frame hold spacing, tap holds, open-air pegs aimed direct; levels 1-3 cleared to VICTORY + NEXT (11/11/8 shots; 410.0/741.2/1007.4 s), level 4 board ready at 1013.5 s and 2 shots.",
+      "(qb) scripted controller: ballistic-angle aim, fast run-length components, near-vertical guide detection, tutorial hint-card detector; levels 1-2 cleared to VICTORY + NEXT (9/9 shots; 267.6/583.0 s), level 3 board ready 589.4 s then stalled on the level-3 beam guide and lesson cards.",
+      "(qc) scripted controller: beam guide reader (muzzle-origin fit), free-ball aim swing, px-path hold table, near-vertical fire rule, aim-travel preference, coast guard; levels 1-4 cleared to VICTORY + Cross NEXT (6/8/5/6 shots; VICTORY 235.7/437.1/773.4/1027.9 s), level 5 board ready 1030.7 s, 5 shots to the timeout.",
+      "Next: cut the free-ball phase (aim the free ball away from the bucket) and the per-shot aim time, then re-run 1200 s from boot for level 5 VICTORY and the next level, and exercise the beam guide and the lesson cards.",
+      "(qd) scripted-pad controller: banner-based VICTORY/TRY AGAIN test, orange-brick pegs, free-ball aim-away (bucket_center), coast wait only after long holds, board-independent beam reader (multi-start, prefix trim, side-gated beam_alpha); levels 1-2 cleared to VICTORY + Cross NEXT (7/9 shots; 12.3/10.9 s median aim; VICTORY 245.1/487.3 s), both lesson cards dismissed (8286, 8454), level 3 stalled on the beam (path=beam read only from flip 15462) to the timeout. qd_final2: level 1 field board failed 3 times (7/17/9 shots), 5 shots on path=beam.",
+      "Next: run 1200 s from boot with the fixed beam reader and confirm the pipes board clears on path=beam shots; then fix the short-chain aim on the field board (family delta only on chains >= 8 dots with rms <= 1 px) and re-run for levels 1-5.",
+      "(qe) scripted-pad controller: muzzle-origin ballistic family for dot guides (pivot-origin bias 2-6 deg on steep arcs), result-banner verdict stabilisation (0.6 s); qe2_final (11.4 flips/s, 0 unresolvable) clears L1-L2 to VICTORY + Cross NEXT (10/10 shots, 363.6/689.8 s), fires L3 shots 2-3 on path=beam (8600, 9380), dismisses both lesson cards (8680, 8780), timeout at 13496 with 1 orange left.",
+      "Next: re-run 1200 s from boot with the fixed tree for level 3-5 VICTORY; if level 3 stalls again, compare path=beam aim attempts and guide-absent stretches on the pipes board."
+    ]
+  },
+  "stop": "(qf): fresh 1200 s run (qf2_final, 11.5 flips/s, 0 unresolvable) clears tutorial levels 1-2 to VICTORY + Cross NEXT (10 shots + retry 358.7 s; 8 shots, VICTORY 685.5 s), dismisses the level-3 flight lesson card, then times out at flip 13624 with 2 orange / 6 pegs left on level 3. 29 shots, 434 holds, 14 aim caps. Gate 3 NOT MET; open: levels 3-5, aim lattice, aim time, 1:1 gameplay/audio/input.",
+  "layers": [
+    {
+      "name": "SELF / ELF loading",
+      "value": 100,
+      "detail": "SELF + 10 headers, 2 PT_LOADs copied into guest memory; bias 0x40000000, 25,596 RELA applied, entry at 0x400000+0x67f0 (measured (ab)).",
+      "gap": "none"
+    },
+    {
+      "name": "Container layout",
+      "value": 100,
+      "detail": "base = guest + 0x67f0; PT_LOADs by entry offset, each section mapped with its own flags (measured (ab)).",
+      "gap": "none"
+    },
+    {
+      "name": "Placement + relocations",
+      "value": 100,
+      "detail": "bias 0x40000000; 25,596 RELA applied; GOT/PLT resolved; TLS at 0x400000+0x67f0+0x10000 (measured (ab)).",
+      "gap": "none"
+    },
+    {
+      "name": "Import plumbing",
+      "value": 99,
+      "detail": "355 exports, no wrong NID; 17 HLE modules, 254 forwarding stubs, 21.19 M calls with 13 zero answers (measured (iz)).",
+      "gap": "the remaining 1 % is the few syscalls that return ENOSYS and are only seen under heavy UI"
+    },
+    {
+      "name": "Entry contract",
+      "value": 100,
+      "detail": "params, 8 MiB stack, 64 KiB TLS pad; main thread starts at the SELF entry (measured (ab)).",
+      "gap": "none"
+    },
+    {
+      "name": "HLE runtime (libc, libkernel)",
+      "value": 100,
+      "detail": "(pd) NpWebApi/MsgDialog/NpCommerce; 385 exports. (ph) per-thread GNM guard. (pm) `_Iswctype` fixes B63. (pn) 64-bit pool resolver. (po) P2P UDP bind. (pq) range-step exit-133. (pt) readv guard page; input_compact 512.",
+      "gap": "none"
+    },
+    {
+      "name": "Syscall layer",
+      "value": 10,
+      "detail": "seccomp trap armed; ENOSYS logged; only the subset the game actually calls is implemented (measured (ab)).",
+      "gap": "the 90 % gap is the PS4 syscall surface the game never reaches in the front-end path"
+    },
+    {
+      "name": "GPU (software composition)",
+      "value": 100,
+      "detail": "(qf) 11.5 flips/s over 13,624 flips in 1200 s, 27,261 command buffers, 6,028 draws, 0 unresolvable.",
+      "gap": "tutorial level 3-5 VICTORY (2 orange left at the timeout); aim lattice and aim time; 11.5 vs 60 fps; tiling/format/GCN; PSN; NpMatching2"
+    },
+    {
+      "name": "Audio, input, save, profile",
+      "value": 90,
+      "detail": "(qf) small-dot S-T guide, inlier muzzle fit, blocked-retarget gate; L1-L2 VICTORY + NEXT, L3 lesson card.",
+      "gap": "tutorial level 3-5 VICTORY; aim lattice; 1:1 gameplay/audio/input; GCN/tiling/format; PSN"
+    }
+  ],
+  "next_measurement": "Test partial stick deflections (lx 128..230) in the guest to break the 8.5-12.6 deg pad-poll aim lattice, then re-run 1200 s from boot for level 3-5 VICTORY.",
+  "verified": [
+    "(qf) build warning-clean, ctest 46/46; small-dot guide, inlier beam fit, blocked gate, double-hold guard",
+    "(qf) qf2_final: L1 10 shots + retry 358.7 s, L2 8 shots VICTORY 685.5 s + NEXT; L3 11 shots, 2 orange left",
+    "(qf) qf2_final 3,423 frames, median 7,325 colours, ratio 0.186; 0 unresolvable"
+  ],
+  "phases": [
+    {
+      "name": "M1 boot harness + entry contract",
+      "state": "done",
+      "value": 100
+    },
+    {
+      "name": "M2 HLE runtime: libc, libkernel",
+      "state": "done",
+      "value": 100
+    },
+    {
+      "name": "M3 GPU: GNM to Vulkan",
+      "state": "in progress",
+      "value": 100
+    },
+    {
+      "name": "M4 input + audio",
+      "state": "in progress",
+      "value": 75
+    },
+    {
+      "name": "M5 save, dialogs, content",
+      "state": "in progress",
+      "value": 15
+    },
+    {
+      "name": "M6 network, trophies",
+      "state": "in progress",
+      "value": 35
+    }
   ]
- },
- "project": {
-  "title": "Peggle 2, PlayStation 4 build CUSA00743, running on a PC",
-  "summary": "Symphony runs the game's own x86-64 code unchanged and supplies the two layers a PC does not have: the PS4 operating system as a small C runtime, and the PS4 GPU as a GNM-to-Vulkan translation layer. Nothing from the game, from Sony or from the firmware is in the repository; you bring your own decrypted dump.",
-  "facts": [
-   [
-    "Model",
-    "Run the game's own code; replace the OS and the GPU. No CPU emulation, no recompiler."
-   ],
-   [
-    "Runtime",
-    "355 exports: libc, libkernel, Fios, VideoOut, GnmDriver, AudioOut, Ajm, Net, NetCtl, dialogs, ErrorDialog, AppContent, NpManager."
-   ],
-   [
-    "Targets",
-    "60 fps at 1080p on the floor hardware, and every shader compiled before the loading screen ends."
-   ],
-   [
-    "Floor hardware",
-    "A Vulkan 1.2 GPU with 6 GB of VRAM and 5 GB of system RAM, at 1080p60."
-   ],
-   [
-    "Licence",
-    "GPL-2.0, because the design derives from GPL-2.0 projects; the vendored ATRAC9 decoder stays MIT."
-   ],
-   [
-    "Repository",
-    "github.com/aerodynamisism/Symphony . docs/README.md indexes the design notes and the run record."
-   ]
-  ]
- },
- "status": {
-  "headline": "Not playable yet",
-  "summary": "Symphony boots the game's own entry point, serves the system calls the game makes, reads the game's assets and draws the guest's own front-end draws. Since (ow) the presenter reads the translated Vulkan flip target: at 1920x1080 the flipped frames are the Vulkan-rendered title screen, 100.0 % lit, colour ratio 0.943 against the reference's 1,362 in (oy). (pl) cut the tutorial last-16 median from pk's 472.3 ms (2.12 flips/s) to 185.2-203.2 ms (4.92-5.40 flips/s) with 64-entry LRU texture caches, a fast shared content hash and a per-submission validation epoch. (pm) fixes B63 at the root: `_Iswctype` in `src/runtime/modules/libc.c:2320-2364` now uses Dinkumware class numbers 1..12 (9 = space), not the BSD bitmask. The guest XML parser `FUN_005d9990` calls `_Iswctype(wc, 9)` as a whitespace test; the old BSD `_U|_S` mask made every uppercase letter test as whitespace, so the parser diverted capitals out of the localization text before labels were built (`Complete every level in the Peggle Institute` -> `omplete every level in the eggle nstitute`; `\u00a92014 Electronic Arts Inc.` -> `\u00a92014 lectronic rts nc.`; `Play` -> `lay`). Three clean 125 s runs now show `SINGLE PLAYER` and `HI! I'M BJORN! LET'S PLAY PEGGLE!` in the rendered frames at 5.14-5.18 flips/s with 0 refused/SMRD/PS/draw/resource errors. Gate 3 is NOT MET: the tutorial is reached and rendered, but gameplay/physics, remaining GCN/tiling/format coverage, the real PSN catalog, NpMatching2 callbacks and the intermittent startup placeholder-VS burst remain open. (pn) fixes the intermittent startup placeholder-VS refusal at the root: `gnm_gpu_resolve` in `src/runtime/modules/libgnmdriver.c:16432` no longer truncates a full 64-bit direct-pool address (the VS trampoline body at 0x6001fcffff08, 248 bytes before the type-3 pool end) to 32 bits and matches a guest-heap block with the same low 32 bits; a 64-bit address now resolves only through `p2_direct_resolve`, and the shrinking probe reads the guest body at 128 bytes. `tests/test_gnm_resolve.c` pins the rule. Eight clean 125 s runs at 5.01-5.54 flips/s show 0 refused guest calls, 0 SMRD/PS/draw/V#/resource errors, state 3 via 0x402f7408 and intact capitals. (po) fixes that early `[boot] SIGSEGV` at guest 0x18317 at the network layer: `src/runtime/modules/libnet.c` sets `SO_REUSEADDR`/`SO_REUSEPORT` on P2P sockets and handles `EADDRINUSE` on a datagram bind by sharing the port or taking an ephemeral host port, so PopNet's startup bind succeeds instead of deleting its wrapper without clearing global `0x40c53270`; `tests/test_libnet.c` pins both cases. Three clean 125 s runs at 5.04-5.45 flips/s show 0 refused/SMRD/PS/draw/V#/resource errors, state 3 via 0x402f7408 and intact capitals. Gate 3 is NOT MET: remaining tutorial host cost, GCN/tiling/format gaps, the real PSN catalog and NpMatching2 callbacks remain open. (pp) fixes the two scripted-input defects that stopped a full level drive (32-step cap, axis reset on button steps) and drives the tutorial through the AIM/PRESS X overlays into live gameplay: `work/logs/pp_test.log` (exit 0, host load 20-24) shows `state(0x220)=3` `SingleplayerModeState` via `0x402f7408` and frames `flip-1260,1400,1500,1590..1630` with `BALLJECTOR 9`, `MULTIPLIER x1`, pegs, ball in flight and hit popups, 0 refused/SMRD/PS/draw/V#/resource errors, capitals intact, 0 white/sparse after the fade; host load bound the cadence (385.7 ms last-16, 8.9 flips/s). (pq) fixes the exit-133 cross-thread SIGTRAP at guest 0x479875 with per-thread range-step state (`src/boot/boot.c:2680-2720`, `tests/test_watch_step.c`); traces the input consumer to MainWidget vtable slot +0x260 (`0x40302800`) with gate at `0x40ca8330+0x69e`; tutorial aim still blocked at unnamed object `MainWidget+0x178` (launcher pinned down-right in `work/logs/pq_play.log`). (pr) fixes the HLE libc `_FSin`/`_Sin` quadrant selector (quadrant 0 = sin, nonzero = cos) in `src/runtime/modules/libc.c:2633-2669`; the Gun's aim vector at `Gun+0x448/+0x44c` now rotates with lstick instead of collapsing, and the launcher moves in `out/frames/pr_aim3/flip-2050.png`; tutorial board completion and results/next-level remain open. (pt) fixes the HLE guest-pointer guard-page check (`process_vm_readv` per page) and live scripted-input compaction (512-step buffer, `input_compact`), and ships the repository's scripted-pad controller `scripts/play_tutorial.py` (full-deflection guide-line aiming at the measured 39.4 deg/s, menu/prompt/result handling); `work/logs/pt_final.log` and `out/frames/pt_final` show a fresh boot playing the tutorial with 10 aimed shots to a board clear, the VICTORY screen (FINAL SCORE 186,520, CLEAR ALL PEGS checkmark) and the game-driven next-level transition. Gate 3 is NOT MET: the next level, 1:1 physics/rendering/audio match, host cost, GCN/tiling/format gaps, the real PSN catalog and NpMatching2 callbacks remain open. (pu) fixes the scripted-pad controller for the second tutorial level: the guide-dot fallback no longer accepts the level-2 HUD specks as a guide line, the wheel exclusion that cut the guide line at steep angles is removed, pegs are found by colour/shape components with temporal tracking and a sticky target, and a wall-bank fallback runs after two direct misses. `work/logs/pu2.log` and `out/frames/pu_final` show a fresh boot clearing tutorial level 1 in 8 shots to VICTORY, the next-level transition at flip 4536, and tutorial level 2 reached with 3 of its 5 orange pegs cleared at 9.1 flips/s average and 0 refused/SMRD/PS/draw/V#/resource errors. Gate 3 is NOT MET: the last two level-2 orange pegs sit behind the rails and the direct and bank shots miss; host cost, GCN/tiling/format gaps, the real PSN catalog and NpMatching2 callbacks remain open. (pw) fixes the scripted controller's aim and detection at the root in `scripts/play_tutorial.py`: the SUPER GUIDE dots are a gravity-curved parabola, so `guide_line` now fits a robust quadratic (a straight tangent missed the peg row by ~160 px) and steers on `trajectory_error`; after two misses `aim_point` cycles unblocked nearby blue pegs (filtered by `rail_mask`/`ray_blocked`) and center-gap throw points; `detect_pegs` now sees top-band pegs (the old `y < 270` cut hid them, and the level's orange pegs are a random 7-9 peg selection per load); and the result branch requires the yellow plaque (`result_screen`) and waits for `victory_pressed` so the BUCKET POINTS bonus no longer fakes VICTORY. A 1200 s guest run (`pw_final`) clears tutorial levels 1, 2 and 3 to VICTORY with NEXT transitions, reaches tutorial level 4, and plays at 12.7 flips/s average (18.90 flips/s last-16 median). Gate 3 is NOT MET: tutorial level 4+, 1:1 gameplay/physics/audio/input, host cost, GCN/tiling/format, the real PSN catalog and NpMatching2 callbacks remain open. (px) level-2 board-ready stall fixed: the orange pixel gate was raised from 20,000 to 60,000 (level 2 has 28,701 px from rail blocks) and the stale-aim requirement dropped; the overlay AIM hold now wiggles left/center instead of pinning the aim at the left limit; guide_line cuts y<20 with wheel/HUD boxes and full dots only; flight waits while orange==0, no-orange banner is Crossed; p2input clamps relative step order. Guest-verified: level 1 VICTORY in 9-10 shots (246.7-304.3 s) and level 2 board ready and aimed in a 420 s run. Next: Clear tutorial levels 3-4 and the remaining tutorial levels to the first full level with the fixed controller, and measure the per-level frame cadence and transition frames. (py) fixes the AIM panel press (stick left held with Cross), enters guide mode at board start, fires on trusted/near-vertical readings, prefers pegs on the aim side, penalises top-row pegs and nudges off the aim limits; guest-verified: level 1 cleared in 7 shots (VICTORY 189.0 s, NEXT 190.7 s) and level 2 reduced from 12 to 2 orange pegs (the top-row pair (644,186)/(1644,128)) in a 1200 s run at 13.6 flips/s. Next: Make the controller hit the top-row orange pegs on tutorial level 2 (detect the small top-bar guide dots or aim the gap bank with the guide fit), then re-run 1200 s from boot for levels 1-4 VICTORY and level 5. (pz) the scripted pad controller now clears tutorial levels 1, 2 and 3 to VICTORY with Cross NEXT in one fresh 1200 s run (6, 4 and 14 aimed shots; VICTORY at 267.5 s, 508.6 s and 1029.8 s) and reaches level 4's board ready at 1032.8 s, using a magenta-dot reader for top-bar guides, a trimmed/ballistic trajectory fit, a settled-aim fire rule and a blocked-target filter. (qa) the scripted pad controller clears tutorial levels 1, 2 and 3 to VICTORY with Cross NEXT in one fresh 1200 s run (11, 11 and 8 shots; VICTORY at 410.0 s, 741.2 s and 1007.4 s), reaches level 4's board ready at 1013.5 s and fires 2 shots. The free-ball Cross now waits for each ball (levels 2-3 kept VICTORY with 5 Crosses each), shots fire only on a two-frame stable guide reading, holds are one guest read or less, and open-air pegs are aimed directly. (qb) the scripted controller aims by the ballistic launch angle (`guide_alpha`/`needed_alpha`) with fast run-length components, near-vertical guide detection and a tutorial hint-card detector: levels 1 and 2 reach VICTORY + Cross NEXT in 9 shots / 267.6 s and 9 shots / 583.0 s, level 3 board ready at 589.4 s, then the level-3 tutorial's beam guide stalls the controller. (qc) scripted controller: continuous beam guide reader (muzzle-origin fit; implemented, not exercised in qc_final), free-ball aim swing, px-path hold table, near-vertical fire rule, aim-travel preference, coast guard. One fresh 1200 s run clears tutorial levels 1-4 each to VICTORY + Cross NEXT (6/8/5/6 shots; VICTORY 235.7/437.1/773.4/1027.9 s; Cross NEXT 237.4/438.8/775.0/1029.6 s) and reaches level 5 board ready at 1030.7 s. (qd) corrects the (qc) result-screen reading: the old checkmark test labelled TRY AGAIN as VICTORY (qc_final flip-5844/10392/13776 are TRY AGAIN; only level 1 was cleared in (qc)). The controller now tells the result screens apart by their banner, counts the orange bricks of \"Behold: Bricks!\" as pegs, aims free balls away from the EXTRA BALL bucket, waits for a still reading only after 300/400 ms holds, and reads the SUPER GUIDE beam from any muzzle position. One fresh 1200 s run (qd_final, 13.7 flips/s, 0 unresolvable) clears tutorial levels 1 and 2 to VICTORY + Cross NEXT (7 shots / median 12.3 s aim / VICTORY 245.1 s; 9 shots / 10.9 s / 487.3 s), dismisses both lesson cards (flips 8286 and 8454), and stalls on the level-3 pipes board beam (path=beam read only from flip 15462, no shot before the timeout). A second run (qd_final2) fired 5 shots on path=beam but failed the level-1 field board three times (short guide chains, 9-15 aim attempts per shot). (qe) the aim model is now muzzle-origin for dot chains too (the ball leaves 100 px from the pivot; the pivot-origin fit was 2-6 deg off on steep short guides), and the result-screen press waits for the banner verdict to hold 0.6 s. One fresh 1200 s run of the fixed tree (qe2_final, 11.4 flips/s, 0 unresolvable) clears tutorial levels 1 and 2 to VICTORY + Cross NEXT (10 shots / 365.1 s; 10 shots + 2 free balls / 690.9 s), fires level-3 shots 2 and 3 on path=beam, dismisses both lesson cards and ends at the timeout with 1 orange peg left on level 3. The pre-fix run qe_final needed 16 shots and a TRY AGAIN on the same level-1 board.",
-  "points": [
-   "Audio/input/save/profile: the pad is polled for the whole run and save reads, dialogs and ATRAC9 work. (pd) the STORE offline dialog opens over the store overlay. (pe) system MsgDialog accepts a fresh pad Cross (OK)/Circle (close) edge, the modal hides consumed buttons from the guest until release, and the read-only scripted view uses the latest step. (pf) the scripted pad parser accepts optional stick axes and the guest reads lstick (0,128)/(255,128) at 72/76 s. (pi) clean tutorial run pi_final: 0 refused guest calls, stick 72/76 s, 175 consecutive clean tutorial frames; 157 early draws of PS 0x6001f7d1fe00 refused (SMRD x8). (pj) clean pj_final: 0 refused guest calls, 0 refusals for PS 0x6001f7d1fe00, all 17 scripted pad steps through stick 72/76 s, 279 consecutive clean tutorial frames. (pl) three clean 125 s runs reach tutorial, all scripted steps through lstick (255,128) at 76.000/76.093/76.134 s and state 3 via 0x402f7408, 0 refused/SMRD/PS/draw errors. (pm) three clean 125 s runs reach tutorial at 5.14/5.18/5.14 flips/s, all 19 scripted lines through lstick (255,128) at 76.150/76.001/76.130 s and state 3 via 0x402f7408, 0 refused/SMRD/PS/draw/resource errors; title and tutorial capitals render. (pn) eight clean 125 s runs reach tutorial via state 3 0x402f7408 and scripted stick 76.0-76.1 s, 0 refused/SMRD/PS/draw/V#/resource errors, capitals intact. (po) three clean 125 s runs reach tutorial at 5.04/5.12/5.45 flips/s with 0 errors and intact capitals. (pp) scripted-input timeline cap 128 and axis persistence; `work/logs/pp_test.log` drives the title through the tutorial dialogs into live gameplay (BALLJECTOR 9, MULTIPLIER x1, pegs, ball in flight, hit popups) with 0 refused/SMRD/PS/draw/V#/resource errors, capitals intact, 0 white/sparse after the fade; host load 20-24 bound the cadence (385.7 ms last-16, 8.9 flips/s). (pq) per-thread range-step fix resolves exit-133 at 0x479875; MainWidget axis consumer traced to vtable slot +0x260 (0x40302800) with gate at 0x40ca8330+0x69e; tutorial aim blocked at unnamed MainWidget+0x178 object; launcher pinned down-right in pq_play.log. (pr) libc `_FSin`/`_Sin` quadrant selector fixed in `src/runtime/modules/libc.c:2633-2669` (quadrant 0 = sin, nonzero = cos); the Gun aim vector at `Gun+0x448/+0x44c` now rotates with lstick (`work/logs/pr_trace4.log`: (0,1) -> (-0.0013,1.0000) -> ... -> (-0.0366,0.9993)), and `out/frames/pr_aim3/flip-2050.png` shows the aim line tilted down-left. (pu) play_tutorial.py peg detector/tracking, guide-dot filter and bank fallback; level 2 reached and 3 of 5 orange pegs cleared (`work/logs/pu2_controller.log`). (pw) 45 scripted shots clear tutorial levels 1, 2 and 3 to VICTORY with NEXT transitions and reach tutorial level 4; the BUCKET POINTS false result detection is fixed.",
-   "(px) scripted-pad controller: level-2 board-ready orange-pixel gate and stale-aim requirement fixed, overlay AIM hold no longer pins the aim at the left limit, top-band guide detection (y<20) with wheel/HUD boxes, full-dot guide filter, flight waits while orange==0, relative step ordering clamp in p2input.c; guest-verified level 1 VICTORY in 9 shots (246.7 s) and level 2 board ready with two aimed shots (3.3 / 0.3 px) in a 420 s run.",
-   "(py) scripted-pad controller: aim-panel left+Cross press, guide mode from board start, trust/near-vertical fire rules, aim-side target choice, top-row penalty, aim-limit nudges, 0-orange free-ball handling; guest-verified level 1 VICTORY in 7 shots (189.0 s) and level 2 reduced to its 2 top-row pegs in a 1200 s run (16,308 flips, 13.6 flips/s).",
-   "(pz) scripted controller: pink top-bar guide reader, trimmed/ballistic fit, settled fire rule, blocked-target filter; levels 1-3 cleared to VICTORY + NEXT (6/4/14 shots, 1032.8 s to level 4 board ready), 1 shot on level 4 before the 1200 s timeout.",
-   "(qa) scripted controller: free-ball Cross once per ball, two-frame stable fire, one-frame hold spacing, tap holds, open-air pegs aimed direct; levels 1-3 cleared to VICTORY + NEXT (11/11/8 shots; 410.0/741.2/1007.4 s), level 4 board ready at 1013.5 s and 2 shots.",
-   "(qb) scripted controller: ballistic-angle aim, fast run-length components, near-vertical guide detection, tutorial hint-card detector; levels 1-2 cleared to VICTORY + NEXT (9/9 shots; 267.6/583.0 s), level 3 board ready 589.4 s then stalled on the level-3 beam guide and lesson cards.",
-   "(qc) scripted controller: beam guide reader (muzzle-origin fit), free-ball aim swing, px-path hold table, near-vertical fire rule, aim-travel preference, coast guard; levels 1-4 cleared to VICTORY + Cross NEXT (6/8/5/6 shots; VICTORY 235.7/437.1/773.4/1027.9 s), level 5 board ready 1030.7 s, 5 shots to the timeout.",
-   "Next: cut the free-ball phase (aim the free ball away from the bucket) and the per-shot aim time, then re-run 1200 s from boot for level 5 VICTORY and the next level, and exercise the beam guide and the lesson cards.",
-   "(qd) scripted-pad controller: banner-based VICTORY/TRY AGAIN test, orange-brick pegs, free-ball aim-away (bucket_center), coast wait only after long holds, board-independent beam reader (multi-start, prefix trim, side-gated beam_alpha); levels 1-2 cleared to VICTORY + Cross NEXT (7/9 shots; 12.3/10.9 s median aim; VICTORY 245.1/487.3 s), both lesson cards dismissed (8286, 8454), level 3 stalled on the beam (path=beam read only from flip 15462) to the timeout. qd_final2: level 1 field board failed 3 times (7/17/9 shots), 5 shots on path=beam.",
-   "Next: run 1200 s from boot with the fixed beam reader and confirm the pipes board clears on path=beam shots; then fix the short-chain aim on the field board (family delta only on chains >= 8 dots with rms <= 1 px) and re-run for levels 1-5.",
-   "(qe) scripted-pad controller: muzzle-origin ballistic family for dot guides (pivot-origin bias 2-6 deg on steep arcs), result-banner verdict stabilisation (0.6 s); qe2_final (11.4 flips/s, 0 unresolvable) clears L1-L2 to VICTORY + Cross NEXT (10/10 shots, 363.6/689.8 s), fires L3 shots 2-3 on path=beam (8600, 9380), dismisses both lesson cards (8680, 8780), timeout at 13496 with 1 orange left.",
-   "Next: re-run 1200 s from boot with the fixed tree for level 3-5 VICTORY; if level 3 stalls again, compare path=beam aim attempts and guide-absent stretches on the pipes board."
-  ]
- },
- "stop": "(qe): fresh 1200 s run (qe2_final, 11.4 flips/s, 0 unresolvable) clears tutorial levels 1-2 to VICTORY + Cross NEXT (10/10 shots; VICTORY 363.6/689.8 s), fires level-3 shots 2-3 on path=beam, dismisses both lesson cards, then times out at flip 13496 with 1 orange / 14 blue left on level 3. 30 shots, 467 holds. Gate 3 NOT MET; open: levels 3-5, aim time, 1:1 gameplay/audio/input.",
- "layers": [
-  {
-   "name": "SELF / ELF loading",
-   "value": 100,
-   "detail": "SELF + 10 headers, 2 PT_LOADs copied into guest memory; bias 0x40000000, 25,596 RELA applied, entry at 0x400000+0x67f0 (measured (ab)).",
-   "gap": "none"
-  },
-  {
-   "name": "Container layout",
-   "value": 100,
-   "detail": "base = guest + 0x67f0; PT_LOADs by entry offset, each section mapped with its own flags (measured (ab)).",
-   "gap": "none"
-  },
-  {
-   "name": "Placement + relocations",
-   "value": 100,
-   "detail": "bias 0x40000000; 25,596 RELA applied; GOT/PLT resolved; TLS at 0x400000+0x67f0+0x10000 (measured (ab)).",
-   "gap": "none"
-  },
-  {
-   "name": "Import plumbing",
-   "value": 99,
-   "detail": "355 exports, no wrong NID; 17 HLE modules, 254 forwarding stubs, 21.19 M calls with 13 zero answers (measured (iz)).",
-   "gap": "the remaining 1 % is the few syscalls that return ENOSYS and are only seen under heavy UI"
-  },
-  {
-   "name": "Entry contract",
-   "value": 100,
-   "detail": "params, 8 MiB stack, 64 KiB TLS pad; main thread starts at the SELF entry (measured (ab)).",
-   "gap": "none"
-  },
-  {
-   "name": "HLE runtime (libc, libkernel)",
-   "value": 100,
-   "detail": "(pd) NpWebApi/MsgDialog/NpCommerce; 385 exports. (ph) per-thread GNM guard. (pm) `_Iswctype` fixes B63. (pn) 64-bit pool resolver. (po) P2P UDP bind. (pq) range-step exit-133. (pt) readv guard page; input_compact 512.",
-   "gap": "none"
-  },
-  {
-   "name": "Syscall layer",
-   "value": 10,
-   "detail": "seccomp trap armed; ENOSYS logged; only the subset the game actually calls is implemented (measured (ab)).",
-   "gap": "the 90 % gap is the PS4 syscall surface the game never reaches in the front-end path"
-  },
-  {
-   "name": "GPU (software composition)",
-   "value": 100,
-   "detail": "(qe) 11.4 flips/s over 13,496 flips in 1200 s, 27,024 command buffers, 5,979 draws, 0 unresolvable.",
-   "gap": "tutorial levels 3-5; aim time; 11.4 vs 60 fps; tiling/format/GCN; PSN; NpMatching2"
-  },
-  {
-   "name": "Audio, input, save, profile",
-   "value": 90,
-   "detail": "(qe) muzzle-origin guide fit, banner verdict stability; L1-L2 VICTORY + NEXT, beam shots, both lesson cards.",
-   "gap": "tutorial levels 3-5; aim time; 1:1 gameplay/audio/input; GCN/tiling/format; PSN"
-  }
- ],
- "next_measurement": "Re-run 1200 s from boot with the fixed tree for level 3-5 VICTORY; if level 3 stalls again, compare path=beam aim attempts and guide-absent stretches there.",
- "verified": [
-  "(qe) build warning-clean, ctest 46/46; muzzle-origin guide fit, verdict stability",
-  "(qe) qe2_final: L1 10 shots/365.1 s, L2 10 shots/690.9 s VICTORY + NEXT; L3 beam shots",
-  "(qe) qe2_final 3,393 frames, median 7,371 colours, ratio 0.185; 0 unresolvable"
- ],
- "phases": [
-  {
-   "name": "M1 boot harness + entry contract",
-   "state": "done",
-   "value": 100
-  },
-  {
-   "name": "M2 HLE runtime: libc, libkernel",
-   "state": "done",
-   "value": 100
-  },
-  {
-   "name": "M3 GPU: GNM to Vulkan",
-   "state": "in progress",
-   "value": 100
-  },
-  {
-   "name": "M4 input + audio",
-   "state": "in progress",
-   "value": 75
-  },
-  {
-   "name": "M5 save, dialogs, content",
-   "state": "in progress",
-   "value": 15
-  },
-  {
-   "name": "M6 network, trophies",
-   "state": "in progress",
-   "value": 35
-  }
- ]
 }
