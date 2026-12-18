@@ -6100,3 +6100,28 @@ The fixes are local implementations in `scripts/play_tutorial.py`; no upstream c
 | Per-shot aim time (10-15 holds per shot) | Each hold cost two captured frames and the px probe moved 2-4 deg per hold | ballistic-angle hold length + fast components | fixed | `qb_final`: L1 9 shots / 267.6 s (qa 11 / 410.0 s), L2 9 shots / 583.0 s (qa 11 / 741.2 s); aim median 6.4 s |
 | Near-vertical guide read as absent | Dots over the lower sky are (106,215,239), between the old blue and cyan gates; the dot box dropped h=17 dots; a 350 ms nudge then moved +33 deg | `m_cyan2`, dot box 140..560/15..30, chain grouping | fixed | `qb_t3` flip 2112/2142; `guide_line` `scripts/play_tutorial.py:262-307` |
 | Level 4 and level 5 not reached | Level 3 not cleared (beam guide + lesson cards) | level-3 guide reader | open | `qb_final_controller.log`; Gate 3 NOT MET |
+
+## (qc) — 2026-12-18 — scripted-pad controller: continuous beam guide reader (muzzle-origin fit), free-ball aim swing, px-path hold table, near-vertical fire rule, aim-travel preference, coast guard; levels 1-4 each VICTORY + Cross NEXT, level 5 board ready
+
+**Reference sweep.** `python3 tools/ref_search.py 'super guide beam ribbon white core centerline' 'muzzle origin ballistic trajectory launch angle guide' 'free ball extra ball bucket aim avoid sweep'`:
+
+| Pattern | Hits | NOT COVERED by |
+| --- | --- | --- |
+| `super guide beam ribbon white core centerline` | none | all 21 checkouts |
+| `muzzle origin ballistic trajectory launch angle guide` | none | all 21 checkouts |
+| `free ball extra ball bucket aim avoid sweep` | none | all 21 checkouts |
+
+The fixes are local implementations in `scripts/play_tutorial.py`; no upstream code was copied.
+
+**Blocker table (qc).**
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Level-3 SUPER GUIDE beam not read | The level-3 guide is a continuous beam (qb_final flip-9480 white core (255,255,255); flip-13884 rainbow beam; flip-8400 pink; flip-10350 yellow core (255,255,246)) and `guide_line` only accepted 15-30 px dots | row-following beam centreline + muzzle-origin ballistic fit | implemented, integration-tested on guest frames, not guest-verified | `beam_guide` `:243`, `beam_alpha` `:512`, `needed_alpha_beam` `:540`, wired `:391/:409/:413/:1523`; fits on qb_final frames rms 0.36-2.94 px, far-point delta within +-2 deg; no beam frame in qc_final |
+| Free-ball Cross loop with no VICTORY | Each free ball fired at the unchanged aim; the ball fell in the EXTRA BALL bucket every time (try1 flip 8808..8826: BALLTECTOR 6 -> 5 -> 6 in one Cross, pegs unchanged; 30+ Crosses to timeout) | aim swing before each free-ball Cross | fixed (guest-verified) | `:1388`, `:1090`; qc_final L1-L4 free balls 1/3/17/10, one Cross per ball, VICTORY held |
+| px-path holds too short | 282 of 582 holds in try2 had no angle delta (target outside the pivot-origin family) and used 2.2 ms/px capped at 250 ms: a 467 px error moved 2-9 deg per hold (flip 9222..9354) | measured hold table with |ex|/8 deg and 300 ms cap | fixed (guest-verified) | `:1771`; qc_final 216 holds for 30 shots (7.2 per shot, try2 18.5) |
+| Near-vertical aim hit the 16-hold cap | Short dot chain's y(x) quadratic extrapolates badly: try2 flip 9000..9102 read delta -0.1..-1.4 deg with ex 20-107 px | trust the family delta when |gdeg| < 25 deg | fixed (guest-verified) | `:1628`; qc_final 1 aim cap (L3 flip 8250, err -3.3 px) |
+| Aim oscillation on the last orange peg | Holds issued while the aim still coasts stack the previous tail (try2 flip 8652..8658: 110 ms hold after 300 ms moved 11.5 deg; limit cycle flip 8004..8814, 3 aim caps, 3 misses) | coast guard: wait for a still reading within 1.2 s after a hold | fixed (guest-verified) | `:1713`, `:1787`; qc_final L1-L4 cleared, 1 aim cap in 30 shots |
+| Free-ball phase is the largest time sink | The +-250 ms swing still returns balls to the EXTRA BALL bucket (L3 17 balls, 161.1 s; L4 10 balls, 97.0 s after the last orange peg) | aim the free ball away from the bucket in one hold | open | qc_final controller log flip 8448..10278 and 12606..13650 |
+| Level-3 lesson cards not dismissed by the controller | Cards wait for their own input (demo inputs in the (qb) handler `:1128`); the card did not appear in qc_final (0 hint cards: no aimed shot dropped in the level-3 bucket) | exercise the handler in a run with a bucket ball | implemented, not guest-verified | handler `:1128`; manual test in qb_final flip 13200/13700 |
+| Level 5 not cleared | Board ready at 1030.7 s, 5 shots to the 1200 s timeout (pegs 2/19) | free-ball and per-shot aim time | open | qc_final controller log flip 13812..16062; Gate 3 NOT MET |
