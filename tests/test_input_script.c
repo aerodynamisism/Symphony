@@ -298,6 +298,45 @@ int main(void)
         remove(path);
     }
 
+    /* A live controller can append a new relative pair before the previous pair's release
+     * time in guest time (the ingest read lags the controller's wall clock).  The new steps
+     * must stay ordered after the earlier release, or the overlay picks the new hold over
+     * the release and the stick stays held. */
+    {
+        const char *path = "/tmp/p2_input_control_order_test.txt";
+        remove(path);
+        p2_input_script ord;
+        memset(&ord, 0, sizeof(ord));
+        p2_input_begin(&ord, 0);
+        p2_input_control oc;
+        memset(&oc, 0, sizeof(oc));
+        FILE *f = fopen(path, "w");
+        if (f) {
+            fputs("+0:0:255:128\n+400:0:128:128\n", f);
+            fclose(f);
+        }
+        CHECK(p2_input_ingest(&ord, &oc, path, US(2000)) == 2, "first live pair appends two steps");
+        f = fopen(path, "a");
+        if (f) {
+            fputs("+0:0:0:128\n+400:0:128:128\n", f);
+            fclose(f);
+        }
+        /* Ingested at 2300 ms, before the first pair's release at 2400 ms. */
+        CHECK(p2_input_ingest(&ord, &oc, path, US(2300)) == 2, "second live pair appends two steps");
+        CHECK(ord.steps[2].ms == 2400u && ord.steps[2].lx == 0u,
+              "the new hold starts at the earlier release time, not before it");
+        CHECK(ord.steps[3].ms == 2800u && ord.steps[3].lx == 128u,
+              "the new release keeps its delay after the clamped hold");
+        uint8_t ax[4] = {128, 128, 128, 128};
+        CHECK(p2_input_time_axes(&ord, US(2399), ax) == 1 && ax[0] == 255u,
+              "the first hold still applies until its release");
+        CHECK(p2_input_time_axes(&ord, US(2400), ax) == 1 && ax[0] == 0u,
+              "the second hold applies at the clamped start");
+        CHECK(p2_input_time_axes(&ord, US(2800), ax) == 1 && ax[0] == 128u,
+              "the second release centers the stick");
+        remove(path);
+    }
+
     /* A live control stream longer than the step capacity must keep delivering input:
      * consumed stick steps are compacted instead of the stream going silent at the cap.
      * Measured 2026-12-17: the interactive controller's 128-step script filled and every

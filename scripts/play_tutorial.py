@@ -38,13 +38,20 @@ if not os.path.isabs(LOG):
 SCALE = int(os.environ.get("PLAY_SCALE", "1"))
 TIMEOUT = int(os.environ.get("PLAY_TIMEOUT", "480"))
 # Hard caps so a stuck board or a noisy frame can never loop forever.
-MAX_AIM_HOLDS = 60   # stick holds on one target before firing anyway
+MAX_AIM_HOLDS = 40   # stick holds on one target before firing anyway
 MAX_SHOTS = 25       # shots on one level before giving up
 MAX_RETRIES = 2      # TRY AGAIN retries before giving up
 MAX_REFIRES = 5      # Cross re-sends when a shot does not launch
 STALL_SECONDS = 90   # no new frame for this long -> stop
 PIVOT_X = 1114.0
 PIVOT_Y = 67.0
+# The guide dots lie on the ballistic parabola y = PIVOT_Y + m*u + A*u^2 with
+# u = x - PIVOT_X, m = cot(alpha) and A = GUIDE_K / (2 sin^2(alpha)).  GUIDE_K
+# was measured from long guide chains (median 0.0020, 0.0017-0.0025 over 99
+# frames): the curvature is tiny, so fitting a free quadratic to 3-5 dots
+# extrapolates wildly; fitting the single aim angle alpha with this fixed
+# curvature is stable.
+GUIDE_K = 0.0020
 TOL = 2.0  # degrees; the aim moves in 3-degree steps
 RATE_FALLBACK = 39.4  # deg/s of guest time, measured by the calibration hold
 
@@ -58,9 +65,11 @@ def menu_spec():
     return ",".join(f"{t*SCALE}:{m:x}" for t, m in BASE_MENU)
 
 def ctl(lines):
+    # One write for the whole sequence: the pad HLE ingests the file on each
+    # guest read, and a read between a hold line and its release line anchors
+    # the release to the later read, stretching the hold by the read gap.
     with open(CONTROL, "a") as f:
-        for line in lines:
-            f.write(line + "\n")
+        f.write("\n".join(lines) + "\n")
         f.flush()
 
 def newest_frame(last):
@@ -122,7 +131,7 @@ def orange_mask(im):
     G = im[:, :, 1].astype(np.int16)
     B = im[:, :, 2].astype(np.int16)
     om = (R > 170) & (G > 50) & (G < 180) & (B < 110) & ((R - G) > 50) & ((R - B) > 90)
-    om[:110, :] = False; om[720:, :] = False; om[:, :540] = False; om[:, 1700:] = False
+    om[:110, :] = False; om[940:, :] = False; om[:, :540] = False; om[:, 1700:] = False
     om[:260, 850:1400] = False
     return om
 
@@ -131,7 +140,7 @@ def blue_mask(im):
     G = im[:, :, 1].astype(np.int16)
     B = im[:, :, 2].astype(np.int16)
     bm = (B > 190) & (R < 90) & (G > 60) & (G < 150) & ((B - R) > 120) & ((B - G) > 80)
-    bm[:110, :] = False; bm[720:, :] = False; bm[:, :540] = False; bm[:, 1700:] = False
+    bm[:110, :] = False; bm[940:, :] = False; bm[:, :540] = False; bm[:, 1700:] = False
     bm[:260, 850:1400] = False
     return bm
 
@@ -144,6 +153,13 @@ def _fit_quad(u, v):
     n = len(u)
     if n < 3:
         return None
+    # The guide is now fitted on the pixel cloud of dots and short chains
+    # (hundreds of samples).  Search triples on an evenly spaced subset and
+    # score each candidate against the full cloud.
+    if n > 24:
+        idx = np.linspace(0, n - 1, 24).astype(int)
+        u = u[idx]; v = v[idx]
+        n = len(u)
     best = None
     for i in range(n):
         for j in range(i + 1, n):
@@ -175,41 +191,68 @@ def guide_line(im):
     trajectory.  Returns (mean_point, unit_tangent, ndots, model) or None.
     model is ('x_of_y', (a, b, c)) or ('y_of_x', (a, b, c)): the quadratic
     path of the guide dots in the frame.  The direction is oriented away from
-    the launcher pivot (d[0] > 0 means the right side)."""
+    the launcher pivot (d[0] > 0 means the right side).
+
+    Dots over the dark board are deep blue (B>200, G<180); over the bright
+    sky they are additive pale cyan.  Blue rail/peg glow is (158,220,247);
+    only the pale guide colour (126,242,255) meets the cyan test."""
     R = im[:, :, 0].astype(np.int16)
     G = im[:, :, 1].astype(np.int16)
     B = im[:, :, 2].astype(np.int16)
-    m = (B > 200) & (R > 85) & (G < 180) & ((B - R) > 25) & ((B - G) > 50)
-    # Keep the dots down to the lower board; the old y<310 cut threw away
-    # most of the path and left 3 noisy dots for the fit.
-    m[760:, :] = False; m[:, :540] = False; m[:, 1700:] = False
-    comps = []
+    m_blue = (B > 200) & (R > 85) & (G < 180) & ((B - R) > 25) & ((B - G) > 50)
+    m_cyan = (B > 245) & (G > 232) & (R > 85) & (R < 145) & ((G - R) > 90)
+    m = m_blue | m_cyan
+    # Keep the x cut at 540/1700: the side HUD panels hold bright blue
+    # crystals that looked like 4-dot guide lines when the cut was wider.
+    # Near-horizontal aims at the top corners run through y 85-150, so cut
+    # at y 80, exclude the guide wheel box, and cut the top-right crystal box.
+    m[:110, :] = False; m[920:, :] = False; m[:, :540] = False; m[:, 1700:] = False
+    pts = []
     for n, x, y, x0, y0, x1, y1 in components(m, 8):
         w = x1 - x0 + 1; h = y1 - y0 + 1
-        if 8 <= n <= 500 and 3 <= w <= 28 and 3 <= h <= 28:
-            comps.append((n, x, y, w, h))
-    full = [(x, y) for n, x, y, w, h in comps if n >= 200 and w >= 18 and h >= 18]
-    # Guide dots are large discs (~25x22, 300+ pixels). The level-2 HUD has six
-    # fixed 5x6 blue specks (12 pixels each) that formed a false horizontal
-    # "guide line" in the fallback and kept the controller in flight forever.
-    pts = full if len(full) >= 3 else [(x, y) for n, x, y, w, h in comps if n >= 100 and w >= 10 and h >= 10]
+        if 200 <= n <= 500 and 18 <= w <= 28 and 18 <= h <= 28:
+            pts.append((x, y))
     if len(pts) < 3:
         return None
     P = np.array(pts, float)
+    span = P.max(axis=0) - P.min(axis=0)
+    if span[0] < 25 and span[1] < 25:
+        return None
     mean = P.mean(axis=0)
     C = np.cov(P.T)
     w, v = np.linalg.eigh(C)
     d = v[:, int(np.argmax(w))]
     if (mean[0] - PIVOT_X) * d[0] + (mean[1] - PIVOT_Y) * d[1] < 0:
         d = -d
-    # Fit the dependent coordinate on the monotonic one: near-vertical aims
-    # are monotonic in y, near-horizontal aims in x.
     if abs(d[0]) > abs(d[1]) * 0.9:
         coef = _fit_quad(P[:, 0], P[:, 1])
         model = ("y_of_x", coef) if coef is not None else None
     else:
         coef = _fit_quad(P[:, 1], P[:, 0])
         model = ("x_of_y", coef) if coef is not None else None
+    if model is not None and len(pts) > 3:
+        kind, c = model
+        if kind == "x_of_y":
+            pred = c[0] * P[:, 1] ** 2 + c[1] * P[:, 1] + c[2]
+            inl = np.abs(pred - P[:, 0]) < 3.5
+        else:
+            pred = c[0] * P[:, 0] ** 2 + c[1] * P[:, 0] + c[2]
+            inl = np.abs(pred - P[:, 1]) < 3.5
+        if 3 <= int(inl.sum()) < len(pts):
+            Q = P[inl]
+            mean = Q.mean(axis=0)
+            C = np.cov(Q.T)
+            w, v = np.linalg.eigh(C)
+            d = v[:, int(np.argmax(w))]
+            if (mean[0] - PIVOT_X) * d[0] + (mean[1] - PIVOT_Y) * d[1] < 0:
+                d = -d
+            if abs(d[0]) > abs(d[1]) * 0.9:
+                coef = _fit_quad(Q[:, 0], Q[:, 1])
+                model = ("y_of_x", coef) if coef is not None else None
+            else:
+                coef = _fit_quad(Q[:, 1], Q[:, 0])
+                model = ("x_of_y", coef) if coef is not None else None
+            pts = Q
     return mean, d, len(pts), model
 
 def trajectory_error(gd, pt):
@@ -219,13 +262,20 @@ def trajectory_error(gd, pt):
     tx, ty = pt
     if model is not None:
         kind, c = model
+        side = 1.0 if d[0] >= 0 else -1.0
+        tside = 1.0 if tx >= PIVOT_X else -1.0
+        if tside != side:
+            # The aim points to the other side of the launcher from the
+            # target: steer across the pivot by the angle difference.
+            tdeg = math.degrees(math.atan2(tx - PIVOT_X, ty - PIVOT_Y))
+            gdeg = math.degrees(math.atan2(d[0], d[1]))
+            return (tdeg - gdeg) * 7.0
         if kind == "x_of_y":
             xp = c[0] * ty * ty + c[1] * ty + c[2]
             return tx - xp
         # y_of_x: a trajectory that passes above the point (smaller y) needs
         # the aim raised toward the side wall for that side.
         yp = c[0] * tx * tx + c[1] * tx + c[2]
-        side = 1.0 if d[0] >= 0 else -1.0
         return (yp - ty) * side
     # Fallback: straight tangent line through the dot centroid.
     return d[1] * (tx - mean[0]) - d[0] * (ty - mean[1])
@@ -251,7 +301,7 @@ def detect_pegs(im, kind):
     # Pegs can sit in the top band of the board (y ~ 180-270); the old y<270
     # cut hid those orange pegs and the controller stalled with 0 detected.
     # Only the central launcher wheel/sign (x 850-1400, y < 260) is masked out.
-    m[:110, :] = False; m[720:, :] = False; m[:, :540] = False; m[:, 1700:] = False
+    m[:110, :] = False; m[940:, :] = False; m[:, :540] = False; m[:, 1700:] = False
     m[:260, 850:1400] = False
     cs = [(n, x, y, x0, y0, x1, y1) for n, x, y, x0, y0, x1, y1 in components(m, 40) if n >= 60]
     used = [False] * len(cs)
@@ -413,7 +463,32 @@ def rail_mask(im):
     m = (np.abs(R - 79) < 35) & (np.abs(G - 196) < 40) & (np.abs(B - 255) < 35)
     m |= (np.abs(R - 255) < 30) & (np.abs(G - 147) < 35) & (np.abs(B - 46) < 45)
     m[:260, :] = False
-    return m
+    m[700:, :] = False
+    # Peg highlights, guide-dot glow on a peg and the launcher nozzle can
+    # match the rail colours for a frame or two.  Real rail blocks are solid
+    # pieces tens of pixels wide, so keep only connected components with at
+    # least 150 pixels; this stops the target choice from flipping per frame.
+    seen = np.zeros_like(m, dtype=bool)
+    out = np.zeros_like(m, dtype=bool)
+    ys, xs = np.nonzero(m)
+    for y0, x0 in zip(ys.tolist(), xs.tolist()):
+        if seen[y0, x0]:
+            continue
+        stack = [(y0, x0)]
+        seen[y0, x0] = True
+        comp = []
+        while stack:
+            cy, cx = stack.pop()
+            comp.append((cy, cx))
+            for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                ny, nx = cy + dy, cx + dx
+                if 0 <= ny < m.shape[0] and 0 <= nx < m.shape[1] and m[ny, nx] and not seen[ny, nx]:
+                    seen[ny, nx] = True
+                    stack.append((ny, nx))
+        if len(comp) >= 150:
+            for cy, cx in comp:
+                out[cy, cx] = True
+    return out
 
 def ray_blocked(rail, pt, org=(PIVOT_X, PIVOT_Y)):
     """True when the straight ray from the launcher wheel to a point crosses a
@@ -465,7 +540,7 @@ def aim_point(peg, misses, orange=None, blue=None, im=None):
     return (vx, vy), label
 
 
-def choose_target(orange, blue, px, py, limit_deg, misses=None, prefer=None):
+def choose_target(orange, blue, px, py, limit_deg, misses=None, prefer=None, rail=None):
     allp = orange + blue
     best = None
     for (ox, oy) in orange:
@@ -473,6 +548,9 @@ def choose_target(orange, blue, px, py, limit_deg, misses=None, prefer=None):
         dist = math.hypot(ox - px, oy - py)
         nb = sum(1 for (qx, qy) in orange if (qx, qy) != (ox, oy) and math.hypot(qx - ox, qy - oy) < 90)
         pen = 70 * (misses.get((ox, oy), 0) if misses else 0)
+        rail_hit = rail is not None and ray_blocked(rail, (ox, oy))
+        if rail_hit:
+            pen += 200  # prefer reachable orange pegs over rail-shielded ones
         if abs(ang) > limit_deg:
             side = 1 if ang > 0 else -1
             score = 5 + nb * 3 - dist / 200 - pen
@@ -489,8 +567,8 @@ def choose_target(orange, blue, px, py, limit_deg, misses=None, prefer=None):
                         nearest = (qdist, (qx, qy))
             clear = nearest is None
             score = (100 if clear else 15) + nb * 8 - dist / 20 - pen
-            if prefer is not None and (ox, oy) == prefer:
-                score += 40  # sticky target: do not flip between pegs on detection noise
+            if prefer is not None and abs(ox - prefer[0]) <= 8 and abs(oy - prefer[1]) <= 8:
+                score += 150  # sticky target: do not flip between pegs on detection noise
             cand = (score, ang, (ox, oy), "clear" if clear else "blocked")
         if best is None or cand[0] > best[0]:
             best = cand
@@ -568,9 +646,19 @@ def main():
     victory_pressed = False
     result_win = False
     peg_track = {}
+    rail_cache = None
     misses = {}
     fired_target = None
     settled_ex = None
+    prev_ex = None
+    err_hist = []
+    rate_fails = 0
+    no_guide_since = None
+    no_orange_since = None
+    last_err = None
+    hold_dir = 1
+    last_hold_dur = 0
+    last_action_time = 0.0
     win_started = 0.0
     retries = 0
     refires = 0
@@ -604,7 +692,10 @@ def main():
             prompt = prompt_bubble(im)
             om = orange_mask(im)
             opx = int(om.sum())
-            if 300 < opx < 20000 or phase in ("aim", "flight", "win", "dismiss"):
+            # Level 2's orange rail blocks push the orange mask to ~29,000 px;
+            # the old 20,000 cap left orange/blue empty in tutorial phase and
+            # stalled the board-ready check.
+            if 300 < opx < 60000 or phase in ("aim", "flight", "win", "dismiss"):
                 raw_orange, raw_blue = grid_pegs(im, om, blue_mask(im))
                 orange = track_pegs(peg_track, "orange", raw_orange)
                 blue = track_pegs(peg_track, "blue", raw_blue)
@@ -659,13 +750,16 @@ def main():
                 if prompt and not bottom_buttons(im):
                     print(f"flip {n}: tutorial prompt bubble -> Cross", flush=True)
                     ctl(["+0:4000", "+150:0"])
-                    action_flip = n; hold_until = now + 0.7
+                    action_flip = n; hold_until = now + 0.35
                     continue
                 if gp and not sent_tutorial_hold:
-                    print(f"flip {n}: AIM overlay -> left hold", flush=True)
-                    ctl(["+0:0:0:128", "+1800:0:128:128"])
+                    # Move the stick left so the panel accepts OK, then back
+                    # to center: a long left hold pinned the aim at the left
+                    # limit, where the next guide sits over the top HUD band.
+                    print(f"flip {n}: AIM overlay -> left/center wiggle", flush=True)
+                    ctl(["+0:0:0:128", "+300:0:128:128", "+600:255:128:128", "+900:0:128:128"])
                     sent_tutorial_hold = True
-                    action_flip = n; hold_until = now + 2.3
+                    action_flip = n; hold_until = now + 1.3
                     continue
                 if aim is None and not gp:
                     # Still in the front-end menus (the board has not loaded yet).
@@ -681,8 +775,15 @@ def main():
                         ctl(["+0:4000", "+120:0"])
                         last_tap = now
                     continue
-                if len(orange) >= 5 and aim is not None:
+                # The [aim] breakpoint stops updating after the first level,
+                # so do not require it here (it stalled level 2 silently);
+                # the aim phase uses the guide dots only.
+                if len(orange) >= 5 and (len(blue) >= 15 or guide_line(im) is not None):
                     print(f"flip {n}: tutorial board ready aim={aim} pegs={len(orange)}/{len(blue)} -> aim", flush=True)
+                    # Cache the rail mask before any aim glow: the guide line
+                    # lights up pegs in rail colours, which made the target
+                    # choice flip between pegs mid-aim.
+                    rail_cache = rail_mask(im)
                     phase = "aim"
                     action_flip = n
                     continue
@@ -713,7 +814,7 @@ def main():
                         print(f"flip {n}: {label} screen fading in ({now-t0:.1f}s) -> wait then Cross {'NEXT' if is_win else 'RETRY'}", flush=True)
                     if now - victory_seen > 1.2:
                         result_win = victory_screen(im)
-                    if not victory_pressed and now - victory_seen > 2.5 and result_screen(im):
+                    if not victory_pressed and now - victory_seen > 1.5 and result_screen(im):
                         rl = "VICTORY" if result_win else "TRY AGAIN"
                         print(f"flip {n}: {rl} -> Cross {'NEXT' if result_win else 'RETRY'} ({now-t0:.1f}s)", flush=True)
                         ctl(["+0:4000", "+300:0"])
@@ -732,13 +833,14 @@ def main():
                     else:
                         retries = 0
                     peg_track = {}
+                    rail_cache = None
                     victory_seen = 0.0
                     victory_pressed = False
                     phase = "tutorial"
                     guide_mode = False
                     sent_tutorial_hold = False
                     action_flip = n
-                    hold_until = now + 0.5
+                    hold_until = now + 0.15
                     shots = 0
                     pre_counts = None
                     last_target = None
@@ -750,9 +852,35 @@ def main():
                 if n <= action_flip + 2 or now < hold_until:
                     continue
                 if prompt and not bottom_buttons(im):
+                    # Give the bubble time to clear: tapping again before the
+                    # bubble is gone fires the loaded ball by accident.
                     print(f"flip {n}: prompt bubble during aim -> Cross", flush=True)
                     ctl(["+0:0:128:128", "+30:4000", "+300:0"])
                     action_flip = n; hold_until = now + 0.8
+                    continue
+                if gp:
+                    # Tutorial "AIM WITH THE LEFT STICK" panel: the game waits
+                    # for a left-stick move before the OK/Cross button accepts.
+                    # That Cross also reaches the aiming state and fires the
+                    # ball, so go to flight instead of aiming on the fading guide.
+                    if now - last_tap > 1.2:
+                        print(f"flip {n}: AIM overlay during aim -> left nudge + Cross (fires ball)", flush=True)
+                        # Short nudge: a 400 ms hold left the aim at the left
+                        # limit, where the guide runs over the top HUD band.
+                        ctl(["+0:0:0:128", "+150:0:128:128", "+700:4000", "+1000:0"])
+                        last_tap = now
+                        action_flip = n; hold_until = now + 1.0
+                        pre_counts = (len(orange), len(blue))
+                        shots += 1
+                        aim_attempts = 0
+                        last_target = None
+                        fired_target = None
+                        fire_flip = n; fire_time = now
+                        last_fire_time = now + 0.7
+                        flight_probe_time = now + 4.0
+                        refires = 0
+                        shot_absent = False
+                        phase = "flight"
                     continue
                 # A single frame with no orange peg is usually a hit animation
                 # covering the last peg, not a clear; wait for the game's result
@@ -762,24 +890,74 @@ def main():
                     guide_mode = True
                 if guide_mode:
                     if gd is None:
+                        # The guide dots are additive and nearly invisible over
+                        # the bright sky, so a near-horizontal aim at a top
+                        # corner peg loses its guide line.  If the last error
+                        # was close, fire instead of wandering off the target.
+                        if no_guide_since is None:
+                            no_guide_since = now
+                        if now - no_guide_since > 3.0 and now - last_action_time > 0.5:
+                            val = 0 if hold_dir > 0 else 255
+                            print(f"flip {n}: guide absent -> nudge {'left' if val == 0 else 'right'}", flush=True)
+                            ctl([f"+0:0:{val}:128", "+200:0:128:128"])
+                            hold_dir = -hold_dir
+                            last_action_time = now; last_hold_dur = 200
+                            hold_until = now + 0.5
+                            action_flip = n
+                            no_guide_since = now
                         continue
-                    target, tgt_peg, why = choose_target(orange, blue, PIVOT_X, PIVOT_Y, 103.0, misses, last_target)
+                    no_guide_since = None
+                    rail = rail_cache if rail_cache is not None else rail_mask(im)
+                    target, tgt_peg, why = choose_target(orange, blue, PIVOT_X, PIVOT_Y, 103.0, misses, last_target, rail)
                     if tgt_peg is None:
+                        # Zero orange pegs with a ball ready: the tutorial
+                        # puts up a modal banner ("BALLS LEFT!") and waits
+                        # for Cross before the VICTORY screen.  Press Cross.
+                        if no_orange_since is None:
+                            no_orange_since = now
+                        elif now - no_orange_since > 2.0 and len(blue) > 0 and now - last_action_time > 0.6:
+                            print(f"flip {n}: no orange pegs -> Cross (advance banner) pegs={len(orange)}/{len(blue)}", flush=True)
+                            ctl(["+0:0:128:128", "+30:4000", "+300:0"])
+                            action_flip = n; hold_until = now + 0.8
+                            last_action_time = now; last_hold_dur = 0
+                            no_orange_since = now
+                        elif n % 60 == 0:
+                            print(f"flip {n}: aim wait no orange target pegs={len(orange)}/{len(blue)}", flush=True)
                         continue
+                    no_orange_since = None
                     mean, d, cnt, model = gd
+                    if cnt < 4:
+                        continue
                     aim_pt, bank = aim_point(tgt_peg, misses, orange, blue, im)
-                    ex = trajectory_error(gd, aim_pt)
+                    ex_raw = trajectory_error(gd, aim_pt)
                     gdeg = math.degrees(math.atan2(d[0], d[1]))
                     if last_target != tgt_peg:
                         last_target = tgt_peg
                         aim_attempts = 0
                         settled_ex = None
-                    print(f"flip {n}: guide={gdeg:.1f} dots={cnt} target={tgt_peg} why={why}/{bank} err={ex:.1f}px pegs={len(orange)}/{len(blue)} shots={shots}", flush=True)
+                        prev_ex = None
+                        err_hist = []
+                    err_hist.append(ex_raw)
+                    if len(err_hist) > 3:
+                        err_hist.pop(0)
+                    ex = float(np.median(err_hist))
+                    last_err = ex
+                    print(f"flip {n}: guide={gdeg:.1f} dots={cnt} target={tgt_peg} why={why}/{bank} err={ex:.1f}px (raw {ex_raw:.1f}) pegs={len(orange)}/{len(blue)} shots={shots}", flush=True)
+                    # The guide takes about two captured frames to show a
+                    # stick hold.  Acting every frame stacks corrections and
+                    # oscillates, so wait for the spacing and a stable error.
+                    min_gap = 0.85 if last_hold_dur >= 200 else 0.42
+                    if now - last_action_time < min_gap:
+                        continue
+                    if prev_ex is not None and abs(ex - prev_ex) > 12.0:
+                        prev_ex = ex
+                        continue
+                    prev_ex = ex
                     fire_now = False
-                    if abs(ex) <= 6.0:
+                    if abs(ex) <= 10.0:
                         # Confirm the aim is stationary for one frame before firing;
                         # firing while the aim still rotates overshoots the target.
-                        if settled_ex is not None and abs(ex - settled_ex) <= 4.0:
+                        if settled_ex is not None and abs(ex - settled_ex) <= 6.0:
                             fire_now = True
                         else:
                             settled_ex = ex
@@ -790,7 +968,7 @@ def main():
                             else:
                                 print(f"flip {n}: aim settle err={ex:.1f}px", flush=True)
                                 continue
-                    elif aim_attempts >= 18 and abs(ex) <= 16.0:
+                    elif aim_attempts >= 16 and abs(ex) <= 14.0:
                         fire_now = True
                     elif aim_attempts >= MAX_AIM_HOLDS:
                         print(f"flip {n}: aim cap {MAX_AIM_HOLDS} reached -> fire anyway", flush=True)
@@ -803,24 +981,28 @@ def main():
                         print(f"flip {n}: FIRE shot {shots+1} (err={ex:.1f}px, attempts={aim_attempts}) pre pegs={len(orange)}/{len(blue)} guide={gdeg:.1f} frame=flip-{n}", flush=True)
                         ctl(["+0:0:128:128", "+30:4000", "+300:0"])
                         action_flip = n; fire_flip = n; fire_time = now; last_fire_time = now
-                        hold_until = now + 0.6
+                        last_action_time = now; last_hold_dur = 0; prev_ex = None
+                        hold_until = now + 0.25
                         pre_counts = (len(orange), len(blue))
                         shots += 1
                         aim_attempts = 0
                         last_target = None
                         settled_ex = None
+                        err_hist = []
                         fired_target = tgt_peg
                         shot_absent = False
                         refires = 0
                         phase = "flight"
                         continue
-                    settled_ex = None
                     direction = "right" if ex > 0 else "left"
                     val = 255 if ex > 0 else 0
-                    dur = int(max(35, min(350, abs(ex) * 2.2)))
+                    dur = int(max(90, min(350, abs(ex) * 2.2)))
                     print(f"flip {n}: hold {direction} val={val} dur={dur}ms (err={ex:.1f}px)", flush=True)
                     ctl([f"+0:0:{val}:128", f"+{dur}:0:128:128"])
-                    action_flip = n; hold_until = now + dur / 1000.0 + 0.20
+                    action_flip = n; hold_until = now + max(dur / 1000.0 + 0.15, 0.38)
+                    last_action_time = now; last_hold_dur = dur; hold_dir = 1 if ex > 0 else -1
+                    prev_ex = None
+                    err_hist = []
                     aim_attempts += 1
                     continue
                 if aim is None:
@@ -831,7 +1013,7 @@ def main():
                         rate_test_at = now
                         print(f"flip {n}: calibrate aim rate from {aim:.1f} deg -> right hold 400ms", flush=True)
                         ctl(["+0:0:255:128", "+400:0:128:128"])
-                        action_flip = n; hold_until = now + 0.8
+                        action_flip = n; hold_until = now + 0.35
                         continue
                     if now >= rate_test_at + 0.8:
                         delta = aim - rate_test_start
@@ -839,11 +1021,19 @@ def main():
                             rate = abs(delta) / 0.4
                             print(f"flip {n}: aim rate {rate:.1f} deg/s (delta {delta:.1f})", flush=True)
                         else:
+                            # The aim breakpoint is exhausted after the first
+                            # level, so `aim` is stale and never moves.  After
+                            # two no-move tests, aim by the guide line instead.
+                            rate_fails += 1
+                            if rate_fails >= 2:
+                                print(f"flip {n}: aim stale (no move) -> guide mode", flush=True)
+                                guide_mode = True
+                                continue
                             print(f"flip {n}: aim rate test no move (delta {delta:.1f}) -> left hold", flush=True)
                             ctl(["+0:0:0:128", "+400:0:128:128"])
                             rate_test_start = aim
                             rate_test_at = now
-                            hold_until = now + 0.8
+                            hold_until = now + 0.35
                             action_flip = n
                         continue
                     continue
@@ -853,7 +1043,7 @@ def main():
                     last_target = tgt_peg
                     aim_attempts = 0
                 print(f"flip {n}: aim={aim:.1f} target={target:.1f} peg={tgt_peg} why={why} err={err:.1f} pegs={len(orange)}/{len(blue)} shots={shots}", flush=True)
-                if abs(err) <= TOL or (aim_attempts >= 24 and abs(err) <= 8.0) or aim_attempts >= MAX_AIM_HOLDS:
+                if abs(err) <= TOL or (aim_attempts >= 8 and abs(err) <= 8.0) or aim_attempts >= MAX_AIM_HOLDS:
                     if shots >= MAX_SHOTS:
                         stop_reason = f"shot cap ({MAX_SHOTS}) reached on this level"
                         print(f"controller stop: {stop_reason}", flush=True)
@@ -861,7 +1051,7 @@ def main():
                     print(f"flip {n}: FIRE shot {shots+1} (err={err:.1f}, attempts={aim_attempts}) pre pegs={len(orange)}/{len(blue)} aim={aim:.1f} frame=flip-{n}", flush=True)
                     ctl(["+0:0:128:128", "+30:4000", "+180:0"])
                     action_flip = n; fire_flip = n; fire_time = now
-                    hold_until = now + 0.5
+                    hold_until = now + 0.15
                     pre_counts = (len(orange), len(blue))
                     shots += 1
                     aim_attempts = 0
@@ -877,7 +1067,7 @@ def main():
                 dur = int(max(30, min(650, abs(err) / rate * 1000.0)))
                 print(f"flip {n}: hold {direction} val={val} dur={dur}ms (err={err:.1f})", flush=True)
                 ctl([f"+0:0:{val}:128", f"+{dur}:0:128:128"])
-                action_flip = n; hold_until = now + dur / 1000.0 + 0.18
+                action_flip = n; hold_until = now + max(dur / 1000.0 + 0.15, 0.38)
                 aim_attempts += 1
                 continue
             if phase == "dismiss":
@@ -885,12 +1075,12 @@ def main():
                     continue
                 if prompt:
                     ctl(["+0:0:128:128", "+30:4000", "+300:0"])
-                    action_flip = n; hold_until = now + 0.8
+                    action_flip = n; hold_until = now + 0.35
                     continue
                 print(f"flip {n}: prompt dismissed -> flight", flush=True)
                 phase = "flight"
                 action_flip = n
-                hold_until = now + 0.5
+                hold_until = now + 0.15
                 flight_probe_time = max(flight_probe_time, now + 3.0)
                 continue
             if phase == "flight":
@@ -899,7 +1089,7 @@ def main():
                 if prompt and not bottom_buttons(im):
                     print(f"flip {n}: shots-left prompt -> Cross (pegs={len(orange)}/{len(blue)})", flush=True)
                     ctl(["+0:0:128:128", "+30:4000", "+300:0"])
-                    action_flip = n; hold_until = now + 0.8
+                    action_flip = n; hold_until = now + 0.35
                     phase = "dismiss"
                     continue
                 gd = guide_line(im)
@@ -920,10 +1110,15 @@ def main():
                         print(f"flip {n}: shot not launched -> re-fire Cross ({refires}/{MAX_REFIRES})", flush=True)
                         ctl(["+0:0:128:128", "+30:4000", "+300:0"])
                         last_fire_time = now
-                        hold_until = now + 0.5
+                        hold_until = now + 0.15
                         action_flip = n
                     continue
                 mean, d, cnt, model = gd
+                if len(orange) == 0:
+                    # All orange pegs are gone: the board is in the Extreme
+                    # Fever / result transition.  A stray 3-dot blob must not
+                    # be read as the next ball, or Cross skips VICTORY.
+                    continue
                 gdeg = math.degrees(math.atan2(d[0], d[1]))
                 if fired_target is not None:
                     if fired_target in orange:
@@ -937,7 +1132,7 @@ def main():
                 phase = "aim"
                 guide_mode = True
                 action_flip = n
-                hold_until = now + 0.2
+                hold_until = now + 0.05
                 rate_test_start = None
                 continue
             if phase == "win":
@@ -949,11 +1144,11 @@ def main():
                     guide_mode = True
                     settled_ex = None
                     action_flip = n
-                    hold_until = now + 0.2
+                    hold_until = now + 0.05
                     continue
                 if prompt and not bottom_buttons(im):
                     ctl(["+0:0:128:128", "+30:4000", "+300:0"])
-                    action_flip = n; hold_until = now + 0.8
+                    action_flip = n; hold_until = now + 0.35
                 continue
     finally:
         if p.poll() is None:

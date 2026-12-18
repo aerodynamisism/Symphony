@@ -5986,3 +5986,24 @@ The fix is a local implementation in `scripts/play_tutorial.py`; no upstream cod
 | Top-band orange pegs invisible to the detector and controller stalls with 0 pegs | `detect_pegs`/`orange_mask`/`blue_mask` masked `y < 270`; pegs at (710, 240) and (1576, 188) were cut (orange colour is chosen randomly per level load). | `scripts/play_tutorial.py` peg masks | **fixed (pw)**, `implemented`, `guest-verified` | Mask now `y < 110` with only the launcher wheel box excluded; `out/frames/pv_final/flip-8388.png` detects both top pegs; `pw` run detects 9/13/25 orange pegs on levels 2/4/1 |
 | VICTORY misread as TRY AGAIN / silent stall after the BUCKET POINTS bonus | `bottom_buttons(im)` alone matched the bonus animation, set `victory_seen`, and the next frame dismissed without pressing Cross even though no Cross was sent. | `scripts/play_tutorial.py` result branch | **fixed (pw)**, `implemented`, `guest-verified` | Branch now requires `result_screen(im)` and dismissal requires `victory_pressed`; `work/logs/pw_final_controller.log` shows three clean VICTORY -> Cross NEXT transitions at flips 4500/8850/13998 |
 | Remaining: tutorial level 4+; gameplay/audio/input 1:1; host cost; GCN/tiling/format gaps; real PSN catalog; NpMatching2 callbacks | Tutorial levels 1-3 clear to VICTORY and level 4 loads; the run stops at the 1200 s timeout during level 4 shot 2; average cadence 12.7 flips/s (short of 60 fps), no PSN session or NpMatching2 callback delivery | controller coverage; runtime/GPU optimization; shader/texture coverage; PSN; NpMatching2 | open (pw); next measurement | `work/logs/pw_final.log`, `work/logs/pw_final_controller.log`, `out/frames/pw_final` |
+
+## (px) — 2026-12-17 — scripted-pad controller: atomic control writes, guide-dot colour/geometry fixes, tutorial overlay and banner handling, relative step ordering
+
+**Reference sweep.** `python3 tools/ref_search.py 'scripted pad control line hold release write ordering' 'super guide dot detection trajectory fit' 'tutorial aim overlay left stick prompt'`:
+
+| Pattern | Hits | NOT COVERED by |
+| --- | --- | --- |
+| `scripted pad control line hold release write ordering` | none | all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4) |
+| `super guide dot detection trajectory fit` | none | all 21 checkouts |
+| `tutorial aim overlay left stick prompt` | none | all 21 checkouts |
+
+The fixes are local implementations in `scripts/play_tutorial.py`, `src/runtime/modules/p2input.c` and `tests/test_input_script.c`; no upstream code was copied.
+
+**Blocker table (px).**
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Tutorial level 2 board-ready stall | The peg scan ran only when `300 < orange pixel count < 20000`; level 2's orange rail blocks raise the count to ~28,700 px, so `orange`/`blue` stayed empty in tutorial phase and the board-ready check never fired. | none | fixed (unit/guest not yet re-run to level 2) | `out/frames/px_final/flip-7914.png` shows the level-2 board loaded with a guide line; the gate is now 60,000 px (`scripts/play_tutorial.py:693-696`) |
+| Tutorial AIM overlay pins the aim at the left limit | The overlay handler held the stick left for 1800 ms; the next guide ran horizontally over the top HUD band (y 30-80), above `guide_line`'s `m[:110]` cut, so the flight phase never saw a guide. | none | fixed | short run `work/logs/px_test_controller.log`: overlay wiggle, then shot 2 at flip 1014 err 3.8 px |
+| Scripted-pad relative steps out of order | `p2input.c` appended relative steps without clamping their start to the previous step's end; an out-of-order append could reorder stick holds. | none | fixed | `tests/test_input_script.c` out-of-order relative append test; ctest 46/46 |
+| Tutorial level 1 shot waste (10-11 shots, TRY AGAIN at shot 11) | Aim fires at `attempts>=16` with `err<=14 px`; guide noise at the left limit still costs 2-3 shots. | guide-dot fit | open | `work/logs/px_test_controller.log` shot 9 at 12.2 px, 4 orange left |

@@ -1451,6 +1451,17 @@ checks the newest axes, a press appended after capacity and its release. Guest-v
 `work/logs/pt_final.log` / `pt_final_controller.log`: the controller appends 100+ live steps and
 the tutorial plays from boot through board clear to VICTORY and the next-level transition.
 
+**Relative control-step ordering (2026-12-17 (px)).** The scripted pad appends relative
+duration steps (`+<ms>:mask:lx:ly`) while the game runs. `p2_input_ingest` computed each
+step's timestamp from the current wall time, so a step parsed after the guest had already
+advanced past the previous step's timestamp got an earlier `ms` than the step before it;
+the guest then saw the release before the hold and the aim stretched. `p2input.c:178-224`
+now sets `rel_base = max(elapsed, last step ms)` once per ingest batch and clamps every
+step to `ms >= last step ms`. `tests/test_input_script.c` adds an out-of-order relative
+append test (ctest `input_script`). `scripts/play_tutorial.py:67` `ctl()` now writes the
+whole batch of control lines with one `f.write`, so a guest pad read cannot land between a
+hold and its release line.
+
 **Input consumer traced to MainWidget (2026-12-16 (pq)).** Breakpoints at `0x405d8867` (cap 2)
 hit for lstick axis 0 and 1: `rdi=0x55eb88c972e8` vtable `0x40c2ffb8` (typeinfo `10MainWidget`),
 `rax=0x40302800`. Chain: observer (`GameApp` vtable `0x40c1ebb0`) slot `+0x378` ->

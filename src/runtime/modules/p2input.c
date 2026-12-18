@@ -172,6 +172,14 @@ unsigned p2_input_ingest(p2_input_script *s, p2_input_control *c, const char *pa
     memcpy(work + wl, buf, got);
     wl += got;
     const unsigned long long elapsed = p2_input_elapsed_ms(s, now_us);
+    /* All relative lines of this append batch anchor at the same read time, and
+     * not before the previous batch's last step: the controller can append the
+     * next pair before the earlier release time in guest time (its ingest read
+     * lags the wall clock), and an out-of-order step made the overlay pick the
+     * new hold over the earlier release, so the stick stayed held. */
+    unsigned long long rel_base = elapsed;
+    if (s->count > 0 && rel_base < s->steps[s->count - 1].ms)
+        rel_base = s->steps[s->count - 1].ms;
     unsigned appended = 0;
     size_t pos = 0;
     while (pos < wl) {
@@ -212,8 +220,9 @@ unsigned p2_input_ingest(p2_input_script *s, p2_input_control *c, const char *pa
                 end = field_end;
             }
         }
-        const unsigned long ms =
-            relative ? (unsigned long)(elapsed + val) : val;
+        unsigned long ms = relative ? (unsigned long)(rel_base + val) : val;
+        if (s->count > 0 && ms < s->steps[s->count - 1].ms)
+            ms = s->steps[s->count - 1].ms;
         if (s->count >= P2_INPUT_MAX_STEPS)
             input_compact(s, elapsed);
         if (input_append(s, (unsigned)ms, (uint32_t)mask, have_axes, lx, ly, rx, ry))
