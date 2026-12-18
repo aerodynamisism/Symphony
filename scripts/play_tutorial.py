@@ -581,6 +581,20 @@ def beam_alpha(gd):
     if gd is None or len(gd) < 6 or gd[5] is None:
         return None
     P = gd[5]
+    if len(P) < 3:
+        return None
+    # Fit only the first arc from the launcher (the guide_alpha trim): a dot
+    # chain can include bounce dots, which lie on a second parabola.
+    r2 = (P[:, 0] - PIVOT_X) ** 2 + (P[:, 1] - PIVOT_Y) ** 2
+    Q = P[np.argsort(r2)]
+    keep = [0]
+    for i in range(1, len(Q)):
+        if math.hypot(Q[i, 0] - Q[keep[-1], 0], Q[i, 1] - Q[keep[-1], 1]) > 45.0:
+            break
+        keep.append(i)
+    P = Q[keep]
+    if len(P) < 3:
+        return None
     u = P[:, 0] - PIVOT_X
     v = P[:, 1] - PIVOT_Y
     # Only the side of the pivot that holds the beam: the muzzle-origin family
@@ -1173,6 +1187,8 @@ def main():
     last_target = None
     aim_attempts = 0
     pre_counts = None
+    result_win_since = 0.0
+
     flight_probe_aim = None
     flight_probe_time = 0.0
     flight_probe_dir = None
@@ -1381,6 +1397,7 @@ def main():
                     if not victory_seen:
                         victory_seen = now
                         result_win = is_win
+                        result_win_since = now
                         if fired_target is not None:
                             if fired_target in orange:
                                 misses[fired_target] = misses.get(fired_target, 0) + 1
@@ -1390,8 +1407,17 @@ def main():
                             fired_target = None
                         print(f"flip {n}: {label} screen fading in ({now-t0:.1f}s) -> wait then Cross {'NEXT' if is_win else 'RETRY'}", flush=True)
                     if now - victory_seen > 1.2:
-                        result_win = victory_screen(im)
-                    if not victory_pressed and now - victory_seen > 1.5 and result_screen(im):
+                        vw = victory_screen(im)
+                        if vw != result_win:
+                            # The banner fades in: a fading TRY AGAIN read as
+                            # VICTORY at qd_final flip 3366 and qd_final2 flip
+                            # 11046, and a fading VICTORY as TRY AGAIN at
+                            # qe_final flip 11800.  Press only after the verdict
+                            # has been the same for 0.6 s.
+                            result_win = vw
+                            result_win_since = now
+                    if (not victory_pressed and now - victory_seen > 1.5 and result_screen(im)
+                            and now - result_win_since > 0.6):
                         rl = "VICTORY" if result_win else "TRY AGAIN"
                         print(f"flip {n}: {rl} -> Cross {'NEXT' if result_win else 'RETRY'} ({now-t0:.1f}s)", flush=True)
                         ctl(["+0:4000", "+300:0"])
@@ -1676,11 +1702,22 @@ def main():
                     gcur = gdeg if gd is not None else None
                     if gd is not None and len(gd) >= 6 and bank != "pink":
                         is_beam = len(gd) >= 7 and gd[6]
-                        ga = beam_alpha(gd) if is_beam else guide_alpha(gd)
+                        # (qe) The ball leaves from the muzzle tip BEAM_R px from
+                        # the pivot, so the muzzle-origin family is the physical
+                        # one for dot chains too, not only for the continuous
+                        # beam.  The pivot-origin fit is biased on steep short
+                        # arcs: qe_final flip-4688 (7 dots) fit -23.2 deg rms
+                        # 1.14 against the muzzle-origin -21.0 deg rms 1.27, and
+                        # its chord (-16.7 deg) matches the muzzle model; the
+                        # peg (984,620) needs -16.4 deg (muzzle) against -17.9
+                        # (pivot), so shot 9 at -23.2 (pivot) went 4.6 deg left
+                        # and missed (the level ran to TRY AGAIN at 730.3 s
+                        # after 6 misses on that last peg).
+                        ga = beam_alpha(gd)
                         if ga is not None:
                             alpha_now = ga[0]
                             path_kind = "beam" if is_beam else "family"
-                            need = needed_alpha_beam(aim_pt) if is_beam else needed_alpha(aim_pt)
+                            need = needed_alpha_beam(aim_pt)
                             if need is not None:
                                 delta = need - alpha_now
                     elif bank == "pink":

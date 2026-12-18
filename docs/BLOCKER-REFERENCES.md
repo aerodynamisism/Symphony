@@ -6150,3 +6150,25 @@ The fixes are local implementations in `scripts/play_tutorial.py`; no upstream c
 | Level-3 lesson cards not dismissed by the controller | Cards wait for their own input (demo inputs in the hint handler) | `hint_overlay` demo inputs; AIM overlay left+Cross | fixed (guest-verified) | `:1187`; qd_final card 1 at 8286 (`flip-8286.png`, flight demo + Cross OK), card 2 at 8454 (`flip-8454.png`, aim left+Cross), board ready 8304/8472; qd_final2 11952/12096 |
 | Field-board aim (level 1, 25 orange pegs) fails | Short guide chains (3-8 dots) on the upper rows: the px quadratic extrapolates badly and the family alpha is 15-25 deg off the chord (qd_final2 flip 4524 guide=53.8 a=76.6), so 250/300 ms holds oscillate (9-15 attempts, err -24..+17 px) | trust the family delta only on chains >= 8 dots with rms <= 1 px; hold by the target angle from the guide chord otherwise | open | qd_final2: level 1 attempted 3 times (7/17/9 shots), TRY AGAIN at 229.6/809.8/1192.3 s |
 | Level 3-5 not cleared | qd_final: level 3 stalled on the beam from 9912, shot 6 at 9726, timeout at 16260; level 4-5 not reached | beam reader (fixed, not yet run) and aim quality | open | qd_final controller log flip 6678..16260; Gate 3 NOT MET |
+
+## (qe) — 2026-12-18 — scripted-pad controller: muzzle-origin ballistic family for dot guides (aim-model bias), result-banner verdict stabilisation; levels 1-2 VICTORY + Cross NEXT (10/10 shots), beam-path shots and both lesson cards on level 3
+
+**Reference sweep.** `python3 tools/ref_search.py 'scripted controller aim attempts cap hold pacing table' 'free ball launch cross skip wait ball in flight' 'capture frames every N flips flip counter'`:
+
+| Pattern | Hits | NOT COVERED by |
+| --- | --- | --- |
+| `scripted controller aim attempts cap hold pacing table` | none | all 21 checkouts |
+| `free ball launch cross skip wait ball in flight` | none | all 21 checkouts |
+| `capture frames every N flips flip counter` | none | all 21 checkouts |
+
+The fixes are local implementations in `scripts/play_tutorial.py`; no upstream code was copied.
+
+**Blocker table (qe).**
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Last orange peg missed on the field board (level 1 TRY AGAIN at 730.3 s) | The aim loop used the pivot-origin family `guide_alpha`/`needed_alpha` for dot chains, but the ball leaves the muzzle tip BEAM_R = 100 px away; on steep short arcs the pivot fit is biased 2-6 deg (qe_final flip-4688: pivot -23.2 deg rms 1.14, muzzle -21.0 deg rms 1.27, chord -16.7; peg (984,620) needs -16.4 muzzle vs -17.9 pivot; shot 9 went 4.6 deg left) | muzzle-origin fit for all guides (`beam_alpha` with first-arc trim, `needed_alpha_beam`) | fixed (guest-verified) | `:1702-1722`, `:586`, `:600`; qe2_final L1 10 shots + VICTORY at 365.1 s, L2 10 shots + VICTORY at 690.9 s (qe_final: 16 shots + TRY AGAIN, 1017.6 s) |
+| Result banner fade misread | `victory_screen` reads a fading banner wrongly (qd_final 3366 TRY AGAIN fade read as VICTORY, qd_final2 11046, qe_final 11800 VICTORY fade read as TRY AGAIN) | press only after the verdict is unchanged for 0.6 s (`result_win_since`) | fixed (guest-verified) | `:1398`, `:1411-1418`; qe2_final 4116 TRY AGAIN fade -> 4136 VICTORY -> 4144 dismissed; 7552 -> 7572 -> 7580 |
+| Beam guide never fired on | (qd) fixed the beam reader (multi-start, side gate, 60-point gate) but no run fired on it | - | fixed (guest-verified) | qe2_final level 3 shots 2 and 3 on `path=beam` (flips 8600, 9380, 11 beam lines); qe_final 12524, 13100 |
+| Level 3-5 not cleared | qe2_final level 3: 10 shots, 1 orange / 14 blue left at the timeout (13496 flips); 149 `guide absent -> nudge`, 9 aim caps | beam/hint handling on the pipes board, aim time | open | qe2_final controller log flip 7644..13496; Gate 3 NOT MET |
+| Aim time still 0.4-107 s per shot | long `guide absent` stretches and 16-hold caps | faster guide acquisition | open | qe2_final 30 shots, 467 holds, median 18.9 s |
