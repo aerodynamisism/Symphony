@@ -274,3 +274,14 @@ ChonkyStation4 `SceSaveDataDialog.cpp`, shadPS4 `savedatadialog.cpp`), and it is
 frame tail tests for (`UpdateStatus == 3`). It is a decision, not a shortcut: a title that expects
 the user to accept a save dialog sees the accept path; nothing is faked with a silent zero, and
 the statuses/errors are the API's own values.
+
+
+## Player window mode (qh, 2026-12-18)
+
+`p2boot --play` runs the guest in a real SDL3 window whose Vulkan swapchain receives each flip's
+translated target directly (`P2_GPU_BACKEND=1`, `P2_GPU_COMPOSE=0`, `P2_GPU_WINDOW=1`). The CPU
+software compositor, the scanout-buffer copy, the message-dialog overlay and the frame dump are
+off in this mode; `sceVideoOutSubmitFlip` presents the named target on the swapchain and exits 0
+when the user closes the window. Without `--timeout` there is no alarm. The headless runs keep
+the previous readback/soft-compose path. SDL3 is therefore used for both `libScePad` input and
+the player window; rendering and presentation remain Vulkan.

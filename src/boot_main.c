@@ -13,7 +13,7 @@
 static void usage(void)
 {
     fprintf(stderr,
-            "usage: p2boot <game-dir> [--timeout N] [--layout derived|BASE] [--check]\n"
+            "usage: p2boot <game-dir> [--play] [--timeout N] [--layout derived|BASE] [--check]\n"
             "\n"
             "  Maps eboot.bin where it was linked and calls its entry point with the\n"
             "  reference loader's contract (params block, 8 MiB guest stack, exit\n"
@@ -21,25 +21,32 @@ static void usage(void)
             "  with ENOSYS; faults are reported with their guest address, rip and\n"
             "  frame chain. --layout overrides the container base (file = guest + BASE)\n"
             "  for comparison; the default is derived from the SELF entry table.\n"
-            "  --check only maps.\n");
+            "  --check only maps. --play runs interactively in a Vulkan window with\n"
+            "  live keyboard/gamepad input, GPU presentation and no timeout (unless\n"
+            "  --timeout N is also given).\n");
 }
 
 int main(int argc, char **argv)
 {
     const char *game_dir = NULL;
     int timeout = 5;
+    int timeout_given = 0;
+    int play = 0;
     int check_only = 0;
     uint64_t layout_base = P2_LAYOUT_DERIVED;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--check") == 0) {
             check_only = 1;
+        } else if (strcmp(argv[i], "--play") == 0) {
+            play = 1;
         } else if (strcmp(argv[i], "--layout") == 0 && i + 1 < argc) {
             const char *v = argv[++i];
             if (strcmp(v, "derived") != 0)
                 layout_base = strtoull(v, NULL, 0);
         } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
             timeout = atoi(argv[++i]);
+            timeout_given = 1;
         } else if (argv[i][0] == '-') {
             usage();
             return 1;
@@ -86,6 +93,17 @@ int main(int argc, char **argv)
         p2_image_unmap(&img);
         printf("result       image maps cleanly\n");
         return 0;
+    }
+
+    if (play) {
+        /* Player mode: translated Vulkan draws straight to a window swapchain; the CPU
+         * software compositor is off, and the run has no timeout until the window closes or
+         * the guest exits (docs/ARCHITECTURE.md, docs/MODULES.md). */
+        setenv("P2_GPU_BACKEND", "1", 1);
+        setenv("P2_GPU_COMPOSE", "0", 1);
+        setenv("P2_GPU_WINDOW", "1", 1);
+        if (!timeout_given)
+            timeout = 0;
     }
 
     p2_boot_run(&img, timeout);

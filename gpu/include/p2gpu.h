@@ -56,6 +56,14 @@ int p2_gpu_end_submission(p2_gpu *gpu);
  * the frame is rendered into an offscreen image of the configured size instead. */
 int p2_gpu_present(p2_gpu *gpu);
 
+/* Windowed mode: acquires the next swapchain image and copies/blits the named translated
+ * target `gpu_addr` (key CB_COLOR0_BASE << 8) into it, then presents it. Returns 0 when the
+ * target was presented, -1 when no window exists, the target is missing, or presentation failed. */
+int p2_gpu_present_target(p2_gpu *gpu, uint64_t gpu_addr);
+
+/* Windowed mode: whether the user closed the window (close button or Escape). */
+int p2_gpu_should_close(p2_gpu *gpu);
+
 /* One vertex as the bootstrap pipeline reads it: NDC position then RGBA colour. */
 typedef struct {
     float position[4];

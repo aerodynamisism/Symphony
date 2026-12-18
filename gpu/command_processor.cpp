@@ -165,10 +165,15 @@ struct DrawCost {
     double texture_ms = 0.0;
     double prepare_ms = 0.0;
     double draw_ms = 0.0;
+    double tex_hash_ms = 0.0;
+    double tex_bind_ms = 0.0;
+    double tex_target_ms = 0.0;
     unsigned long draws = 0;
     unsigned long bc3_uploads = 0;
     unsigned long linear_uploads = 0;
     unsigned long target_binds = 0;
+    unsigned long bc3_hash_calls = 0;
+    unsigned long long bc3_hash_bytes = 0;
     double now_ms() const {
         using namespace std::chrono;
         return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
@@ -182,9 +187,11 @@ struct DrawCost {
     void tick() {
         if (!enabled || !draws || draws % 500ul) return;
         fprintf(stderr,
-                "[draw-cost] %lu draw(s): shader %.1f ms, texture %.1f ms, prepare %.1f ms, "
+                "[draw-cost] %lu draw(s): shader %.1f ms, texture %.1f ms (hash %.1f ms in %lu "
+                "call(s)/%llu B, bind %.1f ms, target %.1f ms), prepare %.1f ms, "
                 "draw %.1f ms; bc3 uploads %lu, linear uploads %lu, target binds %lu\n",
-                draws, shader_ms, texture_ms, prepare_ms, draw_ms, bc3_uploads, linear_uploads,
+                draws, shader_ms, texture_ms, tex_hash_ms, bc3_hash_calls, bc3_hash_bytes,
+                tex_bind_ms, tex_target_ms, prepare_ms, draw_ms, bc3_uploads, linear_uploads,
                 target_binds);
     }
 };
@@ -1352,6 +1359,7 @@ bool CommandProcessor::bindGuestTextureForDraw(const uint32_t td[8], const uint3
      * samples that rendered image (the guest's own render-to-texture chain) instead of
      * detiling guest memory. */
     if (renderer_->hasRenderTarget(image.base)) {
+        const double tt0 = g_draw_cost.now_ms();
         char err[160] = {0};
         if (!renderer_->bindTargetTexture(image.base, &sampler, err, sizeof err, slot)) {
             fprintf(stderr, "[resources] SH 0x%02x T#: render target 0x%llx: %s\n", tbase,
@@ -1360,6 +1368,7 @@ bool CommandProcessor::bindGuestTextureForDraw(const uint32_t td[8], const uint3
         }
         if (sampled_target)
             *sampled_target = image.base;
+        g_draw_cost.tex_target_ms += g_draw_cost.now_ms() - tt0;
         guest_texture_source_nonblack_ = true;
         state_.pipeline.dirty = true;
         g_draw_cost.target_binds++;
@@ -1410,8 +1419,13 @@ bool CommandProcessor::bindGuestTextureForDraw(const uint32_t td[8], const uint3
         if (bc3_slot < bc3_cache_.size() && bc3_cache_[bc3_slot].validated_epoch != decode_epoch_) {
             Bc3TextureEntry& entry = bc3_cache_[bc3_slot];
             uint64_t hash = 0;
-            if (!find_validated_hash(bc3_slot, hash))
+            if (!find_validated_hash(bc3_slot, hash)) {
+                const double th0 = g_draw_cost.now_ms();
                 hash = guestTextureHash(bc3_src, bc3_span);
+                g_draw_cost.tex_hash_ms += g_draw_cost.now_ms() - th0;
+                g_draw_cost.bc3_hash_calls++;
+                g_draw_cost.bc3_hash_bytes += bc3_span;
+            }
             entry.validated_epoch = decode_epoch_;
             entry.source_base = image.base;
             entry.source_span = bc3_span;
@@ -1443,7 +1457,15 @@ bool CommandProcessor::bindGuestTextureForDraw(const uint32_t td[8], const uint3
             memcpy(e.s, sd, 4u * sizeof(uint32_t));
             e.source_base = image.base;
             e.source_span = bc3_span;
-            e.source_hash = have_reused ? reused : guestTextureHash(bc3_src, bc3_span);
+            if (have_reused) {
+                e.source_hash = reused;
+            } else {
+                const double th0 = g_draw_cost.now_ms();
+                e.source_hash = guestTextureHash(bc3_src, bc3_span);
+                g_draw_cost.tex_hash_ms += g_draw_cost.now_ms() - th0;
+                g_draw_cost.bc3_hash_calls++;
+                g_draw_cost.bc3_hash_bytes += bc3_span;
+            }
             e.key = guest_texture_key(td, 8u, sd, 4u, e.source_hash);
             e.validated_epoch = decode_epoch_;
         }
@@ -1461,6 +1483,7 @@ bool CommandProcessor::bindGuestTextureForDraw(const uint32_t td[8], const uint3
         }
         bc3_cache_[bc3_slot].last_use = ++bc3_use_clock_;
         Bc3TextureEntry& e = bc3_cache_[bc3_slot];
+        const double tb0 = g_draw_cost.now_ms();
         char err[160] = {0};
         if (!renderer_->bindCachedTexture(e.key, e.blocks.data(), e.blocks.size(), image.width,
                                           image.height, VK_FORMAT_BC3_UNORM_BLOCK, err,
@@ -1469,6 +1492,7 @@ bool CommandProcessor::bindGuestTextureForDraw(const uint32_t td[8], const uint3
                     err[0] ? err : "bind failed");
             return false;
         }
+        g_draw_cost.tex_bind_ms += g_draw_cost.now_ms() - tb0;
         state_.pipeline.dirty = true;
         return true;
     }

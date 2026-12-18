@@ -16377,6 +16377,20 @@ static int gnm_gpu_enabled(void)
     return on;
 }
 
+/* Whether the backend created a real window (P2_GPU_WINDOW=1, which `p2boot --play` sets):
+ * the window's swapchain receives each flip's named target straight from the GPU. */
+static int g_gnm_gpu_windowed;
+
+static int gnm_gpu_window_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("P2_GPU_WINDOW");
+        on = e && e[0] && e[0] != '0';
+    }
+    return on;
+}
+
 static p2_gpu *gnm_gpu_backend(void)
 {
     if (!gnm_gpu_enabled())
@@ -16386,6 +16400,7 @@ static p2_gpu *gnm_gpu_backend(void)
         p2_gpu_config cfg;
         memset(&cfg, 0, sizeof cfg);
         cfg.app_name = "Symphony libSceGnmDriver";
+        const int windowed = gnm_gpu_window_on();
         unsigned bw = gnm_gpu_dim("P2_GPU_BACKEND_WIDTH", 0u);
         unsigned bh = gnm_gpu_dim("P2_GPU_BACKEND_HEIGHT", 0u);
         if (!bw || !bh) {
@@ -16397,21 +16412,24 @@ static p2_gpu *gnm_gpu_backend(void)
                     bh = sh;
             }
             if (!bw)
-                bw = 320u;
+                bw = windowed ? 1920u : 320u;
             if (!bh)
-                bh = 200u;
+                bh = windowed ? 1080u : 200u;
         }
         cfg.width = bw;
         cfg.height = bh;
-        cfg.headless = 1;
+        cfg.headless = windowed ? 0 : 1;
         char err[256] = {0};
         g_gnm_gpu = p2_gpu_create(&cfg, err, sizeof err);
-        if (!g_gnm_gpu)
+        if (!g_gnm_gpu) {
+            g_gnm_gpu_windowed = 0;
             fprintf(stderr, "[gnm] Vulkan backend unavailable: %s\n",
                     err[0] ? err : "no message");
-        else
-            fprintf(stderr, "[gnm] Vulkan backend ready: %ux%u headless\n", cfg.width,
-                    cfg.height);
+        } else {
+            g_gnm_gpu_windowed = windowed;
+            fprintf(stderr, "[gnm] Vulkan backend ready: %ux%u %s\n", cfg.width, cfg.height,
+                    windowed ? "windowed" : "headless");
+        }
     }
     pthread_mutex_unlock(&g_gnm_gpu_lock);
     return g_gnm_gpu;
@@ -16486,6 +16504,32 @@ int p2_gnm_gpu_read_target(uint64_t gpu_addr, void *dst, size_t bytes, unsigned 
     return p2_gpu_read_target(gpu, gpu_addr, dst, bytes, w, h) == 0;
 }
 
+/* Presents the named target on the player window's swapchain. Returns 1 when presented,
+ * 0 when the backend is not windowed (the caller keeps its readback path), or -1 when the
+ * windowed present failed this flip (the next flip retries; no CPU copy is attempted). */
+int p2_gnm_gpu_present_target(uint64_t gpu_addr)
+{
+    pthread_mutex_lock(&g_gnm_gpu_lock);
+    p2_gpu *gpu = g_gnm_gpu;
+    const int windowed = g_gnm_gpu_windowed;
+    pthread_mutex_unlock(&g_gnm_gpu_lock);
+    if (!gpu || !windowed || !gpu_addr)
+        return 0;
+    return p2_gpu_present_target(gpu, gpu_addr) == 0 ? 1 : -1;
+}
+
+/* 1 when the player closed the window (close button or Escape). */
+int p2_gnm_gpu_should_close(void)
+{
+    pthread_mutex_lock(&g_gnm_gpu_lock);
+    p2_gpu *gpu = g_gnm_gpu;
+    const int windowed = g_gnm_gpu_windowed;
+    pthread_mutex_unlock(&g_gnm_gpu_lock);
+    if (!gpu || !windowed)
+        return 0;
+    return p2_gpu_should_close(gpu) ? 1 : 0;
+}
+
 void p2_gnm_gpu_profile_take(p2_gnm_gpu_profile *out)
 {
     if (!out)
@@ -16516,6 +16560,7 @@ void p2_gnm_gpu_shutdown(void)
         p2_gpu_destroy(g_gnm_gpu);
         g_gnm_gpu = NULL;
     }
+    g_gnm_gpu_windowed = 0;
     pthread_mutex_unlock(&g_gnm_gpu_lock);
 }
 #else  /* !P2_HAVE_GPU */
@@ -16537,6 +16582,15 @@ int p2_gnm_gpu_target_extent(uint64_t gpu_addr, unsigned *w, unsigned *h)
 int p2_gnm_gpu_read_target(uint64_t gpu_addr, void *dst, size_t bytes, unsigned *w, unsigned *h)
 {
     (void)gpu_addr; (void)dst; (void)bytes; (void)w; (void)h;
+    return 0;
+}
+int p2_gnm_gpu_present_target(uint64_t gpu_addr)
+{
+    (void)gpu_addr;
+    return 0;
+}
+int p2_gnm_gpu_should_close(void)
+{
     return 0;
 }
 void p2_gnm_gpu_profile_take(p2_gnm_gpu_profile *out)

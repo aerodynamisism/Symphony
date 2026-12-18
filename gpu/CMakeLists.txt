@@ -19,7 +19,8 @@ p2_warnings(p2gpu)
 
 if(Vulkan_FOUND)
   target_compile_definitions(p2gpu PRIVATE P2_HAVE_VULKAN=1)
-  target_link_libraries(p2gpu PUBLIC Vulkan::Vulkan)
+  # SDL3 creates the player window and its Vulkan surface; input uses the same library.
+  target_link_libraries(p2gpu PUBLIC Vulkan::Vulkan PkgConfig::SDL3)
   message(STATUS "p2gpu: Vulkan ${Vulkan_VERSION} found")
 else()
   message(STATUS "p2gpu: Vulkan headers not found — the renderer builds without them")

@@ -223,6 +223,11 @@ int p2_gpu_present_composed(void);
 int p2_gnm_gpu_target_extent(uint64_t gpu_addr, unsigned *w, unsigned *h);
 int p2_gnm_gpu_read_target(uint64_t gpu_addr, void *dst, size_t bytes, unsigned *w,
                            unsigned *h);
+/* Player window (P2_GPU_WINDOW=1): presents a named target on the swapchain, returning 1 when
+ * presented, 0 when the backend is not windowed and -1 when this flip's present failed; and
+ * reports whether the user asked to close the window. */
+int p2_gnm_gpu_present_target(uint64_t gpu_addr);
+int p2_gnm_gpu_should_close(void);
 unsigned long p2_gpu_present_seq(void);
 int p2_gpu_present_buffer(void);
 long p2_vo_dump_composition(int index, const uint8_t *source, uint32_t sw, uint32_t sh,

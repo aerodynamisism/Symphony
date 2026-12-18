@@ -6219,3 +6219,25 @@ The fixes are local implementations in `scripts/play_tutorial.py`; no upstream c
 | Probe mode for the aim response | No way to hold the aim still and send one input at a time | `PLAY_PROBE=1/2` plan (`:65-107`): centre the aim (|alpha| <= 30), one input per step, print alpha and chord | fixed (measurement only) | `qg_probe2`, `qg_probe3` controller logs |
 | Fine hold clamp on the px path is long | The px path (delta None) enters the fine branch at |ex| <= 48 px and the clamp allows a 3000 ms D-pad hold (`qg_final` 1004: 47.4 px -> 3000 ms) | shorter clamp or family path only | open | `qg_final` controller log flip 1004 |
 | Level 3-5 not cleared | qg_final was stopped by the user at flip 3676 (about 300 s) during level 2 shot 4 (4 orange / 18 pegs left); level 3 not reached | full 1200 s run of this tree | open | `qg_final` controller log; Gate 3 NOT MET |
+
+## (qh) — 2026-12-18 — player window mode (`--play`, SDL3 window + Vulkan swapchain direct present of the translated flip target) and draw-cost split into BC3 hash/bind/target with hash counters; 60 s `--play` profile and a 1200 s tutorial run (boards 1-4 VICTORY, pipes board not cleared, 11.4 flips/s)
+
+**Reference sweep.** `python3 tools/ref_search.py 'draw cost profiling texture hash cache BC3 content hash' 'SDL window vulkan surface swapchain present target' 'windowed player mode present translated target'` (`work/logs/qh_ref_search.txt`):
+
+| Pattern | Hits | NOT COVERED by |
+| --- | --- | --- |
+| `draw cost profiling texture hash cache BC3 content hash` | none | all 21 checkouts |
+| `SDL window vulkan surface swapchain present target` | none | all 21 checkouts |
+| `windowed player mode present translated target` | none | all 21 checkouts |
+
+The changes are local implementations in `gpu/` and `src/`; no upstream code was copied.
+
+**Blocker table (qh).**
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| BC3 content hashing dominates texture time | Same atlas re-hashed across different T# descriptors in one epoch; `validated_epoch` cache is per slot, not shared by source surface | shared per-source-surface hash cache for an epoch | open | `gpu/command_processor.cpp:1419-1496`; `play_gpu_cost2.log` 112,500 draws: hash 3,804.5 ms in 3,193 calls / 43.9 GB of 4,426.3 ms texture |
+| Software GCN decode/translation dominates submit | `[gnm-cost]` gpu backend 5,385.9 ms over 2,000 buffers vs resolve 1.7 ms and software decode 31.2 ms; ~280-400 draws/flip | profile `gnm_decode_stream`/`xform_draw`, cache per-draw translation | open | `play_gpu_cost2.log`; `[cost]` flips show ~32 ms intervals, 17-23 ms HLE submit (retire) |
+| Player-window resize lifecycle | `p2gpu.cpp` recreates swapchain views on resize; `renderer`'s `config_.swapchain_extent` is not updated | pass extent/swapchain recreation to Renderer | open | `gpu/p2gpu.cpp`; not exercised beyond window-close |
+| Interactive input and Escape path in `--play` untested | Scripted-pad runs are headless; only `[play] window close requested, exiting` (exit 0) was observed | verify keyboard/gamepad input and Escape; centralise SDL event pumping or lock between `libScePad` reader thread and render loop | open | `work/logs/play_gpu_cost2.log` tail |
+| Pipes board (level 3) not cleared | `qh_final` 9 shots to TRY AGAIN at flip 12732, retried, 1 shot at flip 13492 before the 1200 s timeout; 7 aim caps total | aim time and lattice/cap handling on the pipes board | open | `qh_final_controller.log`; Gate 3 NOT MET |

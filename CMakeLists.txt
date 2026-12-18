@@ -14,6 +14,11 @@ endif()
 option(P2_BUILD_GPU "Build the Vulkan renderer module" ON)
 option(P2_BUILD_TESTS "Build unit tests" ON)
 
+# SDL3 supplies controller input (libScePad) and, in player mode, the window whose
+# Vulkan surface the translated targets present into (docs/ARCHITECTURE.md).
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
+
 # Warnings are the project's floor, not a per-target decision.
 function(p2_warnings target)
   if(MSVC)

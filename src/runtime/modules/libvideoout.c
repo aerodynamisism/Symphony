@@ -43,6 +43,7 @@ extern unsigned long long p2_break_rdi_at(unsigned long long guest);
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #define P2_VO_MAX_PORTS 4
 #define P2_VO_MAX_BUFFERS 4
@@ -569,10 +570,14 @@ int p2_vo_present_translated_target(uint8_t *dst, uint32_t dst_pitch, uint32_t r
     return 1;
 }
 
-/* The translated Vulkan path at a flip: when the backend has a named target for the surface
- * this flip presents and its extent equals the registered surface, copy the target's pixels
- * into the flip buffer through the shared helpers above. No scaling: an extent mismatch or a
- * missing target leaves the buffer untouched. P2_GPU_PRESENT=0 disables it. */
+/* The translated Vulkan path at a flip. In player window mode (P2_GPU_WINDOW=1, set by
+ * `p2boot --play`) the named target goes straight to the swapchain image on the GPU and no
+ * host copy or scanout-buffer write happens; returns 2 when presented that way, and -1 when
+ * the window path failed this flip (out-of-date swapchain: retry, do not fall back).
+ * Otherwise, when the backend has a named target for the surface this flip presents and its
+ * extent equals the registered surface, copy the target's pixels into the flip buffer through
+ * the shared helpers above. No scaling: an extent mismatch or a missing target leaves the
+ * buffer untouched. P2_GPU_PRESENT=0 disables it. */
 static int present_translated_target(p2_vo_port *p, uint32_t buffer_index)
 {
     static int on = -1;
@@ -582,7 +587,26 @@ static int present_translated_target(p2_vo_port *p, uint32_t buffer_index)
     }
     if (!on || !p->width || !p->height || !p->buffers[buffer_index])
         return 0;
+    if (p2_gnm_gpu_should_close()) {
+        fprintf(stderr, "[play] window close requested, exiting\n");
+        fflush(NULL);
+        _exit(0);
+    }
     const uint64_t key = translated_target_key(p->buffers[buffer_index]);
+    const int direct = p2_gnm_gpu_present_target(key);
+    if (direct != 0) {
+        if (direct < 0)
+            return -1;
+        g_translated_present_flip = g_flips_total;
+        g_translated_presents++;
+        static unsigned long presented_window;
+        if (presented_window++ == 0)
+            fprintf(stderr,
+                    "[hle] flip #%lu: presented translated target 0x%llx (%ux%u) on the "
+                    "player window\n",
+                    g_flips_total, (unsigned long long)key, p->width, p->height);
+        return 2;
+    }
     const uint32_t pitch = p->pitch ? p->pitch : p->width * 4u;
     uint8_t *dst = (uint8_t *)(uintptr_t)p->buffers[buffer_index];
     if (!p2_vo_present_translated_target(dst, pitch, p->width, p->height, key, buffer_index))
@@ -4473,8 +4497,12 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
     }
     /* The translated Vulkan path: when the backend rendered a named target for the surface
      * this flip presents, fill the registered flip buffer from that target. It replaces the
-     * software composed page for this flip; P2_GPU_PRESENT=0 keeps the old behaviour. */
-    present_translated_target(p, buffer_index);
+     * software composed page for this flip; P2_GPU_PRESENT=0 keeps the old behaviour. In
+     * player window mode the target is presented directly and the scanout buffer, message
+     * dialog overlay and frame dump are skipped: none of them are on the screen. */
+    const int tpresent = present_translated_target(p, buffer_index);
+    const int window_direct = tpresent == 2;
+    if (!window_direct && tpresent >= 0) {
     /* The system message dialog is drawn by the platform over the app's frame. This port
      * has no ImGui layer, so the dialog paints into the presented RGBA scanout buffer here,
      * after the guest's target has been read back and before the frame is captured/presented. */
@@ -4670,6 +4698,7 @@ int p2_vo_present_flip(uint64_t handle, uint32_t buffer_index, int64_t flip_arg)
         }
         (void)want;
     }
+    } /* end legacy scanout-buffer path (skipped on player-window present) */
     if (!g_first_flip_ms) {
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);

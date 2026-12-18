@@ -58,10 +58,8 @@ target_include_directories(p2core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
 # stdc++ is the guest's C++ exception runtime: its __cxa_*/unwinder entry points are
 # forwarded to the host's (src/runtime/modules/ehexcept.c).
 find_package(Threads REQUIRED)
-# Controllers are read through SDL3 (docs/MODULES.md, libScePad): it is the input
-# backend only. Presentation stays Vulkan; no SDL video or renderer is created.
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
+# SDL3 supplies controller input (docs/MODULES.md, libScePad) and the player
+# window surface; rendering and presentation stay Vulkan.
 target_link_libraries(p2core PUBLIC Threads::Threads m stdc++ PkgConfig::SDL3)
 
 # libSceGnmDriver's submission exports hand the guest's command buffer to the Vulkan backend

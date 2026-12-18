@@ -13,6 +13,9 @@
 #include "renderer.hpp"
 #include "resources.hpp"
 
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -43,6 +46,20 @@ struct P2GpuContext {
     VkFramebuffer head_fb = VK_NULL_HANDLE;
     bool headless_target = false;
     bool guest_readback_done = false;
+
+    /* Player window: SDL creates the window and Vulkan surface; the swapchain and its present
+     * command buffer copy/blit the named translated target of each flip directly on the GPU. */
+    SDL_Window* window = nullptr;
+    VkSurfaceKHR window_surface = VK_NULL_HANDLE;
+    VkExtent2D swap_extent = {0, 0};
+    bool windowed = false;
+    bool close_requested = false;
+    bool swap_recreate_needed = false;
+    VkCommandBuffer present_cmd = VK_NULL_HANDLE;
+    VkSemaphore present_acquire = VK_NULL_HANDLE;
+    std::vector<VkSemaphore> present_render_finished;
+    VkFence present_fence = VK_NULL_HANDLE;
+    bool present_fence_pending = false;
 
     /* Readback timing counters for the flip cost probe (see takeProfile). */
     unsigned long prof_reads = 0;
@@ -265,12 +282,465 @@ struct P2GpuContext {
         if (config.headless)
             return renderHeadlessFrame() ? 0 : -1;
 
-        VkResult result = renderer->present();
+        Renderer::RenderTargetInfo info;
+        if (!renderer->lastRenderTarget(info) || !info.gpu_addr) {
+            snprintf(last_error, sizeof(last_error), "No translated target to present");
+            return -1;
+        }
+        return presentTargetLocked(info.gpu_addr);
+    }
+
+    /* Polls the window's events so close/resize requests are honoured while the guest runs. */
+    void pollWindowEvents() {
+        if (!window)
+            return;
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            switch (ev.type) {
+            case SDL_EVENT_QUIT:
+            case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+                close_requested = true;
+                break;
+            case SDL_EVENT_KEY_DOWN:
+                if (ev.key.key == SDLK_ESCAPE)
+                    close_requested = true;
+                break;
+            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+            case SDL_EVENT_WINDOW_RESIZED:
+                swap_recreate_needed = true;
+                break;
+            default:
+                break;
+            }
+        }
+    }
+
+    void destroySwapchainObjects() {
+        if (!renderer_config.device)
+            return;
+        for (VkSemaphore sem : present_render_finished)
+            if (sem)
+                vkDestroySemaphore(renderer_config.device, sem, nullptr);
+        present_render_finished.clear();
+        for (VkImageView view : renderer_config.swapchain_image_views)
+            if (view)
+                vkDestroyImageView(renderer_config.device, view, nullptr);
+        renderer_config.swapchain_image_views.clear();
+        renderer_config.swapchain_images.clear();
+        if (renderer_config.swapchain) {
+            vkDestroySwapchainKHR(renderer_config.device, renderer_config.swapchain, nullptr);
+            renderer_config.swapchain = VK_NULL_HANDLE;
+        }
+    }
+
+    bool createSwapchain(char* err, size_t err_len) {
+        VkSurfaceCapabilitiesKHR caps;
+        if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(renderer_config.physical_device,
+                                                      window_surface, &caps) != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Surface capabilities query failed");
+            if (err && err_len) snprintf(err, err_len, "%s", last_error);
+            return false;
+        }
+        uint32_t format_count = 0;
+        vkGetPhysicalDeviceSurfaceFormatsKHR(renderer_config.physical_device, window_surface,
+                                             &format_count, nullptr);
+        if (!format_count) {
+            snprintf(last_error, sizeof(last_error), "Surface reports no swapchain formats");
+            if (err && err_len) snprintf(err, err_len, "%s", last_error);
+            return false;
+        }
+        std::vector<VkSurfaceFormatKHR> formats(format_count);
+        vkGetPhysicalDeviceSurfaceFormatsKHR(renderer_config.physical_device, window_surface,
+                                             &format_count, formats.data());
+
+        /* Keep the render-target format stable across recreation; pick a BGRA/RGBA UNORM
+         * format first so the translated targets keep their existing byte order. */
+        const VkFormat preferred[] = {
+            renderer_config.swapchain_format,
+            VK_FORMAT_B8G8R8A8_UNORM,
+            VK_FORMAT_R8G8B8A8_UNORM,
+            VK_FORMAT_B8G8R8A8_SRGB,
+            VK_FORMAT_R8G8B8A8_SRGB,
+        };
+        VkSurfaceFormatKHR chosen = formats[0];
+        bool found = false;
+        for (VkFormat want : preferred) {
+            if (want == VK_FORMAT_UNDEFINED)
+                continue;
+            for (const VkSurfaceFormatKHR& f : formats) {
+                if (f.format == want || f.format == VK_FORMAT_UNDEFINED) {
+                    chosen.format = want;
+                    chosen.colorSpace = f.colorSpace;
+                    found = true;
+                    break;
+                }
+            }
+            if (found)
+                break;
+        }
+        if (!found) {
+            /* A driver whose only format is not in the preference list: use it if the
+             * swapchain images can still be a transfer destination. */
+            chosen = formats[0];
+        }
+        const VkImageUsageFlags required_usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        if ((caps.supportedUsageFlags & required_usage) != required_usage) {
+            snprintf(last_error, sizeof(last_error),
+                     "Swapchain surface does not support TRANSFER_DST images");
+            if (err && err_len) snprintf(err, err_len, "%s", last_error);
+            return false;
+        }
+        VkImageUsageFlags usage = required_usage;
+        if (caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
+            usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        renderer_config.swapchain_format = chosen.format;
+        renderer_config.swapchain_color_space = chosen.colorSpace;
+
+        uint32_t mode_count = 0;
+        vkGetPhysicalDeviceSurfacePresentModesKHR(renderer_config.physical_device, window_surface,
+                                                   &mode_count, nullptr);
+        std::vector<VkPresentModeKHR> modes(mode_count);
+        if (mode_count)
+            vkGetPhysicalDeviceSurfacePresentModesKHR(renderer_config.physical_device,
+                                                       window_surface, &mode_count, modes.data());
+        VkPresentModeKHR present_mode = VK_PRESENT_MODE_FIFO_KHR;
+        bool have_fifo = modes.empty();
+        for (VkPresentModeKHR m : modes)
+            if (m == VK_PRESENT_MODE_FIFO_KHR)
+                have_fifo = true;
+        if (!have_fifo && !modes.empty())
+            present_mode = modes[0];
+
+        VkExtent2D extent = caps.currentExtent;
+        if (extent.width == UINT32_MAX || extent.height == UINT32_MAX) {
+            int ww = 0, wh = 0;
+            SDL_GetWindowSizeInPixels(window, &ww, &wh);
+            extent.width = (uint32_t)(ww > 0 ? ww : 1920);
+            extent.height = (uint32_t)(wh > 0 ? wh : 1080);
+            if (extent.width < caps.minImageExtent.width)
+                extent.width = caps.minImageExtent.width;
+            if (extent.width > caps.maxImageExtent.width)
+                extent.width = caps.maxImageExtent.width;
+            if (extent.height < caps.minImageExtent.height)
+                extent.height = caps.minImageExtent.height;
+            if (extent.height > caps.maxImageExtent.height)
+                extent.height = caps.maxImageExtent.height;
+        }
+        if (extent.width == 0 || extent.height == 0) {
+            snprintf(last_error, sizeof(last_error), "Window has zero drawable extent");
+            if (err && err_len) snprintf(err, err_len, "%s", last_error);
+            return false;
+        }
+
+        uint32_t image_count = caps.minImageCount + 1u;
+        if (caps.maxImageCount > 0 && image_count > caps.maxImageCount)
+            image_count = caps.maxImageCount;
+
+        VkCompositeAlphaFlagBitsKHR composite = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        const VkCompositeAlphaFlagBitsKHR alpha_modes[] = {
+            VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+            VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+            VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+            VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+        };
+        for (VkCompositeAlphaFlagBitsKHR a : alpha_modes) {
+            if (caps.supportedCompositeAlpha & a) {
+                composite = a;
+                break;
+            }
+        }
+
+        VkSwapchainKHR old_swapchain = renderer_config.swapchain;
+        VkSwapchainCreateInfoKHR sc_info = {};
+        sc_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+        sc_info.surface = window_surface;
+        sc_info.minImageCount = image_count;
+        sc_info.imageFormat = chosen.format;
+        sc_info.imageColorSpace = chosen.colorSpace;
+        sc_info.imageExtent = extent;
+        sc_info.imageArrayLayers = 1;
+        sc_info.imageUsage = usage;
+        uint32_t sharing_families[2] = {renderer_config.graphics_queue_family,
+                                        renderer_config.present_queue_family};
+        if (sharing_families[0] != sharing_families[1]) {
+            sc_info.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
+            sc_info.queueFamilyIndexCount = 2;
+            sc_info.pQueueFamilyIndices = sharing_families;
+        } else {
+            sc_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        }
+        sc_info.preTransform = caps.currentTransform;
+        sc_info.compositeAlpha = composite;
+        sc_info.presentMode = present_mode;
+        sc_info.clipped = VK_TRUE;
+        sc_info.oldSwapchain = old_swapchain;
+
+        VkSwapchainKHR new_swapchain = VK_NULL_HANDLE;
+        VkResult result = vkCreateSwapchainKHR(renderer_config.device, &sc_info, nullptr,
+                                               &new_swapchain);
         if (result != VK_SUCCESS) {
-            snprintf(last_error, sizeof(last_error), "Present failed: %d", result);
+            snprintf(last_error, sizeof(last_error), "Swapchain creation failed: %d", result);
+            if (err && err_len) snprintf(err, err_len, "%s", last_error);
+            return false;
+        }
+        if (old_swapchain)
+            vkDestroySwapchainKHR(renderer_config.device, old_swapchain, nullptr);
+        renderer_config.swapchain = new_swapchain;
+        swap_extent = extent;
+
+        uint32_t actual_images = 0;
+        vkGetSwapchainImagesKHR(renderer_config.device, renderer_config.swapchain,
+                                &actual_images, nullptr);
+        if (!actual_images) {
+            snprintf(last_error, sizeof(last_error), "Swapchain has no images");
+            if (err && err_len) snprintf(err, err_len, "%s", last_error);
+            return false;
+        }
+        renderer_config.swapchain_images.resize(actual_images);
+        vkGetSwapchainImagesKHR(renderer_config.device, renderer_config.swapchain, &actual_images,
+                                renderer_config.swapchain_images.data());
+        renderer_config.swapchain_image_views.resize(actual_images, VK_NULL_HANDLE);
+        for (uint32_t i = 0; i < actual_images; i++) {
+            VkImageViewCreateInfo view_info = {};
+            view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+            view_info.image = renderer_config.swapchain_images[i];
+            view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            view_info.format = chosen.format;
+            view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            view_info.subresourceRange.levelCount = 1;
+            view_info.subresourceRange.layerCount = 1;
+            if (vkCreateImageView(renderer_config.device, &view_info, nullptr,
+                                  &renderer_config.swapchain_image_views[i]) != VK_SUCCESS) {
+                snprintf(last_error, sizeof(last_error), "Swapchain image view creation failed");
+                if (err && err_len) snprintf(err, err_len, "%s", last_error);
+                return false;
+            }
+        }
+        present_render_finished.resize(actual_images, VK_NULL_HANDLE);
+        VkSemaphoreCreateInfo sem_info = {};
+        sem_info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        for (uint32_t i = 0; i < actual_images; i++) {
+            if (vkCreateSemaphore(renderer_config.device, &sem_info, nullptr,
+                                  &present_render_finished[i]) != VK_SUCCESS) {
+                snprintf(last_error, sizeof(last_error), "Present semaphore creation failed");
+                if (err && err_len) snprintf(err, err_len, "%s", last_error);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool recreateSwapchain(char* err, size_t err_len) {
+        if (!renderer_config.device)
+            return false;
+        vkDeviceWaitIdle(renderer_config.device);
+        destroySwapchainObjects();
+        present_fence_pending = false;
+        return createSwapchain(err, err_len);
+    }
+
+    bool shouldClose() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!windowed)
+            return false;
+        if (!close_requested)
+            pollWindowEvents();
+        return close_requested;
+    }
+
+    int presentTarget(uint64_t gpu_addr) {
+        std::lock_guard<std::mutex> lock(mutex);
+        return presentTargetLocked(gpu_addr);
+    }
+
+    /* Copies or scales the named translated target directly onto the next swapchain image and
+     * presents it. The caller holds `mutex`. */
+    int presentTargetLocked(uint64_t gpu_addr) {
+        if (!initialized || !renderer || !windowed) {
+            snprintf(last_error, sizeof(last_error), "No windowed GPU target");
+            return -1;
+        }
+        pollWindowEvents();
+        if (close_requested)
+            return -1;
+        Renderer::RenderTargetInfo info;
+        if (!gpu_addr || !renderer->renderTargetInfo(gpu_addr, info) || !info.image ||
+            !info.width || !info.height) {
+            snprintf(last_error, sizeof(last_error), "No translated target 0x%llx to present",
+                     (unsigned long long)gpu_addr);
+            return -1;
+        }
+        if (swap_recreate_needed || !renderer_config.swapchain) {
+            char err[256] = {0};
+            if (!recreateSwapchain(err, sizeof err)) {
+                swap_recreate_needed = true;
+                return -1;
+            }
+            swap_recreate_needed = false;
+        }
+        if (!present_cmd || !present_acquire || !present_fence ||
+            present_render_finished.empty()) {
+            snprintf(last_error, sizeof(last_error), "Present resources missing");
+            return -1;
+        }
+        if (present_fence_pending) {
+            if (vkWaitForFences(renderer_config.device, 1, &present_fence, VK_TRUE,
+                                UINT64_MAX) != VK_SUCCESS) {
+                snprintf(last_error, sizeof(last_error), "Present fence wait failed");
+                return -1;
+            }
+            present_fence_pending = false;
+        }
+        uint32_t image_index = 0;
+        VkResult acquire = vkAcquireNextImageKHR(renderer_config.device,
+                                                 renderer_config.swapchain, UINT64_MAX,
+                                                 present_acquire, VK_NULL_HANDLE, &image_index);
+        if (acquire == VK_ERROR_OUT_OF_DATE_KHR) {
+            swap_recreate_needed = true;
+            return -1;
+        }
+        if (acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) {
+            snprintf(last_error, sizeof(last_error), "Swapchain image acquire failed: %d",
+                     (int)acquire);
+            return -1;
+        }
+        if (acquire == VK_SUBOPTIMAL_KHR)
+            swap_recreate_needed = true;
+        if (image_index >= renderer_config.swapchain_images.size() ||
+            image_index >= present_render_finished.size()) {
+            snprintf(last_error, sizeof(last_error), "Swapchain image index out of range");
+            return -1;
+        }
+        const VkImage swap_image = renderer_config.swapchain_images[image_index];
+        const VkExtent2D extent = swap_extent.width ? swap_extent
+                                                    : renderer_config.swapchain_extent;
+        VkCommandBuffer cmd = present_cmd;
+        vkResetCommandBuffer(cmd, 0);
+        VkCommandBufferBeginInfo begin_info = {};
+        begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (vkBeginCommandBuffer(cmd, &begin_info) != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Present command buffer begin failed");
             return -1;
         }
 
+        VkImageMemoryBarrier to_dst = {};
+        to_dst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        to_dst.srcAccessMask = 0;
+        to_dst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        to_dst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        to_dst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        to_dst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_dst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_dst.image = swap_image;
+        to_dst.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        to_dst.subresourceRange.levelCount = 1;
+        to_dst.subresourceRange.layerCount = 1;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &to_dst);
+
+        VkImageMemoryBarrier src = {};
+        src.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        src.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT |
+                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        src.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        src.oldLayout = info.layout == VK_IMAGE_LAYOUT_UNDEFINED
+                            ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                            : info.layout;
+        src.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        src.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        src.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        src.image = info.image;
+        src.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        src.subresourceRange.levelCount = 1;
+        src.subresourceRange.layerCount = 1;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &src);
+
+        const bool same_extent = info.width == extent.width && info.height == extent.height;
+        const bool same_format = info.format == renderer_config.swapchain_format;
+        if (same_extent && same_format) {
+            VkImageCopy region = {};
+            region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            region.srcSubresource.layerCount = 1;
+            region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            region.dstSubresource.layerCount = 1;
+            region.extent = {info.width, info.height, 1};
+            vkCmdCopyImage(cmd, info.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, swap_image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        } else {
+            VkImageBlit region = {};
+            region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            region.srcSubresource.layerCount = 1;
+            region.srcOffsets[1] = {(int32_t)info.width, (int32_t)info.height, 1};
+            region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            region.dstSubresource.layerCount = 1;
+            region.dstOffsets[1] = {(int32_t)extent.width, (int32_t)extent.height, 1};
+            vkCmdBlitImage(cmd, info.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, swap_image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
+                           VK_FILTER_NEAREST);
+        }
+
+        VkImageMemoryBarrier to_present = {};
+        to_present.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        to_present.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        to_present.dstAccessMask = 0;
+        to_present.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        to_present.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        to_present.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_present.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_present.image = swap_image;
+        to_present.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        to_present.subresourceRange.levelCount = 1;
+        to_present.subresourceRange.layerCount = 1;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &to_present);
+
+        if (vkEndCommandBuffer(cmd) != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Present command buffer end failed");
+            return -1;
+        }
+
+        VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        VkSemaphore render_finished = present_render_finished[image_index];
+        VkSubmitInfo submit_info = {};
+        submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit_info.waitSemaphoreCount = 1;
+        submit_info.pWaitSemaphores = &present_acquire;
+        submit_info.pWaitDstStageMask = &wait_stage;
+        submit_info.commandBufferCount = 1;
+        submit_info.pCommandBuffers = &cmd;
+        submit_info.signalSemaphoreCount = 1;
+        submit_info.pSignalSemaphores = &render_finished;
+        vkResetFences(renderer_config.device, 1, &present_fence);
+        VkResult result = vkQueueSubmit(renderer_config.graphics_queue, 1, &submit_info,
+                                        present_fence);
+        if (result != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Present submit failed: %d", (int)result);
+            return -1;
+        }
+        present_fence_pending = true;
+        renderer->setRenderTargetLayout(gpu_addr, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+
+        VkPresentInfoKHR present_info = {};
+        present_info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        present_info.waitSemaphoreCount = 1;
+        present_info.pWaitSemaphores = &render_finished;
+        present_info.swapchainCount = 1;
+        present_info.pSwapchains = &renderer_config.swapchain;
+        present_info.pImageIndices = &image_index;
+        result = vkQueuePresentKHR(renderer_config.present_queue, &present_info);
+        if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
+            swap_recreate_needed = true;
+            return 0;
+        }
+        if (result != VK_SUCCESS) {
+            snprintf(last_error, sizeof(last_error), "Present failed: %d", (int)result);
+            return -1;
+        }
         return 0;
     }
 
@@ -771,6 +1241,38 @@ private:
     bool initVulkan(char* err, size_t err_len) {
         renderer_config.swapchain_extent.width = config.width ? config.width : 1920;
         renderer_config.swapchain_extent.height = config.height ? config.height : 1080;
+        windowed = !config.headless;
+
+        if (windowed) {
+            if (!SDL_Init(SDL_INIT_VIDEO)) {
+                snprintf(last_error, sizeof(last_error), "SDL_Init(video) failed: %s",
+                         SDL_GetError());
+                if (err && err_len) snprintf(err, err_len, "%s", last_error);
+                windowed = false;
+                return false;
+            }
+            if (!SDL_Vulkan_LoadLibrary(nullptr)) {
+                snprintf(last_error, sizeof(last_error), "SDL_Vulkan_LoadLibrary failed: %s",
+                         SDL_GetError());
+                if (err && err_len) snprintf(err, err_len, "%s", last_error);
+                SDL_QuitSubSystem(SDL_INIT_VIDEO);
+                windowed = false;
+                return false;
+            }
+            window = SDL_CreateWindow(config.app_name ? config.app_name : "Peggle 2",
+                                      (int)renderer_config.swapchain_extent.width,
+                                      (int)renderer_config.swapchain_extent.height,
+                                      SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+            if (!window) {
+                snprintf(last_error, sizeof(last_error), "SDL_CreateWindow failed: %s",
+                         SDL_GetError());
+                if (err && err_len) snprintf(err, err_len, "%s", last_error);
+                SDL_Vulkan_UnloadLibrary();
+                SDL_QuitSubSystem(SDL_INIT_VIDEO);
+                windowed = false;
+                return false;
+            }
+        }
 
         // Create Vulkan instance
         VkApplicationInfo app_info = {};
@@ -781,21 +1283,40 @@ private:
         app_info.engineVersion = VK_MAKE_VERSION(0, 1, 0);
         app_info.apiVersion = VK_API_VERSION_1_3;
 
-        std::vector<const char*> extensions = {
-            VK_KHR_SURFACE_EXTENSION_NAME,
-            #ifdef VK_USE_PLATFORM_XLIB_KHR
-            VK_KHR_XLIB_SURFACE_EXTENSION_NAME,
-            #endif
-            #ifdef VK_USE_PLATFORM_XCB_KHR
-            VK_KHR_XCB_SURFACE_EXTENSION_NAME,
-            #endif
-            #ifdef VK_USE_PLATFORM_WAYLAND_KHR
-            VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME,
-            #endif
-            #ifdef VK_USE_PLATFORM_WIN32_KHR
-            VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
-            #endif
-        };
+        std::vector<const char*> extensions;
+        if (windowed) {
+            Uint32 sdl_count = 0;
+            const char* const* sdl_ext = SDL_Vulkan_GetInstanceExtensions(&sdl_count);
+            if (!sdl_ext && sdl_count) {
+                snprintf(last_error, sizeof(last_error),
+                         "SDL_Vulkan_GetInstanceExtensions failed: %s", SDL_GetError());
+                if (err && err_len) snprintf(err, err_len, "%s", last_error);
+                SDL_DestroyWindow(window);
+                window = nullptr;
+                SDL_Vulkan_UnloadLibrary();
+                SDL_QuitSubSystem(SDL_INIT_VIDEO);
+                windowed = false;
+                return false;
+            }
+            for (Uint32 i = 0; i < sdl_count; i++)
+                extensions.push_back(sdl_ext[i]);
+        } else {
+            extensions = {
+                VK_KHR_SURFACE_EXTENSION_NAME,
+                #ifdef VK_USE_PLATFORM_XLIB_KHR
+                VK_KHR_XLIB_SURFACE_EXTENSION_NAME,
+                #endif
+                #ifdef VK_USE_PLATFORM_XCB_KHR
+                VK_KHR_XCB_SURFACE_EXTENSION_NAME,
+                #endif
+                #ifdef VK_USE_PLATFORM_WAYLAND_KHR
+                VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME,
+                #endif
+                #ifdef VK_USE_PLATFORM_WIN32_KHR
+                VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
+                #endif
+            };
+        }
 
         std::vector<const char*> layers;
         if (config.validation) {
@@ -816,6 +1337,17 @@ private:
                      "Failed to create Vulkan instance: %d", result);
             if (err && err_len) strncpy(err, last_error, err_len - 1);
             return false;
+        }
+
+        if (windowed) {
+            if (!SDL_Vulkan_CreateSurface(window, renderer_config.instance, nullptr,
+                                          &window_surface)) {
+                snprintf(last_error, sizeof(last_error),
+                         "SDL_Vulkan_CreateSurface failed: %s", SDL_GetError());
+                if (err && err_len) snprintf(err, err_len, "%s", last_error);
+                return false;
+            }
+            renderer_config.surface = window_surface;
         }
 
         // Pick physical device
@@ -851,28 +1383,43 @@ private:
         vkGetPhysicalDeviceQueueFamilyProperties(renderer_config.physical_device,
                                                  &queue_count, queue_props.data());
 
-        bool found_graphics = false;
+        int graphics_family = -1, combined_family = -1, present_only_family = -1;
         for (uint32_t i = 0; i < queue_count; i++) {
-            if (queue_props[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
-                renderer_config.graphics_queue_family = i;
-                found_graphics = true;
+            const bool gfx = (queue_props[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
+            if (gfx && graphics_family < 0)
+                graphics_family = (int)i;
+            if (windowed) {
+                VkBool32 supported = VK_FALSE;
+                if (vkGetPhysicalDeviceSurfaceSupportKHR(renderer_config.physical_device, i,
+                                                         window_surface, &supported) !=
+                    VK_SUCCESS)
+                    supported = VK_FALSE;
+                if (gfx && supported && combined_family < 0)
+                    combined_family = (int)i;
+                if (!gfx && supported && present_only_family < 0)
+                    present_only_family = (int)i;
             }
-            // Present support checked later with surface
         }
-
-        if (!found_graphics) {
+        if (graphics_family < 0) {
             snprintf(last_error, sizeof(last_error), "No graphics queue family found");
             if (err && err_len) strncpy(err, last_error, err_len - 1);
             return false;
         }
-
-        // For headless mode, we don't need a surface
-        if (config.headless) {
-            renderer_config.present_queue_family = renderer_config.graphics_queue_family;
+        if (!windowed) {
+            renderer_config.graphics_queue_family = (uint32_t)graphics_family;
+            renderer_config.present_queue_family = (uint32_t)graphics_family;
+        } else if (combined_family >= 0) {
+            renderer_config.graphics_queue_family = (uint32_t)combined_family;
+            renderer_config.present_queue_family = (uint32_t)combined_family;
         } else {
-            // TODO: Create surface for window system
-            // For now, use graphics queue for present
-            renderer_config.present_queue_family = renderer_config.graphics_queue_family;
+            if (present_only_family < 0) {
+                snprintf(last_error, sizeof(last_error),
+                         "No queue family can present to the window surface");
+                if (err && err_len) strncpy(err, last_error, err_len - 1);
+                return false;
+            }
+            renderer_config.graphics_queue_family = (uint32_t)graphics_family;
+            renderer_config.present_queue_family = (uint32_t)present_only_family;
         }
 
         // Create logical device
@@ -987,11 +1534,39 @@ private:
             if (result != VK_SUCCESS) { return false; }
         }
 
-        // Create swapchain if not headless
-        if (!config.headless) {
-            // TODO: Create surface and swapchain
-            // For now, skip - headless mode only
-            config.headless = true;
+        // Create the window swapchain and the single command buffer used to present each flip.
+        if (windowed) {
+            if (!createSwapchain(err, err_len))
+                return false;
+            VkCommandBufferAllocateInfo present_alloc = {};
+            present_alloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            present_alloc.commandPool = renderer_config.command_pool;
+            present_alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            present_alloc.commandBufferCount = 1;
+            if (vkAllocateCommandBuffers(renderer_config.device, &present_alloc, &present_cmd) !=
+                VK_SUCCESS) {
+                snprintf(last_error, sizeof(last_error),
+                         "Present command buffer allocation failed");
+                if (err && err_len) snprintf(err, err_len, "%s", last_error);
+                return false;
+            }
+            VkSemaphoreCreateInfo present_sem = {};
+            present_sem.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+            if (vkCreateSemaphore(renderer_config.device, &present_sem, nullptr,
+                                  &present_acquire) != VK_SUCCESS) {
+                snprintf(last_error, sizeof(last_error), "Present semaphore creation failed");
+                if (err && err_len) snprintf(err, err_len, "%s", last_error);
+                return false;
+            }
+            VkFenceCreateInfo present_fi = {};
+            present_fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            if (vkCreateFence(renderer_config.device, &present_fi, nullptr, &present_fence) !=
+                VK_SUCCESS) {
+                snprintf(last_error, sizeof(last_error), "Present fence creation failed");
+                if (err && err_len) snprintf(err, err_len, "%s", last_error);
+                return false;
+            }
+            renderer_config.surface = window_surface;
         }
 
         // Create render pass: Renderer::initialize creates it, and it reads this device's own
@@ -1020,29 +1595,48 @@ private:
                 }
             }
 
+            destroySwapchainObjects();
+            if (present_fence)
+                vkDestroyFence(renderer_config.device, present_fence, nullptr);
+            present_fence = VK_NULL_HANDLE;
+            if (present_acquire)
+                vkDestroySemaphore(renderer_config.device, present_acquire, nullptr);
+            present_acquire = VK_NULL_HANDLE;
+            if (present_cmd && renderer_config.command_pool) {
+                vkFreeCommandBuffers(renderer_config.device, renderer_config.command_pool, 1,
+                                     &present_cmd);
+            }
+            present_cmd = VK_NULL_HANDLE;
+
             // Cleanup command pool
             if (renderer_config.command_pool) {
                 vkDestroyCommandPool(renderer_config.device, renderer_config.command_pool, nullptr);
-            }
-
-            // Cleanup swapchain
-            if (renderer_config.swapchain) {
-                for (auto view : renderer_config.swapchain_image_views) {
-                    vkDestroyImageView(renderer_config.device, view, nullptr);
-                }
-                vkDestroySwapchainKHR(renderer_config.device, renderer_config.swapchain, nullptr);
             }
 
             vkDestroyDevice(renderer_config.device, nullptr);
             renderer_config.device = VK_NULL_HANDLE;
         }
 
+        if (window_surface && renderer_config.instance) {
+            vkDestroySurfaceKHR(renderer_config.instance, window_surface, nullptr);
+        }
+        window_surface = VK_NULL_HANDLE;
+        renderer_config.surface = VK_NULL_HANDLE;
         if (renderer_config.instance) {
             if (renderer_config.debug_messenger) {
                 // vkDestroyDebugUtilsMessengerEXT
             }
             vkDestroyInstance(renderer_config.instance, nullptr);
             renderer_config.instance = VK_NULL_HANDLE;
+        }
+        if (window) {
+            SDL_DestroyWindow(window);
+            window = nullptr;
+        }
+        if (windowed) {
+            SDL_Vulkan_UnloadLibrary();
+            SDL_QuitSubSystem(SDL_INIT_VIDEO);
+            windowed = false;
         }
     }
 
@@ -1181,6 +1775,20 @@ int p2_gpu_present(p2_gpu* gpu) {
 
     auto* ctx = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
     return ctx->present();
+}
+
+int p2_gpu_present_target(p2_gpu* gpu, uint64_t gpu_addr) {
+    if (!gpu) return -1;
+
+    auto* ctx = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
+    return ctx->presentTarget(gpu_addr);
+}
+
+int p2_gpu_should_close(p2_gpu* gpu) {
+    if (!gpu) return 1;
+
+    auto* ctx = reinterpret_cast<p2gpu::P2GpuContext*>(gpu);
+    return ctx->shouldClose() ? 1 : 0;
 }
 
 int p2_gpu_draw_indexed(p2_gpu* gpu, const p2_gpu_vertex* vertices, uint32_t vertex_count,

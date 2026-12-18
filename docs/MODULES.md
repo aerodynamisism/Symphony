@@ -4679,3 +4679,29 @@ cleared; results/next-level remains open.
 **Scripted pad controller (qf, 2026-12-18).** `scripts/play_tutorial.py`: `guide_line` (`:417`) reads the pipes-board SUPER GUIDE small dots (`40<=n<140, 6<=w<=20, 6<=h<=20`, >= 140 px from the pivot, `:470`), requires a chain of 3 non-small dots or 5 dots (`:503`) and prefers `beam_guide` for chains shorter than 5 dots (`:508`); `beam_alpha` (`:623`) trims the muzzle-origin family fit to its inliers (`|res|<=6`, >= 3 inliers, rms <= 4.0 px) and returns `(alpha, rms, n_inl)`; `guide_end_collision` (`:401`) gates the blocked-retarget path (`:1803`) so it only fires when the far dot sits within 40 px of a peg; the aim loop refuses a second hold while the first is not yet visible (`:1898`). The hold table stays at the (qe) 70/110/190/250/300/400 ms (`:2028`): a shorter table gave L1 TRY AGAIN at 302.0 s in the aborted `qf_final` trial. Guest-verified in `qf2_final` (1200 s, exit 0, 11.5 flips/s): L1 10 shots + retry VICTORY 358.7 s, L2 8 shots VICTORY 685.5 s + NEXT, L3 lesson card dismissed, `guide absent` 149 -> 115 and `blocked, retarget` 45 -> 30, but L3 still ends with 2 orange pegs left and aim caps rose 9 -> 14.
 
 **Scripted pad controller (qg, 2026-12-18).** `scripts/play_tutorial.py`: fine aim with the game's small-step buttons — when the needed angle is at most `FINE_MAX_DEG = 6.0` (`:62-63`), the aim loop (`:2106-2160`) sends one D-pad hold (right mask 0x20, left mask 0x80) of `|delta| / FINE_DEG_S` seconds (`FINE_DEG_S = 1.6`, clamped 150..3000 ms) with no coast wait. Measured in `qg_probe2`/`qg_probe3`: a 70 ms tap moves 0.15-0.3 deg, a 600 ms hold 0.8-1.05 deg, the same under load; partial stick deflection (lx 200/160/96/56) moves 0.0 deg; a 190 ms stick hold moves 0.4-4.6 deg and a 300 ms hold 11.7-14.4 deg. The (qf) small-dot guide box is removed from `guide_line` (`:493-507`) on the (qf) A/B pair (qe2_final 9 aim caps, level 3 1 orange peg left; qf2_final 14 aim caps, 2 orange pegs left). `PLAY_PROBE=1/2` runs the aim-lattice probe plan (`:65-107`) instead of aiming. Guest-verified in the stopped `qg_final` run (flip 3676, 936 frames): level 1 VICTORY in 6 shots at 254.5 s with 43 holds (13 fine) and 0 aim caps (sheet 902f74e: 10 shots + retry, 357.2 s, 98 holds, 2 aim caps); level 2 at shot 4 had 31 holds (11 fine) and 0 aim caps. Level 3 was not reached in this run.
+
+
+## libSceVideoOut player window mode and draw-cost profiling (2026-12-18 (qh))
+
+**Observed.** `p2boot --play` (`src/boot_main.c:98-107`) sets `P2_GPU_BACKEND=1`,
+`P2_GPU_COMPOSE=0` and `P2_GPU_WINDOW=1`, and leaves the boot alarm off unless `--timeout` is
+given (`src/boot/boot.c:6583-6588`). In a 60 s `--play` run (`work/logs/play_gpu_cost2.log`) the
+window opened, 1,148 flips ran at about 32 ms median, and the window-close event printed
+`[play] window close requested, exiting` and exited 0.
+
+**Implementation.** `gpu/p2gpu.cpp` creates an SDL3 window and Vulkan surface/swapchain
+(`VK_PRESENT_MODE_FIFO_KHR` or the first available mode, `TRANSFER_DST` images), copies the
+flip's named translated target into the acquired swapchain image (`p2_gpu_present_target`,
+`gpu/include/p2gpu.h:59-62`), and reports close/Escape through `p2_gpu_should_close`.
+`libSceGnmDriver` exposes `p2_gnm_gpu_present_target` / `p2_gnm_gpu_should_close`
+(`src/runtime/modules/libgnmdriver.c:16507-16535`); `sceVideoOutSubmitFlip`
+(`src/runtime/modules/libvideoout.c:585-610`, `:4497-4505`) presents directly in window mode
+and skips the CPU scanout copy, dialog overlay and frame dump; a close request exits 0. The
+headless presenter reads the same translated target as before when the window is off.
+`[draw-cost]` (`gpu/command_processor.cpp:170-200`, `:1359-1496`) splits `texture_ms` into BC3
+content-hash, bind and target time and counts hash calls and bytes. Measured at 112,500 draws
+in the 60 s profile: texture 4,426 ms = hash 3,805 ms (3,193 calls / 43.9 GB) + bind 49 ms +
+target 1 ms, shader 574 ms, draw 2,323 ms; `[gnm-cost]` puts 5,386 ms in the GPU backend over
+2,000 buffers. Status `partial`: window-close shutdown is observed; interactive keyboard/gamepad
+input, the Escape path, the resize extent hand-off to `Renderer` and thread-safe SDL event
+pumping are not verified yet.

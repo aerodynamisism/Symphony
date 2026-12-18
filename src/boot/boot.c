@@ -6580,7 +6580,9 @@ void p2_boot_run(p2_image *img, int timeout_seconds)
 {
     char err[256];
     g_image = img;
-    g_timeout_seconds = timeout_seconds > 0 ? timeout_seconds : 5;
+    /* timeout_seconds <= 0: no alarm. p2boot's default is 5 s; --play passes 0 so an
+     * interactive window stays up until the guest exits or the window is closed. */
+    g_timeout_seconds = timeout_seconds > 0 ? timeout_seconds : 0;
     fsgsbase_probe();
     p2_host_fs_capture();
     gate_log("[boot] FSGSBASE %s: an import switches FS with %s\n",
@@ -6838,7 +6840,8 @@ void p2_boot_run(p2_image *img, int timeout_seconds)
         gate_log("[boot] seccomp unavailable (%s); syscalls will reach the host\n", strerror(errno));
     }
 #endif
-    alarm((unsigned)g_timeout_seconds);
+    if (g_timeout_seconds > 0)
+        alarm((unsigned)g_timeout_seconds);
 
     /* One-shot fetch breakpoint on a guest function, armed only once the image is in
      * place: mprotect(PROT_NONE) on its page, and the SIGSEGV handler logs the caller
