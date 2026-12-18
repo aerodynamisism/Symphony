@@ -38,7 +38,7 @@ if not os.path.isabs(LOG):
 SCALE = int(os.environ.get("PLAY_SCALE", "1"))
 TIMEOUT = int(os.environ.get("PLAY_TIMEOUT", "480"))
 # Hard caps so a stuck board or a noisy frame can never loop forever.
-MAX_AIM_HOLDS = 40   # stick holds on one target before firing anyway
+MAX_AIM_HOLDS = 24   # stick holds on one target before firing anyway
 MAX_SHOTS = 25       # shots on one level before giving up
 MAX_RETRIES = 2      # TRY AGAIN retries before giving up
 MAX_REFIRES = 5      # Cross re-sends when a shot does not launch
@@ -540,10 +540,18 @@ def aim_point(peg, misses, orange=None, blue=None, im=None):
     return (vx, vy), label
 
 
-def choose_target(orange, blue, px, py, limit_deg, misses=None, prefer=None, rail=None):
+def choose_target(orange, blue, px, py, limit_deg, misses=None, prefer=None, rail=None, side=None):
     allp = orange + blue
     best = None
-    for (ox, oy) in orange:
+    cands = orange
+    if side is not None:
+        # The aim is already on one side of the launcher: scoring a peg on
+        # that side avoids a slow swing across the pivot (which took 47 s
+        # with a noisy guide, work/logs/px_final_controller.log flip 1980).
+        same = [p for p in orange if (p[0] >= px) == (side > 0)]
+        if same:
+            cands = same
+    for (ox, oy) in cands:
         ang = math.degrees(math.atan2(ox - px, oy - py))
         dist = math.hypot(ox - px, oy - py)
         nb = sum(1 for (qx, qy) in orange if (qx, qy) != (ox, oy) and math.hypot(qx - ox, qy - oy) < 90)
@@ -551,6 +559,12 @@ def choose_target(orange, blue, px, py, limit_deg, misses=None, prefer=None, rai
         rail_hit = rail is not None and ray_blocked(rail, (ox, oy))
         if rail_hit:
             pen += 200  # prefer reachable orange pegs over rail-shielded ones
+        if oy < 170:
+            # A peg in the top strip (e.g. (576,126) on level 2) needs the
+            # guide along the top bar, which the dot filter cannot see; the
+            # aim then caps at ~130 px off (px_final flip 5640).  Prefer
+            # other pegs while any remain.
+            pen += 400
         if abs(ang) > limit_deg:
             side = 1 if ang > 0 else -1
             score = 5 + nb * 3 - dist / 200 - pen
@@ -659,6 +673,8 @@ def main():
     hold_dir = 1
     last_hold_dur = 0
     last_action_time = 0.0
+    big_gap_until = 0.0
+    absent_nudges = 0
     win_started = 0.0
     retries = 0
     refires = 0
@@ -752,14 +768,16 @@ def main():
                     ctl(["+0:4000", "+150:0"])
                     action_flip = n; hold_until = now + 0.35
                     continue
-                if gp and not sent_tutorial_hold:
-                    # Move the stick left so the panel accepts OK, then back
-                    # to center: a long left hold pinned the aim at the left
-                    # limit, where the next guide sits over the top HUD band.
-                    print(f"flip {n}: AIM overlay -> left/center wiggle", flush=True)
-                    ctl(["+0:0:0:128", "+300:0:128:128", "+600:255:128:128", "+900:0:128:128"])
+                if gp:
+                    # "AIM WITH THE LEFT STICK" panel: the OK button accepts
+                    # only when the stick is moved left while Cross is held.
+                    # A short left nudge then Cross later left the panel up
+                    # and the run stuck in flight (work/logs/px_final_controller.log
+                    # flip 900, frame flip-3540.png).
+                    print(f"flip {n}: AIM overlay -> left+Cross", flush=True)
+                    ctl(["+0:0:0:128", "+80:4000:0:128", "+330:0"])
                     sent_tutorial_hold = True
-                    action_flip = n; hold_until = now + 1.3
+                    action_flip = n; hold_until = now + 1.0
                     continue
                 if aim is None and not gp:
                     # Still in the front-end menus (the board has not loaded yet).
@@ -778,13 +796,20 @@ def main():
                 # The [aim] breakpoint stops updating after the first level,
                 # so do not require it here (it stalled level 2 silently);
                 # the aim phase uses the guide dots only.
-                if len(orange) >= 5 and (len(blue) >= 15 or guide_line(im) is not None):
+                if not gp and len(orange) >= 5 and (len(blue) >= 15 or guide_line(im) is not None):
                     print(f"flip {n}: tutorial board ready aim={aim} pegs={len(orange)}/{len(blue)} -> aim", flush=True)
+                    sent_tutorial_hold = False
                     # Cache the rail mask before any aim glow: the guide line
                     # lights up pegs in rail colours, which made the target
                     # choice flip between pegs mid-aim.
                     rail_cache = rail_mask(im)
                     phase = "aim"
+                    # The guide is hidden until the stick moves, and the old
+                    # [aim] breakpoint is stale after level 1; start in guide
+                    # mode so a missing guide is handled by the nudge below
+                    # instead of the stale-angle path (px_test flip 3168).
+                    guide_mode = True
+                    no_guide_since = None
                     action_flip = n
                     continue
                 continue
@@ -841,6 +866,7 @@ def main():
                     sent_tutorial_hold = False
                     action_flip = n
                     hold_until = now + 0.15
+                    big_gap_until = 0.0
                     shots = 0
                     pre_counts = None
                     last_target = None
@@ -864,23 +890,14 @@ def main():
                     # That Cross also reaches the aiming state and fires the
                     # ball, so go to flight instead of aiming on the fading guide.
                     if now - last_tap > 1.2:
-                        print(f"flip {n}: AIM overlay during aim -> left nudge + Cross (fires ball)", flush=True)
-                        # Short nudge: a 400 ms hold left the aim at the left
-                        # limit, where the guide runs over the top HUD band.
-                        ctl(["+0:0:0:128", "+150:0:128:128", "+700:4000", "+1000:0"])
+                        print(f"flip {n}: AIM overlay during aim -> left+Cross", flush=True)
+                        ctl(["+0:0:0:128", "+80:4000:0:128", "+330:0"])
                         last_tap = now
                         action_flip = n; hold_until = now + 1.0
-                        pre_counts = (len(orange), len(blue))
-                        shots += 1
-                        aim_attempts = 0
-                        last_target = None
-                        fired_target = None
-                        fire_flip = n; fire_time = now
-                        last_fire_time = now + 0.7
-                        flight_probe_time = now + 4.0
-                        refires = 0
-                        shot_absent = False
-                        phase = "flight"
+                        # Go back to the tutorial gate: it waits for the
+                        # panel to clear, then enters aim again.
+                        phase = "tutorial"
+                        sent_tutorial_hold = True
                     continue
                 # A single frame with no orange peg is usually a hit animation
                 # covering the last peg, not a clear; wait for the game's result
@@ -896,19 +913,31 @@ def main():
                         # was close, fire instead of wandering off the target.
                         if no_guide_since is None:
                             no_guide_since = now
-                        if now - no_guide_since > 3.0 and now - last_action_time > 0.5:
-                            val = 0 if hold_dir > 0 else 255
-                            print(f"flip {n}: guide absent -> nudge {'left' if val == 0 else 'right'}", flush=True)
-                            ctl([f"+0:0:{val}:128", "+200:0:128:128"])
+                        if now - no_guide_since > 1.5 and now - last_action_time > 0.5:
+                            # The goal panel's left+Cross press leaves the aim
+                            # at the left limit, where the guide runs along the
+                            # top bar as tiny dots the filter cannot use
+                            # (out/frames/px_final/flip-7062.png).  Two right
+                            # pushes move it back onto the board; only then
+                            # alternate.
+                            if absent_nudges < 2:
+                                val = 255
+                            else:
+                                val = 0 if hold_dir > 0 else 255
+                            print(f"flip {n}: guide absent -> nudge {'left' if val == 0 else 'right'} #{absent_nudges+1}", flush=True)
+                            ctl([f"+0:0:{val}:128", "+350:0:128:128"])
                             hold_dir = -hold_dir
-                            last_action_time = now; last_hold_dur = 200
+                            absent_nudges += 1
+                            last_action_time = now; last_hold_dur = 350
                             hold_until = now + 0.5
                             action_flip = n
                             no_guide_since = now
                         continue
                     no_guide_since = None
+                    absent_nudges = 0
                     rail = rail_cache if rail_cache is not None else rail_mask(im)
-                    target, tgt_peg, why = choose_target(orange, blue, PIVOT_X, PIVOT_Y, 103.0, misses, last_target, rail)
+                    aim_side = 1 if gd[1][0] >= 0 else -1
+                    target, tgt_peg, why = choose_target(orange, blue, PIVOT_X, PIVOT_Y, 103.0, misses, last_target, rail, aim_side)
                     if tgt_peg is None:
                         # Zero orange pegs with a ball ready: the tutorial
                         # puts up a modal banner ("BALLS LEFT!") and waits
@@ -947,16 +976,27 @@ def main():
                     # stick hold.  Acting every frame stacks corrections and
                     # oscillates, so wait for the spacing and a stable error.
                     min_gap = 0.85 if last_hold_dur >= 200 else 0.42
-                    if now - last_action_time < min_gap:
+                    if now - last_action_time < min_gap or now < big_gap_until:
                         continue
                     if prev_ex is not None and abs(ex - prev_ex) > 12.0:
                         prev_ex = ex
                         continue
                     prev_ex = ex
                     fire_now = False
-                    if abs(ex) <= 10.0:
-                        # Confirm the aim is stationary for one frame before firing;
-                        # firing while the aim still rotates overshoots the target.
+                    if abs(ex) <= 3.0 and cnt >= 3:
+                        # A steady sub-3 px median on any guide (the median
+                        # already spans 3 frames) is on target.
+                        fire_now = True
+                    elif abs(ex) <= 8.0 and abs(ex_raw) <= 10.0 and cnt >= 8:
+                        # A long guide gives a trusted reading.  Fire on it
+                        # at once: waiting one more frame to confirm the error
+                        # let the aim drift on and turned a 4-6 hold shot into
+                        # 20-30 holds (level 1 shot 9 took 29; px_test log).
+                        fire_now = True
+                    elif abs(ex) <= 10.0:
+                        # Near-vertical guides show only 4-5 dots; the old
+                        # cnt>=5 gate kept a -1.8 px settled aim from firing
+                        # for 60 flips until it drifted (px_test flip 2622).
                         if settled_ex is not None and abs(ex - settled_ex) <= 6.0:
                             fire_now = True
                         else:
@@ -968,9 +1008,18 @@ def main():
                             else:
                                 print(f"flip {n}: aim settle err={ex:.1f}px", flush=True)
                                 continue
-                    elif aim_attempts >= 16 and abs(ex) <= 14.0:
+                    elif aim_attempts >= 10 and abs(ex) <= 16.0:
                         fire_now = True
                     elif aim_attempts >= MAX_AIM_HOLDS:
+                        if abs(ex) > 30.0:
+                            print(f"flip {n}: aim cap {MAX_AIM_HOLDS} at {ex:.1f}px -> retarget", flush=True)
+                            misses[tgt_peg] = misses.get(tgt_peg, 0) + 1
+                            last_target = None
+                            aim_attempts = 0
+                            settled_ex = None
+                            prev_ex = None
+                            err_hist = []
+                            continue
                         print(f"flip {n}: aim cap {MAX_AIM_HOLDS} reached -> fire anyway", flush=True)
                         fire_now = True
                     if fire_now:
@@ -983,6 +1032,7 @@ def main():
                         action_flip = n; fire_flip = n; fire_time = now; last_fire_time = now
                         last_action_time = now; last_hold_dur = 0; prev_ex = None
                         hold_until = now + 0.25
+                        no_guide_since = None
                         pre_counts = (len(orange), len(blue))
                         shots += 1
                         aim_attempts = 0
@@ -996,7 +1046,15 @@ def main():
                         continue
                     direction = "right" if ex > 0 else "left"
                     val = 255 if ex > 0 else 0
-                    dur = int(max(90, min(350, abs(ex) * 2.2)))
+                    if abs(ex) > 200.0:
+                        # Cross-over / far target: the aim keeps rotating
+                        # after release, so let it settle a little longer
+                        # than a fine-tune hold before acting again.
+                        dur = int(max(90, min(350, abs(ex) * 2.2)))
+                        big_gap_until = now + 0.60
+                    else:
+                        dur = int(max(90, min(350, abs(ex) * 2.2)))
+                        big_gap_until = 0.0
                     print(f"flip {n}: hold {direction} val={val} dur={dur}ms (err={ex:.1f}px)", flush=True)
                     ctl([f"+0:0:{val}:128", f"+{dur}:0:128:128"])
                     action_flip = n; hold_until = now + max(dur / 1000.0 + 0.15, 0.38)
@@ -1095,9 +1153,27 @@ def main():
                 gd = guide_line(im)
                 if gd is None:
                     shot_absent = True
-                    if n % 60 == 0:
+                    if no_guide_since is None:
+                        no_guide_since = now
+                    if (now - no_guide_since > 2.0
+                            and now - last_action_time > 1.5):
+                        # The ball has resolved but the guide is not visible:
+                        # the aim sits at the left limit where the guide runs
+                        # along the top bar as tiny dots (flip-9960.png).
+                        # Push right to bring it back onto the board.
+                        # The aim can sit at either limit (left: flip-9960.png,
+                        # right: flip-4176.png), so alternate the push.
+                        val = 255 if hold_dir > 0 else 0
+                        print(f"flip {n}: flight guide absent -> nudge {'right' if val else 'left'} pegs={len(orange)}/{len(blue)}", flush=True)
+                        ctl([f"+0:0:{val}:128", "+400:0:128:128"])
+                        hold_dir = -hold_dir
+                        last_action_time = now
+                        no_guide_since = now
+                        action_flip = n; hold_until = now + 0.4
+                    elif n % 60 == 0:
                         print(f"flip {n}: flight wait pegs={len(orange)}/{len(blue)}", flush=True)
                     continue
+                no_guide_since = None
                 if not shot_absent:
                     # The guide line is still drawn: the Cross press has not reached the
                     # game yet. Do not mistake this for the next ball; re-send the press.
@@ -1115,10 +1191,15 @@ def main():
                     continue
                 mean, d, cnt, model = gd
                 if len(orange) == 0:
-                    # All orange pegs are gone: the board is in the Extreme
-                    # Fever / result transition.  A stray 3-dot blob must not
-                    # be read as the next ball, or Cross skips VICTORY.
-                    continue
+                    # All orange pegs are gone: the last-orange celebration
+                    # and result fade draw stray dot blobs, so only a real
+                    # guide (4+ dots) counts as the next ball.  The aim phase
+                    # then fires the remaining free balls at the bucket; the
+                    # result_screen check above handles VICTORY first.
+                    if cnt < 5:
+                        continue
+                    if len(blue) == 0:
+                        continue
                 gdeg = math.degrees(math.atan2(d[0], d[1]))
                 if fired_target is not None:
                     if fired_target in orange:
@@ -1142,6 +1223,7 @@ def main():
                     print(f"flip {n}: win false positive, orange pegs remain -> aim", flush=True)
                     phase = "aim"
                     guide_mode = True
+                    absent_nudges = 0
                     settled_ex = None
                     action_flip = n
                     hold_until = now + 0.05

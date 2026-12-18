@@ -6007,3 +6007,26 @@ The fixes are local implementations in `scripts/play_tutorial.py`, `src/runtime/
 | Tutorial AIM overlay pins the aim at the left limit | The overlay handler held the stick left for 1800 ms; the next guide ran horizontally over the top HUD band (y 30-80), above `guide_line`'s `m[:110]` cut, so the flight phase never saw a guide. | none | fixed | short run `work/logs/px_test_controller.log`: overlay wiggle, then shot 2 at flip 1014 err 3.8 px |
 | Scripted-pad relative steps out of order | `p2input.c` appended relative steps without clamping their start to the previous step's end; an out-of-order append could reorder stick holds. | none | fixed | `tests/test_input_script.c` out-of-order relative append test; ctest 46/46 |
 | Tutorial level 1 shot waste (10-11 shots, TRY AGAIN at shot 11) | Aim fires at `attempts>=16` with `err<=14 px`; guide noise at the left limit still costs 2-3 shots. | guide-dot fit | open | `work/logs/px_test_controller.log` shot 9 at 12.2 px, 4 orange left |
+
+## (py) — 2026-12-18 — scripted-pad controller: guide-mode at board start, aim-panel left+Cross, aim-side target choice, top-row penalty, near-vertical fire, flight/limit nudges, 0-orange free-ball handling
+
+**Reference sweep.** `python3 tools/ref_search.py 'tutorial aim panel left stick cross aim limit guide' 'extreme fever free balls remaining balls cross victory' 'top row corner peg aim super guide dots'`:
+
+| Pattern | Hits | NOT COVERED by |
+| --- | --- | --- |
+| `tutorial aim panel left stick cross aim limit guide` | none | all 21 checkouts (ChonkyStation4, EmuFive, GPCS4, Kyty, OrbisGL, PopCapFramework, RyGT, Ryty, bbport, fpPS4, liborbis, obliteration, oosdk_libraries, opengnm, opengnm-stack, orbital-qemu, peggle2recomp, resogun-recomp, shadPS4, uplift, vulkan-ps4) |
+| `extreme fever free balls remaining balls cross victory` | none | all 21 checkouts |
+| `top row corner peg aim super guide dots` | none | all 21 checkouts |
+
+The fixes are local implementations in `scripts/play_tutorial.py`; no upstream code was copied.
+
+**Blocker table (py).**
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| "AIM WITH THE LEFT STICK" panel left up and the run hung in flight | The aim-phase overlay handler nudged left 150 ms then pressed Cross 550 ms later; the panel only accepts OK while the stick is held left. | none | fixed | `work/logs/px_final_controller.log`: `flip 876: AIM overlay during aim -> left+Cross`, panel cleared, board ready at flip 870/906; `scripts/play_tutorial.py` overlay handlers now send `+0:0:0:128, +80:4000:0:128, +330:0` |
+| Level 2 fell back to the stale `[aim]` breakpoint | `guide_mode` only switched on after a guide was detected, and the guide is hidden until the stick moves; `aim` keeps the level-1 angle. | none | fixed | log shows guide-mode targeting from the first ball (`flip 2556: guide=54.2 ... target=(1512,240)`); `guide_mode = True` on board-ready entry |
+| Aim at the left/right limit invisible to the guide filter | At ±103° the guide runs along the top bar as ~15 px dots (frames `flip-7062.png`, `flip-4176.png`, `flip-9960.png`); `y<110` cut and `18x18` dot filter drop them. | top-band dot detector | mitigated (nudges off the limit) | `guide absent -> nudge right/left` then `flight guide absent -> nudge` recover within 1-2 s |
+| Top-row pegs `(644,186)`, `(1644,128)` on level 2 never hit | They need the guide along the top bar (undetectable); the quadratic fit extrapolates 70-190 px and the bank fallback (`clear/gap`) misses; they are the last 2 orange pegs. | top-band guide detection or a better bank aim | open | `px_final` log: `target (1644, 128) missed (count 3)`, `target (644, 186) missed (count 3)`, `aim cap 24 at 190.2px -> retarget`; run ends aiming at the pair |
+| Shot fires wasted at the aim cap | At 24 holds with `|err|>30 px` the controller fired anyway (36-127 px errors). | none | fixed | `aim cap 24 at 132.6px -> retarget`; no cap-fire at >30 px in the run |
+| Near-vertical guide (4 dots) never fired | The settle rule required `cnt >= 5`; a -1.8 px settled aim sat 60 flips until it drifted (`px_test` flip 2622). | none | fixed | `px_final`: 7 level-1 shots, errors 0.4-7.1 px, attempts 1-13 |
