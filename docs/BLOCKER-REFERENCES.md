@@ -6030,3 +6030,28 @@ The fixes are local implementations in `scripts/play_tutorial.py`; no upstream c
 | Top-row pegs `(644,186)`, `(1644,128)` on level 2 never hit | They need the guide along the top bar (undetectable); the quadratic fit extrapolates 70-190 px and the bank fallback (`clear/gap`) misses; they are the last 2 orange pegs. | top-band guide detection or a better bank aim | open | `px_final` log: `target (1644, 128) missed (count 3)`, `target (644, 186) missed (count 3)`, `aim cap 24 at 190.2px -> retarget`; run ends aiming at the pair |
 | Shot fires wasted at the aim cap | At 24 holds with `|err|>30 px` the controller fired anyway (36-127 px errors). | none | fixed | `aim cap 24 at 132.6px -> retarget`; no cap-fire at >30 px in the run |
 | Near-vertical guide (4 dots) never fired | The settle rule required `cnt >= 5`; a -1.8 px settled aim sat 60 flips until it drifted (`px_test` flip 2622). | none | fixed | `px_final`: 7 level-1 shots, errors 0.4-7.1 px, attempts 1-13 |
+
+## (pz) — 2026-12-18 — scripted-pad controller: pink top-bar guide reader, ballistic fit, stable fire rule, blocked-target filter, free-ball wait; levels 1, 2 and 3 cleared to VICTORY + Cross NEXT, level 4 board ready
+
+**Reference sweep.** `python3 tools/ref_search.py 'super guide dots top bar aim limit' 'aim stagger stability scripted pad controller' 'peggle tutorial level script'`:
+
+| Pattern | Hits | NOT COVERED by |
+| --- | --- | --- |
+| `super guide dots top bar aim limit` | none | all 21 checkouts |
+| `aim stagger stability scripted pad controller` | none | all 21 checkouts |
+| `peggle tutorial level script` | none | all 21 checkouts |
+
+The fixes are local implementations in `scripts/play_tutorial.py`; no upstream code was copied.
+
+**Blocker table (pz).**
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Top-row pegs above the rails never hit (level 2 in (py); level 4 in (pz)) | The blue/cyan guide dots vanish over the bright sky and top bar; only the magenta first 6-8 dots (13-16 px squares) remain. The old `y<110` cut and 18x18 dot filter dropped them. | pink dot detector + quadratic extrapolation | fixed | `pink_dots`/`pink_reading` (`scripts/play_tutorial.py:292`, `:332`); `pz_final_controller.log`: level 2 shot 2 target `(1644,128)` at err 1.7 px, level 2 cleared in 4 shots; 57 `why=clear/pink` readings; frames `out/frames/pz_final/flip-7224.png`.. |
+| Quadratic aim error swung +-40 px at a fixed aim | RANSAC over triples in `_fit_quad` picked different 3-dot parabolas per frame on 4-8 dots; short arcs cannot pin curvature. | trimmed least squares + fixed-curvature ballistic fit | fixed | `_fit_quad` (`:147`), `_fit_kquad` (`:172`), `GUIDE_K=0.0017` (`:54`) measured 0.0015-0.0021 from free fits; `pz_final_controller.log` flip 1974..2004 (old code) vs level 3 errors -1.0..+2.7 px |
+| Shot fired while the aim still coasted after a hold (missed `(644,186)`) | `abs(ex)<=3` fired on the first frame after a 350 ms hold; aim carried 40 px on to `(598,95)` by `flip-7794.png` | stability / fine-hold rule | fixed | `stable`/`close_ok` (`scripts/play_tutorial.py:1147-1149`); `pz_final`: 25 aimed shots, no coast miss; level 1 6 shots, level 2 4 shots, level 3 14 shots |
+| Wasted shots at pegs the guide cannot reach | `choose_target` scored blocked pegs by a straight line only; the guide's far dot ends at its first collision | far-dot projection test | fixed | `guide ends NNpx before (x,y) -> blocked, retarget` (`:1116-1120`) 109 times in `pz_final_controller.log`; `blk` penalty in `choose_target` (`:622`) |
+| Sticky target kept a missed pegged selected | Sticky bonus +150 outweighed a 70 px-per-miss penalty | none | fixed | `choose_target` (`:622`): bonus 60 once missed |
+| Balls-left free balls take ~10 s each (98 s on level 2) | After 0 orange the aim phase waited for the guide, which is hidden until the stick moves, before pressing Cross | free-ball Cross without the guide | open | `pz_final_controller.log` flip 5094 (0 orange) -> 6426 (VICTORY, 98 s), 12 `no orange pegs -> Cross` lines; an untested fast-Cross edit was reverted from this pass |
+| Level 4 not cleared inside 1200 s | Levels 1-3 took 1032.8 s (L1 267.5 s, L2 508.6 s, L3 1029.8 s); L4 board ready at flip 13308 with 167 s left; one shot fired | faster per-shot aim (90 ms hold ~17-20 px at the top; 12 aim caps), free-ball fix | open | `pz_final_controller.log`: `flip 13308: tutorial board ready pegs=11/44`, `flip 13848: FIRE shot 1`, timeout at flip 15,384 |
+

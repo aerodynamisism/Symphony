@@ -51,7 +51,7 @@ PIVOT_Y = 67.0
 # frames): the curvature is tiny, so fitting a free quadratic to 3-5 dots
 # extrapolates wildly; fitting the single aim angle alpha with this fixed
 # curvature is stable.
-GUIDE_K = 0.0020
+GUIDE_K = 0.0017
 TOL = 2.0  # degrees; the aim moves in 3-degree steps
 RATE_FALLBACK = 39.4  # deg/s of guest time, measured by the calibration hold
 
@@ -145,46 +145,60 @@ def blue_mask(im):
     return bm
 
 def _fit_quad(u, v):
-    """Robust v = a*u^2 + b*u + c through the guide-dot set.  Brute-force
-    RANSAC over triples picks the parabola with the most inliers (the dot set
-    can hold a stray HUD speck), then least squares refits the inliers.  The
-    guide dots are samples of the predicted ballistic path, which is curved by
-    gravity: a straight-line fit misses the peg row by ~160 px at long range."""
-    n = len(u)
-    if n < 3:
+    """Trimmed least-squares v = a*u^2 + b*u + c through the guide dots.
+    The old RANSAC over triples picked different 3-dot parabolas from frame
+    to frame: at a fixed aim the predicted error swung +-40 px
+    (pz_final_controller.log flip 1974..2004 on one target).  Plain least
+    squares on the clean combined dot set fits to under 1 px residual
+    (px_final flip-7224.png..7260.png), with one trim pass for a stray speck."""
+    u = np.asarray(u, float); v = np.asarray(v, float)
+    if len(u) < 3:
         return None
-    # The guide is now fitted on the pixel cloud of dots and short chains
-    # (hundreds of samples).  Search triples on an evenly spaced subset and
-    # score each candidate against the full cloud.
-    if n > 24:
-        idx = np.linspace(0, n - 1, 24).astype(int)
-        u = u[idx]; v = v[idx]
-        n = len(u)
-    best = None
-    for i in range(n):
-        for j in range(i + 1, n):
-            for k in range(j + 1, n):
-                us = [u[i], u[j], u[k]]; vs = [v[i], v[j], v[k]]
-                if max(us) - min(us) < 20:
-                    continue
-                A = np.array([[x * x, x, 1.0] for x in us])
-                if abs(np.linalg.det(A)) < 1e-6:
-                    continue
-                try:
-                    c = np.linalg.solve(A, np.array(vs))
-                except np.linalg.LinAlgError:
-                    continue
-                pred = c[0] * u * u + c[1] * u + c[2]
-                inl = np.abs(pred - v) < 2.5
-                cnt = int(inl.sum())
-                if best is None or cnt > best[0]:
-                    best = (cnt, inl)
-    if best is None or best[0] < 3:
-        return None
-    inl = best[1]
-    A = np.vstack([u[inl] ** 2, u[inl], np.ones(int(inl.sum()))]).T
-    c, _, _, _ = np.linalg.lstsq(A, v[inl], rcond=None)
+    c = None
+    for _ in range(3):
+        A = np.vstack([u * u, u, np.ones(len(u))]).T
+        try:
+            c, _, _, _ = np.linalg.lstsq(A, v, rcond=None)
+        except np.linalg.LinAlgError:
+            return None
+        r = np.abs(A @ c - v)
+        thr = max(2.5, 2.5 * float(np.median(r)) + 1.0)
+        keep = r <= thr
+        if int(keep.sum()) == len(u) or int(keep.sum()) < 3:
+            break
+        u = u[keep]; v = v[keep]
     return tuple(float(x) for x in c)
+
+def _fit_kquad(u, v, K=None):
+    """One-parameter ballistic fit for short guides: v = m*u + A*u^2 with
+    m = cot(alpha) and A = K/(2 sin^2 alpha), direction sign fixed by the
+    side of the dots.  GUIDE_K = 0.0017 was measured from the free fits of
+    the guide dots (0.0015..0.0021, px_final flip-7224..7656, pz_final
+    flip-3258..3420).  Returns (m, A) or None."""
+    K = GUIDE_K if K is None else K
+    u = np.asarray(u, float); v = np.asarray(v, float)
+    if len(u) < 3:
+        return None
+    side = 1.0 if u.mean() >= 0 else -1.0
+    best = None
+    for a in np.arange(5.0, 176.0, 0.5):
+        s = math.sin(math.radians(a))
+        m = math.cos(math.radians(a)) / (side * s)
+        A = K / (2.0 * s * s)
+        sc = float(np.median(np.abs(m * u + A * u * u - v)))
+        if best is None or sc < best[0]:
+            best = (sc, m, A)
+    return None if best is None else (best[1], best[2])
+
+def _k_to_x(kf):
+    """Expand y = PIVOT_Y + m*u + A*u^2 (u = x - PIVOT_X) into x-coefficients."""
+    if kf is None:
+        return None
+    m, A = kf
+    a2 = A
+    a1 = m - 2.0 * A * PIVOT_X
+    a0 = PIVOT_Y - m * PIVOT_X + A * PIVOT_X * PIVOT_X
+    return (a2, a1, a0)
 
 def guide_line(im):
     """Detect the SUPER GUIDE dots (aim preview) and fit the predicted
@@ -212,6 +226,14 @@ def guide_line(im):
         w = x1 - x0 + 1; h = y1 - y0 + 1
         if 200 <= n <= 500 and 18 <= w <= 28 and 18 <= h <= 28:
             pts.append((x, y))
+    nb = len(pts)
+    # The magenta first dots of the guide are smaller (13-16 px) but lie on
+    # the same parabola; adding them steadies the quadratic fit on short
+    # guides (px_final flip-7404.png: 6 blue dots alone swung the predicted
+    # error by +-100 px, pz_final flip-3396..3420.png).
+    pg = pink_dots(im)
+    if pg:
+        pts = list(pg) + [(x, y) for (x, y) in pts if all(abs(x - q[0]) > 6 or abs(y - q[1]) > 6 for q in pg)]
     if len(pts) < 3:
         return None
     P = np.array(pts, float)
@@ -224,41 +246,28 @@ def guide_line(im):
     d = v[:, int(np.argmax(w))]
     if (mean[0] - PIVOT_X) * d[0] + (mean[1] - PIVOT_Y) * d[1] < 0:
         d = -d
+    u = P[:, 0] - PIVOT_X
     if abs(d[0]) > abs(d[1]) * 0.9:
-        coef = _fit_quad(P[:, 0], P[:, 1])
+        if len(P) >= 7:
+            coef = _fit_quad(P[:, 0], P[:, 1])
+        else:
+            # A short arc cannot pin down the curvature; use the measured
+            # ballistic constant and fit the launch angle only.
+            coef = _k_to_x(_fit_kquad(u, P[:, 1] - PIVOT_Y))
+            if coef is None:
+                coef = _fit_quad(P[:, 0], P[:, 1])
         model = ("y_of_x", coef) if coef is not None else None
     else:
         coef = _fit_quad(P[:, 1], P[:, 0])
         model = ("x_of_y", coef) if coef is not None else None
-    if model is not None and len(pts) > 3:
-        kind, c = model
-        if kind == "x_of_y":
-            pred = c[0] * P[:, 1] ** 2 + c[1] * P[:, 1] + c[2]
-            inl = np.abs(pred - P[:, 0]) < 3.5
-        else:
-            pred = c[0] * P[:, 0] ** 2 + c[1] * P[:, 0] + c[2]
-            inl = np.abs(pred - P[:, 1]) < 3.5
-        if 3 <= int(inl.sum()) < len(pts):
-            Q = P[inl]
-            mean = Q.mean(axis=0)
-            C = np.cov(Q.T)
-            w, v = np.linalg.eigh(C)
-            d = v[:, int(np.argmax(w))]
-            if (mean[0] - PIVOT_X) * d[0] + (mean[1] - PIVOT_Y) * d[1] < 0:
-                d = -d
-            if abs(d[0]) > abs(d[1]) * 0.9:
-                coef = _fit_quad(Q[:, 0], Q[:, 1])
-                model = ("y_of_x", coef) if coef is not None else None
-            else:
-                coef = _fit_quad(Q[:, 1], Q[:, 0])
-                model = ("x_of_y", coef) if coef is not None else None
-            pts = Q
-    return mean, d, len(pts), model
+    proj = (P[:, 0] - PIVOT_X) * d[0] + (P[:, 1] - PIVOT_Y) * d[1]
+    far = tuple(float(q) for q in P[int(np.argmax(proj))])
+    return mean, d, nb if nb >= 3 else len(pts), model, far
 
 def trajectory_error(gd, pt):
     """Signed steering error of a screen point against the guide trajectory,
     in pixels: positive means the trajectory must move right (hold right)."""
-    mean, d, cnt, model = gd
+    mean, d, cnt, model, far = gd
     tx, ty = pt
     if model is not None:
         kind, c = model
@@ -279,6 +288,74 @@ def trajectory_error(gd, pt):
         return (yp - ty) * side
     # Fallback: straight tangent line through the dot centroid.
     return d[1] * (tx - mean[0]) - d[0] * (ty - mean[1])
+
+def pink_dots(im):
+    """Detect the pink/magenta first dots of the SUPER GUIDE.  The guide
+    starts magenta and turns blue; the blue dots vanish over the bright sky
+    and the top bar, so a near-horizontal aim at a top-corner peg loses the
+    blue guide line.  Returns the dot chain ordered from the launcher, or
+    None.
+
+    Evidence: px_final/flip-7224.png..flip-7260.png (right limit: 8 magenta
+    dots, 13-16 px squares along the top bar), flip-7656.png..flip-7674.png
+    (left limit), flip-7788.png (left top peg); flight frames have none
+    (flip-7440.png..flip-7488.png, flip-7800.png..flip-7854.png)."""
+    R = im[:, :, 0].astype(np.int16)
+    G = im[:, :, 1].astype(np.int16)
+    B = im[:, :, 2].astype(np.int16)
+    m = (R > 150) & (G < 175) & (B > 220) & ((R - G) > 45) & ((B - G) > 90)
+    m[:8, :] = False; m[380:, :] = False
+    m[:, :540] = False; m[:, 1700:] = False
+    m[:130, 930:1200] = False
+    pts = []
+    for n, x, y, x0, y0, x1, y1 in components(m, 8):
+        w = x1 - x0 + 1; h = y1 - y0 + 1
+        if 80 <= n <= 300 and 9 <= w <= 24 and 9 <= h <= 24:
+            pts.append((float(x), float(y)))
+    if not pts:
+        return None
+    pts.sort(key=lambda p: (p[0] - PIVOT_X) ** 2 + (p[1] - PIVOT_Y) ** 2)
+    chain = []
+    for p in pts:
+        if not chain:
+            r = math.hypot(p[0] - PIVOT_X, p[1] - PIVOT_Y)
+            if 60.0 <= r <= 330.0:
+                chain.append(p)
+            continue
+        d = math.hypot(p[0] - chain[-1][0], p[1] - chain[-1][1])
+        if 12.0 <= d <= 32.0:
+            chain.append(p)
+        elif d > 60.0:
+            break   # the next group is the faded end of the guide or a trail
+    return chain if len(chain) >= 2 else None
+
+def pink_reading(chain, peg):
+    """Top-bar aim reading from the pink guide chain: fit y(x) through the
+    chain and compare the predicted height at the peg's x with the peg's y.
+    Returns (err, gdeg, cnt) or None.  Positive err asks for a hold right.
+
+    Only near-horizontal chains (the top-bar regime) are trusted: the fit of
+    8 dots in flip-7224..7260 predicted y(1640) = 99..102 five frames in a
+    row, while a short steep chain extrapolates badly (flip-7290: 3 dots)."""
+    if chain is None or len(chain) < 6:
+        return None
+    P = np.array(chain, float)
+    xs = P[:, 0]; ys = P[:, 1]
+    side = 1.0 if peg[0] >= PIVOT_X else -1.0
+    dx = xs[-1] - xs[0]; dy = ys[-1] - ys[0]
+    # Only the near-horizontal top-bar chain is trusted.  A steeper chain
+    # extrapolates badly and disagreed with the direct fit by 50 px on the
+    # same aim (pz_final_controller.log flip 5736 direct -15.7 vs flip 5742
+    # pink -65.4); the verified frames are dx*side 145..153, |dy| 5..48.
+    if dx * side < 90.0 or abs(dy) > abs(dx) * 0.45:
+        return None
+    if ys[0] > 85.0:
+        return None
+    c = np.polyfit(xs, ys, 2)
+    yp = float(np.polyval(c, peg[0]))
+    err = (yp - peg[1]) * side
+    gdeg = math.degrees(math.atan2(chain[0][0] - PIVOT_X, chain[0][1] - PIVOT_Y))
+    return err, gdeg, len(chain)
 
 def detect_pegs(im, kind):
     """Find pegs by shape and colour, independent of the board's peg layout.
@@ -513,7 +590,9 @@ def aim_point(peg, misses, orange=None, blue=None, im=None):
     the ball into it), then points inside the open center gap so the ball
     drops into the lower bowl and ricochets."""
     m = misses.get(peg, 0) if misses else 0
-    if m < 2:
+    if m < 2 or peg[1] < 350:
+        # Top-band pegs (above the upper rails) are aimed at directly; the
+        # blue/gap ricochet fallback is only for pocket pegs under the rails.
         return peg, "direct"
     px, py = peg
     rail = rail_mask(im) if im is not None else None
@@ -540,7 +619,7 @@ def aim_point(peg, misses, orange=None, blue=None, im=None):
     return (vx, vy), label
 
 
-def choose_target(orange, blue, px, py, limit_deg, misses=None, prefer=None, rail=None, side=None):
+def choose_target(orange, blue, px, py, limit_deg, misses=None, prefer=None, rail=None, side=None, blocked=None):
     allp = orange + blue
     best = None
     cands = orange
@@ -556,6 +635,10 @@ def choose_target(orange, blue, px, py, limit_deg, misses=None, prefer=None, rai
         dist = math.hypot(ox - px, oy - py)
         nb = sum(1 for (qx, qy) in orange if (qx, qy) != (ox, oy) and math.hypot(qx - ox, qy - oy) < 90)
         pen = 70 * (misses.get((ox, oy), 0) if misses else 0)
+        if blocked:
+            # The guide ended before this peg (another peg or a rail stops the
+            # ball first): prefer a peg the guide actually reaches.
+            pen += 110 * blocked.get((ox, oy), 0)
         rail_hit = rail is not None and ray_blocked(rail, (ox, oy))
         if rail_hit:
             pen += 200  # prefer reachable orange pegs over rail-shielded ones
@@ -582,7 +665,9 @@ def choose_target(orange, blue, px, py, limit_deg, misses=None, prefer=None, rai
             clear = nearest is None
             score = (100 if clear else 15) + nb * 8 - dist / 20 - pen
             if prefer is not None and abs(ox - prefer[0]) <= 8 and abs(oy - prefer[1]) <= 8:
-                score += 150  # sticky target: do not flip between pegs on detection noise
+                # sticky target: do not flip between pegs on detection noise,
+                # but a target that was already missed loses its bonus.
+                score += 150 if not (misses and misses.get((ox, oy), 0)) else 60
             cand = (score, ang, (ox, oy), "clear" if clear else "blocked")
         if best is None or cand[0] > best[0]:
             best = cand
@@ -662,9 +747,11 @@ def main():
     peg_track = {}
     rail_cache = None
     misses = {}
+    blk = {}
     fired_target = None
     settled_ex = None
     prev_ex = None
+    prev_abs_ex = None
     err_hist = []
     rate_fails = 0
     no_guide_since = None
@@ -859,6 +946,7 @@ def main():
                         retries = 0
                     peg_track = {}
                     rail_cache = None
+                    blk = {}
                     victory_seen = 0.0
                     victory_pressed = False
                     phase = "tutorial"
@@ -903,14 +991,30 @@ def main():
                 # covering the last peg, not a clear; wait for the game's result
                 # screen (plaque + bottom buttons) instead.
                 gd = guide_line(im)
-                if gd is not None:
+                if gd is not None and gd[2] < 3:
+                    gd = None   # pink-only fit: handled by the top-band path
+                pg = pink_dots(im)
+                if gd is not None or pg is not None:
                     guide_mode = True
                 if guide_mode:
-                    if gd is None:
+                    rail = rail_cache if rail_cache is not None else rail_mask(im)
+                    aim_side = None
+                    if gd is not None:
+                        aim_side = 1 if gd[1][0] >= 0 else -1
+                    elif pg is not None:
+                        aim_side = 1 if pg[-1][0] >= PIVOT_X else -1
+                    has_read = False
+                    if gd is not None:
+                        has_read = True
+                    elif orange and pg is not None:
+                        # Pink-only guide (top bar): usable only for a top-row
+                        # peg whose chain is in the near-horizontal regime.
+                        _t, _peg, _why = choose_target(orange, blue, PIVOT_X, PIVOT_Y, 103.0, misses, last_target, rail, aim_side, blk)
+                        has_read = _peg is not None and _peg[1] < 230 and pink_reading(pg, _peg) is not None
+                    if not has_read:
                         # The guide dots are additive and nearly invisible over
                         # the bright sky, so a near-horizontal aim at a top
-                        # corner peg loses its guide line.  If the last error
-                        # was close, fire instead of wandering off the target.
+                        # corner peg loses its blue guide line.  Wait, then nudge.
                         if no_guide_since is None:
                             no_guide_since = now
                         if now - no_guide_since > 1.5 and now - last_action_time > 0.5:
@@ -935,9 +1039,7 @@ def main():
                         continue
                     no_guide_since = None
                     absent_nudges = 0
-                    rail = rail_cache if rail_cache is not None else rail_mask(im)
-                    aim_side = 1 if gd[1][0] >= 0 else -1
-                    target, tgt_peg, why = choose_target(orange, blue, PIVOT_X, PIVOT_Y, 103.0, misses, last_target, rail, aim_side)
+                    target, tgt_peg, why = choose_target(orange, blue, PIVOT_X, PIVOT_Y, 103.0, misses, last_target, rail, aim_side, blk)
                     if tgt_peg is None:
                         # Zero orange pegs with a ball ready: the tutorial
                         # puts up a modal banner ("BALLS LEFT!") and waits
@@ -954,23 +1056,98 @@ def main():
                             print(f"flip {n}: aim wait no orange target pegs={len(orange)}/{len(blue)}", flush=True)
                         continue
                     no_orange_since = None
-                    mean, d, cnt, model = gd
-                    if cnt < 4:
-                        continue
-                    aim_pt, bank = aim_point(tgt_peg, misses, orange, blue, im)
-                    ex_raw = trajectory_error(gd, aim_pt)
-                    gdeg = math.degrees(math.atan2(d[0], d[1]))
+                    bank = "direct"
+                    gdeg = 0.0
+                    cnt = 0
+                    ex_raw = None
+                    dvec = None
+                    far = None
+                    if tgt_peg[1] < 350:
+                        # Top-band pegs: a direct guide can end on a blue peg
+                        # below them and the free quadratic fit then predicts
+                        # past the collision (flip-7404.png fired at 15.5 px
+                        # and hit the blue peg).  Use the pink chain fit in
+                        # the top-bar regime; if the blue guide is readable
+                        # use it; otherwise push the aim toward the peg's side
+                        # (the limit) until the chain shows.
+                        pr = pink_reading(pg, tgt_peg) if pg is not None else None
+                        if pr is not None:
+                            ex_raw, gdeg, cnt = pr
+                            bank = "pink"
+                        elif gd is not None:
+                            mean, d, gcnt, model, far = gd
+                            cnt = gcnt
+                            gdeg = math.degrees(math.atan2(d[0], d[1]))
+                            ex_raw = trajectory_error(gd, tgt_peg)
+                            bank = "direct"
+                            dvec = d
+                        else:
+                            if now - last_action_time < 0.42 or now < big_gap_until:
+                                continue
+                            val = 255 if tgt_peg[0] >= PIVOT_X else 0
+                            print(f"flip {n}: top peg {tgt_peg} no guide -> hold {'right' if val else 'left'} 300ms pegs={len(orange)}/{len(blue)}", flush=True)
+                            ctl([f"+0:0:{val}:128", "+300:0:128:128"])
+                            action_flip = n; hold_until = now + 0.45
+                            last_action_time = now; last_hold_dur = 300
+                            hold_dir = 1 if val else -1
+                            aim_attempts += 1
+                            prev_ex = None; prev_abs_ex = None; settled_ex = None; err_hist = []
+                            if aim_attempts >= MAX_AIM_HOLDS:
+                                print(f"flip {n}: top peg aim cap {MAX_AIM_HOLDS} -> retarget", flush=True)
+                                misses[tgt_peg] = misses.get(tgt_peg, 0) + 1
+                                last_target = None
+                                aim_attempts = 0
+                            continue
+                    else:
+                        if gd is None:
+                            continue
+                        mean, d, cnt, model, far = gd
+                        if cnt < 3:
+                            continue
+                        aim_pt, bank = aim_point(tgt_peg, misses, orange, blue, im)
+                        ex_raw = trajectory_error(gd, aim_pt)
+                        gdeg = math.degrees(math.atan2(d[0], d[1]))
+                        dvec = d
+                    if bank == "direct" and dvec is not None:
+                        # The guide stops at its first collision; if its far
+                        # dot is well short of the target, another peg or a
+                        # rail takes the ball first (px_final flip-7404.png:
+                        # fired at 15.5 px, hit the blue peg below the target).
+                        proj = (tgt_peg[0] - far[0]) * dvec[0] + (tgt_peg[1] - far[1]) * dvec[1]
+                        if proj > 55.0 and blk.get(tgt_peg, 0) < 2:
+                            blk[tgt_peg] = blk.get(tgt_peg, 0) + 1
+                            print(f"flip {n}: guide ends {proj:.0f}px before {tgt_peg} -> blocked, retarget", flush=True)
+                            last_target = None
+                            aim_attempts = 0
+                            settled_ex = None
+                            prev_ex = None
+                            prev_abs_ex = None
+                            err_hist = []
+                            continue
                     if last_target != tgt_peg:
                         last_target = tgt_peg
                         aim_attempts = 0
                         settled_ex = None
                         prev_ex = None
+                        prev_abs_ex = None
                         err_hist = []
                     err_hist.append(ex_raw)
                     if len(err_hist) > 3:
                         err_hist.pop(0)
                     ex = float(np.median(err_hist))
                     last_err = ex
+                    # Stable = at least two evaluations since the last hold,
+                    # agreeing within 14 px; close_ok = the last hold was a
+                    # fine one (<= 150 ms, about 17 px) and the previous
+                    # frame was already near (<= 45 px).  Firing on a still-
+                    # moving aim after a 350 ms swing missed the top-left peg:
+                    # flip-7788.png read 0.8 px after the hold and the coast
+                    # carried the path to (598,95) by flip-7794.png (hit the
+                    # blue peg instead).
+                    stable = len(err_hist) >= 2 and (max(err_hist) - min(err_hist)) <= 14.0
+                    close_ok = last_hold_dur <= 150 and prev_abs_ex is not None and prev_abs_ex <= 45.0
+                    prev_abs_ex = abs(ex)
+                    ok = stable or close_ok
                     print(f"flip {n}: guide={gdeg:.1f} dots={cnt} target={tgt_peg} why={why}/{bank} err={ex:.1f}px (raw {ex_raw:.1f}) pegs={len(orange)}/{len(blue)} shots={shots}", flush=True)
                     # The guide takes about two captured frames to show a
                     # stick hold.  Acting every frame stacks corrections and
@@ -983,11 +1160,18 @@ def main():
                         continue
                     prev_ex = ex
                     fire_now = False
-                    if abs(ex) <= 3.0 and cnt >= 3:
-                        # A steady sub-3 px median on any guide (the median
+                    if ok and abs(ex) <= 4.0 and cnt >= 3:
+                        # A steady sub-4 px median on any guide (the median
                         # already spans 3 frames) is on target.
                         fire_now = True
-                    elif abs(ex) <= 8.0 and abs(ex_raw) <= 10.0 and cnt >= 8:
+                    elif ok and abs(ex) <= 14.0 and cnt >= 5:
+                        # One 90 ms stick step moves the aim ~17-20 px at the
+                        # top of the board, so a +-10 px window is missed on
+                        # most passes (pz_final_controller.log flip 5760..5820
+                        # oscillated for 40 flips).  The ball+peg contact
+                        # radius is ~32 px, so 14 px is still a hit.
+                        fire_now = True
+                    elif ok and abs(ex) <= 8.0 and abs(ex_raw) <= 10.0 and cnt >= 8:
                         # A long guide gives a trusted reading.  Fire on it
                         # at once: waiting one more frame to confirm the error
                         # let the aim drift on and turned a 4-6 hold shot into
@@ -997,7 +1181,7 @@ def main():
                         # Near-vertical guides show only 4-5 dots; the old
                         # cnt>=5 gate kept a -1.8 px settled aim from firing
                         # for 60 flips until it drifted (px_test flip 2622).
-                        if settled_ex is not None and abs(ex - settled_ex) <= 6.0:
+                        if ok and settled_ex is not None and abs(ex - settled_ex) <= 12.0:
                             fire_now = True
                         else:
                             settled_ex = ex
@@ -1008,7 +1192,7 @@ def main():
                             else:
                                 print(f"flip {n}: aim settle err={ex:.1f}px", flush=True)
                                 continue
-                    elif aim_attempts >= 10 and abs(ex) <= 16.0:
+                    elif aim_attempts >= 10 and abs(ex) <= 16.0 and ok:
                         fire_now = True
                     elif aim_attempts >= MAX_AIM_HOLDS:
                         if abs(ex) > 30.0:
@@ -1040,6 +1224,7 @@ def main():
                         settled_ex = None
                         err_hist = []
                         fired_target = tgt_peg
+                        blk = {}
                         shot_absent = False
                         refires = 0
                         phase = "flight"
@@ -1151,12 +1336,15 @@ def main():
                     phase = "dismiss"
                     continue
                 gd = guide_line(im)
-                if gd is None:
+                pg = pink_dots(im)
+                pink_only = gd is None and pg is not None and len(pg) >= 5
+                if gd is None and not pink_only:
                     shot_absent = True
                     if no_guide_since is None:
                         no_guide_since = now
                     if (now - no_guide_since > 2.0
-                            and now - last_action_time > 1.5):
+                            and now - last_action_time > 1.5
+                            and now - fire_time > 8.0):
                         # The ball has resolved but the guide is not visible:
                         # the aim sits at the left limit where the guide runs
                         # along the top bar as tiny dots (flip-9960.png).
@@ -1189,7 +1377,14 @@ def main():
                         hold_until = now + 0.15
                         action_flip = n
                     continue
-                mean, d, cnt, model = gd
+                if gd is not None:
+                    mean, d, cnt, model, far = gd
+                    gdeg = math.degrees(math.atan2(d[0], d[1]))
+                else:
+                    # The next ball's guide sits along the top bar and only
+                    # its pink dots are visible (flip-7224.png).
+                    cnt = len(pg)
+                    gdeg = math.degrees(math.atan2(pg[0][0] - PIVOT_X, pg[0][1] - PIVOT_Y))
                 if len(orange) == 0:
                     # All orange pegs are gone: the last-orange celebration
                     # and result fade draw stray dot blobs, so only a real
@@ -1200,7 +1395,6 @@ def main():
                         continue
                     if len(blue) == 0:
                         continue
-                gdeg = math.degrees(math.atan2(d[0], d[1]))
                 if fired_target is not None:
                     if fired_target in orange:
                         misses[fired_target] = misses.get(fired_target, 0) + 1
