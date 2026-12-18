@@ -252,27 +252,28 @@ def beam_guide(im):
     The core is near-white: the white beam reads (255,255,255), the yellow
     beam (255,255,246) and (255,255,240) (qb_final flip-10350), so the mask is
     R,G >= 240 and B >= 230.  The ball trail also has a white core (flip-10350
-    at (1395,200), flip-9450 at (1168,200)); the beam is the run that starts
-    at the muzzle (x 1230 +- 70 at y <= 235) and each row follows the run
-    nearest the previous row (|dx| <= 15, the steepest tutorial aim is about
-    78 deg = 4.7 px/row).  Returns the guide_line tuple plus a beam flag:
+    at (1395,200), flip-9450 at (1168,200)).  Each row holds the thin runs
+    (1..14 px wide: the core is 3-5 px, pipe highlights and banners are
+    wider); a chain starts at any thin run in the top rows (y <= 250: the
+    muzzle sits on the launcher and its x changes with the aim, qd_final
+    frames 10302..16000 read x 990..1502 at y 220) and follows the run
+    nearest the slope-predicted x (|dx - predicted| <= 5, the ball trail's
+    white core crossing the beam is rejected, qb_final flip-9450).  The
+    longest chain wins: the level 1-03 pipes board draws a short first arc
+    to the first peg plus a coloured bounce arc (qd_final flip 9984: first
+    arc (1069,235)..(1035,400)), and its muzzle highlight is a 13-row stub
+    at (1137,130..142).  Returns the guide_line tuple plus a beam flag:
     (mean, tangent, count, model, far, points, True), or None."""
     R = im[:, :, 0].astype(np.int16)
     G = im[:, :, 1].astype(np.int16)
     B = im[:, :, 2].astype(np.int16)
     w = (R >= 240) & (G >= 240) & (B >= 230)
     w[:110, :] = False; w[920:, :] = False; w[:, :540] = False; w[:, 1700:] = False
-    pts = []
-    prev = None
-    slope = None
-    gap = 0
-    for y in range(165, 920):
+    rows = []
+    for y in range(110, 920):
         xs = np.where(w[y])[0]
         if len(xs) == 0:
-            if prev is not None:
-                gap += 1
-                if gap > 70:
-                    break
+            rows.append((y, []))
             continue
         runs = []
         s = xs[0]; p = xs[0]
@@ -281,47 +282,105 @@ def beam_guide(im):
                 runs.append((s, p)); s = x
             p = x
         runs.append((s, p))
-        cands = [(a + b) / 2.0 for a, b in runs if 2 <= b - a <= 30]
-        if not cands:
-            if prev is not None:
+        rows.append((y, [(a + b) / 2.0 for a, b in runs if 1 <= b - a <= 14]))
+
+    def follow(sy, sx):
+        pts = [(sx, float(sy))]
+        prev = sx
+        slope = None
+        gap = 0
+        for y, cands in rows[sy - 110 + 1:]:
+            if not cands:
                 gap += 1
                 if gap > 70:
                     break
-            continue
-        if prev is None:
-            if y > 235:
+                continue
+            if slope is None:
+                c = min(cands, key=lambda x: abs(x - prev))
+                if abs(c - prev) > 15:
+                    gap += 1
+                    if gap > 70:
+                        break
+                    continue
+                slope = c - prev
+            else:
+                # Follow the beam's own slope: the ball trail's white core can
+                # cross the beam near a peg (qb_final flip-9450: trail at
+                # (1320,295), beam at (1346,295), 9 px apart at y=340), and a
+                # nearest-run step jumped onto it.  A 5 px gate around the
+                # predicted x rejects the crossing trail.
+                xp = prev + slope
+                c = min(cands, key=lambda x: abs(x - xp))
+                if abs(c - xp) > 5:
+                    gap += 1
+                    if gap > 70:
+                        break
+                    continue
+                slope = 0.7 * slope + 0.3 * (c - prev)
+            pts.append((c, float(y))); prev = c; gap = 0
+        return pts
+
+    def fit_of(pts):
+        P = np.array(pts, float)
+        if len(P) > 120:
+            # Evenly spaced subsample: the family fit does not need every row
+            # and 3560 angles x 120 points keeps the call at ~10 ms.
+            idx = np.linspace(0, len(P) - 1, 120).astype(int)
+            P = P[idx]
+        mean = P.mean(axis=0)
+        C = np.cov(P.T)
+        wv, vv = np.linalg.eigh(C)
+        d = vv[:, int(np.argmax(wv))]
+        if (mean[0] - PIVOT_X) * d[0] + (mean[1] - PIVOT_Y) * d[1] < 0:
+            d = -d
+        return beam_alpha((mean, d, len(P), None, None, P, True))
+
+    # Several thin white lines can start in the top rows (the beam, its
+    # bounce arc, the ball trail); fit the longest chains first and keep the
+    # longest prefix that fits the muzzle-origin beam family (rms <= 2.5 px).
+    # One start per line: a candidate is kept only when no thin run sits
+    # within 4 px of it in the 6 rows above (the same line followed from
+    # lower rows would only repeat the chain).
+    starts = []
+    for y, cands in rows[:250 - 110 + 1]:
+        for sx in cands:
+            dup = False
+            for yy, cc in rows[max(0, y - 6 - 110):y - 110]:
+                if any(abs(sx - c) <= 4 for c in cc):
+                    dup = True
+                    break
+            if not dup:
+                starts.append((y, sx))
+    chains = []
+    for y, sx in starts:
+        pts = follow(y, sx)
+        if len(pts) >= 12:
+            chains.append(pts)
+    chains.sort(key=len, reverse=True)
+    best = None
+    for pts in chains[:8]:
+        for frac in (1.0, 0.8, 0.6, 0.45, 0.3):
+            m = int(len(pts) * frac)
+            if m < 60:
                 break
-            c = min(cands, key=lambda x: abs(x - 1230))
-            if abs(c - 1230) > 70:
-                continue
-        elif slope is None:
-            c = min(cands, key=lambda x: abs(x - prev))
-            if abs(c - prev) > 15:
-                gap += 1
-                if gap > 70:
-                    break
-                continue
-            slope = c - prev
-        else:
-            # Follow the beam's own slope: the ball trail's white core can
-            # cross the beam near a peg (qb_final flip-9450: trail at
-            # (1320,295), beam at (1346,295), 9 px apart at y=340), and a
-            # nearest-run step jumped onto it.  A 5 px gate around the
-            # predicted x rejects the crossing trail.
-            xp = prev + slope
-            c = min(cands, key=lambda x: abs(x - xp))
-            if abs(c - xp) > 5:
-                gap += 1
-                if gap > 70:
-                    break
-                continue
-            slope = 0.7 * slope + 0.3 * (c - prev)
-        pts.append((c, float(y))); prev = c; gap = 0
-    if len(pts) < 12:
+            a = fit_of(pts[:m])
+            if a is not None and a[1] <= 2.5:
+                key = (a[1] - 0.0005 * m, -m)
+                if best is None or key < best[0]:
+                    best = (key, pts[:m])
+                break
+    if best is None:
+        return None
+    pts = best[1]
+    # A real beam reads 126-750 points (qb_final 137-747, qd_final 217-716,
+    # qd_final2 flip-11778 126); an 18-point white stub at (845,235)..(828,286)
+    # on the level-1-01 field board fit the family at -58.9 deg and drove
+    # 400 ms holds on three frames (qd_final2 flip 3192/8430/10602).
+    if len(pts) < 60:
         return None
     P = np.array(pts, float)
     span = P.max(axis=0) - P.min(axis=0)
-    if span[1] < 40:
+    if span[1] < 70:
         return None
     mean = P.mean(axis=0)
     C = np.cov(P.T)
@@ -524,7 +583,13 @@ def beam_alpha(gd):
     P = gd[5]
     u = P[:, 0] - PIVOT_X
     v = P[:, 1] - PIVOT_Y
-    al = np.arange(-89.0, 89.0, 0.05)
+    # Only the side of the pivot that holds the beam: the muzzle-origin family
+    # is nearly degenerate (a right-side alpha fits a left-side beam, as
+    # needed_alpha_beam notes).  Without the side gate qd_final2 flip 13038
+    # (beam chord -63.6 deg) fit alpha +66.7 deg (rms 2.0) while the target
+    # needed -71.6 deg, so delta = -138.3 deg drove two 400 ms holds left.
+    sgn = 1.0 if (float(u.mean()) + float(u[int(np.argmax(np.abs(u)))]) ) >= 0 else -1.0
+    al = np.arange(0.2, 89.0, 0.05) * sgn
     s = np.sin(np.radians(al))
     c = np.cos(np.radians(al))
     m = c / s
@@ -712,6 +777,46 @@ def detect_pegs(im, kind):
 def grid_pegs(im, om, bm):
     return detect_pegs(im, "orange"), detect_pegs(im, "blue")
 
+def brick_pegs(im):
+    """Orange brick pegs of level 1-02 "Behold: Bricks!".
+
+    A brick is a 32x26 px square with a bright orange face (255,131,31 /
+    255,123,22), a cream highlight and a dark red border; the circular
+    orange pegs are smaller (33 px) with a red-orange ring and an
+    orange-yellow face (245,166,44), so the bright orange face separates the
+    two (qc_final flip 3222: 14 orange bricks on the rails, none on the
+    grid board of level 1).  A hit brick turns beige (239,192,151) and drops
+    out.  The old controller tracked only the circular orange pegs, so it
+    never aimed at the orange bricks: qc_final cleared the 9 circular orange
+    pegs on level 2 but left 2 orange bricks (559,300) and (1574,368) on the
+    board, fired the free balls and got TRY AGAIN (flip 5844)."""
+    R = im[:, :, 0].astype(np.int16)
+    G = im[:, :, 1].astype(np.int16)
+    B = im[:, :, 2].astype(np.int16)
+    m = (R > 230) & (G > 95) & (G < 150) & (B < 85) & ((R - G) > 90) & ((R - B) > 150)
+    m[:110, :] = False; m[940:, :] = False; m[:, :505] = False; m[:, 1700:] = False
+    m[:260, 850:1400] = False
+    out = []
+    for n, x, y, x0, y0, x1, y1 in components(m, 30):
+        w = x1 - x0 + 1; h = y1 - y0 + 1
+        if n < 120 or w < 16 or h < 16 or w > 64 or h > 64:
+            continue
+        out.append((int(round((x0 + x1) / 2.0 / 2.0)) * 2, int(round((y0 + y1) / 2.0 / 2.0)) * 2))
+    return out
+
+def bucket_center(im, default=None):
+    """x centre of the EXTRA BALL bucket (the light-blue water surface of the
+    hat that slides along the bottom, y 1020..1080; sample (90,164,231)).
+    Returns default when no bucket is visible."""
+    sub = im[1020:1080, 480:1680].astype(np.int16)
+    R = sub[:, :, 0]; G = sub[:, :, 1]; B = sub[:, :, 2]
+    m = (B > 195) & (G > 140) & (G < 205) & (R > 50) & (R < 135)
+    cols = m.sum(axis=0)
+    xs = np.nonzero(cols >= 8)[0]
+    if len(xs) == 0:
+        return default
+    return (int(xs[0]) + int(xs[-1])) / 2.0 + 480.0
+
 def track_pegs(state, kind, dets):
     """Keep a peg list stable across frames.  A detection that flickers for a
     frame or two stays at its averaged position; a peg that disappears (hit)
@@ -799,16 +904,28 @@ def result_screen(im):
     return bottom_buttons(im)
 
 def victory_screen(im):
-    # Both result screens have the yellow final-score plaque. The VICTORY
-    # screen also has a dark-green checkmark in the first progress circle.
+    # Both result screens have the yellow final-score plaque and the two blue
+    # button bars.  The banner tells them apart: VICTORY is one 7-letter word
+    # whose white letters span x 860..1364 and end at y 216 (qb_final flip
+    # 3132); TRY AGAIN is two words over a wider arc, x 606..1394, and the
+    # letters reach y 252..263 (qc_final flip 5844).  The progress-map
+    # checkmark (node 1, green) stays on EVERY result screen once the first
+    # level is cleared, so the old checkmark test labelled TRY AGAIN as
+    # VICTORY and pressed Cross (RETRY) as if it were NEXT (qc_final flip
+    # 5844/10392/13776 all read VICTORY, as did qb).
     if not result_screen(im):
         return False
-    reg = im[815:880, 570:640]
+    reg = im[40:280, 450:1550]
     R = reg[:, :, 0].astype(np.int16)
     G = reg[:, :, 1].astype(np.int16)
     B = reg[:, :, 2].astype(np.int16)
-    check = ((G > 90) & (G < 190) & (R < 90) & (B < 110) & ((G - R) > 50)).mean()
-    return float(check) > 0.05
+    w = (R > 205) & (G > 205) & (B > 205)
+    xs = np.nonzero(w.any(axis=0))[0]
+    if len(xs) == 0:
+        return False
+    span = int(xs[-1] - xs[0])
+    below = int(w[185:240, :].sum())
+    return span < 640 and below == 0
 
 def prompt_bubble(im):
     reg = im[380:700, 700:1350]
@@ -891,7 +1008,7 @@ def ray_blocked(rail, pt, org=(PIVOT_X, PIVOT_Y)):
             return True
     return False
 
-def aim_point(peg, misses, orange=None, blue=None, im=None):
+def aim_point(peg, misses, orange=None, blue=None, im=None, bricks=None):
     """Return the screen point whose guide trajectory should be aimed at.
 
     A peg hidden behind the rails cannot be hit by a direct line from the
@@ -902,6 +1019,9 @@ def aim_point(peg, misses, orange=None, blue=None, im=None):
     the ball into it), then points inside the open center gap so the ball
     drops into the lower bowl and ricochets."""
     m = misses.get(peg, 0) if misses else 0
+    if bricks and any(abs(peg[0] - bx) <= 8 and abs(peg[1] - by) <= 8 for bx, by in bricks):
+        # A brick sits on the rail and is hit only by a direct line.
+        return peg, "direct"
     if m < 2 or peg[1] < 500:
         # Only pegs in the lower pockets (y >= 500, under the rails) use the
         # blue/gap ricochet fallback.  Open-air pegs on level 1 (e.g.
@@ -933,7 +1053,7 @@ def aim_point(peg, misses, orange=None, blue=None, im=None):
     return (vx, vy), label
 
 
-def choose_target(orange, blue, px, py, limit_deg, misses=None, prefer=None, rail=None, side=None, blocked=None, cur=None):
+def choose_target(orange, blue, px, py, limit_deg, misses=None, prefer=None, rail=None, side=None, blocked=None, cur=None, bricks=None):
     allp = orange + blue
     best = None
     cands = orange
@@ -953,7 +1073,8 @@ def choose_target(orange, blue, px, py, limit_deg, misses=None, prefer=None, rai
             # The guide ended before this peg (another peg or a rail stops the
             # ball first): prefer a peg the guide actually reaches.
             pen += 110 * blocked.get((ox, oy), 0)
-        rail_hit = rail is not None and ray_blocked(rail, (ox, oy))
+        is_brick = bool(bricks) and any(abs(ox - bx) <= 8 and abs(oy - by) <= 8 for bx, by in bricks)
+        rail_hit = rail is not None and ray_blocked(rail, (ox, oy)) and not is_brick
         if rail_hit:
             pen += 200  # prefer reachable orange pegs over rail-shielded ones
         if oy < 170:
@@ -1059,6 +1180,7 @@ def main():
     guide_mode = False
     shot_absent = False
     last_fire_time = 0.0
+    last_cross_time = 0.0
     victory_seen = 0.0
     victory_pressed = False
     result_win = False
@@ -1138,8 +1260,11 @@ def main():
             # Level 2's orange rail blocks push the orange mask to ~29,000 px;
             # the old 20,000 cap left orange/blue empty in tutorial phase and
             # stalled the board-ready check.
+            bricks_now = []
             if 300 < opx < 60000 or phase in ("aim", "flight", "win", "dismiss"):
                 raw_orange, raw_blue = grid_pegs(im, om, blue_mask(im))
+                bricks_now = brick_pegs(im)
+                raw_orange = raw_orange + bricks_now
                 orange = track_pegs(peg_track, "orange", raw_orange)
                 blue = track_pegs(peg_track, "blue", raw_blue)
             else:
@@ -1372,23 +1497,51 @@ def main():
                         # plaque is fading in either.
                         if no_orange_since is None:
                             no_orange_since = now
-                        elif (now - no_orange_since > 3.0 and now - last_action_time > 6.0
+                        elif (now - no_orange_since > 3.0 and now - last_cross_time > 6.0
+                                and now - last_action_time > 0.6
                                 and not bottom_buttons(im)
                                 and yellow_frac(im, 870, 1380, 280, 450) < 0.10):
-                            # (qc) Each free ball fires at the current aim.  With
-                            # the aim left unchanged the level-3 free ball fell
-                            # in the EXTRA BALL bucket every time (qc_final
-                            # flip 8808..8826: BALLTECTOR 6 -> 5 -> 6 in one
-                            # Cross, pegs unchanged; 30+ free-ball Crosses up to
-                            # flip 11334, no VICTORY).  Swing the aim +-250 ms
-                            # before each free ball so consecutive balls take
-                            # different paths and the ball count reaches 0.
-                            val = 255 if free_ball_dir > 0 else 0
-                            free_ball_dir = -free_ball_dir
-                            print(f"flip {n}: no orange -> aim {'right' if val else 'left'} + Cross (free ball) pegs={len(orange)}/{len(blue)}", flush=True)
-                            ctl([f"+0:0:{val}:128", "+250:0:128:128", "+650:4000", "+900:0"])
+                            # (qd) Each free ball fires at the current aim.  The
+                            # EXTRA BALL bucket slides along the bottom (x 508..
+                            # 1363, centre (90,164,231) water surface) and a
+                            # near-vertical aim drops the free ball straight
+                            # into it: qc_final level 3's free balls at aim
+                            # -14..+3 deg returned to the bucket 9 times of 17
+                            # (frames 8448..10278: projectiles fall through the
+                            # middle).  Aim the free ball to the side away from
+                            # the bucket in deliberate holds first, and fire only
+                            # when the guide is clear of the bucket's column.
+                            bx = bucket_center(im, PIVOT_X)
+                            fg = math.degrees(math.atan2(gd[1][0], gd[1][1])) if gd is not None else None
+                            fside = -1 if bx > PIVOT_X else 1
+                            ftarget = 78.0 * fside
+                            if fg is not None and abs(fg - ftarget) > 15.0:
+                                # One hold toward the side, by the measured
+                                # response table (about 13 deg / 300 ms hold,
+                                # 30 deg / 400 ms).
+                                fdelta = ftarget - fg
+                                fval = 255 if fdelta > 0 else 0
+                                ad = abs(fdelta) * 0.75
+                                if ad > 24:
+                                    fdur = 400
+                                elif ad > 6.3:
+                                    fdur = 300
+                                elif ad > 3.6:
+                                    fdur = 250
+                                elif ad > 1.6:
+                                    fdur = 190
+                                else:
+                                    fdur = 110
+                                print(f"flip {n}: free ball aim {fg:+.1f} deg near bucket x={bx:.0f} -> hold {'right' if fval else 'left'} {fdur}ms toward {ftarget:+.0f} pegs={len(orange)}/{len(blue)}", flush=True)
+                                ctl([f"+0:0:{fval}:128", f"+{fdur}:0:128:128"])
+                                action_flip = n; hold_until = now + max(fdur / 1000.0 + 0.12, 0.28)
+                                last_action_time = now; last_hold_dur = fdur
+                                continue
+                            print(f"flip {n}: no orange -> free ball aim {('%.1f' % fg) if fg is not None else '?'} deg away from bucket x={bx:.0f} + Cross pegs={len(orange)}/{len(blue)}", flush=True)
+                            ctl(["+0:0:128:128", "+30:4000", "+300:0"])
                             action_flip = n; hold_until = now + 1.0
-                            last_action_time = now; last_hold_dur = 250
+                            last_action_time = now; last_hold_dur = 0
+                            last_cross_time = now
                             no_orange_since = now
                         continue
                     rail = rail_cache if rail_cache is not None else rail_mask(im)
@@ -1443,7 +1596,7 @@ def main():
                     cur_deg = None
                     if gd is not None:
                         cur_deg = math.degrees(math.atan2(gd[1][0], gd[1][1]))
-                    target, tgt_peg, why = choose_target(orange, blue, PIVOT_X, PIVOT_Y, 103.0, misses, last_target, rail, aim_side, blk, cur_deg)
+                    target, tgt_peg, why = choose_target(orange, blue, PIVOT_X, PIVOT_Y, 103.0, misses, last_target, rail, aim_side, blk, cur_deg, bricks_now)
                     if tgt_peg is None:
                         # Zero orange pegs with a ball ready: the tutorial
                         # puts up a modal banner ("BALLS LEFT!") and waits
@@ -1510,13 +1663,15 @@ def main():
                         mean, d, cnt, model, far = gd[:5]
                         if cnt < 3:
                             continue
-                        aim_pt, bank = aim_point(tgt_peg, misses, orange, blue, im)
+                        aim_pt, bank = aim_point(tgt_peg, misses, orange, blue, im, bricks=bricks_now)
                         ex_raw = trajectory_error(gd, aim_pt)
                         gdeg = math.degrees(math.atan2(d[0], d[1]))
                         dvec = d
                     alpha_now = None
                     need = None
                     delta = None
+                    is_beam = False
+                    path_kind = "px"
                     gprev = gcur
                     gcur = gdeg if gd is not None else None
                     if gd is not None and len(gd) >= 6 and bank != "pink":
@@ -1524,14 +1679,21 @@ def main():
                         ga = beam_alpha(gd) if is_beam else guide_alpha(gd)
                         if ga is not None:
                             alpha_now = ga[0]
+                            path_kind = "beam" if is_beam else "family"
                             need = needed_alpha_beam(aim_pt) if is_beam else needed_alpha(aim_pt)
                             if need is not None:
                                 delta = need - alpha_now
-                    if bank == "direct" and dvec is not None:
+                    elif bank == "pink":
+                        path_kind = "pink"
+                    if bank == "direct" and dvec is not None and not is_beam:
                         # The guide stops at its first collision; if its far
                         # dot is well short of the target, another peg or a
                         # rail takes the ball first (px_final flip-7404.png:
                         # fired at 15.5 px, hit the blue peg below the target).
+                        # A SUPER GUIDE beam draws the bounce arc after the
+                        # first peg too, so a beam target past the first peg
+                        # is reachable: no blocked retarget there (qd_final
+                        # flip 9984 first arc ended at the peg (1032,480)).
                         proj = (tgt_peg[0] - far[0]) * dvec[0] + (tgt_peg[1] - far[1]) * dvec[1]
                         if proj > 55.0 and blk.get(tgt_peg, 0) < 2 and blk_streak < 3:
                             blk[tgt_peg] = blk.get(tgt_peg, 0) + 1
@@ -1585,7 +1747,8 @@ def main():
                     close_ok = last_hold_dur <= 150 and prev_abs_ex is not None and prev_abs_ex <= 45.0
                     prev_abs_ex = abs(ex)
                     ok = stable
-                    print(f"flip {n}: guide={gdeg:.1f} dots={cnt} target={tgt_peg} why={why}/{bank} err={ex:.1f}px (raw {ex_raw:.1f}) pegs={len(orange)}/{len(blue)} shots={shots}" + (f" a={alpha_now:.1f} need={need:.1f} d={delta:+.1f}" if alpha_now is not None and need is not None else ""), flush=True)
+                    tgt_brick = any(abs(tgt_peg[0] - bx) <= 8 and abs(tgt_peg[1] - by) <= 8 for bx, by in bricks_now)
+                    print(f"flip {n}: guide={gdeg:.1f} dots={cnt} target={tgt_peg} why={why}/{bank}{'/brick' if tgt_brick else ''} path={path_kind} err={ex:.1f}px (raw {ex_raw:.1f}) pegs={len(orange)}/{len(blue)} shots={shots}" + (f" a={alpha_now:.1f} need={need:.1f} d={delta:+.1f}" if alpha_now is not None and need is not None else ""), flush=True)
                     # The guide takes about two captured frames to show a
                     # stick hold.  Acting every frame stacks corrections and
                     # oscillates, so wait for the spacing and a stable error.
@@ -1611,7 +1774,13 @@ def main():
                         waited = frame_iter - action_iter
                         moved = (alpha_now is not None and hold_alpha_from is not None
                                  and abs(alpha_now - hold_alpha_from) >= 1.0)
-                        if waited < 2 and not (waited >= 1 and moved and last_hold_dur <= 110):
+                        # (qd) A reading that already moved and is still (<= 1 deg
+                        # between frames) is settled: act on it after one frame.
+                        # Only the pre-hold frame (moved false) or a reading that
+                        # is still coasting needs the second frame.
+                        still = (gcur is not None and gprev is not None
+                                 and abs(gcur - gprev) <= 1.0)
+                        if waited < 2 and not (waited >= 1 and moved and (last_hold_dur <= 110 or still)):
                             continue
                     hold_alpha_from = None
                     if now - last_action_time < min_gap or now < big_gap_until:
@@ -1693,7 +1862,7 @@ def main():
                         print(f"flip {n}: FIRE shot {shots+1} (err={ex:.1f}px, attempts={aim_attempts}) pre pegs={len(orange)}/{len(blue)} guide={gdeg:.1f} frame=flip-{n}", flush=True)
                         ctl(["+0:0:128:128", "+30:4000", "+300:0"])
                         action_flip = n; fire_flip = n; fire_time = now; last_fire_time = now
-                        last_action_time = now; last_hold_dur = 0; prev_ex = None
+                        last_action_time = now; last_cross_time = now; last_hold_dur = 0; prev_ex = None
                         hold_alpha_from = None
                         hold_until = now + 0.25
                         no_guide_since = None
@@ -1752,11 +1921,18 @@ def main():
                             dur = 190
                         elif ad <= 6.3:
                             dur = 250
-                        else:
-                            # Cap 300 ms: a 400 ms hold with the guest's release
-                            # read lag moved 28-33 deg (qb_t3 flip-2106..2142,
-                            # qb_test2 flip 2442), overshooting the target.
+                        elif ad <= 24.0:
+                            # A 300 ms hold moves about 13 deg (qc_final 300 ms
+                            # holds: median 12.3, p25 3.9, p75 13.0).
                             dur = 300
+                        else:
+                            # (qd) Big swing (> 32 deg): a 400 ms hold moves
+                            # 28-33 deg (qb_t3 flip-2106..2142, qb_test2 flip
+                            # 2442), about twice a 300 ms hold for one more
+                            # frame of wait: a 127 deg swing took 9-10 holds of
+                            # 300 ms (qc_final flip 11682..11898, 32 s).  The
+                            # delta is scaled so the hold lands short, never past.
+                            dur = 400
                         big_gap_until = 0.0
                     else:
                         direction = "right" if ex > 0 else "left"
@@ -1777,14 +1953,20 @@ def main():
                             dur = 190
                         elif ad <= 6.3:
                             dur = 250
-                        else:
+                        elif ad <= 24.0:
                             dur = 300
+                        else:
+                            dur = 400
                         big_gap_until = now + 0.35 if abs(ex) > 200.0 else 0.0
                     delta_s = f" alpha={alpha_now:.1f} delta={delta:+.1f}" if delta is not None else ""
                     print(f"flip {n}: hold {direction} val={val} dur={dur}ms (err={ex:.1f}px){delta_s}", flush=True)
                     ctl([f"+0:0:{val}:128", f"+{dur}:0:128:128"])
                     action_flip = n; hold_until = now + max(dur / 1000.0 + 0.12, 0.28)
-                    coast_until = now + dur / 1000.0 + 1.2
+                    # (qd) The coast wait is for long holds: a 300 ms hold keeps
+                    # rotating for 2-3 captured frames after release, a <= 190 ms
+                    # hold stops within one frame (qc_final settle frames: 190 ms
+                    # median 2, 250 ms 2-3, 300 ms 3, max 6).
+                    coast_until = now + dur / 1000.0 + 1.2 if dur >= 250 else 0.0
                     last_action_time = now; last_hold_dur = dur; hold_dir = 1 if val else -1
                     hold_alpha_from = alpha_now
                     action_iter = frame_iter
