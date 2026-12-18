@@ -6077,3 +6077,26 @@ The fixes are local implementations in `scripts/play_tutorial.py`; no upstream c
 | Gap/blue ricochet fallback used on open-air pegs | `aim_point` sent every peg with y >= 350 to the gap shotgun after 2 misses; open-air pegs (1028,412), (1620,404) were never reached by 5 gap shots (`qa_try1` flip 6426, 10062) | y threshold for pocket pegs | fixed | `scripts/play_tutorial.py:594`: fallback only for y >= 500 (under the rails); `qa_final_controller.log` open-air pegs are aimed direct |
 | Level 4 not cleared inside 1200 s | L1 11 shots / 410.0 s, L2 11 shots / 741.2 s, L3 8 shots / 1007.4 s; L4 board ready at flip 13224 (1013.5 s) with 2 shots fired before the timeout at flip 15,660 | faster per-shot aim: 10-15 holds per shot, each hold costs two captured frames (~0.8 s) | open | `qa_final_controller.log`: `flip 13224: tutorial board ready`, `flip 13578: FIRE shot 1`, `flip 14010: FIRE shot 2`, timeout at flip 15,660 |
 
+
+## (qb) — 2026-12-18 — scripted-pad controller: ballistic-angle aim, fast components, near-vertical guide detection, tutorial hint card; levels 1 and 2 cleared to VICTORY + Cross NEXT faster, level 3 stalled on the beam guide and lesson cards
+
+**Reference sweep.** `python3 tools/ref_search.py 'tutorial hint card small steps precision beam guide' 'ballistic guide angle launch tangent aim' 'guide dots ribbon beam continuous'`:
+
+| Pattern | Hits | NOT COVERED by |
+| --- | --- | --- |
+| `tutorial hint card small steps precision beam guide` | none | all 21 checkouts |
+| `ballistic guide angle launch tangent aim` | none | all 21 checkouts |
+| `guide dots ribbon beam continuous` | none | all 21 checkouts |
+
+The fixes are local implementations in `scripts/play_tutorial.py`; no upstream code was copied.
+
+**Blocker table (qb).**
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Level 3 stalls after the first ball drops in the bucket | The level-3 tutorial draws the SUPER GUIDE as a continuous white/pink ribbon (flip-9480: one 572x108 px blob, no dot component) and then a rainbow beam (flip-13884); `guide_line` only finds 15-30 px dots, so the flight loop nudged from flip 8094 to the timeout (`qb_final_controller.log`) | a ribbon/beam guide reader (fit the continuous curve to the ballistic family) | open | `qb_final_controller.log` flip 8094..15972; frames `out/frames/qb_final/flip-9480.png`, `flip-13884.png` |
+| Level-3 lesson cards not dismissed by Cross | The cards wait for their own input ("TAP LEFT BUTTON, RIGHT BUTTON, L1 OR R1 TO AIM IN SMALL STEPS", "HOLD L2 OR R2 WHILE AIMING FOR BETTER PRECISION"); a bare Cross left the card up for 20+ s (flip 11088..13248) | lesson demo inputs before Cross | implemented, not guest-verified | live test on the same run: R1 + d-pad right + Cross dismissed card 1; L2/R2 held with the stick + Cross dismissed card 2; handler `scripts/play_tutorial.py:1128` |
+| Tutorial hint card dims the board and reads as pegs 0/0 | The card covers the board with a dark overlay; the (qa) level-4 stall (`qa_final_controller.log` flip 14106..15660) is this card, not a game-side blocker | card detector + demo inputs + Cross | implemented, guest-verified detection | `hint_overlay` `scripts/play_tutorial.py:670`; `qb_final_controller.log` flip 11088 `tutorial hint card (flight)`; `qa_final` frames 14106..15606 all match the detector |
+| Per-shot aim time (10-15 holds per shot) | Each hold cost two captured frames and the px probe moved 2-4 deg per hold | ballistic-angle hold length + fast components | fixed | `qb_final`: L1 9 shots / 267.6 s (qa 11 / 410.0 s), L2 9 shots / 583.0 s (qa 11 / 741.2 s); aim median 6.4 s |
+| Near-vertical guide read as absent | Dots over the lower sky are (106,215,239), between the old blue and cyan gates; the dot box dropped h=17 dots; a 350 ms nudge then moved +33 deg | `m_cyan2`, dot box 140..560/15..30, chain grouping | fixed | `qb_t3` flip 2112/2142; `guide_line` `scripts/play_tutorial.py:262-307` |
+| Level 4 and level 5 not reached | Level 3 not cleared (beam guide + lesson cards) | level-3 guide reader | open | `qb_final_controller.log`; Gate 3 NOT MET |

@@ -99,32 +99,69 @@ def load(path):
         return None
 
 def components(mask, minarea=20):
-    seen = np.zeros(mask.shape, bool)
-    out = []
-    ys, xs = np.nonzero(mask)
-    for y, x in zip(ys, xs):
-        if seen[y, x]:
+    """8-connected components as (n, cx, cy, minx, miny, maxx, maxy), same result
+    as the per-pixel BFS, in the same order (first pixel in row-major order).
+    The BFS took 98-182 ms per mask on a 1280x720 board (qa_final flip-13578:
+    orange 98 ms, blue 150 ms, guide 182 ms), and five masks per aim frame made
+    the controller fall a full captured frame behind the guest: a 250 ms hold
+    issued on frame F showed up in frame F+3, so the aim loop probed blindly.
+    Run-length union-find is 3-6x faster (28 ms per mask) and matches the BFS
+    exactly on the qa_final frames (same components, centroids and boxes)."""
+    h, w = mask.shape
+    d = np.diff(mask.astype(np.int8), axis=1, prepend=0, append=0)
+    sy, sx = np.nonzero(d == 1)
+    ex = np.nonzero(d == -1)[1]
+    nr = int(len(sy))
+    if nr == 0:
+        return []
+    parent = list(range(nr))
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    row_start = np.searchsorted(sy, np.arange(h + 1))
+    for r in range(h - 1):
+        a0, a1 = int(row_start[r]), int(row_start[r + 1])
+        b0, b1 = int(row_start[r + 1]), int(row_start[r + 2])
+        if a0 == a1 or b0 == b1:
             continue
-        q = deque([(y, x)])
-        seen[y, x] = True
-        n = sx = sy = 0
-        minx = maxx = x
-        miny = maxy = y
-        while q:
-            cy, cx = q.popleft()
-            n += 1
-            sx += cx
-            sy += cy
-            minx = min(minx, cx); maxx = max(maxx, cx)
-            miny = min(miny, cy); maxy = max(maxy, cy)
-            for dy in (-1, 0, 1):
-                for dx in (-1, 0, 1):
-                    ny, nx = cy + dy, cx + dx
-                    if 0 <= ny < mask.shape[0] and 0 <= nx < mask.shape[1] and mask[ny, nx] and not seen[ny, nx]:
-                        seen[ny, nx] = True
-                        q.append((ny, nx))
-        if n >= minarea:
-            out.append((n, sx / n, sy / n, minx, miny, maxx, maxy))
+        i, j = a0, b0
+        while i < a1 and j < b1:
+            ax1 = int(ex[i]) - 1
+            bx1 = int(ex[j]) - 1
+            if int(sx[i]) <= bx1 + 1 and int(sx[j]) <= ax1 + 1:
+                ra, rb = find(i), find(j)
+                if ra != rb:
+                    if ra < rb:
+                        parent[rb] = ra
+                    else:
+                        parent[ra] = rb
+            if ax1 < bx1:
+                i += 1
+            else:
+                j += 1
+    agg = {}
+    order = []
+    for i in range(nr):
+        r = find(i)
+        x0 = int(sx[i]); x1 = int(ex[i]) - 1; y = int(sy[i]); ln = x1 - x0 + 1
+        g = agg.get(r)
+        if g is None:
+            agg[r] = [ln, (x0 + x1) * ln / 2.0, y * ln, x0, y, x1, y]
+            order.append(r)
+        else:
+            g[0] += ln; g[1] += (x0 + x1) * ln / 2.0; g[2] += y * ln
+            if x0 < g[3]: g[3] = x0
+            if x1 > g[5]: g[5] = x1
+            g[6] = y
+    out = []
+    for r in order:
+        g = agg[r]
+        if g[0] >= minarea:
+            out.append((g[0], g[1] / g[0], g[2] / g[0], g[3], g[4], g[5], g[6]))
     return out
 
 def orange_mask(im):
@@ -216,7 +253,14 @@ def guide_line(im):
     B = im[:, :, 2].astype(np.int16)
     m_blue = (B > 200) & (R > 85) & (G < 180) & ((B - R) > 25) & ((B - G) > 50)
     m_cyan = (B > 245) & (G > 232) & (R > 85) & (R < 145) & ((G - R) > 90)
-    m = m_blue | m_cyan
+    # Dots over the lower sky right below the launcher are additive pale cyan on
+    # a slightly darker sky: qb_t3 flip-2112.png reads (106,215,239) /
+    # (84,209,234) -- G 209-218 is below the m_cyan G>232 gate and above the
+    # m_blue G<180 gate, so a near-vertical guide was invisible ("guide
+    # absent" -> 350 ms nudge, +33 deg).  The blue peg/rail glow (158,220,247)
+    # stays out: R 158 > 145 and G-R 62 < 85.
+    m_cyan2 = (B > 225) & (G > 195) & (R < 145) & ((G - R) > 85) & ((B - G) < 45)
+    m = m_blue | m_cyan | m_cyan2
     # Keep the x cut at 540/1700: the side HUD panels hold bright blue
     # crystals that looked like 4-dot guide lines when the cut was wider.
     # Near-horizontal aims at the top corners run through y 85-150, so cut
@@ -225,7 +269,10 @@ def guide_line(im):
     pts = []
     for n, x, y, x0, y0, x1, y1 in components(m, 8):
         w = x1 - x0 + 1; h = y1 - y0 + 1
-        if 200 <= n <= 500 and 18 <= w <= 28 and 18 <= h <= 28:
+        # Near-vertical dots are clipped by the launcher wheel gap and read
+        # 17x22 / n=253..312 (qb_t3 flip-2112.png); the old 200..500 / 18..28
+        # box dropped the h=17 ones and the n=86..141 lead dots.
+        if 140 <= n <= 560 and 15 <= w <= 30 and 15 <= h <= 30:
             pts.append((x, y))
     nb = len(pts)
     # The magenta first dots of the guide are smaller (13-16 px) but lie on
@@ -235,6 +282,28 @@ def guide_line(im):
     pg = pink_dots(im)
     if pg:
         pts = list(pg) + [(x, y) for (x, y) in pts if all(abs(x - q[0]) > 6 or abs(y - q[1]) > 6 for q in pg)]
+    # Chain from the launcher: keep the dots that follow the nearest dot in
+    # steps of <= 36 px.  The relaxed dot box (see above) also catches blue
+    # background bits ((1507,23),(667,350),(1113,694) in qb_t3 flip-2112.png);
+    # the guide chain is the run that starts at the dot nearest the pivot.
+    if len(pts) < 3:
+        return None
+    P = np.array(pts, float)
+    r2 = (P[:, 0] - PIVOT_X) ** 2 + (P[:, 1] - PIVOT_Y) ** 2
+    # Group dots that sit within 40 px of each other (one guide chain), keep
+    # the largest group (tie: nearest the pivot).
+    lab = list(range(len(P)))
+    for i in range(len(P)):
+        for j in range(i + 1, len(P)):
+            if math.hypot(P[i, 0] - P[j, 0], P[i, 1] - P[j, 1]) <= 40.0:
+                li, lj = lab[i], lab[j]
+                if li != lj:
+                    lab = [li if q == lj else q for q in lab]
+    groups = {}
+    for i, q in enumerate(lab):
+        groups.setdefault(q, []).append(i)
+    best = max(groups.values(), key=lambda g: (len(g), -min(r2[i] for i in g)))
+    pts = [tuple(P[i]) for i in best]
     if len(pts) < 3:
         return None
     P = np.array(pts, float)
@@ -263,12 +332,12 @@ def guide_line(im):
         model = ("x_of_y", coef) if coef is not None else None
     proj = (P[:, 0] - PIVOT_X) * d[0] + (P[:, 1] - PIVOT_Y) * d[1]
     far = tuple(float(q) for q in P[int(np.argmax(proj))])
-    return mean, d, nb if nb >= 3 else len(pts), model, far
+    return mean, d, nb if nb >= 3 else len(pts), model, far, P
 
 def trajectory_error(gd, pt):
     """Signed steering error of a screen point against the guide trajectory,
     in pixels: positive means the trajectory must move right (hold right)."""
-    mean, d, cnt, model, far = gd
+    mean, d, cnt, model, far = gd[:5]
     tx, ty = pt
     if model is not None:
         kind, c = model
@@ -289,6 +358,77 @@ def trajectory_error(gd, pt):
         return (yp - ty) * side
     # Fallback: straight tangent line through the dot centroid.
     return d[1] * (tx - mean[0]) - d[0] * (ty - mean[1])
+
+def guide_alpha(gd):
+    """Launch angle of the guide in degrees from vertical (+ = right of
+    straight down), from the dot set fit to the ballistic family
+    y - PIVOT_Y = m*u + (K/2)(1+m^2)*u^2 with u = x - PIVOT_X, m = cot(alpha),
+    K = GUIDE_K, sign fixed by the side of the dots.  Returns
+    (alpha_deg, rms_px, ndots) or None (fewer than 4 dots or rms > 2.5 px).
+
+    The dot-cloud eigenvector (gdeg) is the chord of the arc, not the launch
+    tangent: at qa_final flip-13494 the chord read 44.8 deg while the dots fit
+    the family at 60.8 deg (rms 0.4 px); at flip-13512 the family angle 23.4
+    deg predicts the free-fit error +56.4 px, the logged value (+56.4 px), and
+    the fired guide at flip-13578 (33.2 deg) is 0.5 deg from the solved angle
+    of its target (33.74 deg, err 1.8 px).  The family angle moves the aim
+    straight to the target instead of probing it in px steps."""
+    if gd is None or len(gd) < 6 or gd[5] is None:
+        return None
+    pts = gd[5]
+    if len(pts) < 3:
+        return None
+    P = np.asarray(pts, float)
+    # Fit only the first arc from the launcher.  The dots of a bounced guide
+    # are on a second parabola: qb_final flip-2190 had 10 dots on the first
+    # arc and 2 bounce dots ((1603,291),(1619,305), a 138 px gap) and the
+    # mixed set fit 87.3 deg instead of the arc's own angle, which reversed
+    # the hold direction near the horizontal limit.
+    r2 = (P[:, 0] - PIVOT_X) ** 2 + (P[:, 1] - PIVOT_Y) ** 2
+    Q = P[np.argsort(r2)]
+    keep = [0]
+    for i in range(1, len(Q)):
+        if math.hypot(Q[i, 0] - Q[keep[-1], 0], Q[i, 1] - Q[keep[-1], 1]) > 45.0:
+            break
+        keep.append(i)
+    P = Q[keep]
+    if len(P) < 3:
+        return None
+    u = P[:, 0] - PIVOT_X
+    v = P[:, 1] - PIVOT_Y
+    sgn = 1.0 if (float(u.mean()) + float(u[int(np.argmax(np.abs(u)))]) ) >= 0 else -1.0
+    al = np.arange(0.2, 89.0, 0.05) * sgn
+    s = np.sin(np.radians(al))
+    c = np.cos(np.radians(al))
+    res = (c / s)[:, None] * u[None, :] + (GUIDE_K / (2.0 * s * s))[:, None] * (u[None, :] ** 2) - v[None, :]
+    score = np.sum(np.minimum(res * res, 25.0), axis=1)
+    i = int(np.argmin(score))
+    rms = math.sqrt(float(score[i]) / len(u))
+    if rms > 2.5:
+        return None
+    return float(al[i]), rms, len(P)
+
+def needed_alpha(pt):
+    """Launch angle (deg from vertical) whose ballistics pass through pt:
+    dy = m*u + (K/2)(1+m^2)*u^2 with m = cot(alpha), K = GUIDE_K.  None when
+    the point is under the pivot, on its vertical, or outside the family."""
+    u = pt[0] - PIVOT_X
+    dy = pt[1] - PIVOT_Y
+    if abs(u) < 8.0 or dy < 4.0:
+        return None
+    disc = 1.0 + 2.0 * GUIDE_K * dy - (GUIDE_K * u) ** 2
+    if disc <= 0.0:
+        return None
+    m = (math.sqrt(disc) - 1.0) / (GUIDE_K * u)
+    if (m > 0.0) != (u > 0.0):
+        # disc < 1: the point lies above the horizontal-launch parabola
+        # (e.g. the top-corner pegs (1576,188), (1636,220) on levels 3-4), so
+        # no launch angle on that side passes through it directly.  Callers
+        # fall back to the px formula there.
+        return None
+    # m = cot(alpha) has the sign of u; alpha = atan(1/m) is negative on the
+    # left side (atan2(1, m) returned 152.8 deg for a left target at -27.2 deg).
+    return math.degrees(math.atan(1.0 / m))
 
 def pink_dots(im):
     """Detect the pink/magenta first dots of the SUPER GUIDE.  The guide
@@ -527,6 +667,26 @@ def prompt_bubble(im):
     cyan = ((R > 150) & (R < 235) & (G > 200) & (B > 210) & ((B - R) > 10)).mean()
     return float(cyan) > 0.5
 
+def hint_overlay(im):
+    """Mid-level tutorial hint card: "TAP LEFT BUTTON, RIGHT BUTTON, L1 OR R1
+    TO AIM IN SMALL STEPS ... OK" with a gamepad diagram and a yellow OK
+    button.  The card dims the whole board: peg detection reads 0/0 and the
+    guide reads absent, so the flight loop just nudged until the run timed
+    out (qa_final flip 14106..15660 on level 4 after shot 2; qb_final flip
+    8580..12270 on level 3 after shot 2, where the card shows while the
+    shot resolves at pegs 18/39).  Cross is the OK button.  The yellow OK
+    button (bottom right) plus the grey gamepad (bottom left) is unique to
+    this card: 0.129 / 0.236 vs 0.003 / 0.056 on a normal board."""
+    reg = im[880:1000, 1380:1560].astype(np.int16)
+    y = (reg[:, :, 0] > 200) & (reg[:, :, 1] > 170) & (reg[:, :, 2] < 120)
+    if float(y.mean()) <= 0.05:
+        return False
+    reg2 = im[720:1000, 250:850].astype(np.int16)
+    g = ((np.abs(reg2[:, :, 0] - reg2[:, :, 1]) < 25)
+         & (np.abs(reg2[:, :, 1] - reg2[:, :, 2]) < 25)
+         & (reg2[:, :, 0] > 40) & (reg2[:, :, 0] < 160))
+    return float(g.mean()) > 0.15
+
 WALL_L = 548.0
 WALL_R = 1690.0
 
@@ -760,6 +920,11 @@ def main():
     prev_frame_now = None
     frame_iter = 0
     hold_tap_ms = 50
+    flip_ms = 77.0
+    # Ballistic-angle aim (qb): hold_alpha_from is the guide angle at the last
+    # hold, so the next frame can tell a stale frame from a moved aim.
+    hold_alpha_from = None
+    blk_streak = 0
     err_hist = []
     rate_fails = 0
     no_guide_since = None
@@ -949,6 +1114,26 @@ def main():
                         victory_pressed = True
                         last_tap = now
                     continue
+                if hint_overlay(im):
+                    # The tutorial lesson card waits for its own input before OK
+                    # (Cross) does anything: "TAP LEFT BUTTON, RIGHT BUTTON, L1
+                    # OR R1 TO AIM IN SMALL STEPS" and "HOLD L2 OR R2 WHILE
+                    # AIMING FOR BETTER PRECISION".  A bare Cross left the card
+                    # up for 20+ s (qb_final flip 13050..13362); R1 + d-pad
+                    # right + Cross dismissed the first card and L2/R2 held with
+                    # the stick + Cross dismissed the second (live test on the
+                    # same run, flip 13200 and 13700).  Send both demos, then
+                    # Cross; the loaded ball fires on the Cross.
+                    if now - last_action_time > 1.5:
+                        print(f"flip {n}: tutorial hint card ({phase}) -> lesson demo + Cross OK pegs={len(orange)}/{len(blue)}", flush=True)
+                        ctl(["+0:400", "+150:0", "+350:800", "+500:0", "+700:80", "+850:0",
+                             "+1000:20", "+1150:0",
+                             "+1300:0:0:128", "+1500:100:0:128", "+1700:0:128:128",
+                             "+1900:0:255:128", "+2100:200:255:128", "+2300:0:128:128",
+                             "+2500:4000", "+2800:0"])
+                        last_action_time = now; last_hold_dur = 0
+                        action_flip = n; hold_until = now + 1.2
+                    continue
                 if victory_seen and victory_pressed:
                     print(f"flip {n}: {'victory' if result_win else 'try again'} dismissed -> {'next level' if result_win else 'tutorial retry'} ({now-t0:.1f}s)", flush=True)
                     if not result_win:
@@ -1057,7 +1242,7 @@ def main():
                         # corner peg loses its blue guide line.  Wait, then nudge.
                         if no_guide_since is None:
                             no_guide_since = now
-                        if now - no_guide_since > 1.5 and now - last_action_time > 0.5:
+                        if now - no_guide_since > 1.0 and now - last_action_time > 0.5:
                             # The goal panel's left+Cross press leaves the aim
                             # at the left limit, where the guide runs along the
                             # top bar as tiny dots the filter cannot use
@@ -1068,11 +1253,18 @@ def main():
                                 val = 255
                             else:
                                 val = 0 if hold_dir > 0 else 255
-                            print(f"flip {n}: guide absent -> nudge {'left' if val == 0 else 'right'} #{absent_nudges+1}", flush=True)
-                            ctl([f"+0:0:{val}:128", "+350:0:128:128"])
+                            # A near-vertical aim (~0-10 deg) also loses its guide
+                            # (1-2 dots only): a 350 ms nudge moved +33 deg there
+                            # (qb_t3 flip-2142, aim 4.7 -> 38.3, then 40 flips to
+                            # come back).  First nudge is long enough to leave the
+                            # left limit the goal-panel press parks the aim at;
+                            # the rest are short (about 3-5 deg).
+                            ndur = 300 if absent_nudges == 0 else 150
+                            print(f"flip {n}: guide absent -> nudge {'left' if val == 0 else 'right'} #{absent_nudges+1} {ndur}ms", flush=True)
+                            ctl([f"+0:0:{val}:128", f"+{ndur}:0:128:128"])
                             hold_dir = -hold_dir
                             absent_nudges += 1
-                            last_action_time = now; last_hold_dur = 350
+                            last_action_time = now; last_hold_dur = ndur
                             hold_until = now + 0.5
                             action_flip = n
                             no_guide_since = now
@@ -1097,6 +1289,7 @@ def main():
                         continue
                     no_orange_since = None
                     bank = "direct"
+                    aim_pt = tgt_peg
                     gdeg = 0.0
                     cnt = 0
                     ex_raw = None
@@ -1115,7 +1308,7 @@ def main():
                             ex_raw, gdeg, cnt = pr
                             bank = "pink"
                         elif gd is not None:
-                            mean, d, gcnt, model, far = gd
+                            mean, d, gcnt, model, far = gd[:5]
                             cnt = gcnt
                             gdeg = math.degrees(math.atan2(d[0], d[1]))
                             ex_raw = trajectory_error(gd, tgt_peg)
@@ -1142,21 +1335,32 @@ def main():
                     else:
                         if gd is None:
                             continue
-                        mean, d, cnt, model, far = gd
+                        mean, d, cnt, model, far = gd[:5]
                         if cnt < 3:
                             continue
                         aim_pt, bank = aim_point(tgt_peg, misses, orange, blue, im)
                         ex_raw = trajectory_error(gd, aim_pt)
                         gdeg = math.degrees(math.atan2(d[0], d[1]))
                         dvec = d
+                    alpha_now = None
+                    need = None
+                    delta = None
+                    if gd is not None and len(gd) >= 6 and bank != "pink":
+                        ga = guide_alpha(gd)
+                        if ga is not None:
+                            alpha_now = ga[0]
+                            need = needed_alpha(aim_pt)
+                            if need is not None:
+                                delta = need - alpha_now
                     if bank == "direct" and dvec is not None:
                         # The guide stops at its first collision; if its far
                         # dot is well short of the target, another peg or a
                         # rail takes the ball first (px_final flip-7404.png:
                         # fired at 15.5 px, hit the blue peg below the target).
                         proj = (tgt_peg[0] - far[0]) * dvec[0] + (tgt_peg[1] - far[1]) * dvec[1]
-                        if proj > 55.0 and blk.get(tgt_peg, 0) < 2:
+                        if proj > 55.0 and blk.get(tgt_peg, 0) < 2 and blk_streak < 3:
                             blk[tgt_peg] = blk.get(tgt_peg, 0) + 1
+                            blk_streak += 1
                             print(f"flip {n}: guide ends {proj:.0f}px before {tgt_peg} -> blocked, retarget", flush=True)
                             last_target = None
                             aim_attempts = 0
@@ -1165,6 +1369,17 @@ def main():
                             prev_abs_ex = None
                             err_hist = []
                             continue
+                        if proj <= 55.0:
+                            blk_streak = 0
+                        elif blk.get(tgt_peg, 0) < 2:
+                            # Three retargets in a row with no shot: every
+                            # orange peg is behind another peg from this aim.
+                            # Aim at this one anyway (the ball still hits the
+                            # pegs at the guide end); the old loop burned 15-20
+                            # frames per shot cycling through the same pegs
+                            # (qb_test flip 1590..1716, 3210..3354).
+                            blk[tgt_peg] = 2
+                            print(f"flip {n}: guide ends {proj:.0f}px before {tgt_peg} -> all blocked, aim anyway", flush=True)
                     if last_target != tgt_peg:
                         last_target = tgt_peg
                         aim_attempts = 0
@@ -1195,7 +1410,7 @@ def main():
                     close_ok = last_hold_dur <= 150 and prev_abs_ex is not None and prev_abs_ex <= 45.0
                     prev_abs_ex = abs(ex)
                     ok = stable
-                    print(f"flip {n}: guide={gdeg:.1f} dots={cnt} target={tgt_peg} why={why}/{bank} err={ex:.1f}px (raw {ex_raw:.1f}) pegs={len(orange)}/{len(blue)} shots={shots}", flush=True)
+                    print(f"flip {n}: guide={gdeg:.1f} dots={cnt} target={tgt_peg} why={why}/{bank} err={ex:.1f}px (raw {ex_raw:.1f}) pegs={len(orange)}/{len(blue)} shots={shots}" + (f" a={alpha_now:.1f} need={need:.1f} d={delta:+.1f}" if alpha_now is not None and need is not None else ""), flush=True)
                     # The guide takes about two captured frames to show a
                     # stick hold.  Acting every frame stacks corrections and
                     # oscillates, so wait for the spacing and a stable error.
@@ -1207,8 +1422,23 @@ def main():
                     # 350 ms holds swung the aim +-300 px).  A 3-dot guide fit
                     # is also noisy (+-2 deg), so the two-frame agreement in
                     # `stable` is required before firing.
-                    if last_hold_dur > 0 and frame_iter - action_iter < 2:
-                        continue
+                    # (qb) With the per-frame cost cut from ~500 ms to ~180 ms
+                    # the hold is issued ~0.15 s after the frame.  Only a short
+                    # hold (<= 110 ms, about 1.5 flips) has finished rotating
+                    # by the time the next captured frame's state is sampled,
+                    # so only that one may be acted on after one frame when
+                    # its guide angle already moved.  A longer hold is still
+                    # mid-rotation in that frame: qb_final flip 2196..2214
+                    # accepted the partial move (-10.4 deg of a 250 ms left
+                    # hold), held 190 ms right, and the left hold's tail then
+                    # carried the aim back past the target (oscillation).
+                    if last_hold_dur > 0:
+                        waited = frame_iter - action_iter
+                        moved = (alpha_now is not None and hold_alpha_from is not None
+                                 and abs(alpha_now - hold_alpha_from) >= 1.0)
+                        if waited < 2 and not (waited >= 1 and moved and last_hold_dur <= 110):
+                            continue
+                    hold_alpha_from = None
                     if now - last_action_time < min_gap or now < big_gap_until:
                         continue
                     if prev_ex is not None and abs(ex - prev_ex) > 12.0:
@@ -1219,6 +1449,17 @@ def main():
                     if ok and abs(ex) <= 4.0 and cnt >= 3:
                         # A steady sub-4 px median on any guide (the median
                         # already spans 3 frames) is on target.
+                        fire_now = True
+                    elif ok and delta is not None and abs(delta) <= 1.2 and abs(ex) <= 25.0:
+                        # Two consecutive frames agree (ok) and the ballistic
+                        # family puts the trajectory within 1.2 deg of the
+                        # target (about 6 px there); a 3-4 dot guide's px fit
+                        # is too noisy to fire on alone.
+                        fire_now = True
+                    elif ok and delta is not None and abs(delta) <= 2.2 and abs(ex) <= 14.0:
+                        # Two frames agree on a near-target angle; the ball+peg
+                        # contact radius is ~32 px (a 2 deg error is 11-18 px
+                        # here), so one more hold would only risk overshoot.
                         fire_now = True
                     elif ok and abs(ex) <= 14.0 and cnt >= 5:
                         # One 90 ms stick step moves the aim ~17-20 px at the
@@ -1237,7 +1478,10 @@ def main():
                         # Near-vertical guides show only 4-5 dots; the old
                         # cnt>=5 gate kept a -1.8 px settled aim from firing
                         # for 60 flips until it drifted (px_test flip 2622).
-                        if ok and settled_ex is not None and abs(ex - settled_ex) <= 12.0:
+                        if delta is not None and abs(delta) <= 1.5:
+                            # Ballistic angle agrees with the px reading.
+                            fire_now = True
+                        elif ok and settled_ex is not None and abs(ex - settled_ex) <= 12.0:
                             fire_now = True
                         else:
                             settled_ex = ex
@@ -1271,6 +1515,7 @@ def main():
                         ctl(["+0:0:128:128", "+30:4000", "+300:0"])
                         action_flip = n; fire_flip = n; fire_time = now; last_fire_time = now
                         last_action_time = now; last_hold_dur = 0; prev_ex = None
+                        hold_alpha_from = None
                         hold_until = now + 0.25
                         no_guide_since = None
                         pre_counts = (len(orange), len(blue))
@@ -1281,28 +1526,70 @@ def main():
                         err_hist = []
                         fired_target = tgt_peg
                         blk = {}
+                        blk_streak = 0
                         shot_absent = False
                         refires = 0
                         phase = "flight"
                         continue
-                    direction = "right" if ex > 0 else "left"
-                    val = 255 if ex > 0 else 0
-                    if abs(ex) > 200.0:
-                        # Cross-over / far target: the aim keeps rotating
-                        # after release, so let it settle a little longer
-                        # than a fine-tune hold before acting again.  The hold
-                        # is capped at 250 ms: a 350 ms hold (about 12-14 deg)
-                        # overshot +-200 px and the loop thrashed for 300
-                        # holds on one shot (qa_try3 flip 3852..6354).
-                        dur = int(max(hold_tap_ms, min(250, abs(ex) * 2.2)))
-                        big_gap_until = now + 0.35
-                    else:
-                        dur = int(max(hold_tap_ms, min(250, abs(ex) * 2.2)))
+                    # (qb) Hold length from the ballistic angle delta when the
+                    # guide has a clean family fit: dur = |delta| / rate, so
+                    # one hold lands on the target instead of 5-10 px probes.
+                    # The old px formula (2.2 ms/px) is kept as the fallback.
+                    if delta is not None:
+                        ad = abs(delta)
+                        if ad <= 0.6:
+                            # On target by angle but not stable yet: hold the
+                            # aim (a hold here would move it off target).
+                            continue
+                        direction = "right" if delta > 0 else "left"
+                        val = 255 if delta > 0 else 0
+                        # Hold table from the measured aim response (probe run
+                        # 2026-12-18, full stick from rest, hold -> aim change:
+                        # 100 ms 1.7 deg, 250 ms 6.6 deg, 500 ms >= 44 deg; the
+                        # aim accelerates while the stick stays held, so a 250 ms
+                        # cap left 30 deg moves at 5 holds).  Holds stay <= 400 ms:
+                        # a 1000 ms hold wrapped past the 86 deg aim limit to the
+                        # other side of the launcher.
+                        # Hold 0.75 of the delta: the aim overshoots by up to
+                        # 2x its predicted step after a long hold (qb_test2
+                        # flip 2412..2526: 400 ms moved 28-29 deg where the
+                        # table says 18, and the overshoot drove an oscillation).
+                        ad *= 0.75
+                        if ad <= 0.8:
+                            dur = int(max(hold_tap_ms, 70))
+                        elif ad <= 1.6:
+                            dur = 110
+                        elif ad <= 3.6:
+                            dur = 190
+                        elif ad <= 6.3:
+                            dur = 250
+                        else:
+                            # Cap 300 ms: a 400 ms hold with the guest's release
+                            # read lag moved 28-33 deg (qb_t3 flip-2106..2142,
+                            # qb_test2 flip 2442), overshooting the target.
+                            dur = 300
                         big_gap_until = 0.0
-                    print(f"flip {n}: hold {direction} val={val} dur={dur}ms (err={ex:.1f}px)", flush=True)
+                    else:
+                        direction = "right" if ex > 0 else "left"
+                        val = 255 if ex > 0 else 0
+                        if abs(ex) > 200.0:
+                            # Cross-over / far target: the aim keeps rotating
+                            # after release, so let it settle a little longer
+                            # than a fine-tune hold before acting again.  The hold
+                            # is capped at 250 ms: a 350 ms hold (about 12-14 deg)
+                            # overshot +-200 px and the loop thrashed for 300
+                            # holds on one shot (qa_try3 flip 3852..6354).
+                            dur = int(max(hold_tap_ms, min(250, abs(ex) * 2.2)))
+                            big_gap_until = now + 0.35
+                        else:
+                            dur = int(max(hold_tap_ms, min(250, abs(ex) * 2.2)))
+                            big_gap_until = 0.0
+                    delta_s = f" alpha={alpha_now:.1f} delta={delta:+.1f}" if delta is not None else ""
+                    print(f"flip {n}: hold {direction} val={val} dur={dur}ms (err={ex:.1f}px){delta_s}", flush=True)
                     ctl([f"+0:0:{val}:128", f"+{dur}:0:128:128"])
                     action_flip = n; hold_until = now + max(dur / 1000.0 + 0.12, 0.28)
-                    last_action_time = now; last_hold_dur = dur; hold_dir = 1 if ex > 0 else -1
+                    last_action_time = now; last_hold_dur = dur; hold_dir = 1 if val else -1
+                    hold_alpha_from = alpha_now
                     action_iter = frame_iter
                     ex_at_hold = ex
                     last_hold_dur = dur
@@ -1440,7 +1727,7 @@ def main():
                         action_flip = n
                     continue
                 if gd is not None:
-                    mean, d, cnt, model, far = gd
+                    mean, d, cnt, model, far = gd[:5]
                     gdeg = math.degrees(math.atan2(d[0], d[1]))
                 else:
                     # The next ball's guide sits along the top bar and only
