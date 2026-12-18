@@ -37,8 +37,9 @@ if not os.path.isabs(LOG):
     LOG = os.path.join(ROOT, LOG)
 SCALE = int(os.environ.get("PLAY_SCALE", "1"))
 TIMEOUT = int(os.environ.get("PLAY_TIMEOUT", "480"))
+FLIP_EVERY = max(1, int(os.environ.get("PLAY_FLIP_EVERY", "4")))
 # Hard caps so a stuck board or a noisy frame can never loop forever.
-MAX_AIM_HOLDS = 24   # stick holds on one target before firing anyway
+MAX_AIM_HOLDS = 16   # stick holds on one target before firing anyway
 MAX_SHOTS = 25       # shots on one level before giving up
 MAX_RETRIES = 2      # TRY AGAIN retries before giving up
 MAX_REFIRES = 5      # Cross re-sends when a shot does not launch
@@ -590,9 +591,11 @@ def aim_point(peg, misses, orange=None, blue=None, im=None):
     the ball into it), then points inside the open center gap so the ball
     drops into the lower bowl and ricochets."""
     m = misses.get(peg, 0) if misses else 0
-    if m < 2 or peg[1] < 350:
-        # Top-band pegs (above the upper rails) are aimed at directly; the
-        # blue/gap ricochet fallback is only for pocket pegs under the rails.
+    if m < 2 or peg[1] < 500:
+        # Only pegs in the lower pockets (y >= 500, under the rails) use the
+        # blue/gap ricochet fallback.  Open-air pegs on level 1 (e.g.
+        # (1028,412), (1620,404)) were sent to the gap aim after two misses
+        # and five gap shots never reached them (qa_final flip 6426, 10062).
         return peg, "direct"
     px, py = peg
     rail = rail_mask(im) if im is not None else None
@@ -752,6 +755,11 @@ def main():
     settled_ex = None
     prev_ex = None
     prev_abs_ex = None
+    ex_at_hold = 0.0
+    action_iter = 0
+    prev_frame_now = None
+    frame_iter = 0
+    hold_tap_ms = 50
     err_hist = []
     rate_fails = 0
     no_guide_since = None
@@ -787,6 +795,14 @@ def main():
             last = n
             now = time.time()
             last_frame_time = now
+            frame_iter += 1
+            if prev_frame_now is not None and now > prev_frame_now:
+                # A stick hold shorter than one guest flip is read at most
+                # once, so it moves the aim by about one read (2-4 deg)
+                # instead of two (6-7 deg).  The pad is read once per flip.
+                flip_ms = (now - prev_frame_now) * 1000.0 / FLIP_EVERY
+                hold_tap_ms = int(max(30, min(90, flip_ms * 0.65)))
+            prev_frame_now = now
             new_aim, new_hit, log_off = read_aim(LOG, log_off)
             if new_aim is not None:
                 aim = new_aim
@@ -997,6 +1013,30 @@ def main():
                 if gd is not None or pg is not None:
                     guide_mode = True
                 if guide_mode:
+                    if not orange:
+                        # Zero orange pegs with a ball still loaded: the
+                        # tutorial puts up a modal banner and waits for Cross
+                        # for each remaining free ball, and the guide stays
+                        # hidden until the stick moves.  Each Cross launches
+                        # one free ball, so the next Cross must wait for that
+                        # ball's flight and tally: pressing every 1.5 s while
+                        # the ball was still in the air skipped the VICTORY
+                        # screen on level 2 (qa_try4 flip 8562..8718 crossed
+                        # straight into the next level's loader, flip-8724.png).
+                        # The pz run waited 2-3 s then 7-9 s per free ball and
+                        # kept VICTORY.  Do not press while the yellow score
+                        # plaque is fading in either.
+                        if no_orange_since is None:
+                            no_orange_since = now
+                        elif (now - no_orange_since > 3.0 and now - last_action_time > 6.0
+                                and not bottom_buttons(im)
+                                and yellow_frac(im, 870, 1380, 280, 450) < 0.10):
+                            print(f"flip {n}: no orange -> Cross (free ball) pegs={len(orange)}/{len(blue)}", flush=True)
+                            ctl(["+0:0:128:128", "+30:4000", "+300:0"])
+                            action_flip = n; hold_until = now + 0.5
+                            last_action_time = now; last_hold_dur = 0
+                            no_orange_since = now
+                        continue
                     rail = rail_cache if rail_cache is not None else rail_mask(im)
                     aim_side = None
                     if gd is not None:
@@ -1082,13 +1122,14 @@ def main():
                             bank = "direct"
                             dvec = d
                         else:
-                            if now - last_action_time < 0.42 or now < big_gap_until:
+                            if now - last_action_time < 0.30 or now < big_gap_until:
                                 continue
                             val = 255 if tgt_peg[0] >= PIVOT_X else 0
                             print(f"flip {n}: top peg {tgt_peg} no guide -> hold {'right' if val else 'left'} 300ms pegs={len(orange)}/{len(blue)}", flush=True)
                             ctl([f"+0:0:{val}:128", "+300:0:128:128"])
-                            action_flip = n; hold_until = now + 0.45
+                            action_flip = n; hold_until = now + 0.32
                             last_action_time = now; last_hold_dur = 300
+                            action_iter = frame_iter
                             hold_dir = 1 if val else -1
                             aim_attempts += 1
                             prev_ex = None; prev_abs_ex = None; settled_ex = None; err_hist = []
@@ -1144,15 +1185,30 @@ def main():
                     # flip-7788.png read 0.8 px after the hold and the coast
                     # carried the path to (598,95) by flip-7794.png (hit the
                     # blue peg instead).
-                    stable = len(err_hist) >= 2 and (max(err_hist) - min(err_hist)) <= 14.0
+                    # Fire only on a reading that two consecutive captured
+                    # frames agree on.  close_ok (one frame after a fine
+                    # hold) fired at flip 5958 on err 3.2 px, but the 90 ms
+                    # hold's second guest read stepped the aim on to -10.3 deg
+                    # before the ball left: the ball passed 28 px right of
+                    # (1028,412) (flip-5970.png) and missed.
+                    stable = len(err_hist) >= 2 and (max(err_hist) - min(err_hist)) <= 8.0
                     close_ok = last_hold_dur <= 150 and prev_abs_ex is not None and prev_abs_ex <= 45.0
                     prev_abs_ex = abs(ex)
-                    ok = stable or close_ok
+                    ok = stable
                     print(f"flip {n}: guide={gdeg:.1f} dots={cnt} target={tgt_peg} why={why}/{bank} err={ex:.1f}px (raw {ex_raw:.1f}) pegs={len(orange)}/{len(blue)} shots={shots}", flush=True)
                     # The guide takes about two captured frames to show a
                     # stick hold.  Acting every frame stacks corrections and
                     # oscillates, so wait for the spacing and a stable error.
-                    min_gap = 0.85 if last_hold_dur >= 200 else 0.42
+                    min_gap = 0.30
+                    # After a hold, wait one full captured frame before acting
+                    # on the reading: the frame that follows the hold command
+                    # can still show the pre-hold aim (the old wall-clock gap
+                    # held twice at 251.3/251.4 px, flip 1288/1296, and the two
+                    # 350 ms holds swung the aim +-300 px).  A 3-dot guide fit
+                    # is also noisy (+-2 deg), so the two-frame agreement in
+                    # `stable` is required before firing.
+                    if last_hold_dur > 0 and frame_iter - action_iter < 2:
+                        continue
                     if now - last_action_time < min_gap or now < big_gap_until:
                         continue
                     if prev_ex is not None and abs(ex - prev_ex) > 12.0:
@@ -1195,7 +1251,7 @@ def main():
                     elif aim_attempts >= 10 and abs(ex) <= 16.0 and ok:
                         fire_now = True
                     elif aim_attempts >= MAX_AIM_HOLDS:
-                        if abs(ex) > 30.0:
+                        if abs(ex) > 20.0:
                             print(f"flip {n}: aim cap {MAX_AIM_HOLDS} at {ex:.1f}px -> retarget", flush=True)
                             misses[tgt_peg] = misses.get(tgt_peg, 0) + 1
                             last_target = None
@@ -1234,16 +1290,22 @@ def main():
                     if abs(ex) > 200.0:
                         # Cross-over / far target: the aim keeps rotating
                         # after release, so let it settle a little longer
-                        # than a fine-tune hold before acting again.
-                        dur = int(max(90, min(350, abs(ex) * 2.2)))
-                        big_gap_until = now + 0.60
+                        # than a fine-tune hold before acting again.  The hold
+                        # is capped at 250 ms: a 350 ms hold (about 12-14 deg)
+                        # overshot +-200 px and the loop thrashed for 300
+                        # holds on one shot (qa_try3 flip 3852..6354).
+                        dur = int(max(hold_tap_ms, min(250, abs(ex) * 2.2)))
+                        big_gap_until = now + 0.35
                     else:
-                        dur = int(max(90, min(350, abs(ex) * 2.2)))
+                        dur = int(max(hold_tap_ms, min(250, abs(ex) * 2.2)))
                         big_gap_until = 0.0
                     print(f"flip {n}: hold {direction} val={val} dur={dur}ms (err={ex:.1f}px)", flush=True)
                     ctl([f"+0:0:{val}:128", f"+{dur}:0:128:128"])
-                    action_flip = n; hold_until = now + max(dur / 1000.0 + 0.15, 0.38)
+                    action_flip = n; hold_until = now + max(dur / 1000.0 + 0.12, 0.28)
                     last_action_time = now; last_hold_dur = dur; hold_dir = 1 if ex > 0 else -1
+                    action_iter = frame_iter
+                    ex_at_hold = ex
+                    last_hold_dur = dur
                     prev_ex = None
                     err_hist = []
                     aim_attempts += 1

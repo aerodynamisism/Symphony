@@ -6055,3 +6055,25 @@ The fixes are local implementations in `scripts/play_tutorial.py`; no upstream c
 | Balls-left free balls take ~10 s each (98 s on level 2) | After 0 orange the aim phase waited for the guide, which is hidden until the stick moves, before pressing Cross | free-ball Cross without the guide | open | `pz_final_controller.log` flip 5094 (0 orange) -> 6426 (VICTORY, 98 s), 12 `no orange pegs -> Cross` lines; an untested fast-Cross edit was reverted from this pass |
 | Level 4 not cleared inside 1200 s | Levels 1-3 took 1032.8 s (L1 267.5 s, L2 508.6 s, L3 1029.8 s); L4 board ready at flip 13308 with 167 s left; one shot fired | faster per-shot aim (90 ms hold ~17-20 px at the top; 12 aim caps), free-ball fix | open | `pz_final_controller.log`: `flip 13308: tutorial board ready pegs=11/44`, `flip 13848: FIRE shot 1`, timeout at flip 15,384 |
 
+## (qa) — 2026-12-18 — scripted-pad controller: free-ball Cross timing, two-frame stable fire, one-frame hold spacing, tap holds, open-air pegs aimed direct; levels 1, 2 and 3 cleared to VICTORY + Cross NEXT, level 4 board ready + 2 shots
+
+**Reference sweep.** `python3 tools/ref_search.py 'free ball balls left cross skip tutorial' 'stick hold duration pacing feedback guide latency' 'scripted controller aim hold limit oscillate'`:
+
+| Pattern | Hits | NOT COVERED by |
+| --- | --- | --- |
+| `free ball balls left cross skip tutorial` | none | all 21 checkouts |
+| `stick hold duration pacing feedback guide latency` | none | all 21 checkouts |
+| `scripted controller aim hold limit oscillate` | none | all 21 checkouts |
+
+The fixes are local implementations in `scripts/play_tutorial.py`; no upstream code was copied.
+
+**Blocker table (qa).**
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Free-ball Cross pressed during the free ball's flight and skipped the VICTORY screen | The zero-orange aim branch pressed Cross every ~1.5 s regardless of the ball; `qa_try4` flips 8562-8718 crossed through BUCKET POINTS / TOTAL POINTS into the next level's loader (`flip-8724.png`) | cross-once-per-free-ball timing + score-plaque guard | fixed | aim-phase no-orange branch `scripts/play_tutorial.py:1030-1040`: >=3.0 s after zero orange, >=6.0 s since last action, no bottom buttons, `yellow_frac < 0.10`; `qa_final_controller.log` L2 5 Crosses (9162-9630) -> VICTORY 9690, L3 5 Crosses (12672-13062) -> VICTORY 13116; frames `out/frames/qa_final/flip-9342.png`, `flip-9546.png` show the tally before VICTORY |
+| Shot fired one aim step wide after a fine hold | One captured frame after a 90 ms hold showed the first guest read only; the second read stepped the aim on to -10.3 deg before the ball left (fired err 3.2 px, ball 28 px right of (1028,412), `qa_try1/flip-5970.png`) | two-frame stable reading + one-frame hold spacing | fixed | `stable = two consecutive frames within 8 px` (`scripts/play_tutorial.py:1194`), `frame_iter - action_iter < 2` skip (`:1210`); `qa_final_controller.log`: 32 shots, fired errors 0.0-15.5 px, no double hold at the same error |
+| 350 ms holds and an adaptive px rate thrashed the aim loop | A 350 ms hold moved 12-14 deg (200+ px overshoot); a measured px/ms rate from noisy 3-dot fits gave 222 ms holds that overshot to +-200 px; 303 holds on one shot (`qa_try3_controller.log` flip 3852..6354) | shorter hold cap, hold minimum tied to the flip period, adaptive rate reverted | fixed | `scripts/play_tutorial.py:804` (`hold_tap_ms = 0.65 * flip period`, 30-90 ms), `:1297` (hold cap 250 ms); `qa_final_controller.log`: 32 shots in 15,660 flips, no aim-loop thrash |
+| Gap/blue ricochet fallback used on open-air pegs | `aim_point` sent every peg with y >= 350 to the gap shotgun after 2 misses; open-air pegs (1028,412), (1620,404) were never reached by 5 gap shots (`qa_try1` flip 6426, 10062) | y threshold for pocket pegs | fixed | `scripts/play_tutorial.py:594`: fallback only for y >= 500 (under the rails); `qa_final_controller.log` open-air pegs are aimed direct |
+| Level 4 not cleared inside 1200 s | L1 11 shots / 410.0 s, L2 11 shots / 741.2 s, L3 8 shots / 1007.4 s; L4 board ready at flip 13224 (1013.5 s) with 2 shots fired before the timeout at flip 15,660 | faster per-shot aim: 10-15 holds per shot, each hold costs two captured frames (~0.8 s) | open | `qa_final_controller.log`: `flip 13224: tutorial board ready`, `flip 13578: FIRE shot 1`, `flip 14010: FIRE shot 2`, timeout at flip 15,660 |
+
