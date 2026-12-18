@@ -6197,3 +6197,25 @@ The fixes are local implementations in `scripts/play_tutorial.py`; no upstream c
 | Aim caps 9 -> 14; L3 ends with 2 orange pegs left at 1200 s | The pad is polled at 2-4 flips: each 190-300 ms hold steps the aim 8.5-12.6 deg, so a target angle between lattice points (e.g. need -56.3, aim -51.7 or -64.7) is unreachable in the 2.2 deg fire window; the capped shot misses by 11-17 px | partial stick deflection (lx 128..230) or a release shorter than one poll | open | qf2_final 12004-12024, 10828, 11656, 13508; aim caps L3 6 -> 9 |
 | Shorter hold table regressed level 1 | 70/100/120/180/250 ms table with double-hold wait: L1 3 aim caps, TRY AGAIN at 302.0 s | reverted to 70/110/190/250/300/400 ms | reverted | qf_final trial (aborted at flip 6332), `:2028` |
 | Level 3-5 not cleared | qf2_final: L1 358.7 s (with retry), L2 685.5 s, L3 11 shots, timeout with 2 orange / 6 pegs left; level 4-5 not entered | aim lattice and aim time | open | qf2_final controller log flip 7664..13624; Gate 3 NOT MET |
+
+## (qg) — 2026-12-18 — scripted-pad controller: fine aim with the game's small-step buttons (D-pad / L1 / R1 holds) for angles under 6 deg, small-dot guide box reverted on the (qf) A/B pair, aim-lattice probe runs; level 1 VICTORY in 6 shots / 254.5 s and 0 aim caps in the stopped run
+
+**Reference sweep.** `python3 tools/ref_search.py 'd-pad small step aim button gamepad fine aim precision' 'partial stick deflection dead zone analog' 'aim lattice poll quantization step'` (`work/logs/qg_ref_search.txt`):
+
+| Pattern | Hits | NOT COVERED by |
+| --- | --- | --- |
+| `d-pad small step aim button gamepad fine aim precision` | none | all 21 checkouts |
+| `partial stick deflection dead zone analog` | none | all 21 checkouts |
+| `aim lattice poll quantization step` | none | all 21 checkouts |
+
+The fixes are local implementations in `scripts/play_tutorial.py`; no upstream code was copied.
+
+**Blocker table (qg).**
+
+| Blocker | Root Cause | Dependencies | Status | Verification |
+| --- | --- | --- | --- | --- |
+| Aim lattice: stick holds step 0.4-12.6 deg at random | Pad poll phase and machine load change the angle a hold moves (190 ms: 2.7-4.6 deg from rest unloaded, 0.4-0.9 loaded, 12.6 stacked); partial stick deflection is dead (lx 200/160/96/56 for 150 ms: 0.0 deg) | the game's small-step buttons: D-pad right 0x20 / left 0x80 (L1 0x400 / R1 0x800), 0.15-0.3 deg per 70 ms tap, 0.8-1.05 deg per 600 ms hold, about 1.6 deg/s under load and from rest | fixed, guest-verified on levels 1-2 (stopped run) | `FINE_DEG_S`/`FINE_MAX_DEG` `:62-63`, fine branch `:2106-2160`; probes `qg_probe2`/`qg_probe3`; `qg_final` 24 `hold fine`, 0 aim caps, L1 6 shots / 254.5 s |
+| Small-dot guide box (qf) suspect for extra aim caps | The (qf) small-dot box added guide reads on level 3 but changed no family alpha where both variants read; A/B pair: qe2_final (no box) 9 aim caps, L3 1 orange left / 10 shots; qf2_final (box) 14 aim caps, L3 2 orange left / 11 shots | revert to the 15..30 px / n>=140 box; keep inlier trim, blocked gate, double-hold guard, beam preference | reverted | `guide_line` `:493-507`; frame samples 0 diff > 1 deg, 0 lost |
+| Probe mode for the aim response | No way to hold the aim still and send one input at a time | `PLAY_PROBE=1/2` plan (`:65-107`): centre the aim (|alpha| <= 30), one input per step, print alpha and chord | fixed (measurement only) | `qg_probe2`, `qg_probe3` controller logs |
+| Fine hold clamp on the px path is long | The px path (delta None) enters the fine branch at |ex| <= 48 px and the clamp allows a 3000 ms D-pad hold (`qg_final` 1004: 47.4 px -> 3000 ms) | shorter clamp or family path only | open | `qg_final` controller log flip 1004 |
+| Level 3-5 not cleared | qg_final was stopped by the user at flip 3676 (about 300 s) during level 2 shot 4 (4 orange / 18 pegs left); level 3 not reached | full 1200 s run of this tree | open | `qg_final` controller log; Gate 3 NOT MET |

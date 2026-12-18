@@ -65,7 +65,7 @@
       "Next: re-run 1200 s from boot with the fixed tree for level 3-5 VICTORY; if level 3 stalls again, compare path=beam aim attempts and guide-absent stretches on the pipes board."
     ]
   },
-  "stop": "(qf): fresh 1200 s run (qf2_final, 11.5 flips/s, 0 unresolvable) clears tutorial levels 1-2 to VICTORY + Cross NEXT (10 shots + retry 358.7 s; 8 shots, VICTORY 685.5 s), dismisses the level-3 flight lesson card, then times out at flip 13624 with 2 orange / 6 pegs left on level 3. 29 shots, 434 holds, 14 aim caps. Gate 3 NOT MET; open: levels 3-5, aim lattice, aim time, 1:1 gameplay/audio/input.",
+  "stop": "(qg): stopped run qg_final (flip 3676, about 300 s, stopped by the user to commit) clears tutorial level 1 to VICTORY in 6 shots / 254.5 s with 43 holds (13 fine D-pad holds) and 0 aim caps (902f74e: 10 shots + retry / 358.7 s, 2 caps); level 2 at shot 4 (4 orange / 18 pegs left, 31 holds, 0 caps). Level 3 not reached; Gate 3 NOT MET; open: levels 3-5, px-path fine hold clamp, 1:1 gameplay/audio/input.",
   "layers": [
     {
       "name": "SELF / ELF loading",
@@ -112,21 +112,21 @@
     {
       "name": "GPU (software composition)",
       "value": 100,
-      "detail": "(qf) 11.5 flips/s over 13,624 flips in 1200 s, 27,261 command buffers, 6,028 draws, 0 unresolvable.",
-      "gap": "tutorial level 3-5 VICTORY (2 orange left at the timeout); aim lattice and aim time; 11.5 vs 60 fps; tiling/format/GCN; PSN; NpMatching2"
+      "detail": "(qf) 11.5 flips/s over 13,624 flips in 1200 s, 27,261 command buffers, 6,028 draws, 0 unresolvable. (qg) stopped run 936 frames, 0 aim caps.",
+      "gap": "tutorial level 3-5 VICTORY; aim time; 11.5 vs 60 fps; tiling/format/GCN; PSN; NpMatching2"
     },
     {
       "name": "Audio, input, save, profile",
       "value": 90,
-      "detail": "(qf) small-dot S-T guide, inlier muzzle fit, blocked-retarget gate; L1-L2 VICTORY + NEXT, L3 lesson card.",
-      "gap": "tutorial level 3-5 VICTORY; aim lattice; 1:1 gameplay/audio/input; GCN/tiling/format; PSN"
+      "detail": "(qg) fine D-pad aim for < 6 deg, small-dot box reverted; L1 VICTORY 6 shots / 254.5 s, 0 aim caps in the stopped run.",
+      "gap": "tutorial level 3-5 VICTORY; aim time; 1:1 gameplay/audio/input; GCN/tiling/format; PSN"
     }
   ],
-  "next_measurement": "Test partial stick deflections (lx 128..230) in the guest to break the 8.5-12.6 deg pad-poll aim lattice, then re-run 1200 s from boot for level 3-5 VICTORY.",
+  "next_measurement": "Run a full fresh 1200 s boot with the (qg) tree (qg_final was stopped early); confirm level 3 VICTORY and level 4 entry, and compare holds per shot and aim caps with 902f74e.",
   "verified": [
-    "(qf) build warning-clean, ctest 46/46; small-dot guide, inlier beam fit, blocked gate, double-hold guard",
-    "(qf) qf2_final: L1 10 shots + retry 358.7 s, L2 8 shots VICTORY 685.5 s + NEXT; L3 11 shots, 2 orange left",
-    "(qf) qf2_final 3,423 frames, median 7,325 colours, ratio 0.186; 0 unresolvable"
+    "(qg) py_compile OK, ctest 46/46; fine D-pad aim (1.6 deg/s), small-dot box reverted, probe mode",
+    "(qg) qg_final: L1 6 shots / 254.5 s / 0 aim caps, 24 fine holds; L2 shot 4 (stopped)",
+    "(qg) 936 frames, median 7,504 colours, ratio 0.182; probes: partial stick dead, dpad 0.8-1.05 deg/600 ms"
   ],
   "phases": [
     {

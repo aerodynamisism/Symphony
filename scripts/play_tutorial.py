@@ -55,6 +55,56 @@ PIVOT_Y = 67.0
 GUIDE_K = 0.0017
 TOL = 2.0  # degrees; the aim moves in 3-degree steps
 RATE_FALLBACK = 39.4  # deg/s of guest time, measured by the calibration hold
+# (qg) Fine aim with the game's small-step buttons (D-pad left/right, L1/R1):
+# measured 0.8-1.05 deg per 600 ms hold and 0.15-0.3 deg per 70 ms tap in the
+# probe runs qg_probe2 and qg_probe3, a steady 1.6 deg/s that does not depend
+# on the pad-poll phase the way the stick holds do.
+FINE_DEG_S = 1.6
+FINE_MAX_DEG = 6.0
+
+# (qg) Aim-lattice probe (PLAY_PROBE=1): on the first tutorial board the
+# controller sends one input per step, waits for the guide to settle and
+# prints the guide angle (family alpha and chord) after it.  Measures the
+# degrees per D-pad / L1 / R1 tap, per short stick hold, per partial stick
+# deflection and with L2/R2 held.  It fires nothing and stops after the plan.
+PROBE = os.environ.get("PLAY_PROBE", "") not in ("", "0")
+_PROBE_PLAN = [
+    ("base", [], 0.4),
+    ("dpad-right x1", ["+0:20:128:128", "+70:0:128:128"], 1.4),
+    ("dpad-right x2", ["+0:20:128:128", "+70:0:128:128", "+400:20:128:128", "+470:0:128:128"], 1.6),
+    ("dpad-left x1", ["+0:80:128:128", "+70:0:128:128"], 1.4),
+    ("R1 x1", ["+0:800:128:128", "+70:0:128:128"], 1.4),
+    ("R1 x1 b", ["+0:800:128:128", "+70:0:128:128"], 1.4),
+    ("L1 x1", ["+0:400:128:128", "+70:0:128:128"], 1.4),
+    ("dpad-right 30ms", ["+0:20:128:128", "+30:0:128:128"], 1.4),
+    ("stick right 70ms", ["+0:0:255:128", "+70:0:128:128"], 1.6),
+    ("stick left 70ms", ["+0:0:0:128", "+70:0:128:128"], 1.6),
+    ("stick right 110ms", ["+0:0:255:128", "+110:0:128:128"], 1.6),
+    ("stick left 110ms", ["+0:0:0:128", "+110:0:128:128"], 1.6),
+    ("stick right lx200 150ms", ["+0:0:200:128", "+150:0:128:128"], 1.6),
+    ("stick left lx56 150ms", ["+0:0:56:128", "+150:0:128:128"], 1.6),
+    ("stick right lx160 150ms", ["+0:0:160:128", "+150:0:128:128"], 1.6),
+    ("stick left lx96 150ms", ["+0:0:96:128", "+150:0:128:128"], 1.6),
+    ("L2 + stick right 150ms", ["+0:100:255:128", "+150:0:128:128"], 1.6),
+    ("stick left 150ms", ["+0:0:0:128", "+150:0:128:128"], 1.6),
+    ("R2 + stick right 150ms", ["+0:200:255:128", "+150:0:128:128"], 1.6),
+]
+_PROBE_PLAN2 = [
+    ("base", [], 0.4),
+    ("dpad-right 300ms", ["+0:20:128:128", "+300:0:128:128"], 1.6),
+    ("dpad-right 600ms", ["+0:20:128:128", "+600:0:128:128"], 1.8),
+    ("dpad-right 1200ms", ["+0:20:128:128", "+1200:0:128:128"], 2.4),
+    ("dpad-left 600ms", ["+0:80:128:128", "+600:0:128:128"], 1.8),
+    ("L1 600ms", ["+0:400:128:128", "+600:0:128:128"], 1.8),
+    ("R1 600ms", ["+0:800:128:128", "+600:0:128:128"], 1.8),
+    ("dpad-left 1200ms", ["+0:80:128:128", "+1200:0:128:128"], 2.4),
+    ("stick right 190ms", ["+0:0:255:128", "+190:0:128:128"], 1.8),
+    ("stick left 190ms", ["+0:0:0:128", "+190:0:128:128"], 1.8),
+    ("stick right 300ms", ["+0:0:255:128", "+300:0:128:128"], 1.8),
+    ("stick left 300ms", ["+0:0:0:128", "+300:0:128:128"], 1.8),
+]
+if PROBE and os.environ.get("PLAY_PROBE") == "2":
+    _PROBE_PLAN = _PROBE_PLAN2
 
 # Menu script: advance to the tutorial board. No Cross after 54000 ms: the pad
 # HLE holds a scripted press until the guest reads it, and the last Cross was
@@ -443,31 +493,19 @@ def guide_line(im):
     # at y 80, exclude the guide wheel box, and cut the top-right crystal box.
     m[:110, :] = False; m[920:, :] = False; m[:, :540] = False; m[:, 1700:] = False
     pts = []
-    small = []
     for n, x, y, x0, y0, x1, y1 in components(m, 8):
         w = x1 - x0 + 1; h = y1 - y0 + 1
         # Near-vertical dots are clipped by the launcher wheel gap and read
         # 17x22 / n=253..312 (qb_t3 flip-2112.png); the old 200..500 / 18..28
-        # box dropped the h=17 ones and the n=86..141 lead dots.
-        # (qf) The level-1-03 pipes board draws the SUPER GUIDE with small
-        # dots (10-15 px squares; qe2_final 7700: (1210,267) 12x10 n=63,
-        # (1226,308) 15x12 n=104, (1243,349) 15x12 n=111; 7804: (1404,116)
-        # 12x14 n=106) that the 15..30 px / n>=140 box dropped.  Only the
-        # 4..16 magenta lead dots were read, so the chain ended 100-400 px
-        # short of the target (qe2_final L3: 45 blocked retargets, 17
-        # all-blocked, 6 aim caps, 230 holds for 10 shots).  A wider
-        # 22-28 px box was tried and rejected: it added the pale 22-26 px
-        # sky rings (10292 (954,269) 26x23 n=104) only as 3-5 dot chains and
-        # picked up pig-statue bits ((1336,564),(1373,596)) on 20
-        # flight/prompt frames.  r >= 140 px from the pivot drops the
-        # launcher's own light-blue bits, which otherwise ride in the chain
-        # ahead of the first dot and break the 45 px first-arc trim (qe_final
-        # 2180, 3232, 11376).
-        r2_pt = (x - PIVOT_X) ** 2 + (y - PIVOT_Y) ** 2
+        # box dropped the h=17 ones and the n=86..141 lead dots.  The pipes
+        # board's 10-15 px SUPER GUIDE squares (qe2_final 7700: (1210,267)
+        # 12x10 n=63, (1226,308) 15x12 n=104) stay OUT: the (qf) small-dot
+        # box (40<=n<140, 6<=w<=20, r>=140 px) was A/B-tested -- qf2_final
+        # (with it) 14 aim caps and 2 orange pegs left on level 3 against
+        # qe2_final (without it) 9 aim caps and 1 orange peg left -- so the
+        # (qg) tree keeps the 15..30 px / n>=140 box only.
         if 140 <= n <= 560 and 15 <= w <= 30 and 15 <= h <= 30:
-            pts.append((x, y)); small.append(False)
-        elif 40 <= n < 140 and 6 <= w <= 20 and 6 <= h <= 20 and r2_pt >= 140.0 ** 2:
-            pts.append((x, y)); small.append(True)
+            pts.append((x, y))
     nb = len(pts)
     # The magenta first dots of the guide are smaller (13-16 px) but lie on
     # the same parabola; adding them steadies the quadratic fit on short
@@ -475,10 +513,7 @@ def guide_line(im):
     # error by +-100 px, pz_final flip-3396..3420.png).
     pg = pink_dots(im)
     if pg:
-        keep = [(x, y, s) for (x, y), s in zip(pts, small)
-                if all(abs(x - q[0]) > 6 or abs(y - q[1]) > 6 for q in pg)]
-        pts = [(float(q[0]), float(q[1])) for q in pg] + [(x, y) for x, y, s in keep]
-        small = [False] * len(pg) + [s for x, y, s in keep]
+        pts = [(float(q[0]), float(q[1])) for q in pg] + [(x, y) for (x, y) in pts if all(abs(x - q[0]) > 6 or abs(y - q[1]) > 6 for q in pg)]
     # Chain from the launcher: keep the dots that follow the nearest dot in
     # steps of <= 36 px.  The relaxed dot box (see above) also catches blue
     # background bits ((1507,23),(667,350),(1113,694) in qb_t3 flip-2112.png);
@@ -500,19 +535,12 @@ def guide_line(im):
     for i, q in enumerate(lab):
         groups.setdefault(q, []).append(i)
     best = max(groups.values(), key=lambda g: (len(g), -min(r2[i] for i in g)))
-    # (qf) A small-dot-only chain must have 5+ dots: 3-4 small background
-    # bits ((1336,564),(1373,596),(1348,601) on qd_final2 13782, 14208)
-    # formed "guides" on 20 flight/prompt frames of the 60 sampled qd_final2
-    # frames.  A real near-vertical pipes guide reads 5 dots (10292: 954,269
-    # .. 912,342).
-    if sum(1 for i in best if not small[i]) < 3 and len(best) < 5:
-        return beam_guide(im)
     pts = [tuple(P[i]) for i in best]
     if len(pts) < 5:
-        # Fewer than 5 dots: the continuous beam (SUPER GUIDE ribbon) is the
-        # better reading when present (qe2_final 8604: a white beam of 100
-        # points, but 3 small bits formed a 3-dot chain and took the dot
-        # path, where the family fit is None).
+        # The continuous beam (SUPER GUIDE ribbon) is the better reading when
+        # a 3-4 dot chain is all the dot pass found (qe2_final 8604: a white
+        # beam of 100 points, but 3 bits formed a 3-dot chain and took the
+        # dot path, where the family fit is None).
         bg = beam_guide(im)
         if bg is not None:
             return bg
@@ -1286,6 +1314,7 @@ def main():
     gprev = None
     coast_until = 0.0
     blk_streak = 0
+    probe_i = -1
     err_hist = []
     rate_fails = 0
     no_guide_since = None
@@ -1562,6 +1591,39 @@ def main():
                         # panel to clear, then enters aim again.
                         phase = "tutorial"
                         sent_tutorial_hold = True
+                    continue
+                if PROBE:
+                    # (qg) Aim-lattice probe: center the aim on the middle of
+                    # the board (where the guide reads), then one input per
+                    # step, reading the guide after each (see _PROBE_PLAN).
+                    gdp = guide_line(im)
+                    chp = math.degrees(math.atan2(gdp[1][0], gdp[1][1])) if gdp is not None else None
+                    gap = beam_alpha(gdp) if gdp is not None else None
+                    ap = gap[0] if gap is not None else None
+                    if probe_i < 0:
+                        if ap is not None and abs(ap) <= 30.0:
+                            print(f"flip {n}: probe centered alpha={ap:.2f} dots={0 if gdp is None else gdp[2]}", flush=True)
+                            probe_i = 0
+                            continue
+                        if ap is not None:
+                            dur = 300 if abs(ap) > 60.0 else 190
+                            ctl(["+0:0:255:128" if ap < 0 else "+0:0:0:128", f"+{dur}:0:128:128"])
+                            print(f"flip {n}: probe center from alpha={ap:.2f} -> hold {'right' if ap < 0 else 'left'} {dur}ms", flush=True)
+                        else:
+                            ctl(["+0:0:255:128", "+300:0:128:128"])
+                            print(f"flip {n}: probe center alpha=None -> hold right 300ms dots={0 if gdp is None else gdp[2]}", flush=True)
+                        action_flip = n; hold_until = now + 1.3
+                        continue
+                    if probe_i > 0:
+                        lbl = _PROBE_PLAN[probe_i - 1][0]
+                        print(f"flip {n}: probe after {lbl}: alpha={ap if ap is None else round(ap, 2)} chord={chp if chp is None else round(chp, 2)} dots={0 if gdp is None else gdp[2]}", flush=True)
+                    if probe_i >= len(_PROBE_PLAN):
+                        print(f"probe done alpha={ap} chord={chp}", flush=True)
+                        break
+                    lbl, lines, wait = _PROBE_PLAN[probe_i]
+                    if lines:
+                        ctl(lines)
+                    action_flip = n; hold_until = now + wait; probe_i += 1
                     continue
                 # A single frame with no orange peg is usually a hit animation
                 # covering the last peg, not a clear; wait for the game's result
@@ -2010,6 +2072,7 @@ def main():
                     # guide has a clean family fit: dur = |delta| / rate, so
                     # one hold lands on the target instead of 5-10 px probes.
                     # The old px formula (2.2 ms/px) is kept as the fallback.
+                    fine = False
                     if delta is not None:
                         ad = abs(delta)
                         if ad <= 0.6:
@@ -2025,27 +2088,36 @@ def main():
                         # cap left 30 deg moves at 5 holds).  Holds stay <= 400 ms:
                         # a 1000 ms hold wrapped past the 86 deg aim limit to the
                         # other side of the launcher.
-                        # (qf) A shorter table (100/120/180/250 ms for 6/10/
-                        # 14.5/20 deg) was tried in qf_final and made level 1
-                        # worse: 3 aim caps and TRY AGAIN at 302 s (the old
-                        # table: 10 shots, 0 caps, VICTORY at 363.6 s).  The
-                        # pad is polled every 1-2 guest frames, so a 100 ms
-                        # hold moves 0 or 1 step (8 deg) at random and the aim
-                        # stalls on the target lattices; the old lengths move
-                        # 2 steps and let the oscillation cross the target.
-                        ad *= 0.75
-                        if ad <= 0.8:
-                            dur = int(max(hold_tap_ms, 70))
-                        elif ad <= 1.6:
-                            dur = 110
-                        elif ad <= 3.6:
-                            dur = 190
-                        elif ad <= 6.3:
-                            dur = 250
-                        elif ad <= 24.0:
-                            dur = 300
-                        else:
-                            dur = 400
+                        # (qf) A shorter table (70/100/120/180/250 ms) was tried
+                        # in qf_final and made level 1 worse: 3 aim caps and TRY
+                        # AGAIN at 302 s (the old table: 10 shots, 0 caps,
+                        # VICTORY at 363.6 s).
+                        # (qg) The stick steps 0.4-12.6 deg at random for the
+                        # same 190 ms hold (probe runs qg_probe2/3: 2.7-4.6 deg
+                        # unloaded, 0.4-0.9 deg under load, 12.6 deg stacked in
+                        # qf2_final), so the last few degrees go to the game's
+                        # own small-step buttons: D-pad right 0x20 / left 0x80,
+                        # 0.15-0.3 deg per 70 ms tap and 0.8-1.05 deg per 600 ms
+                        # hold (qg_probe2 base -3.85 -> -3.55 after two right
+                        # taps; qg_probe3 -29.0 -> -27.8 after dpad-right
+                        # 600 ms, -26.65 / -25.85 after L1 / R1 600 ms), a stable
+                        # 1.6 deg/s.  Partial stick deflection is dead (lx 200,
+                        # 160, 96, 56 for 150 ms moved the aim by 0.0 deg).
+                        fine = ad <= FINE_MAX_DEG
+                        if not fine:
+                            ad *= 0.75
+                            if ad <= 0.8:
+                                dur = int(max(hold_tap_ms, 70))
+                            elif ad <= 1.6:
+                                dur = 110
+                            elif ad <= 3.6:
+                                dur = 190
+                            elif ad <= 6.3:
+                                dur = 250
+                            elif ad <= 24.0:
+                                dur = 300
+                            else:
+                                dur = 400
                         big_gap_until = 0.0
                     else:
                         direction = "right" if ex > 0 else "left"
@@ -2058,28 +2130,41 @@ def main():
                         # px-path.  Use the measured hold table with |ex| in
                         # degrees at 8 px/deg (the old lengths, see above).
                         ad = abs(ex) / 8.0
-                        if ad <= 0.8:
-                            dur = int(max(hold_tap_ms, 70))
-                        elif ad <= 1.6:
-                            dur = 110
-                        elif ad <= 3.6:
-                            dur = 190
-                        elif ad <= 6.3:
-                            dur = 250
-                        elif ad <= 24.0:
-                            dur = 300
-                        else:
-                            dur = 400
+                        fine = ad <= FINE_MAX_DEG
+                        if not fine:
+                            if ad <= 0.8:
+                                dur = int(max(hold_tap_ms, 70))
+                            elif ad <= 1.6:
+                                dur = 110
+                            elif ad <= 3.6:
+                                dur = 190
+                            elif ad <= 6.3:
+                                dur = 250
+                            elif ad <= 24.0:
+                                dur = 300
+                            else:
+                                dur = 400
                         big_gap_until = now + 0.35 if abs(ex) > 200.0 else 0.0
                     delta_s = f" alpha={alpha_now:.1f} delta={delta:+.1f}" if delta is not None else ""
-                    print(f"flip {n}: hold {direction} val={val} dur={dur}ms (err={ex:.1f}px){delta_s}", flush=True)
-                    ctl([f"+0:0:{val}:128", f"+{dur}:0:128:128"])
-                    action_flip = n; hold_until = now + max(dur / 1000.0 + 0.12, 0.28)
-                    # (qd) The coast wait is for long holds: a 300 ms hold keeps
-                    # rotating for 2-3 captured frames after release, a <= 190 ms
-                    # hold stops within one frame (qc_final settle frames: 190 ms
-                    # median 2, 250 ms 2-3, 300 ms 3, max 6).
-                    coast_until = now + dur / 1000.0 + 1.2 if dur >= 250 else 0.0
+                    if fine:
+                        # (qg) Small-step button hold: the aim turns at a steady
+                        # FINE_DEG_S, so the duration is the angle still needed.
+                        dur = int(max(150.0, min(3000.0, ad * 1000.0 / FINE_DEG_S)))
+                        btn = 0x20 if direction == "right" else 0x80
+                        print(f"flip {n}: hold fine {direction} btn={btn:#x} dur={dur}ms (err={ex:.1f}px){delta_s}", flush=True)
+                        ctl([f"+0:{btn:x}:128:128", f"+{dur}:0:128:128"])
+                        action_flip = n; hold_until = now + dur / 1000.0 + 0.15
+                        coast_until = 0.0
+                        val = 0 if btn == 0x80 else 1
+                    else:
+                        print(f"flip {n}: hold {direction} val={val} dur={dur}ms (err={ex:.1f}px){delta_s}", flush=True)
+                        ctl([f"+0:0:{val}:128", f"+{dur}:0:128:128"])
+                        action_flip = n; hold_until = now + max(dur / 1000.0 + 0.12, 0.28)
+                        # (qd) The coast wait is for long holds: a 300 ms hold keeps
+                        # rotating for 2-3 captured frames after release, a <= 190 ms
+                        # hold stops within one frame (qc_final settle frames: 190 ms
+                        # median 2, 250 ms 2-3, 300 ms 3, max 6).
+                        coast_until = now + dur / 1000.0 + 1.2 if dur >= 250 else 0.0
                     last_action_time = now; last_hold_dur = dur; hold_dir = 1 if val else -1
                     hold_alpha_from = alpha_now
                     action_iter = frame_iter
